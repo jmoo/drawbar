@@ -119,6 +119,14 @@ drawbar-cli piano build regions/loud.wav regions/medium.wav regions/soft.wav --k
 It searches subfolders, groups hits by pitch and level, and prints the build
 command for the files it prepared. Check the listing for files it left out.
 
+**One take per range.** Record each range of the keyboard as its own take, every
+note of it at every level, and add `--ranges`. Each take is prepped as a single take
+is. A note found in two takes is refused, naming both.
+
+```sh
+drawbar-cli piano prep low.wav middle.wav high.wav --ranges -o regions/
+```
+
 **Playback and cleaning.** A take saved with **Clean audio** off in drawbar
 keeps its recorded noise. Otherwise the build reduces hum and hiss where it
 can. `--kind` sets the playback defaults. If you omit it, the build uses the
