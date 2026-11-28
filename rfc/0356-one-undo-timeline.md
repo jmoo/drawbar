@@ -3,7 +3,7 @@
 - Start date: 2026-11-22
 - Authors: jmoo
 - RFC PR: [jmoo/drawbar#356](https://github.com/jmoo/drawbar/pull/356)
-- Tracking issue: none yet
+- Tracking issue: [jmoo/drawbar#403](https://github.com/jmoo/drawbar/issues/403)
 
 ## Summary
 
