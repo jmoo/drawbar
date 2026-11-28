@@ -31,13 +31,20 @@ linked file with its slot.
    | A row in **Library** | Choose **Send to…** in its menu. |
 
    Choose an empty slot to keep the sound already there.
-2. Click **Sync** in the top bar, or choose **Instrument ▸ Sync…**. drawbar
-   reads the keyboard and lists each sound that differs: `↑` writes a sound to
-   the keyboard, and `↓` brings one to this computer. The list opens by itself
-   when a keyboard you connect has changes of its own.
+2. Click **Sync** in the top bar, or choose **Instrument ▸ Sync…**. The button
+   counts the sounds that differ. drawbar reads the keyboard and lists each
+   one: `↑` writes a sound to the keyboard, and `↓` brings one to this
+   computer. The list opens by itself when a keyboard you connect has changes
+   of its own.
+
+   ![The top of drawbar's window with an instrument attached and This computer selected. The top bar's Sync button reads Sync 3. In the Library, Encore pad is marked !, Friday organ ↑ and Tine split ↓, each beside its slot in bank 8. Bright EQ matches its slot and Soft comp has no slot. To sync 2 and Needs attention 1 sit above the list and in the sidebar.](../assets/sync-library-light.png#gh-light-mode-only)
+   ![The top of drawbar's window with an instrument attached and This computer selected. The top bar's Sync button reads Sync 3. In the Library, Encore pad is marked !, Friday organ ↑ and Tine split ↓, each beside its slot in bank 8. Bright EQ matches its slot and Soft comp has no slot. To sync 2 and Needs attention 1 sit above the list and in the sidebar.](../assets/sync-library-dark.png#gh-dark-mode-only)
 3. Check each row. The lit arrow is the way it goes. Click the other arrow to
    turn it, or the lit one to leave that sound out. A `!` row has none lit
    until you pick.
+
+   ![The Sync list for the same three programs. Encore pad, both changed, is selected with neither arrow lit, and a table beside it compares Effect 1 rate and Effect 2 rate on this computer and on the keyboard. Friday organ, newer here, has ↑ lit. Tine split, newer on the keyboard, has ↓ lit. Not now and Sync 2 are at the bottom.](../assets/sync-list-light.png#gh-light-mode-only)
+   ![The Sync list for the same three programs. Encore pad, both changed, is selected with neither arrow lit, and a table beside it compares Effect 1 rate and Effect 2 rate on this computer and on the keyboard. Friday organ, newer here, has ↑ lit. Tine split, newer on the keyboard, has ↓ lit. Not now and Sync 2 are at the bottom.](../assets/sync-list-dark.png#gh-dark-mode-only)
 4. Store any unsaved changes on the keyboard's panel. Writing settings or the
    slot you're playing reloads the panel, and drawbar warns you before writing
    settings.
