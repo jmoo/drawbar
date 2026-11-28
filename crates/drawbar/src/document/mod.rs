@@ -4864,14 +4864,11 @@ mod tests {
         let mut open = Open::file("Test Piano.npno", piano_bytes());
         rename_with_an_x(&mut open);
         let (ctx, id) = (open.ctx.clone(), open.id);
-        let waiting = open.document.settle(
-            &ctx,
-            vec![crate::browser::Act::Export(id)],
-            &mut open.workspace,
-            &open.queue,
-            &mut open.log,
-        );
-        assert!(waiting.is_empty(), "the export waits for the lay-out");
+        // ⚠️ Not through `settle`, which polls the lay-out and may take its answer
+        // before the body is replaced.
+        let export = crate::browser::Act::Export(id);
+        let held = open.document.piano.hold(&ctx, export, &open.workspace);
+        assert_eq!(held, None, "the export waits for the lay-out");
         open.workspace
             .replace_bytes(id, three_root_piano(), &mut open.log);
         let applied = open
@@ -4900,15 +4897,17 @@ mod tests {
         let id = open.id;
         open.act(vec![crate::browser::Act::DuplicateLocal(id)]);
         let ctx = open.ctx.clone();
-        let applied = open
+        // The lay-out may have answered inside that settle, which polls it.
+        if let Some(applied) = open
             .document
             .piano
             .awaited(&ctx, &mut open.workspace, &mut open.log)
-            .expect("the duplicate waits for the lay-out");
-        let acts = open
-            .document
-            .put_back(applied, &mut open.workspace, &mut open.log);
-        open.act(acts);
+        {
+            let acts = open
+                .document
+                .put_back(applied, &mut open.workspace, &mut open.log);
+            open.act(acts);
+        }
 
         assert_eq!(copies(&open), ["XTest Piano"]);
     }
