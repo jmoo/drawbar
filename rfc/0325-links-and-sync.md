@@ -233,6 +233,10 @@ bundle unpacked into the library exports again with what its programs play.
   reads as changed on the keyboard, and a file put back to one as changed here.
   Turning a `↓` row to `↑`, or picking the file on a both-changed row, discards the
   keyboard's version.
+- Two computers that each sync the same file with its slot before their libraries
+  merge each record what they agreed on, and one of the two stands. The row then comes
+  up with `↑` or `↓` already lit where it should ask, and syncing it that way
+  overwrites the other computer's version.
 - A file edited back to bytes it held before reads as older than its slot, and Sync
   offers the slot's version. Turning the row to `↑` sends the file.
 - A change made at the panel while drawbar is attached shows at the next Sync press,
