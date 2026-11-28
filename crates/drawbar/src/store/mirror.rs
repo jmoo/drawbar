@@ -1641,6 +1641,7 @@ impl Store {
                     };
                     deleted.retain(|key| !finishing(key));
                     let back = self.arrive(&shown, Some(&deleted), workspace, browser, log);
+                    self.date(&shown, Some(&deleted), workspace);
                     if failed || back > 0 {
                         self.project_tags(&shown, browser);
                         browser.forget_gone(workspace);
@@ -2314,6 +2315,7 @@ impl Store {
             browser.folders.others = shown.others();
         }
         let (touched, said) = self.project(&shown, reach.as_ref(), workspace, browser, queue, log);
+        self.date(&shown, reach.as_ref(), workspace);
         if let Some(said) = said.filter(|_| !first && !self.quiet) {
             log.say(said);
         }
@@ -2506,6 +2508,31 @@ impl Store {
         // A file gone missing keeps the status line, which asks for it to be saved.
         let said = changed_outside(appeared, deleted, moved).filter(|_| missing == 0);
         (touched, said)
+    }
+
+    /// Show each asset the view reached when its file was last modified, as the view
+    /// lists it, and none where the view lists no file for it.
+    fn date(&self, listed: &Shown, reach: Option<&BTreeSet<Key>>, workspace: &mut Workspace) {
+        let modified = |key: &Key| {
+            listed
+                .files
+                .get(key)
+                .and_then(|(_, stat)| (*stat)?.modified)
+        };
+        match reach {
+            None => {
+                for (id, key) in self.ids.iter() {
+                    workspace.dated(id, modified(key));
+                }
+            }
+            Some(keys) => {
+                for key in keys {
+                    if let Some(id) = self.ids.id(key) {
+                        workspace.dated(id, modified(key));
+                    }
+                }
+            }
+        }
     }
 
     /// Give each asset the key the library knows its file by now, where that changed: a
@@ -3617,18 +3644,20 @@ impl Store {
             Err(Failure::Room(_)) => too_much(),
             Err(Failure::Io(why)) => why,
             Err(Failure::Unheard) => {
-                workspace.edit_not_saved(id);
+                workspace.edit_unheard(id);
                 return self.read_unheard(id, path, workspace);
             }
         };
         workspace.edit_not_saved(id);
-        let name = workspace
-            .get(id)
-            .map_or_else(|| path.leaf().to_string(), |entity| entity.name.clone());
+        let entity = workspace.get(id);
+        let name = entity.map_or_else(|| path.leaf().to_string(), |entity| entity.name.clone());
         log.error(format!("saving {path}: {why}"));
-        log.trouble(format!(
-            "“{name}” was not saved, because {why}. The edit is kept and still unsaved."
-        ));
+        log.trouble(match entity.is_some_and(LocalEntity::is_unsaved) {
+            true => format!(
+                "“{name}” was not saved, because {why}. The edit is kept and still unsaved."
+            ),
+            false => format!("“{name}” was not saved, because {why}."),
+        });
     }
 
     /// Send the saves asked for of edits of files resting in the library, each once the
