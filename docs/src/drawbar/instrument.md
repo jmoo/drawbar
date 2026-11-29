@@ -52,10 +52,11 @@ to a slot.
 <details>
 <summary>Names of samples and pianos</summary>
 
-A file's name, without its extension, becomes the slot name. The instrument
-keeps one sample or piano of each name in a folder, so if the name is already
-in use, the file goes on Sync to replace that slot. Rename your file first
-to keep both.
+A file's name, without its extension, becomes the slot name. A recovery copy
+with a name in parentheses, such as `nord-rescued-1-4 (Grand).npno`, gives the
+slot that name. The instrument keeps one sample or piano of each name in a
+folder, so if the name is already in use, the file goes on Sync to replace that
+slot. Rename your file first to keep both.
 
 Samples and pianos cannot be renamed or duplicated on the instrument. Copy one
 to this computer, rename the copy and send it.

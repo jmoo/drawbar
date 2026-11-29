@@ -58,5 +58,6 @@ nord bundle pack gig -o revised.ne5pbundle
 Without a manifest, `pack` makes one listing which songs use which programs and
 which programs use which pianos and samples.
 `inspect` and `unpack` read the uncompressed bundles Nord Sound Manager writes.
-A compressed or damaged entry, repeated name or path outside the folder is
-refused. [Supported bundle formats](../getting-started/support.md#files).
+A compressed or damaged entry, repeated name, path outside the folder, or
+missing or unreadable `meta.xml` is refused, and `unpack` then writes nothing.
+[Supported bundle formats](../getting-started/support.md#files).
