@@ -1121,7 +1121,7 @@ fn send_linking<T: Transport + Recorded>(
             let writable = unkept("you can write to");
             let name = envelope::rescue_name_for(info);
             let (partial, file) = rescue_file(spill_into, &name).map_err(&writable)?;
-            probe_links(spill_into, &name, &partial, &link)
+            let file = probe_links(spill_into, &name, &partial, file, &link)
                 .map_err(unkept("that takes hard links"))?;
             back_up(ui, device, class, info, &partial, file).map_err(|e| {
                 format!(
@@ -1279,20 +1279,22 @@ fn rescue_file(dir: &Path, name: &str) -> Result<(PathBuf, std::fs::File), Strin
 
 /// Refuses a `dir` that cannot [keep] a backup, because it makes no second name for a
 /// file, before anything is read into the still-empty `partial`: `link` gives it a name no
-/// rescue has, which is then removed. A refusal removes `partial` too.
+/// rescue has, which is then removed. A refusal closes `file` and removes `partial`.
 fn probe_links(
     dir: &Path,
     name: &str,
     partial: &Path,
+    file: std::fs::File,
     link: impl Fn(&Path, &Path) -> std::io::Result<()>,
-) -> Result<(), String> {
+) -> Result<std::fs::File, String> {
     let probe = format!("{name}.link{}", envelope::PARTIAL);
     match claim(dir, &probe, |path| link(partial, path)) {
         Ok((path, ())) => {
             let _ = std::fs::remove_file(path);
-            Ok(())
+            Ok(file)
         }
         Err(e) => {
+            drop(file);
             let _ = std::fs::remove_file(partial);
             Err(e)
         }
@@ -1324,6 +1326,7 @@ fn back_up<T: Transport + Recorded>(
             usb_op::verify_read(&mut Positional::new(&file)?, &received).await
         }))
     });
+    drop(file);
     read.map_err(|e| {
         let _ = std::fs::remove_file(partial);
         explain(e, at)
@@ -2324,8 +2327,7 @@ mod tests {
         );
     }
 
-    /// What `device status` said after an interrupted write left the instrument
-    /// answering status 0x1.
+    /// What `nord` says when the instrument refuses a request with status 0x1.
     const REFUSED: &str = "the instrument refused the request, as it does while it still \
                            holds a session from an interrupted run; run `nord device \
                            recover`, then try again (device reported status 0x1)";
@@ -2859,13 +2861,12 @@ mod tests {
             assert!(!envelope::is_rescue(names[0]));
         }
 
-        /// ⚠️ The backup's entry in its folder must reach the disk before the `DELETE`, or
-        /// a power cut loses the file with it. A folder that cannot be synced leaves the
-        /// slot alone.
+        /// A rescue folder removed while the occupant is read leaves nowhere to keep the
+        /// copy, so the put stops before the `DELETE` and says the copy could not be kept.
         #[cfg(unix)]
         #[test]
-        fn a_backup_whose_folder_cannot_be_synced_stops_the_put_before_the_delete() {
-            let dir = crate::edit::tests::scratch("send-unsynced");
+        fn a_rescue_folder_gone_before_the_copy_is_kept_stops_the_put_before_the_delete() {
+            let dir = crate::edit::tests::scratch("send-folder-gone");
             let put = recorded();
             let begin_read = put[3][7].frame().expect("the BEGIN_READ").to_vec();
             let delete = put[4][5].frame().expect("the DELETE").to_vec();
@@ -3018,6 +3019,47 @@ mod tests {
                 )
             );
             assert!(!device.transport().sent().contains(&begin_read));
+            assert_eq!(rescued(&dir), Vec::<String>::new());
+        }
+
+        /// A folder whose probe links but whose rescue does not keeps no copy: the put
+        /// stops before the `DELETE`, and nothing is left in the folder.
+        #[test]
+        fn a_rescue_that_cannot_be_linked_after_the_probe_stops_the_put_before_the_delete() {
+            let dir = crate::edit::tests::scratch("send-unlinked");
+            let put = recorded();
+            let delete = put[4][5].frame().expect("the DELETE").to_vec();
+            let mut device = Device::new(ReplayTransport::new(put.concat()));
+            let probe = format!(".link{}", envelope::PARTIAL);
+            let err = send_linking(
+                &Ui::piped(),
+                &mut device,
+                &dir,
+                &mut { FILE },
+                AT,
+                ObjectClass::Program,
+                true,
+                "prog_8-14.ne5p",
+                Some(NAME),
+                Some(STAMP),
+                |from, to| match to.to_string_lossy().ends_with(&probe) {
+                    true => std::fs::hard_link(from, to),
+                    false => Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "Permission denied",
+                    )),
+                },
+            )
+            .unwrap_err();
+            assert!(
+                err.starts_with(&format!(
+                    "could not keep a rescue copy of {} in {} (",
+                    shown(AT),
+                    dir.display()
+                )),
+                "{err}"
+            );
+            assert!(!device.transport().sent().contains(&delete));
             assert_eq!(rescued(&dir), Vec::<String>::new());
         }
 
@@ -3459,27 +3501,31 @@ mod tests {
         #[test]
         fn backups_of_one_slot_by_two_runs_keep_their_own_bytes() {
             use std::io::Write;
-            let dir = crate::edit::tests::scratch("put-kept-twice");
-            let name = "nord-rescued-7-10.ne5p";
-            let (first, mut first_file) = rescue_file(&dir, name).unwrap();
-            let (second, mut second_file) = rescue_file(&dir, name).unwrap();
-            assert_ne!(first, second);
-            first_file.write_all(b"first").unwrap();
-            second_file.write_all(b"second, still being read").unwrap();
-            let Backup(first_kept) =
-                keep(&dir, name, &first, |from, to| std::fs::hard_link(from, to)).unwrap();
-            second_file.write_all(b", whole").unwrap();
-            let Backup(second_kept) =
-                keep(&dir, name, &second, |from, to| std::fs::hard_link(from, to)).unwrap();
+            for first_finishes in [true, false] {
+                let dir = crate::edit::tests::scratch("put-kept-twice");
+                let name = "nord-rescued-7-10.ne5p";
+                let mut runs = [b"first".as_slice(), b"second"].map(|bytes| {
+                    let (partial, mut file) = rescue_file(&dir, name).unwrap();
+                    file.write_all(bytes).unwrap();
+                    (partial, file, bytes.to_vec())
+                });
+                if !first_finishes {
+                    runs.reverse();
+                }
+                let [(early, _, early_bytes), (late, mut late_file, mut late_bytes)] = runs;
+                assert_ne!(early, late);
+                let link = |from: &Path, to: &Path| std::fs::hard_link(from, to);
+                let Backup(early_kept) = keep(&dir, name, &early, link).unwrap();
+                late_file.write_all(b", still being read").unwrap();
+                late_bytes.extend(b", still being read");
+                let Backup(late_kept) = keep(&dir, name, &late, link).unwrap();
 
-            assert_eq!(std::fs::read(&first_kept).unwrap(), b"first");
-            assert_eq!(
-                std::fs::read(&second_kept).unwrap(),
-                b"second, still being read, whole"
-            );
-            let mut left = rescued(&dir);
-            left.sort();
-            assert_eq!(left, ["nord-rescued-7-10-2.ne5p", "nord-rescued-7-10.ne5p"]);
+                assert_eq!(early_kept, dir.join(name), "{first_finishes}");
+                assert_eq!(late_kept, dir.join("nord-rescued-7-10-2.ne5p"));
+                assert_eq!(std::fs::read(&early_kept).unwrap(), early_bytes);
+                assert_eq!(std::fs::read(&late_kept).unwrap(), late_bytes);
+                assert_eq!(rescued(&dir).len(), 2, "{first_finishes}");
+            }
         }
     }
 
