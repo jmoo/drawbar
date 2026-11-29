@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-version = "0.11.0"
+version = "0.12.0"
 
 [[bin]]
 name = "drawbar-cli"
@@ -30,10 +30,10 @@ clap = { version = "4", features = ["derive"] }
 # off because the password, editor and fuzzy prompts are unused.
 dialoguer = { version = "0.12", default-features = false }
 # `bundle` lets `drawbar-cli inspect` read ZIP bundles and backups.
-drawbar-format = { path = "../drawbar-format", version = "0.11.0", features = [
+drawbar-format = { path = "../drawbar-format", version = "0.12.0", features = [
   "bundle",
 ] }
-drawbar-usb = { path = "../drawbar-usb", version = "0.10.0", features = [
+drawbar-usb = { path = "../drawbar-usb", version = "0.11.0", features = [
   "blocking",
   "replay",
 ] }

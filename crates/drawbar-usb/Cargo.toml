@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-version = "0.10.0"
+version = "0.11.0"
 
 [lib]
 name = "drawbar_usb"
@@ -41,7 +41,7 @@ blocking = ["dep:pollster"]
 corpus = ["replay"]
 
 [dependencies]
-drawbar-format = { path = "../drawbar-format", version = "0.11.0" }
+drawbar-format = { path = "../drawbar-format", version = "0.12.0" }
 thiserror = "2"
 pollster = { version = "0.4", optional = true }
 
