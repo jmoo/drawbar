@@ -5,8 +5,8 @@
 //! on the instrument until it is sent back. The library and the keyboard show what is
 //! already there, so they hold nothing.
 
+use drawbar_usb::ObjectClass;
 use eframe::egui;
-use nord_usb::ObjectClass;
 
 use crate::browser::{Act, Kind};
 use crate::icon::{painted, Glyph};

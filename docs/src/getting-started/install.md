@@ -61,11 +61,11 @@ With Nix and flakes enabled, you can run the desktop app with
 On Windows, rename the download `nord.exe` and put it in a directory on your
 `PATH`. On Linux, choose the archive for your processor, unpack it, and put
 `nord` on your `PATH`. Earlier versions are on the
-[nord-cli releases](https://github.com/jmoo/drawbar/releases?q=nord-cli-v) page.
+[drawbar-cli releases](https://github.com/jmoo/drawbar/releases?q=drawbar-cli-v) page.
 
-With Rust installed, use `cargo install nord-cli`. With Nix and flakes enabled,
-try `nix run github:jmoo/drawbar#nord-cli -- --help`. Once installed, follow
-[Start with the nord command](../nord-cli/overview.md).
+With Rust installed, use `cargo install drawbar-cli`. With Nix and flakes enabled,
+try `nix run github:jmoo/drawbar#drawbar-cli -- --help`. Once installed, follow
+[Start with the nord command](../drawbar-cli/overview.md).
 
 ## Connecting on Linux
 

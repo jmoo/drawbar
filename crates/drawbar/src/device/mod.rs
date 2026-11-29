@@ -8,11 +8,11 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
+use drawbar_format::accept::{Acceptance, Family};
+use drawbar_usb::error::OpenStep;
+use drawbar_usb::wire::{AllocationUnit, Bank, Dependency, ProgramInfo, Status};
+use drawbar_usb::{Location, ObjectClass};
 use eframe::egui;
-use nord_format::accept::{Acceptance, Family};
-use nord_usb::error::OpenStep;
-use nord_usb::wire::{AllocationUnit, Bank, Dependency, ProgramInfo, Status};
-use nord_usb::{Location, ObjectClass};
 
 use crate::link::{Held, Keyboard, Print, Spot, Standing, There};
 use crate::log::Log;
@@ -503,9 +503,9 @@ impl ConnectFault {
     }
 
     /// The transport would not open.
-    pub fn open(e: &nord_usb::Error) -> Self {
+    pub fn open(e: &drawbar_usb::Error) -> Self {
         let kind = match e {
-            nord_usb::Error::Open { step, .. } => match step {
+            drawbar_usb::Error::Open { step, .. } => match step {
                 OpenStep::Device => "connect-open",
                 OpenStep::Configuration => "connect-configure",
                 OpenStep::Interface => "connect-interface",
@@ -636,7 +636,7 @@ pub enum DeviceEvent {
 /// opens.
 ///
 /// `firmware`, `build`, `kind` and `max_transfer` come from
-/// [`Identity`](nord_usb::transport::usb::Identity), which only the desktop transport
+/// [`Identity`](drawbar_usb::transport::usb::Identity), which only the desktop transport
 /// reads, so the browser build leaves them `None`.
 #[derive(Clone)]
 pub struct DeviceCard {
@@ -700,7 +700,7 @@ pub struct DeviceState {
     banks: HashMap<(ObjectClass, u32), Vec<Option<ProgramInfo>>>,
     /// What each set list or program the instrument has listed dependencies for needs,
     /// by class and slot. Cleared when the instrument reports a change or disconnects.
-    needs: HashMap<(ObjectClass, u32, u32), Vec<nord_format::bundle::Key>>,
+    needs: HashMap<(ObjectClass, u32, u32), Vec<drawbar_format::bundle::Key>>,
     pub detail: Detail,
     /// The keyboard the card last attached names. See [`DeviceState::keyboard`].
     keyboard: Option<Keyboard>,
@@ -792,7 +792,7 @@ impl DeviceState {
             };
         }
         let key = (class, at.bank, at.slot);
-        self.needs.insert(key, nord_usb::bundle::needs(&deps));
+        self.needs.insert(key, drawbar_usb::bundle::needs(&deps));
         self.detail.deps = Some(deps);
     }
 
@@ -801,7 +801,7 @@ impl DeviceState {
         &self,
         class: ObjectClass,
         at: Location,
-    ) -> Option<&[nord_format::bundle::Key]> {
+    ) -> Option<&[drawbar_format::bundle::Key]> {
         let key = (class, at.bank, at.slot);
         self.needs.get(&key).map(Vec::as_slice)
     }
@@ -1024,7 +1024,7 @@ pub fn occupancy(
 /// unit the wire could not carry.
 #[cfg(test)]
 pub fn pretend_allocation_unit(bytes: u32) -> AllocationUnit {
-    nord_usb::wire::Partition {
+    drawbar_usb::wire::Partition {
         index: 0,
         name: String::new(),
         native: false,
@@ -1076,7 +1076,7 @@ impl Fit {
 }
 
 /// Whether the attached instrument takes this asset, from the acceptance table in
-/// `nord-format` and, where that table says nothing, from what the folder is holding.
+/// `drawbar-format` and, where that table says nothing, from what the folder is holding.
 ///
 /// The asset's home folder decides the class, because an asset is only written to the
 /// folder its kind belongs in.
@@ -1621,7 +1621,7 @@ pub(crate) fn slot_label(name: &str) -> Option<String> {
     const LONGEST: usize = 64;
 
     let name = name.trim();
-    let rescued = nord_usb::envelope::Rescued::parse(name)
+    let rescued = drawbar_usb::envelope::Rescued::parse(name)
         .map(|rescued| rescued.name)
         .filter(|carried| !carried.trim().is_empty());
     let label = rescued
@@ -1656,7 +1656,7 @@ fn without_tag(name: &str) -> &str {
 /// The slot of a library, other than `at`, already holding the name a write of this
 /// asset into `at` would give.
 ///
-/// ⚠️ The instrument refuses that write with [`nord_usb::op::NAME_TAKEN`], whatever the
+/// ⚠️ The instrument refuses that write with [`drawbar_usb::op::NAME_TAKEN`], whatever the
 /// slot.
 ///
 /// Slot classes take any number of objects of one name.
@@ -2076,7 +2076,7 @@ impl Device {
     }
 
     /// Attach an instrument, as its descriptors would have. The product string matches
-    /// the recorded exchanges in `nord-usb`.
+    /// the recorded exchanges in `drawbar-usb`.
     #[cfg(test)]
     pub fn pretend_attached(&mut self) {
         self.pretend_attached_as("Nord Electro 5");
@@ -2112,7 +2112,7 @@ impl Device {
     /// is the number [`DeviceEvent::BankScanned`] carries.
     #[cfg(test)]
     pub fn pretend_scanned(&mut self, class: ObjectClass, bank: u32, names: &[&str]) {
-        use nord_usb::wire::ProgramInfo;
+        use drawbar_usb::wire::ProgramInfo;
 
         self.pretend_attached();
         let slots = names
@@ -2792,7 +2792,7 @@ mod tests {
 
     #[test]
     fn a_connection_that_fails_names_the_step_that_stopped_it() {
-        let refused = nord_usb::Error::Open {
+        let refused = drawbar_usb::Error::Open {
             step: OpenStep::Claim,
             why: "claiming the vendor interface".into(),
         };
@@ -2812,7 +2812,7 @@ mod tests {
 
     #[test]
     fn finding_no_device_and_an_unnamed_open_failure_have_their_own_kinds() {
-        let unplugged = nord_usb::Error::Transport("bulk read".into());
+        let unplugged = drawbar_usb::Error::Transport("bulk read".into());
         assert_eq!(ConnectFault::find("none attached").kind, "connect-find");
         assert_eq!(ConnectFault::open(&unplugged).kind, "connect-failed");
     }
@@ -3087,8 +3087,8 @@ mod tests {
         let mut edited = bytes.clone();
         let last = edited.len() - 1;
         edited[last] ^= 1;
-        let v1 = nord_format::cbin::Generation::V1;
-        let body = nord_format::crc::crc32(&edited[v1.body_start() as usize..]);
+        let v1 = drawbar_format::cbin::Generation::V1;
+        let body = drawbar_format::crc::crc32(&edited[v1.body_start() as usize..]);
         let stored = v1.checksum_range(edited.len()).unwrap();
         edited[stored].copy_from_slice(&body.to_le_bytes());
         workspace.replace_bytes(id, edited.clone(), crate::workspace::Cause::User, &mut log);
@@ -3162,7 +3162,7 @@ mod tests {
         let shared = workspace.ingest(
             "Pad.nsmp".into(),
             Origin::Fresh,
-            include_bytes!("../../../nord-format/tests/fixtures/demo/drawbar-pad.nsmp").to_vec(),
+            include_bytes!("../../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp").to_vec(),
             &mut log,
         );
         fn held(device: &Device, workspace: &Workspace, id: u64) -> Fit {
@@ -3494,7 +3494,7 @@ mod tests {
         assert_eq!(state.needs_of(program, written), None);
         assert_eq!(
             state.needs_of(program, beside),
-            Some(&[nord_format::bundle::Key::Piano(2)][..])
+            Some(&[drawbar_format::bundle::Key::Piano(2)][..])
         );
         let state = after_a_put(ObjectClass::Piano, Location { bank: 0, slot: 0 });
         assert!(state.needs_of(program, written).is_some());

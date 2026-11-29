@@ -7,9 +7,9 @@
 use std::io::Cursor;
 use std::ops::Range;
 
+use drawbar_usb::wire::ProgramInfo;
+use drawbar_usb::{Location, ObjectClass};
 use eframe::egui;
-use nord_usb::wire::ProgramInfo;
-use nord_usb::{Location, ObjectClass};
 
 use crate::app::{bad, good, ui as ui_text, warn};
 use crate::bring::{Change, Row, Rows, Sheet, Way, DIFFERS};
@@ -70,7 +70,7 @@ pub enum Diff {
 
 /// One field the two bodies do not agree on.
 ///
-/// ⚠️ `path` is the registry path that `nord-format` reads and writes;
+/// ⚠️ `path` is the registry path that `drawbar-format` reads and writes;
 /// [`crate::strings::label`] turns it into words for display. `here` and `there` are the
 /// rendered values.
 pub struct FieldDiff {
@@ -100,8 +100,8 @@ impl FieldDiff {
 }
 
 /// The class of piano or sample a field names by id, if it is such a reference.
-fn refers(field: &nord_format::fields::Field) -> Option<ObjectClass> {
-    use nord_format::fields::{ControlKind, Library};
+fn refers(field: &drawbar_format::fields::Field) -> Option<ObjectClass> {
+    use drawbar_format::fields::{ControlKind, Library};
     match field.spec.control {
         ControlKind::Reference(Library::Piano) => Some(ObjectClass::Piano),
         ControlKind::Reference(Library::Sample) => Some(ObjectClass::Sample),
@@ -560,7 +560,7 @@ pub(crate) fn compare(here: &[u8], there: &[u8]) -> Diff {
 /// The registered fields two bodies disagree on, if both decode into a registry and any
 /// field differs.
 fn apart(here: &[u8], there: &[u8]) -> Option<Vec<FieldDiff>> {
-    let decode = |bytes: &[u8]| nord_format::from_stream(&mut Cursor::new(bytes)).ok();
+    let decode = |bytes: &[u8]| drawbar_format::from_stream(&mut Cursor::new(bytes)).ok();
     let mine = fields_of(&decode(here)?)?;
     let held = fields_of(&decode(there)?)?;
     let differing: Vec<FieldDiff> = mine
@@ -1516,10 +1516,10 @@ mod tests {
     #[test]
     fn a_body_byte_no_field_claims_still_makes_the_bodies_differ() {
         let (_, _, bytes) = bench();
-        let read = nord_usb::envelope::unwrap(&bytes).expect("a container");
+        let read = drawbar_usb::envelope::unwrap(&bytes).expect("a container");
         let (tag, at, version) = (
-            nord_usb::envelope::tag(&read.header),
-            nord_usb::envelope::location(&read.header),
+            drawbar_usb::envelope::tag(&read.header),
+            drawbar_usb::envelope::location(&read.header),
             read.header.version,
         );
         let body = read.body.0;
@@ -1528,7 +1528,7 @@ mod tests {
         let flipped = |offset: usize| {
             let mut other = body.clone();
             other[offset] ^= 1;
-            nord_usb::envelope::wrap(&tag, at, version, &other).expect("it wraps")
+            drawbar_usb::envelope::wrap(&tag, at, version, &other).expect("it wraps")
         };
 
         for offset in 0..body.len() {
@@ -1543,7 +1543,7 @@ mod tests {
         let unclaimed = (0..body.len()).find(|offset| {
             let other = flipped(*offset);
             apart(&bytes, &other).is_none()
-                && nord_format::from_stream(&mut Cursor::new(&other)).is_ok()
+                && drawbar_format::from_stream(&mut Cursor::new(&other)).is_ok()
         });
         let offset = unclaimed.expect("a program body carries bits no field declares");
         assert!(matches!(

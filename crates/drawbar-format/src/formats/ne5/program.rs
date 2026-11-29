@@ -1,0 +1,379 @@
+//! The Electro 5 program format (`.ne5p`).
+//!
+//! A file is a `Cbin<Program>`, which derefs to [`Program`], the 121 bytes after the
+//! container header. Each panel is a nested `#[bitbody]` in its own module, placed here
+//! by byte range. Registry paths such as `center_panel.transpose` follow the field names.
+//!
+//! The live buffer ([`crate::formats::ne5::live`]) is the same body under the tag
+//! `ne5l`, addressed in three slots instead of eight banks of fifty.
+
+pub use super::center_panel::{CenterPanel, OrganType};
+pub use super::effects_panel::{
+    EffectsPanel, EqualizerPart, Fx1Type, Fx2Type, Fx3Type, Fx5Type, Routing,
+};
+pub use super::organ_panel::{
+    B3PercSpeed, B3Vib, Drawbars, FarfisaVib, OrganModel, OrganPanel, Preset, VoxVib,
+};
+pub use super::piano_panel::{PianoCategory, PianoPanel};
+pub use super::program_panel::PANEL;
+pub use super::sample_panel::SamplePanel;
+
+pub use crate::fields::Field;
+
+use crate::bank;
+use crate::cbin::{self, Cbin, Header};
+use crate::error::{Error, ParseError};
+use crate::types::RangedU16Pair;
+
+use std::io::{Read, Seek};
+
+pub const FORMAT: &str = "ne5p";
+/// Schema versions whose field offsets have been validated. See
+/// [`crate::error::ParseError::UnsupportedVersion`].
+pub const KNOWN_VERSIONS: &[u32] = &[4];
+/// The version of a newly written program or live slot, in the header and in the body's
+/// echo. A file read from disk keeps the version it held.
+pub const DEFAULT_VERSION: u32 = 4;
+/// The panel body after the container header.
+pub const BODY_LEN: usize = 121;
+/// Type-1 file length: 44-byte CBIN header + the body. A type-0 file is 18 bytes
+/// shorter: a 24-byte header, the same body, and a 2-byte trailing checksum. Inferred
+/// from specimens; not confirmed on hardware.
+pub const FILE_LEN: usize = 0x2c + BODY_LEN;
+pub const BANK_COUNT: u16 = 8;
+pub const SLOT_COUNT: u16 = 50;
+
+pub type Location = RangedU16Pair<BANK_COUNT, SLOT_COUNT>;
+pub type Bank = bank::Bank<Cbin<Program>, Location>;
+
+/// The 121-byte panel body: five panels behind a version echo. The pads between
+/// the panels are unclaimed bits, preserved on write.
+///
+/// Reads and writes byte-exactly. A read verifies the container checksum, gates
+/// on [`KNOWN_VERSIONS`] and the aux word, validates the slot, and range-checks
+/// every field. Placements come from instrument-written specimens that each change one
+/// knob; each panel marks its own placements' provenance.
+#[drawbar_bits_derive::bitbody(121)]
+pub struct Program {
+    /// Every specimen echoes the header's schema version.
+    #[bits(0..=15)]
+    pub program_version: u16,
+
+    #[at(0x02..0x09)]
+    pub center_panel: CenterPanel,
+
+    #[at(0x0e..0x16)]
+    pub piano_panel: PianoPanel,
+
+    #[at(0x1a..0x22)]
+    pub sample_panel: SamplePanel,
+
+    #[at(0x22..0x67)]
+    pub organ_panel: OrganPanel,
+
+    #[at(0x67..0x79)]
+    pub effects_panel: EffectsPanel,
+}
+
+impl Default for Program {
+    fn default() -> Program {
+        Program {
+            raw: [0; BODY_LEN],
+            program_version: DEFAULT_VERSION as u16,
+            center_panel: CenterPanel::default(),
+            piano_panel: PianoPanel::default(),
+            sample_panel: SamplePanel::default(),
+            organ_panel: OrganPanel::default(),
+            effects_panel: EffectsPanel::default(),
+        }
+    }
+}
+
+/// Refuses a header whose `aux` word is not `0xFFFFFFFF`.
+///
+/// Every slot-addressed specimen carries `0xFFFFFFFF` at `0x10`, so another value
+/// carries something this build does not model. Inferred from specimens; not confirmed
+/// on hardware.
+///
+/// ⚠️ Library formats (`nsmp`) use the word for real data and must not be gated on it.
+pub(crate) fn unset_aux(format: &'static str, header: &Header) -> Result<(), Error> {
+    if header.aux != 0xFFFF_FFFF {
+        return Err(ParseError::AssertFail(format!(
+            "{format}: aux is {:#010x}, not the 0xffffffff every slot-addressed file holds",
+            header.aux,
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+/// The typed slot a header's raw location holds, refused if out of `L`'s slot space.
+pub(crate) fn slot<L: bank::Location>(header: &Header) -> Result<L, Error> {
+    let (bank, slot) = header.slot();
+    (bank, slot)
+        .try_into()
+        .map_err(|_| ParseError::AssertFail(format!("invalid location: {bank} {slot}")).into())
+}
+
+/// Read one slot-addressed `format` container: a known version, an unset aux word, and
+/// a location inside `L`'s slot space.
+pub(crate) fn read_slotted<B: cbin::Body, L: bank::Location>(
+    reader: &mut (impl Read + Seek),
+    format: &'static str,
+    supported: &'static [u32],
+) -> Result<Cbin<B>, Error> {
+    let file: Cbin<B> = crate::formats::read_known(reader, format, supported)?;
+    unset_aux(format, &file.header)?;
+    slot::<L>(&file.header)?;
+    Ok(file)
+}
+
+/// The program slot the file claims.
+///
+/// ⚠️ A live slot is the same body under another tag, so this reads a `ne5l` file's
+/// location in the program slot space. Use [`crate::formats::ne5::live::location`] for
+/// a live buffer.
+pub fn location(file: &Cbin<Program>) -> Result<Location, Error> {
+    slot(&file.header)
+}
+
+/// A default program addressed to `location`.
+pub fn new(location: Location) -> Cbin<Program> {
+    Cbin {
+        header: Header::new(FORMAT, location.inner(), DEFAULT_VERSION),
+        body: Program::default(),
+    }
+}
+
+pub fn read_from(reader: &mut (impl Read + Seek)) -> Result<Cbin<Program>, Error> {
+    read_slotted::<_, Location>(reader, FORMAT, KNOWN_VERSIONS)
+}
+
+/// ⚠️ Programs and live slots are one type, so a `ne5l` file placed in a program
+/// [`Bank`] lands wherever its live slot number falls in the program space. Only
+/// the header's tag tells the two apart.
+impl bank::Item<Location> for Cbin<Program> {
+    fn location(&self) -> Location {
+        // Validated at `read_from` and `new`, and only `Header::set_slot` writes it.
+        location(self).expect("a program's location is validated at construction")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cbin::Generation;
+    use std::io::Cursor;
+
+    /// A future firmware could move fields in version 5. Decoding it with version-4
+    /// offsets would yield plausible but wrong values, and writing it back would persist
+    /// them.
+    #[test]
+    fn an_unknown_schema_version_is_refused() {
+        let program = new((0, 0).try_into().unwrap());
+        let mut bytes = Vec::new();
+        program.write_to(&mut Cursor::new(&mut bytes)).unwrap();
+        assert_eq!(bytes.len(), FILE_LEN);
+
+        assert!(read_from(&mut Cursor::new(&mut bytes.clone())).is_ok());
+
+        // The schema version lives at 0x14, little-endian.
+        assert_eq!(u32::from_le_bytes(bytes[0x14..0x18].try_into().unwrap()), 4);
+        bytes[0x14..0x18].copy_from_slice(&5u32.to_le_bytes());
+
+        let err = read_from(&mut Cursor::new(&mut bytes)).expect_err("version 5 must not decode");
+        assert!(
+            matches!(
+                err,
+                Error::Parse(crate::error::ParseError::UnsupportedVersion {
+                    format: "ne5p",
+                    version: 5,
+                    ..
+                })
+            ),
+            "unhelpful error: {err}",
+        );
+    }
+
+    #[test]
+    fn an_unexpected_aux_word_is_refused() {
+        let program = new((0, 0).try_into().unwrap());
+        let mut bytes = Vec::new();
+        program.write_to(&mut Cursor::new(&mut bytes)).unwrap();
+
+        // The type-1 crc32 covers the body alone, so a header edit needs no restamp.
+        bytes[0x10..0x14].copy_from_slice(&0u32.to_le_bytes());
+        let err = read_from(&mut Cursor::new(&bytes)).expect_err("a set aux must not decode");
+        assert!(
+            matches!(err, Error::Parse(ParseError::AssertFail(_))),
+            "refused for the wrong reason: {err}",
+        );
+    }
+
+    /// Re-stamp the body CRC after corrupting a byte, so a decode test exercises the
+    /// field check rather than the checksum.
+    fn restamp_crc(bytes: &mut [u8]) {
+        let crc = crate::crc::crc32(&bytes[0x2c..]);
+        bytes[0x18..0x1c].copy_from_slice(&crc.to_le_bytes());
+    }
+
+    /// The fallible decode runs inside `cbin::read`, so every path to a `Program` body
+    /// validates. The corrupt input must be forged in bytes: `lower_part` is an
+    /// `Instrument`, so a panel in memory cannot hold the invalid value.
+    #[test]
+    fn no_decode_path_can_skip_validation() {
+        let program = new((0, 0).try_into().unwrap());
+        let mut bytes = Vec::new();
+        program.write_to(&mut Cursor::new(&mut bytes)).unwrap();
+
+        // Self-check: re-stamping an untouched file must be a no-op.
+        let pristine = bytes.clone();
+        restamp_crc(&mut bytes);
+        assert_eq!(bytes, pristine, "the CRC helper does not match the writer");
+
+        // 0b111 is not an `Instrument`.
+        bytes[0x2e] |= 0b1110_0000;
+        restamp_crc(&mut bytes);
+
+        let front = read_from(&mut Cursor::new(&mut bytes))
+            .expect_err("the front door accepted an undecodable panel");
+        // The typed refusal must survive the read's error wrapping.
+        assert!(
+            matches!(
+                front,
+                Error::Parse(crate::error::ParseError::OutOfBounds { .. })
+            ),
+            "refused for the wrong reason: {front}",
+        );
+        assert!(
+            CenterPanel::try_from(<[u8; 7]>::try_from(&bytes[0x2e..0x35]).unwrap()).is_err(),
+            "the conversion itself accepted an undecodable panel",
+        );
+    }
+
+    #[test]
+    fn setting_a_field_by_name_moves_only_that_fields_bytes() {
+        let mut program = new((0, 0).try_into().unwrap());
+        let mut before = Vec::new();
+        program.write_to(&mut Cursor::new(&mut before)).unwrap();
+
+        program.set_field("center_panel.transpose", "-5").unwrap();
+        assert_eq!(program.center_panel.transpose.inner(), -5);
+
+        let mut after = Vec::new();
+        program.write_to(&mut Cursor::new(&mut after)).unwrap();
+
+        // `transpose` is bits 24..=27 of a panel starting at 0x2e, so byte 0x31, plus
+        // the body CRC at 0x18..0x1c.
+        let moved: Vec<usize> = (0..before.len())
+            .filter(|&i| before[i] != after[i])
+            .collect();
+        assert_eq!(moved, vec![0x18, 0x19, 0x1a, 0x1b, 0x31], "{moved:x?}");
+    }
+
+    /// The field names are the CLI's arguments, so the error for a missing path names
+    /// the part that was not found.
+    #[test]
+    fn an_unknown_path_names_what_it_could_not_find() {
+        let mut program = new((0, 0).try_into().unwrap());
+        for (path, wanted) in [
+            ("center_panel.nonesuch", "nonesuch"),
+            ("nonesuch.transpose", "nonesuch"),
+            ("transpose", "transpose"),
+        ] {
+            let err = program.set_field(path, "0").unwrap_err().to_string();
+            assert!(err.contains(wanted), "{path}: {err}");
+        }
+    }
+
+    #[test]
+    fn every_declared_field_is_settable_by_its_listed_name() {
+        let mut program = new((0, 0).try_into().unwrap());
+        let fields = program.fields();
+        assert!(
+            fields.iter().any(|f| f.path == "center_panel.transpose"),
+            "the worked example is missing from the registry",
+        );
+
+        // Round-tripping every field through its own listed spelling is the property
+        // that makes the registry usable: what `--fields` prints is what `--set` takes.
+        for f in fields {
+            let (path, value) = (f.path.clone(), f.value.clone());
+            program
+                .set_field(&path, &value)
+                .unwrap_or_else(|e| panic!("{path} = {value:?}: {e}"));
+        }
+    }
+
+    /// A nine-nibble drawbar block has no named values, so its settable value is its
+    /// stored bits.
+    #[test]
+    fn a_wide_field_is_spelled_by_its_stored_bits() {
+        let mut program = new((0, 0).try_into().unwrap());
+        program
+            .set_field("organ_panel.b3_preset1_drawbars", "0x087654321")
+            .unwrap();
+        assert_eq!(
+            program.organ_panel.drawbars(OrganModel::B3, Preset::One),
+            [0, 8, 7, 6, 5, 4, 3, 2, 1],
+        );
+
+        let listed = program
+            .fields()
+            .into_iter()
+            .find(|f| f.path == "organ_panel.b3_preset1_drawbars")
+            .expect("declared");
+        assert_eq!(listed.value, "0x87654321");
+        assert_eq!(listed.display, "[0, 8, 7, 6, 5, 4, 3, 2, 1]");
+    }
+
+    #[test]
+    fn decode_and_encode_are_inverse() {
+        // Parts piano/sample, octaves 0/+1, split F4, transpose +5, mix 64, gain 96, vox.
+        let center = 0x29e2_97b8_181d_5aa5u64;
+        for pattern in [
+            0u64,
+            u64::MAX,
+            0xa5a5_a5a5_a5a5_a5a5,
+            0x5a5a_5a5a_5a5a_5a5a,
+            center,
+        ] {
+            let raw = pattern.to_be_bytes();
+            let panel = PianoPanel::try_from(raw).unwrap();
+            assert_eq!(<[u8; 8]>::from(&panel), raw);
+
+            let panel = SamplePanel::try_from(raw).unwrap();
+            assert_eq!(<[u8; 8]>::from(&panel), raw);
+        }
+
+        let raw: [u8; 7] = center.to_be_bytes()[..7].try_into().unwrap();
+        let panel = CenterPanel::try_from(raw).expect("every center field is in range");
+        assert_eq!(<[u8; 7]>::from(&panel), raw);
+    }
+
+    /// A type-0 program round-trips as type 0.
+    #[test]
+    fn a_type_0_program_is_the_same_body_18_bytes_earlier() {
+        let mut program = new((3, 7).try_into().unwrap());
+        let mut v1 = Vec::new();
+        program.write_to(&mut Cursor::new(&mut v1)).unwrap();
+
+        program.header.generation = Generation::V0;
+        let mut v0 = Vec::new();
+        program.write_to(&mut Cursor::new(&mut v0)).unwrap();
+
+        assert_eq!(v1.len() - v0.len(), 18);
+        assert_eq!(&v1[0x2c..], &v0[0x18..v0.len() - 2], "bodies differ");
+        assert_eq!(
+            &v1[0x08..0x18],
+            &v0[0x08..0x18],
+            "shared header fields differ"
+        );
+
+        let back = read_from(&mut Cursor::new(&v0)).unwrap();
+        assert_eq!(back.header.generation, Generation::V0);
+        let mut again = Vec::new();
+        back.write_to(&mut Cursor::new(&mut again)).unwrap();
+        assert_eq!(again, v0, "type-0 round trip changed the bytes");
+    }
+}

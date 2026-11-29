@@ -756,7 +756,7 @@ name = "drawbar"
 version = "0.5.0"
 dependencies = [
  "egui",
- "nord-format",
+ "drawbar-format",
  "rand 0.9.0",
 ]
 
@@ -779,7 +779,7 @@ version = "1.0.0"
 source = "git+https://example.com/forked#0000"
 
 [[package]]
-name = "nord-format"
+name = "drawbar-format"
 version = "0.1.0"
 dependencies = [
  "zip",

@@ -6,9 +6,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use drawbar_format::fields::{ControlKind, Field, PackedOrder, Unit};
+use drawbar_format::panel::{Panel, Section as Placed, Selection};
 use eframe::egui;
-use nord_format::fields::{ControlKind, Field, PackedOrder, Unit};
-use nord_format::panel::{Panel, Section as Placed, Selection};
 
 use super::controls::{self, Ctx, Sets};
 use super::keys::RADIUS;
@@ -201,8 +201,8 @@ enum Cell<'a> {
 }
 
 /// The document a decoded body is drawn as.
-pub fn of<'a>(decoded: &nord_format::Entity, fields: &'a [Field]) -> Doc<'a> {
-    let (mut sections, unplaced, shape) = match nord_format::panel::of(decoded) {
+pub fn of<'a>(decoded: &drawbar_format::Entity, fields: &'a [Field]) -> Doc<'a> {
+    let (mut sections, unplaced, shape) = match drawbar_format::panel::of(decoded) {
         Some(layout) => authored(layout, fields),
         None if crate::fields::is_electro5_settings(decoded) => (menus(fields), 0, Shape::Menus),
         None => (flat(fields), 0, Shape::Flat),
@@ -1072,7 +1072,7 @@ fn dots(ui: &mut egui::Ui, morphs: &[Option<&Field>; SLOTS.len()]) {
 
 /// The value a morph slot of this width holds when it does not morph its parameter.
 fn neutral(width: u32) -> Option<u64> {
-    nord_format::components::morph_neutral(width).map(u64::from)
+    drawbar_format::components::morph_neutral(width).map(u64::from)
 }
 
 fn is_neutral(slot: &Field) -> bool {
@@ -1612,7 +1612,7 @@ fn pattern(
 fn reference(
     ui: &mut egui::Ui,
     field: &Field,
-    library: nord_format::fields::Library,
+    library: drawbar_format::fields::Library,
     named: Option<&str>,
 ) -> Option<String> {
     let quiet = app::caption(ui.visuals());
@@ -1772,7 +1772,7 @@ pub fn about(doc: &Doc<'_>, entity: &LocalEntity) -> Vec<(&'static str, String, 
         ("Stored at", super::header::stored(entity), String::new()),
         (
             "Instrument",
-            nord_format::accept::Family::of_tag(&entity.tag())
+            drawbar_format::accept::Family::of_tag(&entity.tag())
                 .map(|family| family.label().to_string())
                 .unwrap_or_else(|| "unknown".to_string()),
             String::new(),
@@ -1839,14 +1839,14 @@ mod tests {
     use crate::fields::apply;
     use crate::testing;
     use crate::workspace::Fresh;
-    use nord_format::formats::ne5;
-    use nord_format::{Entity, Program};
+    use drawbar_format::formats::ne5;
+    use drawbar_format::{Entity, Program};
 
     fn electro5() -> (Vec<u8>, Vec<Field>) {
         let entity = Entity::Program(Program::Electro5(ne5::program::new(
             (0, 0).try_into().unwrap(),
         )));
-        let bytes = nord_format::to_bytes(&entity).unwrap();
+        let bytes = drawbar_format::to_bytes(&entity).unwrap();
         let fields = apply(&bytes, &[]).unwrap().0;
         (bytes, fields)
     }
@@ -2027,7 +2027,7 @@ mod tests {
     fn the_electro5_document_is_the_librarys_layout() {
         let (bytes, fields) = electro5();
         let decoded =
-            nord_format::from_stream(&mut std::io::Cursor::new(&bytes)).expect("it decodes");
+            drawbar_format::from_stream(&mut std::io::Cursor::new(&bytes)).expect("it decodes");
         let doc = of(&decoded, &fields);
         assert_eq!(doc.shape, Shape::Authored { exhaustive: false });
         let titles: Vec<&str> = doc
@@ -2047,7 +2047,7 @@ mod tests {
     fn basic_draws_no_field_the_layout_or_the_menus_leave_out() {
         let (bytes, fields) = electro5();
         let decoded =
-            nord_format::from_stream(&mut std::io::Cursor::new(&bytes)).expect("it decodes");
+            drawbar_format::from_stream(&mut std::io::Cursor::new(&bytes)).expect("it decodes");
         let doc = of(&decoded, &fields);
         let unplaced = ne5::program::PANEL.resolve(&fields).leftovers;
         assert!(
@@ -2062,7 +2062,7 @@ mod tests {
 
         let bytes = Fresh::Settings.bytes().expect("a fresh settings file");
         let decoded =
-            nord_format::from_stream(&mut std::io::Cursor::new(&bytes)).expect("it decodes");
+            drawbar_format::from_stream(&mut std::io::Cursor::new(&bytes)).expect("it decodes");
         let (fields, _) = apply(&bytes, &[]).expect("it reads");
         let doc = of(&decoded, &fields);
         assert_eq!(doc.shape, Shape::Menus);
@@ -2112,7 +2112,7 @@ mod tests {
 
         let (bytes, fields) = electro5();
         let decoded =
-            nord_format::from_stream(&mut std::io::Cursor::new(&bytes)).expect("it decodes");
+            drawbar_format::from_stream(&mut std::io::Cursor::new(&bytes)).expect("it decodes");
         let doc = of(&decoded, &fields);
         let alternatives: Vec<(&Card, &Selection)> = doc
             .sections
@@ -2262,7 +2262,7 @@ mod tests {
                 (field.spec.legal)().is_empty() && matches!(field.spec.control, ControlKind::Number)
             })
             .expect("the Stage 2 declares a wide unclassified field");
-        assert!(wide.spec.width > nord_format::fields::ENUMERABLE_BITS);
+        assert!(wide.spec.width > drawbar_format::fields::ENUMERABLE_BITS);
         assert!(wide.value.starts_with("0x"), "{}", wide.value);
         assert!(drawn(wide) > 0);
     }
@@ -2336,7 +2336,7 @@ mod tests {
         let (_, bytes) = apply(&Fresh::Stage4Program.bytes().unwrap(), &playing).unwrap();
         let (fields, _) = apply(&bytes, &[]).unwrap();
         let decoded =
-            nord_format::from_stream(&mut std::io::Cursor::new(&bytes)).expect("it decodes");
+            drawbar_format::from_stream(&mut std::io::Cursor::new(&bytes)).expect("it decodes");
         let doc = of(&decoded, &fields);
         assert!(doc.shows("organ_a_volume"), "the organ layer is placed");
         assert!(doc.shows("organ_a_volume_wheel"));
@@ -2587,7 +2587,7 @@ mod tests {
         let bytes = Fresh::Stage3Program.bytes().unwrap();
         let (fields, _) = apply(&bytes, &[]).unwrap();
         let decoded =
-            nord_format::from_stream(&mut std::io::Cursor::new(&bytes)).expect("it decodes");
+            drawbar_format::from_stream(&mut std::io::Cursor::new(&bytes)).expect("it decodes");
         let doc = of(&decoded, &fields);
         assert!(doc.sections.len() > 20, "{} sections", doc.sections.len());
 

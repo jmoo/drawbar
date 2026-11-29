@@ -9,8 +9,8 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
+use drawbar_usb::{Location, ObjectClass};
 use eframe::egui;
-use nord_usb::{Location, ObjectClass};
 
 use crate::device::{read_only, Device, DeviceState};
 use crate::filter::Filter;

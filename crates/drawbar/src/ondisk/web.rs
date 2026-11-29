@@ -11,9 +11,9 @@ use std::io;
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
+use drawbar_format::crc::Crc32Stream;
 use eframe::egui;
 use js_sys::Uint8Array;
-use nord_format::crc::Crc32Stream;
 use wasm_bindgen_futures::JsFuture;
 
 use super::{Index, Missing, OnDisk, Slices, CHUNK};
@@ -235,7 +235,7 @@ impl Sliced {
     }
 }
 
-impl nord_usb::FileSource for Sliced {
+impl drawbar_usb::FileSource for Sliced {
     fn len(&self) -> u64 {
         self.len
     }

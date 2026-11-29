@@ -138,7 +138,7 @@ impl Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nord_usb::{Location, ObjectClass};
+    use drawbar_usb::{Location, ObjectClass};
 
     fn list(n: u64) -> Vec<Item> {
         (0..n).map(Item::Local).collect()

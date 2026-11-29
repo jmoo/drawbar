@@ -10,8 +10,8 @@ use std::collections::VecDeque;
 use std::io::{self, Seek, SeekFrom, Write};
 use std::ops::{AsyncFnMut, Range};
 
-use nord_format::cbin::Verifier;
-use nord_format::formats::{npno, nsmp};
+use drawbar_format::cbin::Verifier;
+use drawbar_format::formats::{npno, nsmp};
 use serde::{Deserialize, Serialize};
 
 use crate::document::piano::Plan;
@@ -395,7 +395,7 @@ pub fn is_changed(e: &io::Error) -> bool {
 mod tests {
     use std::io::Cursor;
 
-    use nord_format::formats::nsmp::codec::Layout;
+    use drawbar_format::formats::nsmp::codec::Layout;
 
     use super::*;
     use crate::testing::{on_disk, streamed, zoned_sample, Temp};
@@ -487,8 +487,8 @@ mod tests {
 
     /// [`piano`] with each root's attack strokes `blocks` long, by root.
     fn piano_of(blocks: [u16; 3]) -> Vec<u8> {
-        use nord_format::formats::npno::synthetic::{take, Build};
-        use nord_format::formats::npno::Bank;
+        use drawbar_format::formats::npno::synthetic::{take, Build};
+        use drawbar_format::formats::npno::Bank;
 
         let mut takes = Vec::new();
         for (i, root) in [48u8, 60, 72].into_iter().enumerate() {
@@ -531,7 +531,8 @@ mod tests {
         let mut whole = npno::Library::borrow(&bytes).unwrap();
         planned(&mut whole);
         let whole =
-            nord_format::to_bytes(&nord_format::Entity::Piano(whole.to_piano().unwrap())).unwrap();
+            drawbar_format::to_bytes(&drawbar_format::Entity::Piano(whole.to_piano().unwrap()))
+                .unwrap();
 
         let dir = Temp::new();
         let file = on_disk(&dir, "Grand.npno", &bytes);

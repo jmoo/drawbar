@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::io;
 use std::rc::Rc;
 
-use nord_usb::{FileSink, FileSource};
+use drawbar_usb::{FileSink, FileSource};
 use toshokan::io::IoError;
 use toshokan::web::private_dir;
 use toshokan::RelPath;

@@ -3,9 +3,9 @@
 //! action this kind of document is for. A kind with nothing for one of those parts leaves
 //! the part out.
 
+use drawbar_format::accept::Family;
+use drawbar_usb::{Location, ObjectClass};
 use eframe::egui;
-use nord_format::accept::Family;
-use nord_usb::{Location, ObjectClass};
 
 use super::controls::{self, Sets};
 use super::{piano, project, sample, setlist, text, wav, Shape};
@@ -1207,7 +1207,7 @@ pub(super) fn badge(entity: &LocalEntity) -> (String, String) {
             )
         }
         Kind::Piano => match stream_version(entity) {
-            Some(stream) => match nord_format::formats::npno::Version::from_stream(stream) {
+            Some(stream) => match drawbar_format::formats::npno::Version::from_stream(stream) {
                 Some(version) => (
                     format!("npno {version}"),
                     format!("piano format {version}, stream version {stream:#05x}"),
@@ -1249,7 +1249,7 @@ fn stream_version(entity: &LocalEntity) -> Option<u16> {
         return Some(index.library().stream_version());
     }
     match entity.entity.as_deref()? {
-        nord_format::Entity::Piano(piano) => piano.stream_version().ok(),
+        drawbar_format::Entity::Piano(piano) => piano.stream_version().ok(),
         _ => None,
     }
 }
@@ -1985,7 +1985,7 @@ mod tests {
     #[test]
     fn a_piano_ahead_of_its_slot_is_refused_only_for_room() {
         use crate::device::Device;
-        use nord_usb::wire::Status;
+        use drawbar_usb::wire::Status;
 
         let (mut workspace, mut log) = workspace();
         let class = ObjectClass::Piano;
@@ -2030,7 +2030,7 @@ mod tests {
     #[test]
     fn a_settings_send_is_never_refused_for_room() {
         use crate::device::Device;
-        use nord_usb::wire::Status;
+        use drawbar_usb::wire::Status;
 
         let (mut workspace, mut log) = workspace();
         let class = ObjectClass::Settings;
@@ -2130,7 +2130,7 @@ mod tests {
     }
 
     fn project_bytes() -> Vec<u8> {
-        use nord_format::formats::nsmpproj::{NewZone, Project};
+        use drawbar_format::formats::nsmpproj::{NewZone, Project};
         let project = Project::new(
             "clarinet",
             &[NewZone {
@@ -2142,6 +2142,6 @@ mod tests {
             0,
         )
         .unwrap();
-        nord_format::to_bytes(&nord_format::Entity::SampleProject(project)).unwrap()
+        drawbar_format::to_bytes(&drawbar_format::Entity::SampleProject(project)).unwrap()
     }
 }

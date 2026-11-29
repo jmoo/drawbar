@@ -6,11 +6,11 @@
 //! numbers, so an answer from a worker is bit for bit the answer the page would have
 //! found itself.
 
+use drawbar_format::take::clean::Noise;
+use drawbar_format::take::detect::Floor;
+use drawbar_format::take::hum::Hum;
+use drawbar_format::wav::Audio;
 use eframe::egui;
-use nord_format::take::clean::Noise;
-use nord_format::take::detect::Floor;
-use nord_format::take::hum::Hum;
-use nord_format::wav::Audio;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -75,7 +75,7 @@ impl FindHits {
     }
 }
 
-/// A take as both searches read it: its rate, and its [`nord_format::take::plan::mono`]
+/// A take as both searches read it: its rate, and its [`drawbar_format::take::plan::mono`]
 /// sum as the little-endian bytes of each frame's `f64`, so it crosses exact. The sum is
 /// the one copy made to hand over, which the message takes.
 #[derive(Serialize, Deserialize)]
@@ -86,7 +86,7 @@ struct Mono {
 
 impl Mono {
     fn of(audio: &Audio) -> Mono {
-        let mono = nord_format::take::plan::mono(audio);
+        let mono = drawbar_format::take::plan::mono(audio);
         let bytes = mono.iter().flat_map(|v| v.to_le_bytes()).collect();
         Mono {
             rate: audio.rate,
@@ -126,14 +126,14 @@ impl Work for FindHits {
     type Answer = Detected;
 
     fn run(self, progress: &Progress) -> Detected {
-        use nord_format::take::plan::{self, Fate, PlanOptions};
+        use drawbar_format::take::plan::{self, Fate, PlanOptions};
         progress.say("finding the take's hits");
         let rate = self.take.rate;
         let mono = self.take.sum();
         let mut options = PlanOptions::new(Vec::new(), None);
         options.min_snr_db = f64::from_bits(self.min_snr_db);
         let found = plan::plan(&mono, rate, &options);
-        let marks = nord_format::wav::Marks {
+        let marks = drawbar_format::wav::Marks {
             regions: found.regions(),
             loops: found.loops(),
         };
@@ -280,7 +280,7 @@ impl<'de> Deserialize<'de> for F64s {
 mod tests {
     use super::*;
 
-    /// A take with a hum and a hiss to find, as nord-format's own hum tests make one:
+    /// A take with a hum and a hiss to find, as drawbar-format's own hum tests make one:
     /// 12 s of hiss near -90 dB, the 3rd and 5th harmonics of 50 Hz mains at -70 and
     /// -76 dB, and a strike at 3 s that decays, in stereo.
     fn take() -> Audio {
@@ -327,7 +327,7 @@ mod tests {
                 .collect()
         };
         for floor in [Floor::Take, Floor::OneNote] {
-            let here = Noise::of(&nord_format::take::plan::mono(&audio), audio.rate, floor);
+            let here = Noise::of(&drawbar_format::take::plan::mono(&audio), audio.rate, floor);
             assert!(
                 here.hum.is_some() && here.hiss.is_some(),
                 "the take has both"
@@ -356,12 +356,12 @@ mod tests {
 
     #[test]
     fn a_take_s_samples_found_through_a_message_are_the_samples_found_in_place() {
-        use nord_format::take::plan::{self, PlanOptions};
+        use drawbar_format::take::plan::{self, PlanOptions};
         let audio = take();
         let mut options = PlanOptions::new(Vec::new(), None);
         options.min_snr_db = 40.0;
         let here = plan::plan(&plan::mono(&audio), audio.rate, &options);
-        let marks = nord_format::wav::Marks {
+        let marks = drawbar_format::wav::Marks {
             regions: here.regions(),
             loops: here.loops(),
         };

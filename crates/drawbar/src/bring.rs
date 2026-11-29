@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use nord_usb::{Location, ObjectClass};
+use drawbar_usb::{Location, ObjectClass};
 
 use crate::device::Expect;
 use crate::device::{
@@ -369,7 +369,7 @@ fn played(state: &DeviceState, workspace: &Workspace, queue: &Queue, rows: &[Row
             .iter()
             .map(|plays| (plays.key().0, plays.key()))
         {
-            let held = |info: &nord_usb::wire::ProgramInfo| {
+            let held = |info: &drawbar_usb::wire::ProgramInfo| {
                 crate::plays::slot_key(class, &info.name) == key
             };
             if !state.read_whole(class) || occupied(state, class).any(|(_, info)| held(info)) {
@@ -1239,7 +1239,7 @@ fn bring(
         keyboard: keyboard.clone(),
         before,
         after: after.clone(),
-        whole: nord_format::crc::crc32(&bytes),
+        whole: drawbar_format::crc::crc32(&bytes),
     };
     workspace.save_over(id, bytes, None, log);
     workspace.link(id, keyboard, after);
@@ -1491,8 +1491,8 @@ mod tests {
         heard(bench);
     }
 
-    fn program_info(slot: u32, name: &str, crc: u32) -> nord_usb::wire::ProgramInfo {
-        nord_usb::wire::ProgramInfo {
+    fn program_info(slot: u32, name: &str, crc: u32) -> drawbar_usb::wire::ProgramInfo {
+        drawbar_usb::wire::ProgramInfo {
             location: at(slot),
             body_len: 121,
             format: "ne5p".into(),

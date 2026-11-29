@@ -4,7 +4,7 @@
 //! its slot is [`standing`] over the link, the file's saved body and what a walk reported
 //! for the slot: nothing is matched by equal bytes or remembered from the session.
 
-use nord_usb::{Location, ObjectClass};
+use drawbar_usb::{Location, ObjectClass};
 use serde::{Deserialize, Serialize};
 
 use crate::store::keys::{class_code, class_of};

@@ -1556,8 +1556,8 @@ mod tests {
     use super::*;
     use crate::testing;
     use crate::testing::Fake;
+    use drawbar_usb::ObjectClass;
     use eframe::{App, Storage};
-    use nord_usb::ObjectClass;
 
     /// The window size the design is drawn for.
     const SCREEN: egui::Vec2 = egui::vec2(900.0, 540.0);
@@ -2567,7 +2567,7 @@ mod tests {
     /// The toolbar's Sync counts the rows its sheet would list.
     #[test]
     fn the_sync_button_counts_the_rows_the_sheet_would_list() {
-        use nord_usb::Location;
+        use drawbar_usb::Location;
 
         let class = ObjectClass::Program;
         let at = Location { bank: 6, slot: 0 };
@@ -2770,7 +2770,7 @@ mod tests {
             .workspace
             .create(crate::workspace::Fresh::Program, &mut app.log)
             .unwrap();
-        let (class, at) = (ObjectClass::Program, nord_usb::Location::from_user(1, 1));
+        let (class, at) = (ObjectClass::Program, drawbar_usb::Location::from_user(1, 1));
         let waiting = (
             &app.workspace,
             &mut app.device,
@@ -2812,7 +2812,7 @@ mod tests {
             .workspace
             .create(crate::workspace::Fresh::Program, &mut app.log)
             .unwrap();
-        let (class, at) = (ObjectClass::Program, nord_usb::Location::from_user(1, 1));
+        let (class, at) = (ObjectClass::Program, drawbar_usb::Location::from_user(1, 1));
         let waiting = (
             &app.workspace,
             &mut app.device,
@@ -3082,7 +3082,7 @@ mod tests {
             "Bass Manual.ne5p".into(),
             crate::workspace::Origin::Device {
                 class: ObjectClass::Program,
-                at: nord_usb::Location { bank: 1, slot: 0 },
+                at: drawbar_usb::Location { bank: 1, slot: 0 },
             },
             crate::workspace::Fresh::Program.bytes().unwrap(),
             &mut app.log,

@@ -12,10 +12,10 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use drawbar_format::cbin::{self, Header, Verifier};
+use drawbar_format::crc::Crc32Stream;
+use drawbar_format::formats::{npno, nsmp};
 use eframe::egui;
-use nord_format::cbin::{self, Header, Verifier};
-use nord_format::crc::Crc32Stream;
-use nord_format::formats::{npno, nsmp};
 
 use crate::work::{Job, Progress};
 
@@ -91,7 +91,7 @@ impl Index {
         };
         match index {
             Ok(index) => Ok(Some(index)),
-            Err(nord_format::error::Error::Io(e)) if Missing::of(&e).is_some() => Err(e),
+            Err(drawbar_format::error::Error::Io(e)) if Missing::of(&e).is_some() => Err(e),
             Err(_) => Ok(None),
         }
     }
@@ -224,7 +224,7 @@ impl OnDisk {
         self.len == bytes.len() as u64
             && self
                 .known_crc()
-                .is_some_and(|crc| crc == nord_format::crc::crc32(bytes))
+                .is_some_and(|crc| crc == drawbar_format::crc::crc32(bytes))
     }
 
     /// The ranges read so far, a read of the whole file among them, emptied.
@@ -266,7 +266,7 @@ impl OnDisk {
 
 /// How a send reads the file: a transfer chunk at a time, by position through the handle
 /// on the desktop, and by slice through the snapshot in the browser.
-impl nord_usb::FileSource for &OnDisk {
+impl drawbar_usb::FileSource for &OnDisk {
     fn len(&self) -> u64 {
         self.len
     }
@@ -522,7 +522,7 @@ mod tests {
     fn fixture(path: &str) -> Vec<u8> {
         let at = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../nord-format/tests/fixtures/"
+            "/../drawbar-format/tests/fixtures/"
         );
         std::fs::read(format!("{at}{path}")).unwrap_or_else(|e| panic!("{path}: {e}"))
     }
@@ -556,8 +556,8 @@ mod tests {
 
     #[test]
     fn a_piano_index_over_slices_fetches_its_directory_and_no_audio() {
-        use nord_format::formats::npno::synthetic::{take, Build};
-        use nord_format::formats::npno::Bank;
+        use drawbar_format::formats::npno::synthetic::{take, Build};
+        use drawbar_format::formats::npno::Bank;
 
         let bytes = Build {
             takes: vec![
@@ -589,7 +589,7 @@ mod tests {
 
     #[test]
     fn a_sample_index_over_slices_fetches_its_strokes_openings_and_little_audio() {
-        use nord_format::formats::nsmp::{codec, encode};
+        use drawbar_format::formats::nsmp::{codec, encode};
 
         const ZONES: u8 = 40;
         let mut level = 0i32;
@@ -628,7 +628,7 @@ mod tests {
             preset: Default::default(),
         };
         let sample = encode::multi_zone(instrument, &zones).expect("the zones encode");
-        let bytes = nord_format::to_bytes(&nord_format::Entity::Sample(sample)).unwrap();
+        let bytes = drawbar_format::to_bytes(&drawbar_format::Entity::Sample(sample)).unwrap();
         let spacing = bytes.len() as u64 / u64::from(ZONES);
         assert!(
             spacing < FETCH,
@@ -696,7 +696,7 @@ mod tests {
             }
             let sums = summing.finish().unwrap();
             assert!(sums.info.checksum_ok, "{name}");
-            assert_eq!(sums.crc, nord_format::crc::crc32(&bytes), "{name}");
+            assert_eq!(sums.crc, drawbar_format::crc::crc32(&bytes), "{name}");
 
             let mut cut = Summing::new(bytes.len() as u64 + 1);
             cut.feed(&bytes).unwrap();

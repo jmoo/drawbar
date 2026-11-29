@@ -96,7 +96,7 @@ pub fn file(
 pub(crate) fn published() -> Vec<(String, Vec<u8>)> {
     let dir = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../nord-format/tests/fixtures/demo"
+        "/../drawbar-format/tests/fixtures/demo"
     );
     FILES
         .iter()

@@ -2,7 +2,7 @@
 
 How `nord piano prep` reads a recorded take, and how `nord piano build` turns a
 take's regions into strokes. [Make a piano from a recording](../drawbar/recording.md)
-and [Work with samples and pianos](../nord-cli/libraries.md#building-from-a-recorded-take)
+and [Work with samples and pianos](../drawbar-cli/libraries.md#building-from-a-recorded-take)
 say how to use them.
 
 ## Finding the strokes
@@ -34,7 +34,7 @@ A folder's hits are sorted by pitch before their notes are named, so a stretched
 note has its neighbors to go by. Each keeps the octave its pitch was read in.
 
 A hit standing less than the
-[`--min-snr`](../nord-cli/libraries.md#building-from-a-recorded-take) limit over the
+[`--min-snr`](../drawbar-cli/libraries.md#building-from-a-recorded-take) limit over the
 floor is left out: leveled with the others, its hiss would come up with it. Each kept
 hit becomes an attack, from its strike to its key-up, and a release from the key-up.
 A key-off that stands clear of neither the quiet before its hit nor the floor gets no

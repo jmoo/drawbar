@@ -6,7 +6,7 @@ Everything goes through Nix, so a checkout needs nothing else installed.
 git clone https://github.com/jmoo/drawbar && cd drawbar
 nix run .#drawbar                 # the desktop app
 nix run .#drawbar-web             # the browser build, served with this guide beside it
-nix run .#nord-cli -- --help      # the nord command
+nix run .#drawbar-cli -- --help      # the nord command
 nix build .#site                  # drawbar.app's layout, from this checkout
 nix build .#docs                  # this guide
 ```
@@ -15,7 +15,7 @@ nix build .#docs                  # this guide
 for another port. `scripts/site.bash` assembles the tree drawbar.app deploys: the
 layout of `nix build .#site`, with the app taken from the latest `drawbar-v*` tag.
 The site's `download/<name>` pages redirect to the release files
-`scripts/assets.tsv` lists, at the latest `drawbar-v*` and `nord-cli-v*` versions;
+`scripts/assets.tsv` lists, at the latest `drawbar-v*` and `drawbar-cli-v*` versions;
 `nix build .#site` uses this checkout's versions instead.
 
 ## Checks
@@ -34,10 +34,10 @@ suites in headless Chromium and Firefox. Declare their Cargo test names in
 A crate without browser suites needs no declaration.
 
 `nix build .#<crate>` builds and tests one crate with the shipping profile, and
-for nord-cli also runs the installed binary. `nix build .#nord.all` adds every
+for drawbar-cli also runs the installed binary. `nix build .#nord.all` adds every
 cross target, the browser bundle and this guide. A crate's Windows cross build,
 `nix build .#<crate>-windows`, only compiles it. On Linux,
-`nix build .#nord-cli-linux-<arch>-tarball` builds the static `nord` download for
+`nix build .#drawbar-cli-linux-<arch>-tarball` builds the static `nord` download for
 `x86_64` or `aarch64`, and `nix build .#drawbar-appimage` builds drawbar's
 AppImage, fails if it asks the host for a library or a glibc beyond those it
 declares, and runs it without a display or a graphics card. On macOS,
@@ -101,7 +101,7 @@ it by walking up from the working directory.
 ```sh
 cd crates
 cargo run -p drawbar
-cargo run -p nord-cli -- --help
+cargo run -p drawbar-cli -- --help
 cargo test --workspace
 ```
 
@@ -155,7 +155,7 @@ Lint and test from `crates/`. The features are each crate's `testFeatures`, and
 Clippy adds `corpus` so the corpus suites compile.
 
 ```sh
-cargo clippy --locked --workspace --all-targets --features nord-format/bundle,nord-format/corpus,nord-usb/blocking,nord-usb/replay,nord-usb/corpus -- --deny warnings
+cargo clippy --locked --workspace --all-targets --features drawbar-format/bundle,drawbar-format/corpus,drawbar-usb/blocking,drawbar-usb/replay,drawbar-usb/corpus -- --deny warnings
 RUSTDOCFLAGS="--deny warnings" cargo doc --locked --workspace --no-deps
-cargo test --locked --workspace --features nord-format/bundle,nord-usb/blocking,nord-usb/replay
+cargo test --locked --workspace --features drawbar-format/bundle,drawbar-usb/blocking,drawbar-usb/replay
 ```

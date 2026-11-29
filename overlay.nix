@@ -57,7 +57,7 @@ let
         (
           crane.filterCargoSources path type
           || hasSuffix ".script" path
-          || hasInfix "/nord-cli/checks/" path
+          || hasInfix "/drawbar-cli/checks/" path
           # The About box's test compares its copy against this.
           || path == toString (workspace + "/LICENSE")
           # The committed specimens and replay scripts, whatever their extensions.
@@ -206,10 +206,10 @@ let
           '';
         });
 
-    # `nord-cli` also runs the binary it installed, as an install check.
-    nord-cli =
+    # `drawbar-cli` also runs the binary it installed, as an install check.
+    drawbar-cli =
       (mkCrate {
-        crate = "nord-cli";
+        crate = "drawbar-cli";
         meta.mainProgram = "nord";
       }).overrideAttrs
         (pocInstallCheck {
@@ -488,7 +488,7 @@ let
     in
     # Add the executable check only where a runner exists. `overrideAttrs` keeps it
     # off the dependency build, whose workspace binary is Crane's inert stand-in.
-    if crate == "nord-cli" && emulators ? ${name} then
+    if crate == "drawbar-cli" && emulators ? ${name} then
       pkg.overrideAttrs (pocInstallCheck {
         bin = if spec.crossPkgs.stdenv.hostPlatform.isWindows then "nord.exe" else "nord";
         emulator = emulators.${name};
@@ -496,14 +496,14 @@ let
     else
       pkg;
 
-  # Cross-build applications to exercise their whole dependency stack. `nord-usb`
+  # Cross-build applications to exercise their whole dependency stack. `drawbar-usb`
   # also keeps wasip1 because its own suite executes there in a wasm VM, and
   # `toshokan` builds for Windows because its Windows renames compile only there.
   crateTargets = {
-    # A CLI has no use on WASI.
-    nord-cli = filter (t: t != "wasip1") (attrNames targets);
-    nord-usb = [ "wasip1" ];
     drawbar = [ "windows" ];
+    # A CLI has no use on WASI.
+    drawbar-cli = filter (t: t != "wasip1") (attrNames targets);
+    drawbar-usb = [ "wasip1" ];
     toshokan = [ "windows" ];
   };
 
@@ -565,7 +565,7 @@ let
             --replace-fail @wasmBytes@ "$(stat -c %s "$out/pkg/$wasm")"
           cp ${./crates/drawbar/favicon.svg} "$out/favicon.svg"
           # The demo sounds the welcome sheet fetches, beside the app that reads them.
-          cp -r --no-preserve=mode ${./crates/nord-format/tests/fixtures/demo} "$out/demo"
+          cp -r --no-preserve=mode ${./crates/drawbar-format/tests/fixtures/demo} "$out/demo"
 
           if grep -qF drawbar_bg.wasm "$out/pkg/$js"; then
             echo "an unhashed asset name survived the rewrite" >&2
@@ -734,10 +734,10 @@ let
   downloadNames = {
     drawbar-app = "macos";
     drawbar-appimage = "linux";
+    drawbar-cli-linux-aarch64-tarball = "nord-linux-aarch64";
+    drawbar-cli-linux-x86_64-tarball = "nord-linux-x86_64";
+    drawbar-cli-windows = "nord-windows";
     drawbar-windows = "windows";
-    nord-cli-linux-aarch64-tarball = "nord-linux-aarch64";
-    nord-cli-linux-x86_64-tarball = "nord-linux-x86_64";
-    nord-cli-windows = "nord-windows";
   };
 
   # A page per release file that redirects to it at the given crate versions.
@@ -767,12 +767,12 @@ let
   # The GitHub Pages tree: the browser build at the root, the guide under /docs,
   # and the download redirects under /download.
   # Copies, not links: the tree leaves the store as a tarball.
-  # `web` and `nordCliVersion` are parameters so the deployed tree can pair released
+  # `web` and `drawbarCliVersion` are parameters so the deployed tree can pair released
   # builds with this checkout's guide; scripts/site.bash overrides them, and passes
   # the release before `web` as `previous`.
   site = makeOverridable (
     {
-      nordCliVersion ? manifests.nord-cli.version,
+      drawbarCliVersion ? manifests.drawbar-cli.version,
       previous ? null,
       web,
     }:
@@ -787,7 +787,7 @@ let
         cp -rL ${
           downloads {
             drawbar = web.version;
-            nord-cli = nordCliVersion;
+            drawbar-cli = drawbarCliVersion;
           }
         }/. "$out/"
 
@@ -909,22 +909,22 @@ let
   tarballs = mapAttrs' (
     name: spec:
     let
-      inherit (manifests.nord-cli) version;
+      inherit (manifests.drawbar-cli) version;
       inherit (spec.crossPkgs.stdenv.hostPlatform) parsed;
       stem = "nord-${version}-${parsed.cpu.name}-${parsed.kernel.name}";
-      notices = ./crates/nord-cli/THIRD-PARTY-NOTICES.txt;
+      notices = ./crates/drawbar-cli/THIRD-PARTY-NOTICES.txt;
     in
-    nameValuePair "nord-cli-${name}-tarball" (
+    nameValuePair "drawbar-cli-${name}-tarball" (
       crane.mkCargoDerivation (
         commonArgs
         // {
-          pname = "nord-cli-${name}-tarball";
+          pname = "drawbar-cli-${name}-tarball";
           inherit version;
           cargoArtifacts = null;
           doInstallCargoArtifacts = false;
           # Every registry crate linked into the binary must be named in the notices.
           buildPhaseCargoCommand = ''
-            cargo tree --locked --offline -p nord-cli --edges normal,no-proc-macro \
+            cargo tree --locked --offline -p drawbar-cli --edges normal,no-proc-macro \
               --target ${tripleOf spec} --prefix none --format '{p}' |
               sed -e 's/ (\*)$//' | grep -v ' (/' | sed -e 's/ v/ /' | sort -u >linked
             [ -s linked ] || {
@@ -941,7 +941,7 @@ let
           '';
           installPhaseCommand = ''
             mkdir -p "${stem}" "$out"
-            cp ${crossBuilds."nord-cli-${name}"}/nord "${stem}/nord"
+            cp ${crossBuilds."drawbar-cli-${name}"}/nord "${stem}/nord"
             cp ${./crates/LICENSE} "${stem}/LICENSE"
             cp ${notices} "${stem}/THIRD-PARTY-NOTICES.txt"
             chmod -R u+w,go-w "${stem}"
@@ -959,10 +959,10 @@ let
 
   # The read-only inventory sweep, replayed. Exercises transport → wire → session
   # → op → CLI without a device, so the same proof runs on every target.
-  pocScript = ./crates/nord-usb/tests/scripts/device/inventory.script;
+  pocScript = ./crates/drawbar-usb/tests/scripts/device/inventory.script;
 
   # An editor-written Sample Editor project, for the file-verb edit check.
-  pocProject = ./crates/nord-format/tests/fixtures/nsmpproj/one-zone.nsmpproj;
+  pocProject = ./crates/drawbar-format/tests/fixtures/nsmpproj/one-zone.nsmpproj;
 
   # Run CLI checks against the installed binary, through an emulator when foreign.
   # This proves that the binary runs and behaves, not only that it links.
@@ -978,7 +978,7 @@ let
         NORD_RUNNER=${optionalString (emulator != null) emulator.cmd} \
           POC_SCRIPT=${pocScript} \
           POC_PROJECT=${pocProject} \
-          bash ${./crates/nord-cli/checks}/check.sh "$out/${bin}"
+          bash ${./crates/drawbar-cli/checks}/check.sh "$out/${bin}"
         runHook postInstallCheck
       '';
       nativeInstallCheckInputs = optional (emulator != null) emulator.package;
@@ -999,8 +999,8 @@ let
   # The crates with a `corpus` feature. Both tiers and both roll-ups come from
   # this one list.
   corpusCrates = [
-    "nord-format"
-    "nord-usb"
+    "drawbar-format"
+    "drawbar-usb"
   ];
 
   # Override `final` crates with the corpus root and feature so later overlays

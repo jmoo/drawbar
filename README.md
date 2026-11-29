@@ -17,11 +17,11 @@ your terminal, or from your own code.
 | | | |
 |---|---|---|
 | 🎚️ | [drawbar](crates/drawbar/README.md) | Browse the sounds on your computer and your instrument side by side, edit them, and send them back. Browser or desktop. |
-| 🛠️ | [nord-cli](crates/nord-cli/README.md) | `nord`, the same from a terminal. |
-| 🎹 | [nord-format](crates/nord-format/README.md) | Library for reading and writing Nord files, byte for byte. |
-| 🔌 | [nord-usb](crates/nord-usb/README.md) | Library for talking to a Nord over USB. |
+| 🛠️ | [drawbar-cli](crates/drawbar-cli/README.md) | `nord`, the same from a terminal. |
+| 🎹 | [drawbar-format](crates/drawbar-format/README.md) | Library for reading and writing Nord files, byte for byte. |
+| 🔌 | [drawbar-usb](crates/drawbar-usb/README.md) | Library for talking to a Nord over USB. |
 | 📚 | [toshokan](crates/toshokan/README.md) | Library for keeping tags and history beside a folder of real files, in Dropbox, iCloud or any synced folder. |
-| 🧬 | [nord-bits-derive](crates/nord-bits-derive/README.md) | The macro behind nord-format's layouts. |
+| 🧬 | [drawbar-bits-derive](crates/drawbar-bits-derive/README.md) | The macro behind drawbar-format's layouts. |
 
 ## Try it
 
@@ -30,7 +30,7 @@ Or, with [Nix](https://nixos.org/download/):
 
 ```sh
 nix run github:jmoo/drawbar#drawbar              # the desktop app
-nix run github:jmoo/drawbar#nord-cli -- --help   # the nord command
+nix run github:jmoo/drawbar#drawbar-cli -- --help   # the nord command
 ```
 
 Download drawbar for [Windows](https://drawbar.app/download/windows),

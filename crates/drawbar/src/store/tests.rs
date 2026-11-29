@@ -12,7 +12,7 @@ use crate::link::{self, standing, Keyboard, Link, Print, Spot, Standing, There};
 use crate::testing::{Bench, Temp};
 use crate::timeline::{Asked, Documents, Timeline, Went};
 use crate::workspace::{Cause, Fresh, Origin, VerifyState, Working};
-use nord_usb::{Location, ObjectClass};
+use drawbar_usb::{Location, ObjectClass};
 
 mod undo_walk;
 mod walk;
@@ -1362,8 +1362,8 @@ fn programs(root: &Temp, count: usize) {
 
 /// A whole file a write to the instrument could have left: a small piano's container.
 fn a_rescue() -> Vec<u8> {
-    let at = nord_usb::Location::from_user(1, 4);
-    nord_usb::envelope::wrap("npno", at, 0, b"a piano").unwrap()
+    let at = drawbar_usb::Location::from_user(1, 4);
+    drawbar_usb::envelope::wrap("npno", at, 0, b"a piano").unwrap()
 }
 
 /// Where an interrupted write to the instrument leaves a slot's former occupant while the
@@ -3176,8 +3176,8 @@ fn a_drawn_row_of_a_resting_piano_is_not_read_through_until_it_is_opened() {
 }
 
 fn large_piano() -> Vec<u8> {
-    use nord_format::formats::npno::synthetic::{take, Build};
-    use nord_format::formats::npno::Bank;
+    use drawbar_format::formats::npno::synthetic::{take, Build};
+    use drawbar_format::formats::npno::Bank;
 
     const ROOTS: [u8; 3] = [48, 60, 72];
     Build {
@@ -3245,7 +3245,7 @@ fn a_large_piano_opens_and_draws_before_its_check_answers() {
 #[test]
 fn a_corrupted_piano_opens_and_then_shows_it_failed_verification() {
     let root = Temp::new();
-    let mut bytes = nord_format::formats::npno::synthetic::Build::new()
+    let mut bytes = drawbar_format::formats::npno::synthetic::Build::new()
         .bytes()
         .unwrap();
     let last = bytes.len() - 1;
@@ -3280,7 +3280,7 @@ impl Session {
 /// without reading them again. A project not read yet is said to be unknown.
 #[test]
 fn the_projects_naming_a_wav_are_answered_from_what_was_read() {
-    use nord_format::formats::nsmpproj::{NewZone, Project};
+    use drawbar_format::formats::nsmpproj::{NewZone, Project};
 
     let root = Temp::new();
     fs::create_dir_all(root.at("Marimba/audio")).unwrap();
@@ -3291,7 +3291,7 @@ fn the_projects_naming_a_wav_are_answered_from_what_was_read() {
         root_key: 60,
     };
     let project = Project::new("Marimba", &[zone], 0).unwrap();
-    let bytes = nord_format::to_bytes(&nord_format::Entity::SampleProject(project)).unwrap();
+    let bytes = drawbar_format::to_bytes(&drawbar_format::Entity::SampleProject(project)).unwrap();
     fs::write(root.at("Marimba/Marimba.nsmpproj"), bytes).unwrap();
     fs::write(root.at("Marimba/audio/c4.wav"), crate::testing::wav_bytes()).unwrap();
     let wav = LibPath::parse("Marimba/audio/c4.wav").unwrap();
@@ -3468,11 +3468,11 @@ fn a_file_from_outside_is_copied_in_and_read_as_the_librarys_own() {
 
 /// A stored bundle of `members`, as `(archive path, file)`.
 fn bundle_of(members: &[(&str, &[u8])]) -> Vec<u8> {
-    use nord_format::bundle::archive::{DosTime, Entry, Writer};
+    use drawbar_format::bundle::archive::{DosTime, Entry, Writer};
     let mut writer = Writer::new(Vec::new());
     for (path, bytes) in members {
         let size = u32::try_from(bytes.len()).unwrap();
-        let crc = nord_format::crc::crc32(bytes);
+        let crc = drawbar_format::crc::crc32(bytes);
         let entry = Entry::new(path.to_string(), size, crc, DosTime::default());
         writer.member(entry, &mut &bytes[..]).unwrap();
     }
@@ -3570,18 +3570,18 @@ fn a_damaged_member_of_a_bundle_is_refused_and_the_rest_arrive() {
 /// claiming a slot the set list does not play is left out.
 #[test]
 fn a_set_list_exports_with_its_program_and_a_resting_sample() {
-    use nord_format::bundle::archive::{copy_member, Directory};
-    use nord_format::formats::ne5;
-    use nord_format::{Entity, Program, Song};
+    use drawbar_format::bundle::archive::{copy_member, Directory};
+    use drawbar_format::formats::ne5;
+    use drawbar_format::{Entity, Program, Song};
 
     let root = Temp::new();
     let program_at = |slot: u16| {
         let file = ne5::program::new((0, slot).try_into().unwrap());
-        nord_format::to_bytes(&Entity::Program(Program::Electro5(file))).unwrap()
+        drawbar_format::to_bytes(&Entity::Program(Program::Electro5(file))).unwrap()
     };
     let one = (0, 1).try_into().unwrap();
     let song = ne5::song::new((0, 0).try_into().unwrap(), 1, [one; 4]).unwrap();
-    let song = nord_format::to_bytes(&Entity::Song(Song::Electro5(song))).unwrap();
+    let song = drawbar_format::to_bytes(&Entity::Song(Song::Electro5(song))).unwrap();
     let sample = crate::testing::sample_bytes();
     fs::write(root.at("First.ne5p"), program_at(1)).unwrap();
     fs::write(root.at("Other.ne5p"), program_at(2)).unwrap();
@@ -3596,7 +3596,7 @@ fn a_set_list_exports_with_its_program_and_a_resting_sample() {
     };
     assert_eq!(export.name, "Sunday.ne5tbundle");
     let out = root.at("Sunday.ne5tbundle");
-    nord_usb::block_on(crate::bundle::write_to(&export, &out)).unwrap();
+    drawbar_usb::block_on(crate::bundle::write_to(&export, &out)).unwrap();
 
     let mut file = fs::File::open(&out).unwrap();
     let directory = Directory::read_from(&mut file).unwrap();
@@ -3637,19 +3637,19 @@ fn a_set_list_exports_with_its_program_and_a_resting_sample() {
 #[test]
 fn a_set_list_waits_for_unread_programs_and_names_two_that_claim_its_slot() {
     use crate::bundle::{lay_out, Laid};
-    use nord_format::formats::ne5;
-    use nord_format::{Entity, Program, Song};
+    use drawbar_format::formats::ne5;
+    use drawbar_format::{Entity, Program, Song};
 
     let root = Temp::new();
     let program_at = |slot: u16| {
         let file = ne5::program::new((0, slot).try_into().unwrap());
-        nord_format::to_bytes(&Entity::Program(Program::Electro5(file))).unwrap()
+        drawbar_format::to_bytes(&Entity::Program(Program::Electro5(file))).unwrap()
     };
     let one = (0, 1).try_into().unwrap();
     let song = ne5::song::new((0, 0).try_into().unwrap(), 1, [one; 4]).unwrap();
     fs::write(
         root.at("Sunday.ne5t"),
-        nord_format::to_bytes(&Entity::Song(Song::Electro5(song))).unwrap(),
+        drawbar_format::to_bytes(&Entity::Song(Song::Electro5(song))).unwrap(),
     )
     .unwrap();
     fs::write(root.at("First.ne5p"), program_at(1)).unwrap();
@@ -3693,7 +3693,7 @@ fn a_set_list_waits_for_unread_programs_and_names_two_that_claim_its_slot() {
 #[test]
 fn an_unpacked_bundle_exports_again_with_what_its_program_plays() {
     use crate::bundle::{lay_out, Laid};
-    use nord_format::components::library_id;
+    use drawbar_format::components::library_id;
 
     let (root, outside) = (Temp::new(), Temp::new());
     let plays = [
@@ -3828,7 +3828,7 @@ fn a_file_from_outside_onto_a_taken_name_asks_and_overwrite_copies_over() {
 /// A library holding a three-zone sample instrument, opened, with the instrument resting
 /// in its file, and the instrument's bytes.
 fn resting_sample(root: &Temp) -> (Session, u64, Vec<u8>) {
-    let bytes = crate::testing::zoned_sample(nord_format::formats::nsmp::codec::Layout::V2, 92);
+    let bytes = crate::testing::zoned_sample(drawbar_format::formats::nsmp::codec::Layout::V2, 92);
     fs::write(root.at("Zoned.nsmp"), &bytes).unwrap();
     let mut session = Session::listed(root);
     session.ask_all();
@@ -3995,7 +3995,7 @@ fn a_failed_save_of_an_instrument_edited_back_does_not_say_an_edit_is_kept() {
 /// whole read and a whole layout write make, and the asset rests in it.
 #[test]
 fn a_plan_over_a_resting_piano_is_saved_through_its_file() {
-    use nord_format::formats::npno;
+    use drawbar_format::formats::npno;
 
     let root = Temp::new();
     let bytes = large_piano();
@@ -4019,7 +4019,7 @@ fn a_plan_over_a_resting_piano_is_saved_through_its_file() {
     let whole = whole.to_piano().unwrap();
     assert!(
         root.read("Grand.npno")
-            == nord_format::to_bytes(&nord_format::Entity::Piano(whole)).unwrap()
+            == drawbar_format::to_bytes(&drawbar_format::Entity::Piano(whole)).unwrap()
     );
     let entity = session.bench.workspace.get(id).unwrap();
     assert!(entity.rests().is_some() && !entity.is_unsaved());
@@ -4127,8 +4127,9 @@ fn keep_both_writes_a_resting_samples_edit_beside_its_file() {
 #[test]
 fn a_resting_sample_renamed_over_another_is_copied_over_its_file() {
     let root = Temp::new();
-    let ours = crate::testing::zoned_sample(nord_format::formats::nsmp::codec::Layout::V2, 92);
-    let theirs = crate::testing::zoned_sample(nord_format::formats::nsmp::codec::Layout::V2, 184);
+    let ours = crate::testing::zoned_sample(drawbar_format::formats::nsmp::codec::Layout::V2, 92);
+    let theirs =
+        crate::testing::zoned_sample(drawbar_format::formats::nsmp::codec::Layout::V2, 184);
     fs::write(root.at("Kept.nsmp"), &theirs).unwrap();
     fs::write(root.at("Moved.nsmp"), &ours).unwrap();
     let mut session = Session::listed(&root);
@@ -4173,8 +4174,9 @@ fn a_resting_sample_renamed_over_another_is_copied_over_its_file() {
 #[test]
 fn a_copy_over_that_does_not_land_keeps_the_file_it_came_from() {
     let root = Temp::new();
-    let ours = crate::testing::zoned_sample(nord_format::formats::nsmp::codec::Layout::V2, 92);
-    let theirs = crate::testing::zoned_sample(nord_format::formats::nsmp::codec::Layout::V2, 184);
+    let ours = crate::testing::zoned_sample(drawbar_format::formats::nsmp::codec::Layout::V2, 92);
+    let theirs =
+        crate::testing::zoned_sample(drawbar_format::formats::nsmp::codec::Layout::V2, 184);
     fs::write(root.at("Kept.nsmp"), &theirs).unwrap();
     fs::write(root.at("Moved.nsmp"), &ours).unwrap();
     let mut session = Session::listed(&root);
@@ -4188,7 +4190,8 @@ fn a_copy_over_that_does_not_land_keeps_the_file_it_came_from() {
     let acts = session.bench.browser.answer("Overwrite");
     session.bench.act(acts);
     // Saved over outside drawbar before the copy runs, so the copy is refused.
-    let outside = crate::testing::zoned_sample(nord_format::formats::nsmp::codec::Layout::V2, 276);
+    let outside =
+        crate::testing::zoned_sample(drawbar_format::formats::nsmp::codec::Layout::V2, 276);
     fs::write(root.at("Kept.nsmp"), &outside).unwrap();
     session.sync();
     session.sync();
@@ -4430,7 +4433,8 @@ fn a_resting_sample_changed_outside_under_an_edit_is_never_read_whole() {
         .rests()
         .unwrap()
         .clone();
-    let theirs = crate::testing::zoned_sample(nord_format::formats::nsmp::codec::Layout::V2, 184);
+    let theirs =
+        crate::testing::zoned_sample(drawbar_format::formats::nsmp::codec::Layout::V2, 184);
     write_later(&root, "Zoned.nsmp", &theirs);
 
     session.settle();
@@ -4447,8 +4451,8 @@ fn a_resting_sample_changed_outside_under_an_edit_is_never_read_whole() {
 /// A piano library rooted at each of `roots`, every key mapped to the nearest, each
 /// stroke `blocks` blocks of audio.
 fn piano_rooted(roots: &[u8], blocks: u16) -> Vec<u8> {
-    use nord_format::formats::npno::synthetic::{take, Build};
-    use nord_format::formats::npno::Bank;
+    use drawbar_format::formats::npno::synthetic::{take, Build};
+    use drawbar_format::formats::npno::Bank;
 
     Build {
         version: 0x464,
@@ -10286,9 +10290,9 @@ fn a_listed_wav_is_read_only_once_something_opens_it() {
 fn project_with_wavs(
     root: &Temp,
     stored: &[(&str, &str)],
-) -> nord_format::formats::nsmpproj::Project {
-    use nord_format::formats::nsmp::codec::SOURCE_RATE;
-    use nord_format::formats::nsmpproj::{NewZone, Project};
+) -> drawbar_format::formats::nsmpproj::Project {
+    use drawbar_format::formats::nsmp::codec::SOURCE_RATE;
+    use drawbar_format::formats::nsmpproj::{NewZone, Project};
 
     let zones: Vec<NewZone> = stored
         .iter()
@@ -10298,7 +10302,7 @@ fn project_with_wavs(
             let samples: Vec<i16> = (0..SOURCE_RATE as usize)
                 .map(|i| ((i as f64 / pitch).sin() * 12_000.0) as i16)
                 .collect();
-            let wav = nord_format::wav::mono_pcm16(&samples, SOURCE_RATE).unwrap();
+            let wav = drawbar_format::wav::mono_pcm16(&samples, SOURCE_RATE).unwrap();
             let at = root.at(on_disk);
             fs::create_dir_all(at.parent().unwrap()).unwrap();
             fs::write(at, wav).unwrap();
@@ -10311,11 +10315,11 @@ fn project_with_wavs(
         })
         .collect();
     let project = Project::new("Marimba", &zones, 0).unwrap();
-    let entity = nord_format::Entity::SampleProject(project.clone());
+    let entity = drawbar_format::Entity::SampleProject(project.clone());
     fs::create_dir_all(root.at("Marimba")).unwrap();
     fs::write(
         root.at("Marimba/Marimba.nsmpproj"),
-        nord_format::to_bytes(&entity).unwrap(),
+        drawbar_format::to_bytes(&entity).unwrap(),
     )
     .unwrap();
     project
@@ -10351,15 +10355,15 @@ impl Session {
     }
 }
 
-/// What nord-format's build makes of `project` with WAVs whose bytes `wav` gives by the
+/// What drawbar-format's build makes of `project` with WAVs whose bytes `wav` gives by the
 /// path the project stores.
 fn built_from(
-    project: &nord_format::formats::nsmpproj::Project,
+    project: &drawbar_format::formats::nsmpproj::Project,
     wav: impl Fn(&str) -> Vec<u8>,
 ) -> Vec<u8> {
-    use nord_format::formats::nsmp::encode::Predictor;
-    use nord_format::formats::nsmpproj::build::{self, Unavailable};
-    use nord_format::formats::nsmpproj::AudioFile;
+    use drawbar_format::formats::nsmp::encode::Predictor;
+    use drawbar_format::formats::nsmpproj::build::{self, Unavailable};
+    use drawbar_format::formats::nsmpproj::AudioFile;
     use std::borrow::Cow;
 
     struct Given<F>(F);
@@ -10376,11 +10380,11 @@ fn built_from(
         .unwrap()
 }
 
-/// The instrument lands beside the project, and holds what nord-format's build makes of
+/// The instrument lands beside the project, and holds what drawbar-format's build makes of
 /// the same project folder read from disk.
 #[test]
 fn a_project_builds_beside_itself_into_what_its_folder_on_disk_builds() {
-    use nord_format::formats::nsmpproj::build::AudioPath;
+    use drawbar_format::formats::nsmpproj::build::AudioPath;
 
     let root = Temp::new();
     let project = project_with_wavs(
@@ -10832,7 +10836,7 @@ fn a_sound_written_over_anothers_file_is_no_save_undo_passes_over() {
 
 #[test]
 fn a_sample_instrument_held_whole_is_no_save_undo_passes_over() {
-    use nord_format::formats::nsmp::codec::Layout;
+    use drawbar_format::formats::nsmp::codec::Layout;
     let root = Temp::new();
     let mut session = Session::open(&root);
     let id = session.create();

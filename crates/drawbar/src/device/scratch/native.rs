@@ -5,8 +5,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use nord_usb::envelope::Positional;
-use nord_usb::{FileSink, FileSource};
+use drawbar_usb::envelope::Positional;
+use drawbar_usb::{FileSink, FileSource};
 
 use super::{all_taken, numbered, partial, NAMES};
 
@@ -161,8 +161,8 @@ mod tests {
         let scratch = Scratch::shelved_in(shelf.0.clone());
         let tmp = library.at(".drawbar/tmp");
         scratch.keep_in(Some(tmp.clone()));
-        let mut kept = nord_usb::block_on(scratch.create("Grand.npno")).unwrap();
-        nord_usb::block_on(kept.finish()).unwrap();
+        let mut kept = drawbar_usb::block_on(scratch.create("Grand.npno")).unwrap();
+        drawbar_usb::block_on(kept.finish()).unwrap();
         assert_eq!(kept.place(), tmp.join("Grand.npno").display().to_string());
     }
 
@@ -174,12 +174,12 @@ mod tests {
         std::fs::write(dir.at("nord-rescued-1-1.npno"), b"earlier").unwrap();
         let scratch = Scratch::shelved_in(dir.at("shelf"));
         scratch.keep_in(Some(dir.0.clone()));
-        let mut kept = nord_usb::block_on(scratch.create("nord-rescued-1-1.npno")).unwrap();
+        let mut kept = drawbar_usb::block_on(scratch.create("nord-rescued-1-1.npno")).unwrap();
         assert_eq!(
             dir.names(""),
             ["nord-rescued-1-1-2.npno.partial", "nord-rescued-1-1.npno"]
         );
-        nord_usb::block_on(kept.finish()).unwrap();
+        drawbar_usb::block_on(kept.finish()).unwrap();
         assert_eq!(
             dir.names(""),
             ["nord-rescued-1-1-2.npno", "nord-rescued-1-1.npno"]
@@ -194,8 +194,8 @@ mod tests {
         let shelf = data.at(SHELF);
         let scratch = Scratch::shelved_in(shelf.clone());
         scratch.keep_in(None);
-        let mut kept = nord_usb::block_on(scratch.create("Grand.npno")).unwrap();
-        nord_usb::block_on(kept.finish()).unwrap();
+        let mut kept = drawbar_usb::block_on(scratch.create("Grand.npno")).unwrap();
+        drawbar_usb::block_on(kept.finish()).unwrap();
         assert_eq!(kept.place(), shelf.join("Grand.npno").display().to_string());
     }
 }

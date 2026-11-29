@@ -242,8 +242,8 @@ mod tests {
     fn a_file_shorter_than_it_was_stated_is_not_read_as_whole() {
         let fs = Shrinking(toshokan::MemDisk::new());
         let path = RelPath::new("kept").unwrap();
-        nord_usb::block_on(create(&fs, Root::Local, &path, b"kept".to_vec())).unwrap();
-        let read = nord_usb::block_on(read_whole(&fs, Root::Local, &path));
+        drawbar_usb::block_on(create(&fs, Root::Local, &path, b"kept".to_vec())).unwrap();
+        let read = drawbar_usb::block_on(read_whole(&fs, Root::Local, &path));
         let e = read.expect_err("a short file is not whole");
         assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof, "{e}");
     }

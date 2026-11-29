@@ -6,7 +6,7 @@ set -euo pipefail
 
 repo="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 drawbar="$repo/crates/drawbar"
-nord="$repo/crates/nord-cli"
+nord="$repo/crates/drawbar-cli"
 licenses="$drawbar/licenses"
 out="$drawbar/src/about/crates.rs"
 notices_out="$nord/THIRD-PARTY-NOTICES.txt"
@@ -264,7 +264,7 @@ rust="$(groups <<<"$drawbar_entries" | jq -r --arg locked "$locked" '
 printf '%s\n' "$rust" >"$out"
 nix fmt -- "$out"
 
-# The published field maps nord-format's Stage decoding is derived from, as drawbar's
+# The published field maps drawbar-format's Stage decoding is derived from, as drawbar's
 # About box credits them.
 derived="$(jq -n \
   --rawfile florentz "$licenses/nord-documentation.txt" \

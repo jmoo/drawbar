@@ -40,9 +40,9 @@ elif ! git -C "$repo" rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
   exit 1
 fi
 
-nord_cli_tag="$(git -C "$repo" tag --list 'nord-cli-v*' --sort=-v:refname | head -n1)"
-[[ -n $nord_cli_tag ]] || {
-  echo "no nord-cli-v* tag to link; release nord-cli before deploying the site" >&2
+drawbar_cli_tag="$(git -C "$repo" tag --list 'drawbar-cli-v*' --sort=-v:refname | head -n1)"
+[[ -n $drawbar_cli_tag ]] || {
+  echo "no drawbar-cli-v* tag to link; release drawbar-cli before deploying the site" >&2
   exit 1
 }
 
@@ -61,12 +61,12 @@ expr="$(printf '
     app = tag: (builtins.getFlake "git+file://%s?ref=refs/tags/${tag}").packages.${system}.drawbar-web;
   in
   here.legacyPackages.${system}.nord.site.override {
-    nordCliVersion = "%s";
+    drawbarCliVersion = "%s";
     previous = if "%s" == "" then null else app "%s";
     web = app "%s";
-  }' "$repo" "$repo" "${nord_cli_tag#nord-cli-v}" "$previous" "$previous" "$tag")"
+  }' "$repo" "$repo" "${drawbar_cli_tag#drawbar-cli-v}" "$previous" "$previous" "$tag")"
 
-echo "site: app from $tag (keeping ${previous:-no earlier release}), downloads from $tag and $nord_cli_tag, guide from $(git -C "$repo" rev-parse --short HEAD) -> $out"
+echo "site: app from $tag (keeping ${previous:-no earlier release}), downloads from $tag and $drawbar_cli_tag, guide from $(git -C "$repo" rev-parse --short HEAD) -> $out"
 
 # `builtins.currentSystem` and an unlocked tag ref both need `--impure`; the
 # tag's own flake.lock still pins everything the app is built from.

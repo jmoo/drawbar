@@ -5,10 +5,10 @@
 //! the instrument changes until the header's Send. Revert restores the bytes the asset was
 //! last saved as; there is no other undo.
 
+use drawbar_format::fields::Field;
+use drawbar_format::formats::nsmp::codec;
+use drawbar_usb::{Location, ObjectClass};
 use eframe::egui;
-use nord_format::fields::Field;
-use nord_format::formats::nsmp::codec;
-use nord_usb::{Location, ObjectClass};
 
 use crate::device::Device;
 use crate::fields;
@@ -59,7 +59,7 @@ const BODY_MARGIN: f32 = 8.0;
 /// The kind of document, which decides its body, the faces it offers, its header, and
 /// what an edit to it produces.
 ///
-/// ⚠️ Decided once per frame by an exhaustive match on [`nord_format::Entity`], so a
+/// ⚠️ Decided once per frame by an exhaustive match on [`drawbar_format::Entity`], so a
 /// family the library adds fails to compile here until it is given a shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Shape {
@@ -98,13 +98,13 @@ impl<'a> Asset<'a> {
         }
     }
 
-    fn decoded(&self) -> Option<&'a nord_format::Entity> {
+    fn decoded(&self) -> Option<&'a drawbar_format::Entity> {
         self.entity.entity.as_deref()
     }
 }
 
 fn shape(entity: &LocalEntity) -> Shape {
-    use nord_format::Entity as E;
+    use drawbar_format::Entity as E;
 
     match entity.indexed() {
         Some(crate::ondisk::Index::Piano(_)) => return Shape::Piano,
@@ -1335,7 +1335,12 @@ impl Document {
         sample::named(entity)
     }
 
-    fn project_body(&mut self, ui: &mut egui::Ui, decoded: &nord_format::Entity, sets: &mut Sets) {
+    fn project_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        decoded: &drawbar_format::Entity,
+        sets: &mut Sets,
+    ) {
         let Some(open) = self.open.as_mut() else {
             return;
         };
@@ -2812,7 +2817,7 @@ mod tests {
     fn every_section_of_a_stage_program_is_open_and_named_in_the_nav() {
         let bytes = Fresh::Stage4Program.bytes().unwrap();
         let (registry, _) = fields::apply(&bytes, &[]).unwrap();
-        let resolved = nord_format::formats::ns4::program::PANEL.resolve(&registry);
+        let resolved = drawbar_format::formats::ns4::program::PANEL.resolve(&registry);
         let titles: Vec<&str> = resolved
             .sections
             .iter()
@@ -3413,7 +3418,7 @@ mod tests {
     #[test]
     fn a_set_list_has_its_own_view() {
         let bytes = Fresh::SetList.bytes().unwrap();
-        let song = nord_format::from_stream(&mut std::io::Cursor::new(&bytes)).unwrap();
+        let song = drawbar_format::from_stream(&mut std::io::Cursor::new(&bytes)).unwrap();
         assert!(fields::is_set_list(&song));
         assert!(!fields::has_registry(&song));
         for face in [Face::Basic, Face::Advanced] {
@@ -3426,7 +3431,7 @@ mod tests {
     #[test]
     fn a_body_with_no_registry_says_why_and_shows_its_bytes() {
         let bytes = crate::fields::blank::stage3_song();
-        let song = nord_format::from_stream(&mut std::io::Cursor::new(&bytes)).unwrap();
+        let song = drawbar_format::from_stream(&mut std::io::Cursor::new(&bytes)).unwrap();
         assert!(!fields::is_set_list(&song));
         assert!(!fields::has_registry(&song));
 
@@ -3469,14 +3474,15 @@ mod tests {
     /// decode. The stub is a zeroed body under the format's tag, built here instead of
     /// committed as a fixture.
     fn piano_library_bytes() -> Vec<u8> {
-        use nord_format::cbin::{Cbin, Header, RawBody};
-        use nord_format::formats::nsclassic;
+        use drawbar_format::cbin::{Cbin, Header, RawBody};
+        use drawbar_format::formats::nsclassic;
 
         let file = Cbin {
             header: Header::new(nsclassic::piano_library::FORMAT, (0, 0), 0),
             body: RawBody(vec![0u8; 48]),
         };
-        nord_format::to_bytes(&nord_format::Entity::PianoLibrary(file)).expect("a stub encodes")
+        drawbar_format::to_bytes(&drawbar_format::Entity::PianoLibrary(file))
+            .expect("a stub encodes")
     }
 
     /// Each editor claims the bodies it has a view for, and any other decoded body is
@@ -3665,8 +3671,8 @@ mod tests {
     /// it, so the pick never names a hit the take does not mark.
     #[test]
     fn a_refused_wav_edit_puts_the_pick_back() {
-        use nord_format::formats::npno::encode::LayerTag;
-        use nord_format::wav as prep;
+        use drawbar_format::formats::npno::encode::LayerTag;
+        use drawbar_format::wav as prep;
         let audio = prep::Audio {
             rate: 44_100,
             channels: 1,
@@ -3724,22 +3730,22 @@ mod tests {
             );
         }
 
-        let take = nord_format::wav::Audio {
+        let take = drawbar_format::wav::Audio {
             rate: 48_000,
             channels: 2,
             samples: vec![0.25; 96_000],
         };
         for (encoding, stated) in [
             (
-                nord_format::wav::Encoding::Int { bits: 24 },
+                drawbar_format::wav::Encoding::Int { bits: 24 },
                 "48000 Hz · stereo · 24-bit · 1.000 s",
             ),
             (
-                nord_format::wav::Encoding::Float { bits: 32 },
+                drawbar_format::wav::Encoding::Float { bits: 32 },
                 "48000 Hz · stereo · 32-bit float · 1.000 s",
             ),
         ] {
-            let bytes = nord_format::wav::write(&take, encoding).unwrap();
+            let bytes = drawbar_format::wav::write(&take, encoding).unwrap();
             let mut open = Open::file("Wurli take.wav", bytes);
             let said = open.twice();
             for offered in ["Play", "Gain", wav::APPLY_GAIN, stated] {
@@ -3772,7 +3778,7 @@ mod tests {
     fn an_applied_gain_is_an_edit_that_reverts() {
         let bytes = wav_bytes();
         let peak = |bytes: &[u8]| {
-            let pcm = nord_format::wav::read_pcm16(bytes).unwrap();
+            let pcm = drawbar_format::wav::read_pcm16(bytes).unwrap();
             pcm.samples.iter().map(|sample| sample.unsigned_abs()).max()
         };
         let mut open = Open::file("Marimba hit.wav", bytes.clone());
@@ -3821,7 +3827,7 @@ mod tests {
     /// the samples stay as they were.
     #[test]
     fn a_dragged_cut_point_moves_in_the_file() {
-        use nord_format::wav as prep;
+        use drawbar_format::wav as prep;
         let rate = 8000;
         let audio = prep::Audio {
             rate,
@@ -3878,7 +3884,7 @@ mod tests {
                 .close
                 .dragging(Some((
                     60,
-                    nord_format::formats::npno::encode::LayerTag::Value(22)
+                    drawbar_format::formats::npno::encode::LayerTag::Value(22)
                 )))
                 .is_some(),
             "dragging the attack's start"
@@ -3911,7 +3917,7 @@ mod tests {
     /// hit, which Selected zooms to and a gain keeps.
     #[test]
     fn a_take_shows_its_regions_and_a_click_picks_a_hit() {
-        use nord_format::wav as prep;
+        use drawbar_format::wav as prep;
         let audio = prep::Audio {
             rate: 35_002,
             channels: 2,
@@ -3969,7 +3975,10 @@ mod tests {
         let picked = open.state().wav.as_ref().unwrap().view.picked;
         assert_eq!(
             picked,
-            Some((67, nord_format::formats::npno::encode::LayerTag::Value(0)))
+            Some((
+                67,
+                drawbar_format::formats::npno::encode::LayerTag::Value(0)
+            ))
         );
 
         let said = open.painted(Vec::new());
@@ -3995,7 +4004,7 @@ mod tests {
     /// take that marks no sample it is shown but does nothing.
     #[test]
     fn build_piano_library_drafts_a_library_from_the_open_take() {
-        use nord_format::wav as prep;
+        use drawbar_format::wav as prep;
         let rate = 35_002u32;
         let audio = prep::Audio {
             rate,
@@ -4041,8 +4050,8 @@ mod tests {
     /// category.
     #[test]
     fn the_dock_auditions_the_picked_sample_as_the_take_s_kind() {
-        use nord_format::formats::npno::encode::Kind;
-        use nord_format::wav as prep;
+        use drawbar_format::formats::npno::encode::Kind;
+        use drawbar_format::wav as prep;
         let rate = 35_002u32;
         let audio = prep::Audio {
             rate,
@@ -4150,10 +4159,11 @@ mod tests {
         );
     }
 
-    /// A three-zone project from the `nord-format` fixtures, written by this project's
+    /// A three-zone project from the `drawbar-format` fixtures, written by this project's
     /// tools.
     fn project_bytes() -> Vec<u8> {
-        include_bytes!("../../../nord-format/tests/fixtures/nsmpproj/three-zones.nsmpproj").to_vec()
+        include_bytes!("../../../drawbar-format/tests/fixtures/nsmpproj/three-zones.nsmpproj")
+            .to_vec()
     }
 
     #[test]
@@ -4275,7 +4285,7 @@ mod tests {
     }
 
     fn piano_bytes() -> Vec<u8> {
-        nord_format::formats::npno::synthetic::Build::new()
+        drawbar_format::formats::npno::synthetic::Build::new()
             .bytes()
             .expect("the builder lays out a library")
     }
@@ -4422,8 +4432,8 @@ mod tests {
 
     /// [`piano_bytes`] with a third root.
     fn three_root_piano() -> Vec<u8> {
-        use nord_format::formats::npno::synthetic::{take, Build};
-        use nord_format::formats::npno::Bank;
+        use drawbar_format::formats::npno::synthetic::{take, Build};
+        use drawbar_format::formats::npno::Bank;
 
         let mut library = Build::new();
         library.takes.push(take(84, Bank::Attack, 0, 3));
@@ -4842,7 +4852,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn name_in(bytes: &[u8]) -> String {
-        nord_format::formats::npno::Library::borrow(bytes)
+        drawbar_format::formats::npno::Library::borrow(bytes)
             .unwrap()
             .name()
             .0
@@ -4954,7 +4964,8 @@ mod tests {
         assert_eq!(ran, [Act::SaveDoc(id)]);
 
         let renamed = piano::snapshot(
-            &nord_format::from_stream(&mut std::io::Cursor::new(dir.read("Saved.npno"))).unwrap(),
+            &drawbar_format::from_stream(&mut std::io::Cursor::new(dir.read("Saved.npno")))
+                .unwrap(),
         );
         assert!(renamed.unwrap().unwrap().name.contains('X'));
         open.frame(Vec::new());
@@ -5237,7 +5248,7 @@ mod tests {
 
     /// A take with two hits, both of key 69.
     fn marked_take(labels: &[&str]) -> Vec<u8> {
-        use nord_format::wav as prep;
+        use drawbar_format::wav as prep;
         let audio = prep::Audio {
             rate: 44_100,
             channels: 1,
@@ -5264,7 +5275,7 @@ mod tests {
 
     #[test]
     fn a_wav_held_back_drops_a_pick_it_does_not_mark_and_a_search_of_other_bytes() {
-        use nord_format::formats::npno::encode::LayerTag;
+        use drawbar_format::formats::npno::encode::LayerTag;
         let mut open = Open::file("take.wav", marked_take(&["069-b0-v22", "069-b0-v60"]));
         open.frame(Vec::new());
         let ctx = open.ctx.clone();
@@ -5282,7 +5293,7 @@ mod tests {
 
     #[test]
     fn a_wav_held_back_keeps_a_pick_it_still_marks() {
-        use nord_format::formats::npno::encode::LayerTag;
+        use drawbar_format::formats::npno::encode::LayerTag;
         let mut open = Open::file("take.wav", marked_take(&["069-b0-v22", "069-b0-v60"]));
         open.frame(Vec::new());
         let before = open.working();
@@ -5521,7 +5532,7 @@ mod tests {
                 "bytes {} crc {:08x} stamp {}, saved {}, resting {}, edit {:?}, pending {}, \
                  renaming {:?}",
                 entity.bytes.len(),
-                nord_format::crc::crc32(&entity.bytes),
+                drawbar_format::crc::crc32(&entity.bytes),
                 entity.stamp,
                 entity.saved.stamp(),
                 entity.rests().is_some(),
@@ -5578,7 +5589,7 @@ mod tests {
         let mut open = Open::empty();
         std::fs::write(dir.at("Checked.nsmp"), sample_bytes()).unwrap();
         let checked = std::fs::File::open(dir.at("Checked.nsmp")).unwrap();
-        let crc = nord_format::crc::crc32(&sample_bytes());
+        let crc = drawbar_format::crc::crc32(&sample_bytes());
         let checked = crate::ondisk::OnDisk::open(checked, Some(crc))
             .unwrap()
             .unwrap();
@@ -6269,7 +6280,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn an_edit_made_again_replaces_one_that_no_longer_applies_to_its_file() {
-        let zoned = testing::zoned_sample(nord_format::formats::nsmp::codec::Layout::V2, 92);
+        let zoned = testing::zoned_sample(drawbar_format::formats::nsmp::codec::Layout::V2, 92);
         let dir = testing::Temp::new();
         let file = testing::on_disk(&dir, "Zoned.nsmp", &zoned);
         let mut open = Open::empty();
@@ -6301,7 +6312,7 @@ mod tests {
     fn an_edit_made_while_a_save_is_out_over_a_file_changed_outside_is_taken() {
         use crate::browser::Act;
 
-        let zoned = testing::zoned_sample(nord_format::formats::nsmp::codec::Layout::V2, 92);
+        let zoned = testing::zoned_sample(drawbar_format::formats::nsmp::codec::Layout::V2, 92);
         let dir = testing::Temp::new();
         let file = testing::on_disk(&dir, "Zoned.nsmp", &zoned);
         let mut open = Open::empty();

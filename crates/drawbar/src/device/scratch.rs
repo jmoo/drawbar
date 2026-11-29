@@ -1,8 +1,8 @@
 //! Where the occupant of a slot waits while a write replaces it: a file in the `rescued`
 //! folder of this install's own state for the open library, or of drawbar's own data
 //! where no library can take one. It is written under a
-//! [partial](nord_usb::envelope::PARTIAL) name, which the next open deletes, and takes
-//! its rescue name ([`nord_usb::envelope::rescue_name_for`]) only once [`Kept::finish`]
+//! [partial](drawbar_usb::envelope::PARTIAL) name, which the next open deletes, and takes
+//! its rescue name ([`drawbar_usb::envelope::rescue_name_for`]) only once [`Kept::finish`]
 //! is called on it whole. One an interrupted write left behind may be the slot's only
 //! copy, and goes into the library ([`crate::store::Store::look_for_rescues`]).
 
@@ -34,7 +34,7 @@ fn numbered(name: &str, attempt: u32) -> String {
 
 /// What the file to be called `leaf` is called until it is finished.
 fn partial(leaf: &str) -> String {
-    format!("{leaf}{}", nord_usb::envelope::PARTIAL)
+    format!("{leaf}{}", drawbar_usb::envelope::PARTIAL)
 }
 
 /// Why no new file could be named.

@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use nord_usb::ObjectClass;
+use drawbar_usb::ObjectClass;
 
 /// How far the background read has progressed through a class.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]

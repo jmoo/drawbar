@@ -234,7 +234,7 @@ impl Backend {
             let native = native.stamping(&folder, &kept, ambient.stamp);
             let mut keeper = keeper_of(native, &folder, counted, ambient.clock, ambient.random);
             living.run(false);
-            nord_usb::block_on(async {
+            drawbar_usb::block_on(async {
                 let mut landed = Vec::new();
                 #[cfg(test)]
                 let mut unread = None;
@@ -782,9 +782,9 @@ mod tests {
         fs::write(outside.at("x.ne5p"), b"outside").unwrap();
         std::os::unix::fs::symlink(&outside.0, root.at("Linked")).unwrap();
         let disk = disk(&root);
-        let stat = nord_usb::block_on(disk.stat("Linked/x.ne5p"));
+        let stat = drawbar_usb::block_on(disk.stat("Linked/x.ne5p"));
         assert!(matches!(stat, Ok(None)), "{stat:?}");
-        assert!(nord_usb::block_on(disk.read("Linked/x.ne5p")).is_err());
+        assert!(drawbar_usb::block_on(disk.read("Linked/x.ne5p")).is_err());
     }
 
     #[cfg(target_os = "macos")]

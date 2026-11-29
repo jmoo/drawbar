@@ -8,11 +8,11 @@
 
 use std::ops::Range;
 
+use drawbar_format::formats::npno::encode::{parse_stroke_name, LayerTag, Stem, FADE_SUFFIX};
+use drawbar_format::formats::npno::Bank;
+use drawbar_format::note;
+use drawbar_format::wav::{self, Audio};
 use eframe::egui;
-use nord_format::formats::npno::encode::{parse_stroke_name, LayerTag, Stem, FADE_SUFFIX};
-use nord_format::formats::npno::Bank;
-use nord_format::note;
-use nord_format::wav::{self, Audio};
 
 use crate::app;
 

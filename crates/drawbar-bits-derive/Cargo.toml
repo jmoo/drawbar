@@ -1,0 +1,18 @@
+[package]
+name = "drawbar-bits-derive"
+categories = ["development-tools::procedural-macro-helpers"]
+description = "The proc-macro behind drawbar-format: bit-mapped binary layouts declared once"
+edition.workspace = true
+rust-version.workspace = true
+keywords = ["bitfield", "nord", "proc-macro"]
+license.workspace = true
+repository.workspace = true
+version = "0.6.1"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }
