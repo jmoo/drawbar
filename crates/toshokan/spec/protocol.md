@@ -262,10 +262,12 @@ just opened shows no such file change before its first scan.
 ### What a reader holds
 
 A reader derives what it shows from the files it sees and nothing else, but for
-the file changes of items, which also read its last scan (see [Runs](#runs)):
-every open reads every file of every writer's directory, so readers that see the
-same files show the same. While an instance runs, its reader keeps what it read of
-each file, to read again only the files that changed. What only a file the
+the changes of items only a take settles, the changes that bring their entities
+back, and those that depend on them, which also read its schema and last scan
+(see [Runs](#runs)): every open reads every file of every writer's directory,
+so readers that see the same files show the same. While an instance runs, its
+reader keeps what it read of each file, to read again only the files that
+changed. What only a file the
 folder no longer holds gave is gone at the next read: while a sync client
 delivers a compaction's deletions before its snapshot, until the snapshot
 arrives, and at once after a restore of the folder from an older copy, with no
@@ -290,8 +292,9 @@ sees, every fact is bound again:
 
 1. A scan lists every library file with its length and modification time. It
    reads an identity only where it decides a binding: for a file at the path of
-   a file fact of its length, and for a file of the length of a fact of an
-   entity that may have moved. Such an entity is one none of whose file facts'
+   a file fact of its length, or of a file fact of a change kept apart, which
+   gives no identity, and for a file of the length of a fact of an entity that
+   may have moved. Such an entity is one none of whose file facts'
    paths holds a file that no other entity's fact names too, paths compared
    under the volume's rules for case and Unicode normalization. It reads none
    when a fact, earlier scan or `identities.json` gives the identity for that
@@ -1027,8 +1030,8 @@ system.
 - A reader finds every fork point from the files, whichever branch's files it
   sees first, but for a fork inside a segment.
 - A run stays shown until it is dismissed or its files go.
-- Every item shown can be settled: taking what it shows and dismissing it leaves
-  no item.
+- Every item shown can be settled: a change only a take settles is shown only
+  while that take can land, and anything else goes by dismissing its run.
 - A step by one branch of a forked writer changes no merged value, except on a
   field shown as a forgotten basis.
 - A replaced value or removed member never comes back without a conflict, also
