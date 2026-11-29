@@ -10,7 +10,7 @@ pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A one-line description of this software.
 pub(crate) const WHAT: &str =
-    "Your Nord's sounds, in a window: browse what is on your computer and on your \
+    "Your keyboard's sounds, in a window: browse what is on your computer and on your \
                                instrument, edit programs, samples, and pianos, and send them back.";
 
 /// Required on every public face of the project; see `CONTRIBUTING.md`.

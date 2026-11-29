@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=drawbar
-Comment=Browse, edit and send the sounds on a Nord keyboard
+Comment=Browse, edit and send the sounds on your keyboard
 Exec=drawbar
 Icon=drawbar
 Categories=AudioVideo;Audio;

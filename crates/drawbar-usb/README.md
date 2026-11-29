@@ -1,6 +1,6 @@
 # drawbar-usb
 
-**Talk to a Nord keyboard over USB from Rust.** The protocol Nord Sound Manager
+**Talk to a keyboard instrument over USB from Rust.** The protocol Nord Sound Manager
 speaks, worked out from captures.
 
 - Backends for the desktop (`nusb`), the browser (`web`, over WebUSB), and

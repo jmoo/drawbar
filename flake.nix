@@ -1,5 +1,5 @@
 {
-  description = "Read, edit and move the sounds on your Nord keyboard: an app, a command, and Rust libraries.";
+  description = "Read, edit and move the sounds on your keyboard: an app, a command, and Rust libraries.";
 
   inputs = {
     crane.url = "github:ipetkov/crane";

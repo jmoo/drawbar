@@ -1,6 +1,6 @@
 [package]
 name = "drawbar-cli"
-description = "Your Nord from the terminal: inspect, edit and move the sounds in Nord files and on a connected instrument"
+description = "Your keyboard from the terminal: inspect, edit and move the sounds in its files and on a connected instrument"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
