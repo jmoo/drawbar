@@ -3028,6 +3028,7 @@ mod tests {
         fn a_rescue_that_cannot_be_linked_after_the_probe_stops_the_put_before_the_delete() {
             let dir = crate::edit::tests::scratch("send-unlinked");
             let put = recorded();
+            let begin_read = put[3][7].frame().expect("the BEGIN_READ").to_vec();
             let delete = put[4][5].frame().expect("the DELETE").to_vec();
             let mut device = Device::new(ReplayTransport::new(put.concat()));
             let probe = format!(".link{}", envelope::PARTIAL);
@@ -3059,7 +3060,9 @@ mod tests {
                 )),
                 "{err}"
             );
-            assert!(!device.transport().sent().contains(&delete));
+            let sent = device.transport().sent();
+            assert!(sent.contains(&begin_read), "the probe let the read begin");
+            assert!(!sent.contains(&delete), "the DELETE was never sent");
             assert_eq!(rescued(&dir), Vec::<String>::new());
         }
 
@@ -3456,6 +3459,7 @@ mod tests {
             use std::io::Write;
             let (partial, mut file) = rescue_file(dir, name).unwrap();
             file.write_all(bytes).unwrap();
+            drop(file);
             keep(dir, name, &partial, |from, to| std::fs::hard_link(from, to))
                 .unwrap()
                 .0
@@ -3512,12 +3516,15 @@ mod tests {
                 if !first_finishes {
                     runs.reverse();
                 }
-                let [(early, _, early_bytes), (late, mut late_file, mut late_bytes)] = runs;
+                let [(early, early_file, early_bytes), (late, mut late_file, mut late_bytes)] =
+                    runs;
                 assert_ne!(early, late);
                 let link = |from: &Path, to: &Path| std::fs::hard_link(from, to);
+                drop(early_file);
                 let Backup(early_kept) = keep(&dir, name, &early, link).unwrap();
                 late_file.write_all(b", still being read").unwrap();
                 late_bytes.extend(b", still being read");
+                drop(late_file);
                 let Backup(late_kept) = keep(&dir, name, &late, link).unwrap();
 
                 assert_eq!(early_kept, dir.join(name), "{first_finishes}");
