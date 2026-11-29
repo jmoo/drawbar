@@ -8,14 +8,14 @@ use std::num::NonZeroU32;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
+use drawbar_usb::device::Device;
+use drawbar_usb::envelope;
+use drawbar_usb::error::ErrKind;
+use drawbar_usb::session::ReadWrite;
+use drawbar_usb::transport::Transport;
+use drawbar_usb::wire::{AllocationUnit, Bank, ProgramInfo, Status};
+use drawbar_usb::{op, Error, Location, ObjectClass, Session};
 use eframe::egui;
-use nord_usb::device::Device;
-use nord_usb::envelope;
-use nord_usb::error::ErrKind;
-use nord_usb::session::ReadWrite;
-use nord_usb::transport::Transport;
-use nord_usb::wire::{AllocationUnit, Bank, ProgramInfo, Status};
-use nord_usb::{op, Error, Location, ObjectClass, Session};
 
 use super::scratch::{Kept, Scratch};
 use super::{
@@ -1184,7 +1184,7 @@ async fn gather<T: Transport>(
     emit: &Emit,
     fault: &mut Fault,
 ) -> Result<Option<String>, String> {
-    let closure = nord_usb::bundle::closure(device, roots)
+    let closure = drawbar_usb::bundle::closure(device, roots)
         .await
         .map_err(spoil(fault, None))?;
     for (class, at, deps) in &closure.objects {
@@ -1261,7 +1261,7 @@ async fn fetch<T: Transport, C>(
             at,
             name: entity_name(info),
             tag: extension.to_string(),
-            len: u64::from(info.body_len) + nord_format::cbin::Generation::V1.body_start(),
+            len: u64::from(info.body_len) + drawbar_format::cbin::Generation::V1.body_start(),
             file,
             print: Print {
                 crc,
@@ -1401,8 +1401,8 @@ mod wire_tests {
     use super::*;
     use crate::device::Purpose;
     use crate::ondisk::OnDisk;
-    use nord_usb::wire::{cmd, ui, Message, Service};
-    use nord_usb::Transport;
+    use drawbar_usb::wire::{cmd, ui, Message, Service};
+    use drawbar_usb::Transport;
     use std::sync::Arc;
 
     /// Minimal instrument state for exercising complete worker commands.
@@ -1425,7 +1425,7 @@ mod wire_tests {
         /// Whether the body bytes a write carries are kept in [`Puppet::heard`]. A
         /// forgetful one keeps only their checksum and length.
         keeps_data: bool,
-        data: nord_format::crc::Crc32Stream<'static>,
+        data: drawbar_format::crc::Crc32Stream<'static>,
         data_len: u64,
         /// What every occupied slot reports holding: its body's length and format tag.
         /// A read of it answers [`occupant_byte`]s.
@@ -1486,7 +1486,7 @@ mod wire_tests {
                 refuses_every_write: false,
                 hangs_up_on_delete: false,
                 keeps_data: true,
-                data: nord_format::crc::Crc32Stream::new(),
+                data: drawbar_format::crc::Crc32Stream::new(),
                 data_len: 0,
                 occupant: (121, "ne5p"),
                 crc: u32::MAX,
@@ -1645,7 +1645,7 @@ mod wire_tests {
                     Some((4, Vec::new()))
                 }
                 cmd::PARTITIONS => Some((0, partition_table(&self.partitions))),
-                // Five words in the order `nord_usb::wire::Status` decodes them.
+                // Five words in the order `drawbar_usb::wire::Status` decodes them.
                 cmd::STATUS => {
                     let count = self.filled.as_ref().map_or(0, Vec::len) as u32;
                     let total: u32 = self.banks.iter().map(|(_, slots)| slots).sum();
@@ -1799,7 +1799,7 @@ mod wire_tests {
 
     /// An occupant's body of `len` bytes, a chunk at a time, as its CRC-32.
     fn occupant_crc(len: u32) -> u32 {
-        let mut crc = nord_format::crc::Crc32Stream::new();
+        let mut crc = drawbar_format::crc::Crc32Stream::new();
         let mut chunk = Vec::with_capacity(1 << 16);
         for start in (0..len).step_by(1 << 16) {
             chunk.clear();
@@ -1827,7 +1827,7 @@ mod wire_tests {
     }
 
     impl Transport for Puppet {
-        async fn write(&mut self, buf: &[u8]) -> nord_usb::Result<()> {
+        async fn write(&mut self, buf: &[u8]) -> drawbar_usb::Result<()> {
             let msg = Message::decode(buf)?;
             let spoken = matches!(msg.service, Service::Ui)
                 && matches!(msg.command, ui::LABEL | ui::PERCENT)
@@ -1892,7 +1892,7 @@ mod wire_tests {
             Ok(())
         }
 
-        async fn read(&mut self, _max: usize) -> nord_usb::Result<Vec<u8>> {
+        async fn read(&mut self, _max: usize) -> drawbar_usb::Result<Vec<u8>> {
             if self.deaf {
                 return Err(Error::Transport("the device stopped answering".into()));
             }
@@ -1939,7 +1939,7 @@ mod wire_tests {
         let emit = Emit::new(tx, egui::Context::default());
         let lent = std::mem::replace(puppet, Puppet::new(1));
         let mut device = Device::new(lent);
-        let flow = nord_usb::block_on(run(&mut device, cmd, scratch, &emit));
+        let flow = drawbar_usb::block_on(run(&mut device, cmd, scratch, &emit));
         *puppet = device.into_transport();
         (flow, events)
     }
@@ -2674,7 +2674,7 @@ mod wire_tests {
         }
 
         impl Transport for ObserveProgress {
-            async fn write(&mut self, buf: &[u8]) -> nord_usb::Result<()> {
+            async fn write(&mut self, buf: &[u8]) -> drawbar_usb::Result<()> {
                 let msg = Message::decode(buf)?;
                 if msg.service == Service::Program
                     && msg.command == cmd::INFO
@@ -2688,7 +2688,7 @@ mod wire_tests {
                 self.puppet.write(buf).await
             }
 
-            async fn read(&mut self, max: usize) -> nord_usb::Result<Vec<u8>> {
+            async fn read(&mut self, max: usize) -> drawbar_usb::Result<Vec<u8>> {
                 self.puppet.read(max).await
             }
         }
@@ -2707,7 +2707,7 @@ mod wire_tests {
             events,
             first_bank_arrived: false,
         });
-        let flow = nord_usb::block_on(run(
+        let flow = drawbar_usb::block_on(run(
             &mut device,
             scan(ObjectClass::Program),
             &Scratch::default(),
@@ -2767,7 +2767,7 @@ mod wire_tests {
         let lent = std::mem::replace(&mut puppet, Puppet::new(1));
         let mut device = Device::new(lent);
 
-        let flow = nord_usb::block_on(announce(&mut device, &emit));
+        let flow = drawbar_usb::block_on(announce(&mut device, &emit));
         assert!(flow == Flow::Continue);
 
         let announced: Vec<Vec<Partition>> = events
@@ -2810,7 +2810,7 @@ mod wire_tests {
         let mut device = Device::new(Puppet::new(1).laid_out_otherwise());
         let (tx, events) = std::sync::mpsc::channel();
         let emit = Emit::new(tx, egui::Context::default());
-        assert!(nord_usb::block_on(announce(&mut device, &emit)) == Flow::Continue);
+        assert!(drawbar_usb::block_on(announce(&mut device, &emit)) == Flow::Continue);
 
         let rows = events
             .try_iter()
@@ -3132,10 +3132,10 @@ mod wire_tests {
     /// The wire body of `file`, and its CRC-32: what the frames of a write carry, and the
     /// checksum a slot holding it reports.
     fn wire_body(file: &[u8]) -> (std::ops::Range<usize>, u32) {
-        let info = nord_format::cbin::inspect(&mut std::io::Cursor::new(file)).unwrap();
+        let info = drawbar_format::cbin::inspect(&mut std::io::Cursor::new(file)).unwrap();
         let start = info.header.generation.body_start() as usize;
         let body = start..start + info.body_len as usize;
-        let crc = nord_format::crc::crc32(&file[body.clone()]);
+        let crc = drawbar_format::crc::crc32(&file[body.clone()]);
         (body, crc)
     }
 

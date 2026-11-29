@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use nord_usb::{Location, ObjectClass};
+use drawbar_usb::{Location, ObjectClass};
 use serde::{Deserialize, Serialize};
 use toshokan::env::{Blake3, Digest};
 use toshokan::io::Range;
@@ -258,7 +258,7 @@ const TAIL: u64 = 2;
 pub struct Contents;
 
 /// The extensions of the files whose identity reads only their head and their checksum:
-/// the CBIN formats nord-format read when the library's format was set.
+/// the CBIN formats drawbar-format read when the library's format was set.
 ///
 /// ⚠️ Part of the library's format: an identity is how a file is known across renames and
 /// computers, so a name added or removed here makes every tagged file of that extension
@@ -470,7 +470,7 @@ mod tests {
     /// What a link to program slot `slot` holds, made at the checksum `made` and agreed
     /// since on each of `since` in turn.
     fn held(slot: u32, made: u32, since: &[u32]) -> Held {
-        let at = nord_usb::Location { bank: 0, slot };
+        let at = drawbar_usb::Location { bank: 0, slot };
         let held = Held::new(ObjectClass::Program, at, "", print(made)).unwrap();
         let agreed = |held: Held, crc: &u32| held.agreed(print(*crc), "");
         since.iter().fold(held, agreed)
@@ -732,7 +732,7 @@ mod tests {
         let mut edited = piano.clone();
         edited[at] ^= 0xff;
         let body = 0x2c..edited.len();
-        let crc = nord_format::crc::crc32(&edited[body]);
+        let crc = drawbar_format::crc::crc32(&edited[body]);
         edited[0x18..0x1c].copy_from_slice(&crc.to_le_bytes());
         assert_ne!(
             identity("Grand.npno", &piano),
@@ -876,8 +876,8 @@ mod tests {
     #[test]
     fn every_checksummed_extension_is_still_a_cbin_format() {
         for extension in CHECKSUMMED {
-            let format = nord_format::formats::by_extension(extension);
-            let cbin = format.is_some_and(|f| nord_format::cbin_formats().any(|t| t == f.tag));
+            let format = drawbar_format::formats::by_extension(extension);
+            let cbin = format.is_some_and(|f| drawbar_format::cbin_formats().any(|t| t == f.tag));
             assert!(cbin, "{extension}");
         }
     }

@@ -336,7 +336,7 @@ mod tests {
     }
 
     fn now<T>(future: impl std::future::Future<Output = T>) -> T {
-        nord_usb::block_on(future)
+        drawbar_usb::block_on(future)
     }
 
     /// The bytes of the newest edit of `of` a new instance reads in `fs`.

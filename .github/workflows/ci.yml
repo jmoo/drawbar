@@ -75,8 +75,8 @@ jobs:
           cache: downloads
           store-size: 8G
       - run: >-
-          nix build .#drawbar-windows .#nord-cli-windows
-          .#nord-cli-linux-x86_64-tarball .#nord-cli-linux-aarch64-tarball
+          nix build .#drawbar-windows .#drawbar-cli-windows
+          .#drawbar-cli-linux-x86_64-tarball .#drawbar-cli-linux-aarch64-tarball
           .#drawbar-appimage
           --print-build-logs
 

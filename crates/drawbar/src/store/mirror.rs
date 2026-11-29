@@ -1508,7 +1508,7 @@ impl Store {
             // ⚠️ Taken whether or not the stat moved: a file rewritten under the same
             // length and time holds what it holds now, not what its CRC said before.
             if let Some(bytes) = &found.bytes {
-                found.crc = Some(nord_format::crc::crc32(bytes));
+                found.crc = Some(drawbar_format::crc::crc32(bytes));
             }
             record.fingerprint = Some(diff::kept(record.fingerprint, &found));
             record.holds = found.holds();
@@ -3174,18 +3174,19 @@ impl Store {
             .filter_map(|entry| {
                 let name = entry.file_name().into_string().ok()?;
                 let path = entry.path();
-                if !name.starts_with(nord_usb::envelope::RESCUED) {
+                if !name.starts_with(drawbar_usb::envelope::RESCUED) {
                     return None;
                 }
-                if !nord_usb::envelope::is_rescue(&name) {
+                if !drawbar_usb::envelope::is_rescue(&name) {
                     let _ = std::fs::remove_file(&path);
                     return None;
                 }
-                let file = std::fs::File::open(&path).and_then(nord_usb::envelope::Positional::new);
+                let file =
+                    std::fs::File::open(&path).and_then(drawbar_usb::envelope::Positional::new);
                 Some(Rescue {
-                    slot: nord_usb::envelope::Rescued::parse(&name).map(|rescued| rescued.at),
+                    slot: drawbar_usb::envelope::Rescued::parse(&name).map(|rescued| rescued.at),
                     name,
-                    broken: nord_usb::block_on(super::unwhole(file)),
+                    broken: drawbar_usb::block_on(super::unwhole(file)),
                     at: path,
                 })
             })
@@ -3727,7 +3728,7 @@ impl Store {
         };
         let mut print = found.fingerprint();
         if let (None, Some(bytes)) = (print.crc, &found.bytes) {
-            print.crc = Some(nord_format::crc::crc32(bytes));
+            print.crc = Some(drawbar_format::crc::crc32(bytes));
         }
         let name = entity.name.clone();
         let rests = entity.rests().is_some();

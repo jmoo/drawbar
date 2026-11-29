@@ -289,7 +289,7 @@ mod tests {
     use super::*;
     use crate::browser::Kind;
     use crate::testing::{self, context};
-    use nord_usb::ObjectClass;
+    use drawbar_usb::ObjectClass;
 
     #[test]
     fn an_unsaved_row_writes_its_name_with_a_star() {

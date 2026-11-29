@@ -408,7 +408,7 @@ mod tests {
             "drawbar tags 1\nt\t1\tLive\nt\t2\tUnworn\nm\t1\t1\nm\t2\t1\n",
         ]);
         let slot = Came::Slot {
-            class: super::super::keys::class_code(nord_usb::ObjectClass::Program).unwrap(),
+            class: super::super::keys::class_code(drawbar_usb::ObjectClass::Program).unwrap(),
             bank: 1,
             slot: 7,
         };

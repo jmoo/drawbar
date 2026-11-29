@@ -3346,8 +3346,8 @@ mod tests {
         let root = crate::testing::Temp::new();
         let (ctx, mut app) = keyed();
         let program = crate::workspace::Fresh::Program.bytes().unwrap();
-        let at = nord_usb::Location { bank: 0, slot: 0 };
-        let class = nord_usb::ObjectClass::Program;
+        let at = drawbar_usb::Location { bank: 0, slot: 0 };
+        let class = drawbar_usb::ObjectClass::Program;
         let id = app.workspace.view(
             "Grand.ne5p".into(),
             Origin::Device { class, at },
@@ -3531,7 +3531,7 @@ mod tests {
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         let mut app = DrawbarApp::with_library(&cc, None);
-        let at = nord_usb::Location { bank: 6, slot: 3 };
+        let at = drawbar_usb::Location { bank: 6, slot: 3 };
         let fresh = app
             .workspace
             .create(crate::workspace::Fresh::Program, &mut app.log)
@@ -3540,19 +3540,19 @@ mod tests {
         let id = app.workspace.ingest(
             "Africa Split.ne5p".into(),
             Origin::Device {
-                class: nord_usb::ObjectClass::Program,
+                class: drawbar_usb::ObjectClass::Program,
                 at,
             },
             bytes,
             &mut app.log,
         );
         app.device.pretend_scanned(
-            nord_usb::ObjectClass::Program,
+            drawbar_usb::ObjectClass::Program,
             7,
             &["", "", "", "Africa Split"],
         );
         let print = app.workspace.get(id).unwrap().saved_print().unwrap();
-        let class = nord_usb::ObjectClass::Program;
+        let class = drawbar_usb::ObjectClass::Program;
         crate::device::link_copy(&app.device.state, &mut app.workspace, id, class, at, print);
 
         let frame = |app: &mut DrawbarApp, events: Vec<egui::Event>| {
@@ -3595,7 +3595,7 @@ mod tests {
             matches!(
                 acts.as_slice(),
                 [browser::Act::LoadOnInstrument {
-                    class: nord_usb::ObjectClass::Program,
+                    class: drawbar_usb::ObjectClass::Program,
                     at: asked,
                 }] if *asked == at
             ),

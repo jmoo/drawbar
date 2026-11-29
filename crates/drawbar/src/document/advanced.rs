@@ -4,9 +4,9 @@
 //! something read from the instrument, what the instrument says about the slot it came
 //! from.
 
+use drawbar_format::fields::Field;
+use drawbar_usb::{Location, ObjectClass};
 use eframe::egui;
-use nord_format::fields::Field;
-use nord_usb::{Location, ObjectClass};
 
 use super::controls::{self, Sets};
 use super::field;

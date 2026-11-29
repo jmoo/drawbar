@@ -1,6 +1,6 @@
 //! The Sample Editor project document: the `.nsmpproj` text the editor saves and builds
 //! an `nsmp` from, with an instrument's key map, zone rows, and velocity field. What can
-//! be set is what `nord-format` edits in place. Paths match the CLI's (`name`,
+//! be set is what `drawbar-format` edits in place. Paths match the CLI's (`name`,
 //! `zone129.root_key`, `stroke1.loop_start`, `velocity.attack_amount`, `file1.path`):
 //! zones and files are addressed by their stored ids, and a stroke by its global id.
 
@@ -8,12 +8,12 @@ use std::collections::HashMap;
 use std::io::Cursor;
 use std::ops::RangeInclusive;
 
-use eframe::egui;
-use nord_format::formats::nsmpproj::{
+use drawbar_format::formats::nsmpproj::{
     build, PathError, Project, VelocityDefaults, HIGHEST_NOTE, LOWEST_NOTE, MAX_VELOCITY,
 };
-use nord_format::note;
-use nord_format::Entity;
+use drawbar_format::note;
+use drawbar_format::Entity;
+use eframe::egui;
 
 use super::capability::{Fact, Offset, Stands, State as Cap};
 use super::controls::{self, Sets};
@@ -224,12 +224,12 @@ fn trim_ends(start: f64, stop: f64) -> (RangeInclusive<f64>, RangeInclusive<f64>
 /// the registry bodies follow.
 pub fn apply(bytes: &[u8], sets: &[(String, String)]) -> Result<Vec<u8>, String> {
     let mut entity =
-        nord_format::from_stream(&mut Cursor::new(bytes)).map_err(|e| e.to_string())?;
+        drawbar_format::from_stream(&mut Cursor::new(bytes)).map_err(|e| e.to_string())?;
     let project = project_mut(&mut entity).ok_or("not a Sample Editor project")?;
     for (path, value) in sets {
         set(project, path, value)?;
     }
-    nord_format::to_bytes(&entity).map_err(|e| e.to_string())
+    drawbar_format::to_bytes(&entity).map_err(|e| e.to_string())
 }
 
 /// The keyboard a project's zones are laid out over, which the format states.
@@ -622,7 +622,7 @@ pub const CAPABILITIES: Stands = [
     ),
     (
         Cap::ReadOnly,
-        "m_loopDecay, which no control on this face writes — nord-cli does",
+        "m_loopDecay, which no control on this face writes — drawbar-cli does",
     ),
     (Cap::Absent, "a piano library's bank 2"),
     (Cap::Absent, "a piano library's bank 1"),
@@ -640,7 +640,7 @@ pub const CAPABILITIES: Stands = [
 
 /// Where each field the Basic face writes lands in the file.
 ///
-/// A project is text, so these are the keys `nord_format` writes, not byte offsets.
+/// A project is text, so these are the keys `drawbar_format` writes, not byte offsets.
 pub fn offsets(snapshot: &Snapshot) -> Vec<Offset> {
     vec![
         Offset {
@@ -813,7 +813,7 @@ mod tests {
     use super::*;
     use crate::testing::{self, context, Word};
     use crate::workspace::Origin;
-    use nord_format::formats::nsmpproj::NewZone;
+    use drawbar_format::formats::nsmpproj::NewZone;
 
     fn project_bytes() -> Vec<u8> {
         project_of(&[48, 72])
@@ -832,7 +832,7 @@ mod tests {
             })
             .collect();
         let project = Project::new("Marimba", &zones, 0).unwrap();
-        nord_format::to_bytes(&Entity::SampleProject(project)).unwrap()
+        drawbar_format::to_bytes(&Entity::SampleProject(project)).unwrap()
     }
 
     /// The header's loud action for a project at `Marimba/Marimba.nsmpproj` whose zones
@@ -855,7 +855,7 @@ mod tests {
     /// holding files at `wavs`: WAV assets, and hidden files where drawbar does not open
     /// the name.
     fn loud_of(project: Project, wavs: &[&str], building: bool) -> Loud {
-        let bytes = nord_format::to_bytes(&Entity::SampleProject(project)).unwrap();
+        let bytes = drawbar_format::to_bytes(&Entity::SampleProject(project)).unwrap();
         let mut log = crate::log::Log::default();
         let mut workspace = crate::workspace::Workspace::new(context());
         let origin = crate::workspace::Origin::File("Marimba.nsmpproj".into());
@@ -929,7 +929,7 @@ mod tests {
             0,
         )
         .unwrap();
-        let bytes = nord_format::to_bytes(&Entity::SampleProject(project)).unwrap();
+        let bytes = drawbar_format::to_bytes(&Entity::SampleProject(project)).unwrap();
         let mut log = crate::log::Log::default();
         let mut workspace = Workspace::new(context());
         let id = workspace.ingest("Marimba.nsmpproj".into(), Origin::Fresh, bytes, &mut log);
@@ -983,7 +983,7 @@ mod tests {
             })
             .collect();
         let project = Project::new("Marimba", &zones, 0).unwrap();
-        let bytes = nord_format::to_bytes(&Entity::SampleProject(project)).unwrap();
+        let bytes = drawbar_format::to_bytes(&Entity::SampleProject(project)).unwrap();
         let id = placed(&mut workspace, "Marimba/Marimba.nsmpproj", bytes);
         workspace.read_now([id], &mut log);
         let mut located = Located::default();
@@ -1017,7 +1017,7 @@ mod tests {
         );
 
         let edited = Project::new("Marimba", &zones, 1).unwrap();
-        let edited = nord_format::to_bytes(&Entity::SampleProject(edited)).unwrap();
+        let edited = drawbar_format::to_bytes(&Entity::SampleProject(edited)).unwrap();
         workspace.replace_bytes(id, edited, crate::workspace::Cause::User, &mut log);
         workspace.read_now([id], &mut log);
         assert!(workspace.layout() == layout);
@@ -1129,7 +1129,7 @@ mod tests {
     }
 
     fn read_back(bytes: &[u8]) -> Snapshot {
-        let entity = nord_format::from_stream(&mut Cursor::new(bytes)).unwrap();
+        let entity = drawbar_format::from_stream(&mut Cursor::new(bytes)).unwrap();
         snapshot(&entity).unwrap().unwrap()
     }
 
@@ -1148,13 +1148,13 @@ mod tests {
         )
         .unwrap();
 
-        let entity = nord_format::from_stream(&mut Cursor::new(&out)).unwrap();
+        let entity = drawbar_format::from_stream(&mut Cursor::new(&out)).unwrap();
         let snapshot = snapshot(&entity).unwrap().unwrap();
         assert_eq!(snapshot.name, "Vibes");
         let zone = snapshot.zones.iter().find(|z| z.id == 129).unwrap();
         assert_eq!(zone.root_key, 36);
         assert_eq!(snapshot.files[0].path, "verylow.wav");
-        assert_eq!(nord_format::to_bytes(&entity).unwrap(), out);
+        assert_eq!(drawbar_format::to_bytes(&entity).unwrap(), out);
     }
 
     #[test]

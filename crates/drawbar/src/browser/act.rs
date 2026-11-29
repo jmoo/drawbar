@@ -1,7 +1,7 @@
 //! What the browser asks for, and [`apply`], which runs it against the workspace, the
 //! device and the tabs.
 
-use nord_usb::{Location, ObjectClass};
+use drawbar_usb::{Location, ObjectClass};
 
 use super::drag::{Item, Kind};
 use super::Browser;
@@ -2050,8 +2050,8 @@ mod tests {
 
     /// What a walk or a write reports of a program slot at `at` holding `name`, with no
     /// checksum.
-    fn program_slot(at: Location, name: &str) -> nord_usb::wire::ProgramInfo {
-        nord_usb::wire::ProgramInfo {
+    fn program_slot(at: Location, name: &str) -> drawbar_usb::wire::ProgramInfo {
+        drawbar_usb::wire::ProgramInfo {
             location: at,
             body_len: 121,
             format: "ne5p".into(),

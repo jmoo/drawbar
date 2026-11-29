@@ -1,4 +1,4 @@
-//! drawbar: an egui app built on [`nord_format`] and `nord-usb`.
+//! drawbar: an egui app built on [`drawbar_format`] and `drawbar-usb`.
 //!
 //! The same shell runs as a native window and as a wasm module in a browser tab.
 

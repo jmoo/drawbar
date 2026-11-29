@@ -5,9 +5,9 @@ A failing test should say which behavior or contract broke. The rules are in
 Two file-driven sweeps carry most of the evidence: a specimen joins the format
 sweep by being readable, and a capture joins the replay sweep by existing.
 
-## nord-format
+## drawbar-format
 
-`cargo test -p nord-format` runs the unit tests, a dispatch test that synthesizes
+`cargo test -p drawbar-format` runs the unit tests, a dispatch test that synthesizes
 a file for every registered tag and round-trips it through both container
 generations, the Stage body tests, and the specimen sweep over `tests/fixtures`:
 files this crate's own writers produced, with sidecars recording what was set.
@@ -31,24 +31,24 @@ was rendered from, the file another was edited from. A tree without sidecars
 still gets the round trips and the per-kind claims. A bit-ownership test flips
 every claimed body bit in the fixtures and one file of each container shape, and
 requires that it change only the field that claims it, or be refused. `nix build
-.#nord.nord-format-corpus` runs the suite over the private corpus, whose
+.#nord.drawbar-format-corpus` runs the suite over the private corpus, whose
 sidecars say the most.
 
-## nord-usb
+## drawbar-usb
 
 ```sh
-cargo test -p nord-usb --features replay
+cargo test -p drawbar-usb --features replay
 ```
 
 The replay tests drive the whole stack from recorded captures and check that the
 bytes the crate emits are the bytes Nord Sound Manager sent. `replay` is not a
-default feature. Without it, `cargo test -p nord-usb` verifies none of the wire
+default feature. Without it, `cargo test -p drawbar-usb` verifies none of the wire
 encoding. The Nix build enables it.
 
 `tests/replay` runs one trial per script under `tests/scripts`, and under the
 corpus with `--features corpus`, and `nord … --record <path>` writes a script.
 The script format and what each trial checks are in
-[`crates/nord-usb/tests/scripts/README.md`](https://github.com/jmoo/drawbar/blob/master/crates/nord-usb/tests/scripts/README.md).
+[`crates/drawbar-usb/tests/scripts/README.md`](https://github.com/jmoo/drawbar/blob/master/crates/drawbar-usb/tests/scripts/README.md).
 
 ## drawbar on an instrument
 
@@ -69,7 +69,7 @@ is free, and run them one at a time:
 DRAWBAR_HARDWARE=1 cargo test -p drawbar --lib device::hardware -- --ignored --test-threads=1 --nocapture
 ```
 
-nord-cli reads the source objects, reads back what drawbar wrote, and deletes it
+drawbar-cli reads the source objects, reads back what drawbar wrote, and deletes it
 again; `DRAWBAR_HARDWARE_NORD` names its binary when it is not `nord` on the
 path. The sources are slots on the instrument:
 
@@ -94,9 +94,9 @@ DRAWBAR_HARDWARE=1 cargo test -p drawbar --lib device::links_on_hardware -- --ig
 ```
 
 It writes to programs 7:6 and 7:44, which must be empty when it starts, to
-programs 8:1 to 8:12, which it reads first with nord-cli and puts back, and to
+programs 8:1 to 8:12, which it reads first with drawbar-cli and puts back, and to
 one empty sample slot under a name starting `drawbar-hw-`. Every test restores
-them when it ends. `DRAWBAR_HARDWARE_NORD` names nord-cli's binary as for the
+them when it ends. `DRAWBAR_HARDWARE_NORD` names drawbar-cli's binary as for the
 first suite, and `DRAWBAR_HARDWARE_SMALL_SAMPLE` names the sample file it sends; it
 defaults to the demo `drawbar-pad.nsmp` fixture.
 

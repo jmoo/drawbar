@@ -257,7 +257,7 @@ mod tests {
         let entry = Entry {
             name: name.to_string(),
             len: bytes.len() as u64,
-            crc: nord_format::crc::crc32(bytes),
+            crc: drawbar_format::crc::crc32(bytes),
             modified: None,
         };
         (entry, bytes.to_vec())
@@ -355,7 +355,7 @@ mod tests {
         let (entry, bytes) = &back[1];
         assert_eq!(entry.name, "Set/a.ne5p");
         assert_eq!(bytes, b"another tool's bytes");
-        assert_eq!(entry.crc, nord_format::crc::crc32(bytes));
+        assert_eq!(entry.crc, drawbar_format::crc::crc32(bytes));
     }
 
     #[test]

@@ -5,8 +5,8 @@
 //! read [`menus`], `DrawbarApp::offer`, and [`shortcut`], so a command is named, bound,
 //! and gated in one place.
 
+use drawbar_usb::ObjectClass;
 use eframe::egui;
-use nord_usb::ObjectClass;
 
 use crate::app::{accent, DrawbarApp, ThemeChoice};
 use crate::browser::{bulk, Act, Bulk};
@@ -1308,7 +1308,7 @@ mod tests {
 
         app.browser.check(Item::Slot {
             class: ObjectClass::Program,
-            at: nord_usb::Location { bank: 0, slot: 0 },
+            at: drawbar_usb::Location { bank: 0, slot: 0 },
         });
         assert_eq!(
             exports(&mut app),

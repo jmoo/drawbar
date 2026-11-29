@@ -179,7 +179,7 @@ fn restore(kept: Vec<Restored>, workspace: &mut Workspace, log: &mut Log) -> Opt
         };
         let left = !entity.is_unsaved()
             && !entity.unread()
-            && nord_format::crc::crc32(&entity.bytes) == whole
+            && drawbar_format::crc::crc32(&entity.bytes) == whole
             && entity.held_on(&keyboard) == Some(&after);
         if !left {
             changed.push(id);
@@ -238,7 +238,7 @@ fn stands(workspace: &Workspace, keyboard: &Keyboard, id: u64, left: Option<&Lin
     now.map(slot) == left.map(slot)
 }
 
-fn slot(held: &Held) -> (nord_usb::ObjectClass, Spot) {
+fn slot(held: &Held) -> (drawbar_usb::ObjectClass, Spot) {
     (held.class(), held.spot.clone())
 }
 

@@ -9,7 +9,7 @@ use std::cell::Cell;
 use std::num::NonZero;
 use std::rc::Rc;
 
-use nord_format::formats::nsmp::codec::FIELD_RATE;
+use drawbar_format::formats::nsmp::codec::FIELD_RATE;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast as _, JsValue};
 use web_sys::{AudioBufferSourceNode, AudioContext, AudioScheduledSourceNode};

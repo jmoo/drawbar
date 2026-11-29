@@ -3,13 +3,13 @@
 //! One table maps a registry path to its section and the label the panel prints beside
 //! it; a second maps a stored value's spelling to the words a player would use for it.
 //! Both fall back when a lookup misses: an unmapped field shows a prettified path, so a
-//! field added to `nord-format` still appears, unpolished.
+//! field added to `drawbar-format` still appears, unpolished.
 //!
 //! Only English is embedded, and no module above this one spells a field name itself.
 
 use std::borrow::Borrow;
 
-use nord_usb::{Location, ObjectClass};
+use drawbar_usb::{Location, ObjectClass};
 
 use crate::browser::{Kind, Qualifier};
 
@@ -63,7 +63,7 @@ pub const SETTINGS_SECTIONS: [Section; 4] = [
 ///
 /// Alphabetical by path inside each section; a test enforces this.
 /// Display order is not this order: a document is laid out by the
-/// `nord_format::panel::Panel` its format declares, resolved in `document::field`.
+/// `drawbar_format::panel::Panel` its format declares, resolved in `document::field`.
 const FIELDS: &[(Section, &[(&str, &str)])] = &[
     (
         Section::Keyboard,
@@ -279,7 +279,7 @@ pub fn label(path: &str) -> String {
 }
 
 /// Which part of the document a field belongs in, or `None` where the table places it
-/// nowhere, as with a field newly declared in `nord-format`.
+/// nowhere, as with a field newly declared in `drawbar-format`.
 pub fn section(path: &str) -> Option<Section> {
     entry(path).map(|(section, _)| section)
 }
@@ -306,7 +306,7 @@ pub fn title(segment: &str) -> String {
     }
 }
 
-/// Value spellings, keyed by the way `nord-format` spells them back.
+/// Value spellings, keyed by the way `drawbar-format` spells them back.
 ///
 /// Only where the stored spelling is unfriendly. `V1` and `C1` are the panel's own
 /// vibrato names and are left alone; numbers and note names speak for themselves.
@@ -461,7 +461,7 @@ fn vocabulary(path: &str) -> Option<Vocabulary> {
 
 /// A stored value as the UI shows it.
 ///
-/// For display only. A caller must keep `raw`, the spelling `nord-format` reads and
+/// For display only. A caller must keep `raw`, the spelling `drawbar-format` reads and
 /// accepts.
 pub fn value_label(path: &str, raw: &str) -> String {
     if let Some(n) = unrecognized(raw) {
@@ -479,7 +479,7 @@ pub fn value_label(path: &str, raw: &str) -> String {
 
 /// The stored number behind a value the library could not name.
 ///
-/// `nord-format` renders one as `unknown (5)`; no named value has that form.
+/// `drawbar-format` renders one as `unknown (5)`; no named value has that form.
 pub fn unrecognized(raw: &str) -> Option<u32> {
     raw.strip_prefix("unknown (")?
         .strip_suffix(')')?
@@ -503,7 +503,7 @@ pub fn carries_tag(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(stem, tag)| {
         !stem.trim().is_empty()
             && ((2..=5).contains(&tag.len())
-                || tag.eq_ignore_ascii_case(nord_format::formats::nsmpproj::FORMAT))
+                || tag.eq_ignore_ascii_case(drawbar_format::formats::nsmpproj::FORMAT))
             && tag.chars().all(|c| c.is_ascii_alphanumeric())
             && tag.chars().any(|c| c.is_ascii_alphabetic())
     })

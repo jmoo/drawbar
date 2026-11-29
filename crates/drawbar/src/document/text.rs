@@ -2,8 +2,8 @@
 //!
 //! [`read`] alone decides which bytes are a note.
 
+use drawbar_format::util::FileType;
 use eframe::egui;
-use nord_format::util::FileType;
 
 use super::controls::Sets;
 use crate::workspace::LocalEntity;
@@ -56,7 +56,7 @@ impl std::fmt::Display for NotText {
 /// The text these bytes hold, or why they are not a note.
 ///
 /// UTF-8 of at most [`MAX_BYTES`], holding no control character but tab and the two
-/// line breaks, and not opening with the magic of a format `nord-format` decodes. An
+/// line breaks, and not opening with the magic of a format `drawbar-format` decodes. An
 /// empty file is a note.
 pub fn read(bytes: &[u8]) -> Result<&str, NotText> {
     if bytes.len() > MAX_BYTES {
@@ -81,9 +81,9 @@ fn written(c: char) -> bool {
     !c.is_control() || matches!(c, '\t' | '\n' | '\r')
 }
 
-/// The format whose magic opens these bytes, among those `nord-format` decodes.
+/// The format whose magic opens these bytes, among those `drawbar-format` decodes.
 fn claimed(bytes: &[u8]) -> Option<&'static str> {
-    let peeked = nord_format::util::peek(&mut std::io::Cursor::new(bytes)).ok()?;
+    let peeked = drawbar_format::util::peek(&mut std::io::Cursor::new(bytes)).ok()?;
     match peeked.file_type {
         // Recognized but decoded by nothing, so text that begins with `<` stays text.
         FileType::Xml => None,

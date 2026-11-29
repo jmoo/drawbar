@@ -503,7 +503,7 @@ fn an_edit_the_build_would_refuse_is_refused() {
     let builds = |bytes: &[u8]| {
         let frames = wav::layout(bytes).unwrap().frames();
         let marks = wav::read_marks(bytes).unwrap();
-        nord_format::take::build::cuts("take.wav", &marks, frames).map(|cuts| cuts.len())
+        drawbar_format::take::build::cuts("take.wav", &marks, frames).map(|cuts| cuts.len())
     };
     let (out, _) = apply(
         &bytes,
@@ -565,11 +565,17 @@ fn a_hit_is_renamed_every_region_of_it() {
 
     assert_eq!(
         hit::named("B4 v30"),
-        Ok((71, nord_format::formats::npno::encode::LayerTag::Value(30)))
+        Ok((
+            71,
+            drawbar_format::formats::npno::encode::LayerTag::Value(30)
+        ))
     );
     assert_eq!(
         hit::named("c4 l01"),
-        Ok((60, nord_format::formats::npno::encode::LayerTag::Index(1)))
+        Ok((
+            60,
+            drawbar_format::formats::npno::encode::LayerTag::Index(1)
+        ))
     );
     assert!(hit::named("B4").is_err() && hit::named("H4 v30").is_err());
 }
@@ -578,7 +584,7 @@ fn a_hit_is_renamed_every_region_of_it() {
 /// does not mark; with no menu edit this frame, a refusal leaves the pick alone.
 #[test]
 fn a_refused_edit_puts_the_pick_back() {
-    use nord_format::formats::npno::encode::LayerTag;
+    use drawbar_format::formats::npno::encode::LayerTag;
     let mut state = opened(&marked_take(&[0.9, 0.3]));
     let was = Some((69, LayerTag::Value(22)));
     state.view.picked = was;
@@ -614,7 +620,7 @@ fn a_resonance_hit_s_fade_is_renamed_with_it() {
     let labels: Vec<&str> = marks.regions.iter().map(|r| r.label.as_str()).collect();
     assert_eq!(labels, ["058-b1-v22", "058-b1-v22-fade"]);
     let frames = wav::layout(&out).unwrap().frames();
-    assert!(nord_format::take::build::cuts("take.wav", &marks, frames).is_ok());
+    assert!(drawbar_format::take::build::cuts("take.wav", &marks, frames).is_ok());
 }
 
 #[test]

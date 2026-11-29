@@ -60,7 +60,7 @@ pub(super) const DETECT_ASK_WIDTH: f32 = 440.0;
 impl Default for Detect {
     fn default() -> Detect {
         Detect {
-            limit: nord_format::take::plan::MIN_SNR_DB,
+            limit: drawbar_format::take::plan::MIN_SNR_DB,
             running: None,
             found: None,
             asking: false,

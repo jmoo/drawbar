@@ -1,5 +1,5 @@
 [book]
-description = "Learn to organize, edit, and transfer Nord sounds with drawbar and nord-cli."
+description = "Learn to organize, edit, and transfer Nord sounds with drawbar and drawbar-cli."
 language = "en"
 src = "src"
 title = "drawbar"
@@ -25,3 +25,8 @@ command = "mdbook-mermaid"
 # Pages that moved, for links made before the move.
 [output.html.redirect]
 "/drawbar/this-computer.html" = "backup.html"
+"/nord-cli/editing.html" = "../drawbar-cli/editing.html"
+"/nord-cli/files.html" = "../drawbar-cli/files.html"
+"/nord-cli/instrument.html" = "../drawbar-cli/instrument.html"
+"/nord-cli/libraries.html" = "../drawbar-cli/libraries.html"
+"/nord-cli/overview.html" = "../drawbar-cli/overview.html"

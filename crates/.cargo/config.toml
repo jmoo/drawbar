@@ -1,5 +1,5 @@
 # ⚠️ WebUSB is gated behind `web_sys_unstable_apis` in web-sys. Without this flag the
-# `Usb*` bindings do not exist, and `nord-usb`'s `web` feature fails to compile with
+# `Usb*` bindings do not exist, and `drawbar-usb`'s `web` feature fails to compile with
 # "no `UsbDevice` in the root". It is scoped to the wasm target, so host builds are
 # untouched.
 #

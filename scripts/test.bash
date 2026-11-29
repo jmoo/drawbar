@@ -18,4 +18,4 @@ bin=$(cargo build --locked --workspace --profile release-tests --features "$feat
   --message-format json | jq -r 'select(.reason == "compiler-artifact" and .target.name == "nord")
   | .executable // empty')
 if command -v cygpath >/dev/null; then bin=$(cygpath -u "$bin"); fi
-bash nord-cli/checks/check.sh "$bin"
+bash drawbar-cli/checks/check.sh "$bin"

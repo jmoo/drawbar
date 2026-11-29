@@ -90,13 +90,13 @@ pub fn outside_name(from: &Outside) -> String {
 
 /// A file outside the library, read by range.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn outside_source(from: &Outside) -> std::io::Result<impl nord_usb::FileSource> {
-    nord_usb::envelope::Positional::new(std::fs::File::open(from)?)
+pub fn outside_source(from: &Outside) -> std::io::Result<impl drawbar_usb::FileSource> {
+    drawbar_usb::envelope::Positional::new(std::fs::File::open(from)?)
 }
 
 /// A file outside the library, read by range.
 #[cfg(target_arch = "wasm32")]
-pub fn outside_source(from: &Outside) -> std::io::Result<impl nord_usb::FileSource> {
+pub fn outside_source(from: &Outside) -> std::io::Result<impl drawbar_usb::FileSource> {
     Ok(crate::ondisk::Sliced::new(from.clone()))
 }
 
@@ -267,7 +267,7 @@ impl Fingerprint {
     /// What `bytes`, written at `path` and found there with `stat`, are known by.
     pub fn of(path: &LibPath, stat: Stat, bytes: &[u8]) -> Fingerprint {
         Fingerprint {
-            crc: Some(nord_format::crc::crc32(bytes)),
+            crc: Some(drawbar_format::crc::crc32(bytes)),
             identity: keys::identity_of_bytes(path, bytes),
             ..Fingerprint::unread(stat)
         }
@@ -305,7 +305,7 @@ impl Fingerprint {
     /// Whether `bytes` are the contents this fingerprint was taken of, whenever they were
     /// written. Never, for a fingerprint without a CRC.
     pub fn holds(&self, bytes: &[u8]) -> bool {
-        self.len == bytes.len() as u64 && self.crc == Some(nord_format::crc::crc32(bytes))
+        self.len == bytes.len() as u64 && self.crc == Some(drawbar_format::crc::crc32(bytes))
     }
 
     /// The length and CRC that recognize these contents at another path.
@@ -388,10 +388,10 @@ impl Found {
 /// what the slot held, so nothing sweeps it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Rescue {
-    /// Its file's name: [`nord_usb::envelope::rescue_name_for`], numbered where taken.
+    /// Its file's name: [`drawbar_usb::envelope::rescue_name_for`], numbered where taken.
     pub name: String,
     /// The slot it came off, as its name says.
-    pub slot: Option<nord_usb::Location>,
+    pub slot: Option<drawbar_usb::Location>,
     /// Where it is, outside every library: on the desktop, a path; in the browser, its
     /// path in the browser's storage for drawbar.
     pub at: std::path::PathBuf,
@@ -404,9 +404,9 @@ pub struct Rescue {
 }
 
 /// Why `file` does not read as one whole Nord file, where it does not.
-async fn unwhole(file: std::io::Result<impl nord_usb::FileSource>) -> Option<String> {
+async fn unwhole(file: std::io::Result<impl drawbar_usb::FileSource>) -> Option<String> {
     let verified = match file {
-        Ok(mut file) => nord_usb::envelope::verify(&mut file).await.map(drop),
+        Ok(mut file) => drawbar_usb::envelope::verify(&mut file).await.map(drop),
         Err(e) => Err(e.into()),
     };
     verified.err().map(|e| e.to_string())

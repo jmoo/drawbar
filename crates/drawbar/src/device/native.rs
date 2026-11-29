@@ -8,9 +8,9 @@ use std::sync::mpsc::{self, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use drawbar_usb::device::Device;
+use drawbar_usb::transport::{usb, UsbTransport};
 use eframe::egui;
-use nord_usb::device::Device;
-use nord_usb::transport::{usb, UsbTransport};
 
 use super::scratch::Scratch;
 use super::worker::{self, Emit, Flow};
@@ -66,20 +66,20 @@ impl Link {
                     return;
                 }
             };
-            let mut flow = nord_usb::block_on(worker::announce(&mut device, &emit));
+            let mut flow = drawbar_usb::block_on(worker::announce(&mut device, &emit));
             // `recv` ends when the UI drops its sender, so a disconnect that races the
             // thread still stops it.
             if flow == Flow::Continue {
                 flow = Flow::Released;
                 while let Ok(cmd) = rx.recv() {
-                    flow = nord_usb::block_on(worker::run(&mut device, cmd, &scratch, &emit));
+                    flow = drawbar_usb::block_on(worker::run(&mut device, cmd, &scratch, &emit));
                     if flow != Flow::Continue {
                         break;
                     }
                 }
             }
             // Dropping the device drops its transport and releases the claimed interface,
-            // so Nord Sound Manager and nord-cli can claim it.
+            // so Nord Sound Manager and drawbar-cli can claim it.
             drop(device);
             emit.send(DeviceEvent::Disconnected {
                 lost: flow == Flow::Lost,

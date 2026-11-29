@@ -74,7 +74,7 @@ lets you try a demo piano without a keyboard. If something goes wrong, see
 
 - **The `nord` command** inspects files, makes the same edit across several
   patches and copies sounds to and from a keyboard, from a terminal. Start with
-  its [overview](nord-cli/overview.md).
+  its [overview](drawbar-cli/overview.md).
 - **Reference** is for developers: [building from source](reference/building.md),
   the [file formats](reference/file-formats.md), the USB protocol and how to
   contribute. The source is on [GitHub](https://github.com/jmoo/drawbar).

@@ -8,7 +8,7 @@ use std::num::NonZero;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use nord_format::formats::nsmp::codec::FIELD_RATE;
+use drawbar_format::formats::nsmp::codec::FIELD_RATE;
 use rodio::stream::{DeviceSinkBuilder, MixerDeviceSink};
 use rodio::{ChannelCount, SampleRate, Source};
 
