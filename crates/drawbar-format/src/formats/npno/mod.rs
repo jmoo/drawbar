@@ -957,26 +957,6 @@ impl<'a> Library<'a> {
         &self.strokes
     }
 
-    /// This library's prefix and stroke records with no audio: what an
-    /// [`encode::Donor::Template`] reads. [`Library::to_body`] refuses it.
-    pub fn without_audio(&self) -> Library<'static> {
-        Library {
-            header: self.header.clone(),
-            prefix: self.prefix.clone(),
-            channels: self.channels,
-            strokes: self
-                .strokes
-                .iter()
-                .map(|stroke| Stroke {
-                    root: stroke.root,
-                    record: stroke.record,
-                    audio: Cow::Owned(Vec::new()),
-                    from: stroke.from.clone(),
-                })
-                .collect(),
-        }
-    }
-
     /// Retrim the `index`-th stroke, in the unit [`Stroke::trim`] reads. An index past
     /// the directory is refused, and so is a trim outside [`Version::trims`], which
     /// would silence the stroke.
@@ -2232,21 +2212,21 @@ mod tests {
         assert_eq!(library.name(), ("Test Piano".into(), "Variant".into()));
     }
 
-    /// A library with its audio dropped is a donor. Laying it out would write block
-    /// counts that no audio backs.
+    /// Laying out a stroke without its audio would write block counts that no audio
+    /// backs.
     #[test]
     fn a_stroke_holding_other_than_the_blocks_its_record_states_is_not_laid_out() {
         let piano = Build::new().piano();
-        let library = piano.library().unwrap();
+        let mut library = piano.library().unwrap();
         assert!(library.to_body().is_ok());
 
-        let skeleton = library.without_audio();
-        let error = skeleton
+        library.strokes[0].audio = Cow::Owned(Vec::new());
+        let error = library
             .to_body()
             .expect_err("expected a refusal")
             .to_string();
         assert!(error.contains("stroke 0 holds 0 audio bytes"), "{error}");
-        assert!(skeleton.body_len().is_err());
+        assert!(library.body_len().is_err());
     }
 
     /// Setting one half of the field leaves the other half's bytes as stored, padding

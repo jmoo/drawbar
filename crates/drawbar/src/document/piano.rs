@@ -3422,7 +3422,7 @@ const CAPABILITIES: Stands = [
     (Cap::ReadOnly, "per file"),
     (
         Cap::Editable,
-        "File › New › Piano library (.npno)… builds one from WAVs; a template is optional",
+        "File › New › Piano library (.npno)… builds one from WAVs",
     ),
     (Cap::Editable, "strokes are self-contained"),
     (Cap::Editable, "banks, layers, range"),

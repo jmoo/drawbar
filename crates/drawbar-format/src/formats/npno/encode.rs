@@ -1,7 +1,7 @@
 //! Writing a piano library: recordings coded into blocks, and a container laid out
 //! around them.
 //!
-//! [`build`] takes a [`Donor`] and a set of [`Recording`]s (one per root note, [`Bank`]
+//! [`build`] takes [`Rules`] and a set of [`Recording`]s (one per root note, [`Bank`]
 //! and velocity layer, with frames at [`codec::RATE`]) and returns a [`Library`] that
 //! the parent module's writer turns into a file.
 //!
@@ -50,18 +50,11 @@
 //! A stroke record carries fields no audio predicts: fifteen one-pole decay
 //! coefficients, a velocity window, a per-stroke identifier, and two bytes the later
 //! streams use. The audio does not predict the prefix's per-note tables and playback
-//! parameters either. [`build`] gets them from a [`Donor`]. The trim follows the
-//! recording's layer value, except in a [`Version::V6`] library built from [`Rules`],
-//! where it follows the recording's level.
-//!
-//! [`Donor::Template`] copies them from a library: for each recording, from the
-//! template stroke of the same bank and nearest root. The instrument accepts them, but
-//! they carry the vendor's tuning of a different instrument.
-//!
-//! [`Donor::Rules`] states them instead, so a library can be written from recordings
+//! parameters either. [`Rules`] state them, so a library is written from recordings
 //! alone: a decay over each stroke and a fade over each held loop as vendor libraries
 //! of that kind of instrument apply them, a fade at key-up, and the damper covering the
-//! keys that kind of instrument damps.
+//! keys that kind of instrument damps. The trim follows the recording's level in a
+//! [`Version::V6`] library, and its layer value in a [`Version::V5`] one.
 //!
 //! The key-up fade takes its values from vendor electric pianos. On an attack stroke it
 //! takes a note 40 dB down in 25 to 35 ms, where 0 cuts it 40 dB within 10 ms.
@@ -73,19 +66,18 @@
 //! the last block is filled out with the loop again, so the stroke ends where a vendor
 //! stroke does. The marks state the loop and the blocks around its start. A held note
 //! repeats the loop until the key is released, fading from the loop's start at the rate
-//! the stroke states. Confirmed on hardware. A rule-written loop fades at
+//! the stroke states. Confirmed on hardware. A loop fades at
 //! [`Rules::loop_fade`], faster up the keyboard, as a vendor loop of the same kind does.
 //! A recording without a loop declares none, and plays to its end.
 
 use super::codec::{self, MAX_ORDER, MAX_WIDTH, MIN_WIDTH, OVERLAP};
 use super::Version;
 use super::{
-    be32, block_bytes, midi_key, put16, put32, Bank, Library, Loop, Stroke, CNSP_MAGIC,
-    DAMPER_TOP_AT, DECAYS, DECAY_PER_UNIT, DIRECTORY_AT, FINE_TUNE_AT, FORMAT, GAIN_AT, KEY_MAP_AT,
-    KIND_AT, LADDER_UNITY, MARKS, NOTES, RECORD, REC_BANK, REC_BLOCKS, REC_DECAY, REC_DECAYS,
-    REC_FRAMES, REC_ID, REC_LAYER, REC_MARKS, REC_MARK_BLOCK, REC_NOTE_OFF, REC_SEEDS, REC_START,
-    REC_THRESHOLD, REC_TRIM, REC_WINDOW, RELEASE_LEVEL_AT, SEEDS, UNCOVERED, V6_MOST_BOOST,
-    VERSION_AT, VERSION_ECHO_AT,
+    block_bytes, midi_key, put16, put32, Bank, Library, Loop, Stroke, CNSP_MAGIC, DAMPER_TOP_AT,
+    DECAYS, DECAY_PER_UNIT, DIRECTORY_AT, FINE_TUNE_AT, FORMAT, GAIN_AT, KEY_MAP_AT, KIND_AT,
+    LADDER_UNITY, MARKS, NOTES, RECORD, REC_BANK, REC_BLOCKS, REC_DECAY, REC_DECAYS, REC_FRAMES,
+    REC_ID, REC_LAYER, REC_MARKS, REC_MARK_BLOCK, REC_NOTE_OFF, REC_SEEDS, REC_THRESHOLD, REC_TRIM,
+    REC_WINDOW, RELEASE_LEVEL_AT, SEEDS, UNCOVERED, V6_MOST_BOOST, VERSION_AT, VERSION_ECHO_AT,
 };
 use crate::cbin::Header;
 use crate::error::{try_with_capacity, try_zeroed, Error, ParseError};
@@ -103,14 +95,14 @@ const WIDTHS: usize = MAX_WIDTH as usize + 1;
 
 /// What a library states about itself besides its strokes. Everything else, such as
 /// the stream version, the per-note tables and the word at body `0x06`, comes from the
-/// [`Donor`] given to [`build`].
+/// [`Rules`] given to [`build`].
 #[derive(Debug, Clone)]
 pub struct Options {
     /// The half of the `Name#Variant` field before the separator.
     pub name: String,
     /// The half after it, whose last word a Stage 4 shows as the library's size.
     /// Confirmed on hardware. A [`Version::V6`] library states it as its description
-    /// too, so a template's description is not carried over.
+    /// too.
     pub variant: String,
 }
 
@@ -126,18 +118,6 @@ impl Options {
         self.variant = variant.to_owned();
         self
     }
-}
-
-/// Where [`build`] gets the fields no audio predicts.
-#[derive(Debug, Clone)]
-pub enum Donor<'a> {
-    /// A library to copy them from: its prefix whole, and per stroke the decay
-    /// coefficients of its nearest stroke of the same bank. A loop whose donor states no
-    /// loop fade fades as the template's kind of instrument does, a grand's where the
-    /// kind is not one [`Kind`] names.
-    Template(&'a Library<'a>),
-    /// Rules that state them, for a library built from recordings alone.
-    Rules(Rules),
 }
 
 /// The kind of instrument a library states it holds, at body `0x18`.
@@ -296,7 +276,7 @@ pub const ALL_KEYS_DAMPED: u8 = 109;
 /// The [`Rules::gain`] a library states unless a caller says otherwise: +5.0 dB.
 pub const DEFAULT_GAIN: i8 = 50;
 
-/// What a library states about its playback where no template donates it.
+/// What a library states about its playback.
 ///
 /// These are the parameters a recording cannot carry: the library is heard at
 /// [`Rules::gain`], each stroke is trimmed as [`build`] says, it decays from note-on
@@ -389,7 +369,7 @@ pub struct Recording {
     pub sustain: Option<Loop>,
     /// How far under its own attack a release stroke was recorded, in decibels: under
     /// the attack stroke of its root at its layer, both measured as [`build`] measures
-    /// a stroke's level, before either was raised. A [`Version::V6`] library from rules
+    /// a stroke's level, before either was raised. A [`Version::V6`] library
     /// plays such a release at that balance with its attack, as [`release_under`] lifts
     /// it. Without it a release plays 18 dB under its root's loudest attack, and the
     /// value is ignored on other strokes and in other libraries.
@@ -569,48 +549,35 @@ pub fn layer_values(
     Ok(values)
 }
 
-/// Build a library from recordings, taking from `donor` every field the audio does
+/// Build a library from recordings, taking from `rules` every field the audio does
 /// not decide.
 ///
 /// The recordings may arrive in any order. The directory sorts them by root, then bank,
 /// then layer, the ascending root order the per-root counts require. The key map routes
-/// every key up to one semitone above the highest root. The per-key fine tune starts at
-/// zero, even with a template.
+/// every key up to one semitone above the highest root.
 ///
-/// Built against a template, or from rules in a [`Version::V5`] library, an attack or
-/// resonance stroke is trimmed 3 dB more than its layer value states and a release
-/// stroke 12 dB. A [`Version::V6`] library built from rules is trimmed by the strokes'
-/// levels instead. Each attack or resonance stroke plays at the level of its root's
-/// loudest layer in its bank, less 3 dB, raised at a rate per [`Kind`] for each unit of
-/// layer value above the loudest's, and each release stroke is trimmed 18 dB under its root's
-/// loudest attack stroke. A recording's level is the most power any 10 ms of its first
-/// half second holds, on its louder channel. Where a stroke would need more boost than
-/// [`V6_MOST_BOOST`] leaves at the library's gain, every stroke is turned down by the
-/// shortfall, so the balance holds; but a release from a take, whose balance with its
-/// attack is known, just plays quieter, at the most boost there is. A recording silent over its first half second, or a
-/// release stroke whose root has no attack stroke, has nothing to be leveled against
-/// and is refused.
+/// In a [`Version::V5`] library an attack or resonance stroke is trimmed 3 dB more than
+/// its layer value states and a release stroke 12 dB. A [`Version::V6`] library is
+/// trimmed by the strokes' levels instead. Each attack or resonance stroke plays at the
+/// level of its root's loudest layer in its bank, less 3 dB, raised at a rate per
+/// [`Kind`] for each unit of layer value above the loudest's, and each release stroke is
+/// trimmed 18 dB under its root's loudest attack stroke. A recording's level is the most
+/// power any 10 ms of its first half second holds, on its louder channel. Where a stroke
+/// would need more boost than [`V6_MOST_BOOST`] leaves at the library's gain, every
+/// stroke is turned down by the shortfall, so the balance holds; but a release from a
+/// take, whose balance with its attack is known, just plays quieter, at the most boost
+/// there is. A recording silent over its first half second, or a release stroke whose
+/// root has no attack stroke, has nothing to be leveled against and is refused.
 pub fn build(
-    donor: &Donor<'_>,
+    rules: &Rules,
     options: &Options,
     recordings: &[Recording],
 ) -> Result<Library<'static>, Error> {
     let channels = check_recordings(recordings)?;
-
-    let (version, header, mut prefix) = match donor {
-        Donor::Template(template) => (
-            template.version(),
-            template.header.clone(),
-            template.prefix.clone(),
-        ),
-        Donor::Rules(rules) => (
-            rules.version,
-            Header::new(FORMAT, (0, 0), content_version(rules.version)),
-            rules_prefix(rules),
-        ),
-    };
+    let version = rules.version;
     check_layers(recordings, version)?;
-    prefix[FINE_TUNE_AT..FINE_TUNE_AT + NOTES].fill(0);
+
+    let mut prefix = rules_prefix(rules);
     let roots: BTreeSet<u8> = recordings.iter().map(|r| r.root).collect();
     let map = key_map(&roots);
     prefix[KEY_MAP_AT..KEY_MAP_AT + NOTES].copy_from_slice(&map);
@@ -618,7 +585,7 @@ pub fn build(
         .copy_from_slice(&release_levels(&map, recordings));
 
     let mut library = Library {
-        header,
+        header: Header::new(FORMAT, (0, 0), content_version(version)),
         prefix,
         channels,
         strokes: Vec::new(),
@@ -631,28 +598,12 @@ pub fn build(
     let mut order: Vec<&Recording> = recordings.iter().collect();
     order.sort_by_key(|r| (r.root, r.bank.code(), r.layer));
 
-    let fade = match donor {
-        Donor::Template(template) => Rules::new(
-            version,
-            Kind::from_code(template.kind_code()).unwrap_or_default(),
-        ),
-        Donor::Rules(rules) => *rules,
-    };
     let thresholds = thresholds(&order, version);
-    let trims = trims(donor, version, &order)?;
-    let mut donors = Vec::with_capacity(order.len());
+    let trims = trims(rules, &order)?;
     for (index, ((recording, threshold), trim)) in
         order.iter().zip(thresholds).zip(trims).enumerate()
     {
-        let mut stated = match donor {
-            Donor::Template(template) => *donor_record(template, recording)?,
-            Donor::Rules(rules) => rules_record(recording, index, rules),
-        };
-        // ⚠️ A donor stroke that never looped states 0 here, and 0 cuts the note off at
-        // the loop's start.
-        if recording.sustain.is_some() && be32(&stated, REC_DECAY) == 0 {
-            put32(&mut stated, REC_DECAY, loop_decay(&fade, recording.root));
-        }
+        let mut stated = rules_record(recording, index, rules);
         put16(
             &mut stated,
             REC_WINDOW,
@@ -660,14 +611,7 @@ pub fn build(
         );
         put16(&mut stated, REC_TRIM, trim as u16);
         stated[REC_THRESHOLD] = threshold;
-        donors.push(stated);
-    }
-    // A donor serving several recordings would name them all the same, so the
-    // identifiers only carry over when they stay distinct.
-    let unique: BTreeSet<u32> = donors.iter().map(|d| be32(d, REC_ID)).collect();
-    let keep_ids = unique.len() == donors.len();
 
-    for (index, (recording, donor)) in order.iter().zip(&donors).enumerate() {
         let seeds = seeds_for(&recording.channels);
         let (source, target) = match recording.sustain {
             Some(sustain) => (
@@ -681,20 +625,14 @@ pub fn build(
         };
         let coded = code(&source, &seeds, target)?;
         let marks = loop_marks(recording.sustain, &coded.starts, coded.owned);
-        let id = if keep_ids {
-            be32(donor, REC_ID)
-        } else {
-            index as u32 + 1
-        };
         library.strokes.push(Stroke {
             root: recording.root,
             record: record(
-                donor,
+                &stated,
                 &coded,
                 recording.bank.code(),
                 recording.layer,
                 &seeds,
-                id,
                 marks,
             )?,
             audio: Cow::Owned(coded.audio),
@@ -743,10 +681,9 @@ fn looped(
     )
 }
 
-/// The content version the container states when no template donates one: a library's
-/// own version times a hundred, as the instrument reports it. Vendor libraries of each
-/// version state 500..540 and 600..630, and a library stating these loads and plays.
-/// Confirmed on hardware.
+/// The content version the container states: a library's own version times a hundred,
+/// as the instrument reports it. Vendor libraries of each version state 500..540 and
+/// 600..630, and a library stating these loads and plays. Confirmed on hardware.
 fn content_version(version: Version) -> u32 {
     match version {
         Version::V5 => 540,
@@ -755,16 +692,16 @@ fn content_version(version: Version) -> u32 {
 }
 
 /// u32 that vendor libraries make distinct per library. The instrument does not read
-/// it, so a rule-written prefix states a fixed value. Confirmed on hardware.
+/// it, so a built prefix states a fixed value. Confirmed on hardware.
 const FILE_ID_AT: usize = 0x06;
 const FILE_ID: u32 = 1;
 
-/// The stream version again, ahead of the echo at [`VERSION_ECHO_AT`]. A rule-written
-/// prefix states [`Version::stream`] at all three.
+/// The stream version again, ahead of the echo at [`VERSION_ECHO_AT`]. A built prefix
+/// states [`Version::stream`] at all three.
 const VERSION_REPEAT_AT: usize = 0x16;
 
 /// The three bytes after [`KIND_AT`]: a model id within the kind and the library's
-/// version digit, both left at zero in a rule-written prefix, then a format constant.
+/// version digit, both left at zero in a built prefix, then a format constant.
 const KIND_TRAILER: [u8; 3] = [0, 0, 2];
 
 /// The per-note tables, [`NOTES`] bytes each, at neutral values: no retune at
@@ -785,8 +722,7 @@ const PER_NOTE_TABLES: [(usize, u8); 5] = [
 const RELEASE_LEVEL: u8 = 42;
 
 /// The release level of each key that `map` routes: [`RELEASE_LEVEL`] where its root
-/// records a release stroke, as vendor libraries state it, and 0 elsewhere. A
-/// template's table belongs to its own roots, so a build states this whatever the donor.
+/// records a release stroke, as vendor libraries state it, and 0 elsewhere.
 fn release_levels(map: &[u8; NOTES], recordings: &[Recording]) -> [u8; NOTES] {
     let released: BTreeSet<u8> = recordings
         .iter()
@@ -813,9 +749,8 @@ const BEFORE_DAMPER_CUT: [u8; 19] = [128; 19];
 const DAMPER_CUT_AT: usize = 0x49d;
 const _: () = assert!(DAMPER_CUT_AT + NOTES <= PARAMETERS.end);
 
-/// The prefix a library states when no template donates one: the stream's constants,
-/// the parameters `rules` carries, and zero wherever vendor libraries hold something
-/// only a recording session knows.
+/// The prefix a library states: the stream's constants, the parameters `rules` carries,
+/// and zero wherever vendor libraries hold something only a recording session knows.
 ///
 /// [`build`] and the container's writer add the name, the key map and the counts.
 fn rules_prefix(rules: &Rules) -> Vec<u8> {
@@ -866,9 +801,9 @@ fn damper_cut(note: usize) -> u8 {
     }
 }
 
-/// The record a stroke states when no template donates one: the decay ladder `rules`
-/// state for its bank and root, the fade they state for its loop, a note-off fade for
-/// its bank, and its place in the directory as the identifier.
+/// The record a stroke states: the decay ladder `rules` state for its bank and root,
+/// the fade they state for its loop, a note-off fade for its bank, and its place in the
+/// directory as the identifier.
 ///
 /// [`record`] writes the audio's fields and the loop over this.
 fn rules_record(recording: &Recording, index: usize, rules: &Rules) -> [u8; RECORD] {
@@ -896,12 +831,12 @@ fn loop_decay(rules: &Rules, root: u8) -> u32 {
     fading(per_second((rules.loop_fade, doubling), root))
 }
 
-/// Decibels per second the ladder fades a [`Version::V6`] rule-written release stroke
+/// Decibels per second the ladder fades a [`Version::V6`] release stroke
 /// by on its root, at every pitch: inside the 28 to 42 vendor 6.x release strokes
 /// state. Inferred from specimens; not confirmed on hardware.
 const RELEASE_DECAY: f64 = 36.0;
 
-/// Decibels per second the ladder fades a rule-written stroke of `bank` by, played on
+/// Decibels per second the ladder fades a stroke of `bank` by, played on
 /// its own `root`: [`Kind::ladder_curve`] for an attack or resonance stroke, and
 /// [`RELEASE_DECAY`] for a [`Version::V6`] release stroke. A [`Version::V5`] release
 /// stroke takes none, since it fades about 35 dB/s under any ladder below unity.
@@ -952,16 +887,6 @@ const LAYER_TRIM: f64 = 3.0;
 /// The largest trim [`layer_trim`] states, in decibels.
 const WIDEST_TRIM: f64 = 31.0;
 
-/// Layer value units per decibel of softness: vendor libraries trim a stroke by about
-/// its layer value in decibels, and state five times the version 5 value in version 6.
-/// Inferred from specimens; not confirmed on hardware.
-fn layer_units_per_decibel(version: Version) -> f64 {
-    match version {
-        Version::V5 => 1.0,
-        Version::V6 => 5.0,
-    }
-}
-
 /// The u16 at [`REC_WINDOW`] a stroke of `bank` and `layer` states: its layer value, as
 /// vendor records hold it, and 0 on a release stroke.
 fn window(bank: Bank, layer: u8) -> u16 {
@@ -972,36 +897,35 @@ fn window(bank: Bank, layer: u8) -> u16 {
 }
 
 /// The [`REC_TRIM`] each of `order`'s recordings states, sorted as the directory sorts
-/// them: [`level_trims`] in a [`Version::V6`] library from rules, and [`layer_trim`]
-/// otherwise.
-fn trims(donor: &Donor<'_>, version: Version, order: &[&Recording]) -> Result<Vec<i16>, Error> {
-    match (donor, version) {
-        (Donor::Rules(rules), Version::V6) => level_trims(order, rules),
-        _ => Ok(order
+/// them: [`level_trims`] in a [`Version::V6`] library, and [`layer_trim`] in a
+/// [`Version::V5`] one.
+fn trims(rules: &Rules, order: &[&Recording]) -> Result<Vec<i16>, Error> {
+    match rules.version {
+        Version::V6 => level_trims(order, rules),
+        Version::V5 => Ok(order
             .iter()
-            .map(|recording| layer_trim(version, recording.bank, recording.layer))
+            .map(|recording| layer_trim(recording.bank, recording.layer))
             .collect()),
     }
 }
 
-/// The trim a stroke of `bank` and `layer` states in a `version` library, by its layer
-/// value alone.
+/// The trim a stroke of `bank` and `layer` states in a [`Version::V5`] library, by its
+/// layer value alone.
 ///
-/// An attack or resonance stroke is trimmed three decibels more than the softness its
-/// layer value states, so a root's softer layers play softer than its loud ones by that
-/// amount. A release stroke takes a fixed trim, since its layer value plays no part in
-/// selecting it.
-fn layer_trim(version: Version, bank: Bank, layer: u8) -> i16 {
+/// Vendor 5.x libraries trim a stroke by about its layer value in decibels. Inferred
+/// from specimens; not confirmed on hardware. An attack or resonance stroke is trimmed
+/// three decibels more than that, so a root's softer layers play softer than its loud
+/// ones by their layer values. A release stroke takes a fixed trim, since its layer
+/// value plays no part in selecting it.
+fn layer_trim(bank: Bank, layer: u8) -> i16 {
     let decibels = match bank {
         Bank::Release => RELEASE_TRIM,
-        Bank::Attack | Bank::Resonance => {
-            (f64::from(layer) / layer_units_per_decibel(version) + LAYER_TRIM).min(WIDEST_TRIM)
-        }
+        Bank::Attack | Bank::Resonance => (f64::from(layer) + LAYER_TRIM).min(WIDEST_TRIM),
     };
-    (decibels / version.trim_step()).round() as i16
+    (decibels / Version::V5.trim_step()).round() as i16
 }
 
-/// How far a [`Version::V6`] rule-written release stroke is trimmed under its root's
+/// How far a [`Version::V6`] release stroke is trimmed under its root's
 /// loudest attack stroke, in decibels, as a tester chose it by ear on a Stage 4. On an
 /// Electro 5 such a release plays about 35 dB under the note at key-up. Confirmed on
 /// hardware. Vendor 6.x libraries, whose release audio is as loud as their attacks',
@@ -1353,49 +1277,6 @@ fn key_map(roots: &BTreeSet<u8>) -> [u8; NOTES] {
     map
 }
 
-/// The template stroke a recording inherits the fields no audio predicts from: the
-/// same bank and nearest root, then the nearest layer.
-///
-/// A release stroke zeroes the `+0x2e` decay coefficient it would inherit, so any
-/// stroke can donate to one. Any other stroke needs a non-release donor, which carries
-/// that coefficient.
-fn donor_record<'a>(
-    template: &'a Library<'_>,
-    recording: &Recording,
-) -> Result<&'a [u8; RECORD], Error> {
-    let release = Bank::Release.code();
-    let wanted = recording.bank.code();
-    let same: Vec<&Stroke<'_>> = template
-        .strokes()
-        .iter()
-        .filter(|s| s.bank_code() == wanted)
-        .collect();
-    let pool: Vec<&Stroke<'_>> = match (same.is_empty(), recording.bank) {
-        (false, _) => same,
-        (true, Bank::Release) => template.strokes().iter().collect(),
-        (true, _) => template
-            .strokes()
-            .iter()
-            .filter(|s| s.bank_code() != release)
-            .collect(),
-    };
-    pool.iter()
-        .min_by_key(|s| {
-            (
-                s.root.abs_diff(recording.root),
-                s.layer().abs_diff(recording.layer),
-            )
-        })
-        .map(|s| s.record())
-        .ok_or_else(|| {
-            refuse(format!(
-                "the template records no stroke to take {}'s decay coefficients from, \
-                 and nothing in the audio predicts them",
-                describe(recording)
-            ))
-        })
-}
-
 /// One stroke's blocks, and what its record has to say about them.
 struct Coded {
     audio: Vec<u8>,
@@ -1674,18 +1555,15 @@ fn seeds_for(source: &[Vec<i16>]) -> [[i16; SEEDS]; 2] {
     out
 }
 
-/// A donor record with everything the audio decides written over it, and `marks`.
+/// `stated` with everything the audio decides written over it, and `marks`.
 ///
-/// The block index at `+0x2c` is the block holding the loop's start. A release stroke
-/// zeroes the decay coefficient at `+0x2e`, but like a stroke of any bank it keeps the
-/// donor's fourteen-entry ladder at `+0x36`.
+/// The block index at `+0x2c` is the block holding the loop's start.
 fn record(
-    donor: &[u8; RECORD],
+    stated: &[u8; RECORD],
     coded: &Coded,
     bank: u8,
     layer: u8,
     seeds: &[[i16; SEEDS]; 2],
-    id: u32,
     marks: [u32; MARKS],
 ) -> Result<[u8; RECORD], Error> {
     let owned = u32::try_from(coded.owned).map_err(|_| ParseError::OutOfBounds {
@@ -1697,8 +1575,7 @@ fn record(
         bound: "the u16 block count a stroke record holds".into(),
     })?;
 
-    let mut out = *donor;
-    out[REC_START..REC_START + 4].fill(0);
+    let mut out = *stated;
     out[REC_BANK] = bank;
     out[REC_LAYER] = layer;
     put32(&mut out, REC_FRAMES, owned);
@@ -1719,10 +1596,6 @@ fn record(
         .rposition(|&start| start as u64 <= u64::from(marks[0]))
         .unwrap_or(0);
     put16(&mut out, REC_MARK_BLOCK, holding as u16);
-    if bank == Bank::Release.code() {
-        out[REC_DECAY..REC_DECAY + 4].fill(0);
-    }
-    put32(&mut out, REC_ID, id);
     Ok(out)
 }
 
@@ -1748,25 +1621,8 @@ fn loop_marks(sustain: Option<Loop>, starts: &[usize], owned: usize) -> [u32; MA
 
 #[cfg(test)]
 mod tests {
-    use super::super::synthetic::{take, Build};
     use super::*;
-    use crate::formats::npno::{be16, Piano, DECAYS};
-
-    /// A one-stroke library to donate from: a prefix and one record holding a loop and a
-    /// full decay ladder, over a coded block of silence. A new stroke inherits the
-    /// ladder and none of the loop.
-    fn template(channels: u16) -> Piano {
-        let mut build = Build::new();
-        build.channels = channels;
-        build.map = vec![(60, 60)];
-        build.takes = vec![take(60, Bank::Attack, 0, 1)
-            .marks(std::array::from_fn(|mark| (mark as u32 + 6) * 100))
-            .decay(0x0000_2000)
-            .ladder(std::array::from_fn(|entry| 0x0000_1000 + entry as u32))
-            .id(77)
-            .silent()];
-        build.piano()
-    }
+    use crate::formats::npno::{be16, be32, Piano, DECAYS};
 
     /// A decaying tone, which is the shape the coder's width search is built for.
     fn tone(frames: usize, hertz: f64, channels: usize) -> Vec<Vec<i16>> {
@@ -1796,10 +1652,9 @@ mod tests {
     }
 
     /// Build a library from `recordings`, write it, and read it back.
-    fn round_trip(channels: u16, recordings: &[Recording]) -> Piano {
-        let donor = template(channels);
+    fn round_trip(recordings: &[Recording]) -> Piano {
         let built = build(
-            &Donor::Template(&donor.library().unwrap()),
+            &Rules::new(Version::V5, Kind::Grand),
             &Options::new("Synth").variant("Test"),
             recordings,
         )
@@ -1832,7 +1687,7 @@ mod tests {
     #[test]
     fn a_built_stroke_states_every_frame_and_less_than_a_block_more() {
         let source = tone(20_000, 220.0, 2);
-        let piano = round_trip(2, &[one(60, Bank::Attack, 0, source.clone())]);
+        let piano = round_trip(&[one(60, Bank::Attack, 0, source.clone())]);
         let library = piano.library().unwrap();
         assert_eq!(library.name(), ("Synth".into(), "Test".into()));
         assert_eq!(library.channels(), 2);
@@ -1863,7 +1718,7 @@ mod tests {
         ] {
             for channels in [1u16, 2] {
                 let source = tone(frames, 262.0, usize::from(channels));
-                let piano = round_trip(channels, &[one(60, Bank::Attack, 0, source)]);
+                let piano = round_trip(&[one(60, Bank::Attack, 0, source)]);
                 let library = piano.library().unwrap();
                 let stroke = &library.strokes()[0];
                 let what = format!("{frames} frame(s) over {channels} channel(s)");
@@ -1884,15 +1739,12 @@ mod tests {
     #[test]
     fn the_directory_orders_strokes_by_root_then_bank_then_layer() {
         let short = tone(6_000, 300.0, 1);
-        let piano = round_trip(
-            1,
-            &[
-                one(72, Bank::Attack, 0, short.clone()),
-                one(60, Bank::Release, 0, short.clone()),
-                one(60, Bank::Attack, 4, short.clone()),
-                one(60, Bank::Attack, 0, short.clone()),
-            ],
-        );
+        let piano = round_trip(&[
+            one(72, Bank::Attack, 0, short.clone()),
+            one(60, Bank::Release, 0, short.clone()),
+            one(60, Bank::Attack, 4, short.clone()),
+            one(60, Bank::Attack, 0, short.clone()),
+        ]);
         let library = piano.library().unwrap();
         let seen: Vec<(u8, Option<Bank>, u8)> = library
             .strokes()
@@ -1952,53 +1804,14 @@ mod tests {
     #[test]
     fn a_written_library_keeps_the_layer_value_every_stroke_states() {
         let short = tone(6_000, 300.0, 1);
-        let piano = round_trip(
-            1,
-            &[
-                one(60, Bank::Attack, 0, short.clone()),
-                one(60, Bank::Attack, 6, short.clone()),
-                one(60, Bank::Attack, 12, short),
-            ],
-        );
+        let piano = round_trip(&[
+            one(60, Bank::Attack, 0, short.clone()),
+            one(60, Bank::Attack, 6, short.clone()),
+            one(60, Bank::Attack, 12, short),
+        ]);
         let library = piano.library().unwrap();
         let values: Vec<u8> = library.strokes().iter().map(|s| s.layer()).collect();
         assert_eq!(values, [0, 6, 12]);
-    }
-
-    /// A stroke built without a loop declares none, even from a donor that has one. A
-    /// release stroke built from a donor with all fifteen coefficients zeroes the one at
-    /// `+0x2e` and keeps the donor's fourteen-entry ladder, as a stroke of any other bank
-    /// does.
-    #[test]
-    fn a_stroke_without_a_loop_declares_none_and_a_release_zeroes_one_decay_coefficient() {
-        let short = tone(6_000, 300.0, 1);
-        let piano = round_trip(
-            1,
-            &[
-                one(60, Bank::Attack, 0, short.clone()),
-                one(60, Bank::Release, 0, short.clone()),
-            ],
-        );
-        let library = piano.library().unwrap();
-        let donated: [u32; DECAYS] = std::array::from_fn(|c| 0x0000_1000u32 + c as u32);
-        for stroke in library.strokes() {
-            let record = stroke.record();
-            let marks: Vec<u32> = (0..MARKS)
-                .map(|m| be32(record, REC_MARKS + m * 4))
-                .collect();
-            assert_eq!(marks, [0; MARKS], "{stroke:?} declares no loop");
-            assert_eq!(be16(record, REC_MARK_BLOCK), 0);
-            assert_eq!(
-                stroke.ladder(),
-                donated,
-                "a stroke of any bank inherits the donor's ladder unchanged"
-            );
-            let decay = stroke.decay();
-            match stroke.bank() {
-                Some(Bank::Release) => assert_eq!(decay, 0, "a release zeroes +0x2e"),
-                _ => assert_eq!(decay, 0x2000, "another bank inherits the donor's +0x2e"),
-            }
-        }
     }
 
     /// The frame each of `stroke`'s blocks starts at, read off the block headers: every
@@ -2030,7 +1843,7 @@ mod tests {
             let sustain = Loop::new(14_321, 7_000).unwrap();
             let mut looped = one(60, Bank::Attack, 0, source.clone());
             looped.sustain = Some(sustain);
-            let piano = round_trip(channels, &[looped]);
+            let piano = round_trip(&[looped]);
             let library = piano.library().unwrap();
             let stroke = &library.strokes()[0];
 
@@ -2103,20 +1916,16 @@ mod tests {
         for (bank, sustain, reason) in cases {
             let mut recording = one(60, bank, 0, short.clone());
             recording.sustain = sustain;
-            let error = build(
-                &Donor::Rules(Rules::default()),
-                &Options::new("L"),
-                &[recording],
-            )
-            .expect_err("expected a refusal")
-            .to_string();
+            let error = build(&Rules::default(), &Options::new("L"), &[recording])
+                .expect_err("expected a refusal")
+                .to_string();
             assert!(error.contains(reason), "want {reason:?}, got {error}");
         }
     }
 
-    /// Without a template a held loop fades as a vendor loop of the library's kind does: a
-    /// grand's 5.2 dB/s at middle C, doubling every 30 semitones up the keyboard. A
-    /// stroke that never loops states no fade, and a fade of 0 holds every loop.
+    /// A held loop fades as a vendor loop of the library's kind does: a grand's 5.2 dB/s
+    /// at middle C, doubling every 30 semitones up the keyboard. A stroke that never
+    /// loops states no fade, and a fade of 0 holds every loop.
     #[test]
     fn a_rule_written_loop_fades_faster_up_the_keyboard() {
         let short = tone(6_000, 300.0, 1);
@@ -2132,7 +1941,7 @@ mod tests {
             one(72, Bank::Attack, 0, short.clone()),
         ];
         let fades = |rules| {
-            let built = build(&Donor::Rules(rules), &Options::new("L"), &recordings).unwrap();
+            let built = build(&rules, &Options::new("L"), &recordings).unwrap();
             built
                 .strokes()
                 .iter()
@@ -2183,99 +1992,6 @@ mod tests {
         }
     }
 
-    /// A looped recording takes its template stroke's loop fade. Where that stroke never
-    /// looped and states none, the loop fades as the template's kind does rather than
-    /// going silent at the loop's start.
-    #[test]
-    fn a_loop_built_against_a_template_that_never_looped_fades_as_its_kind() {
-        let short = tone(6_000, 300.0, 1);
-        let looped = || {
-            let mut recording = one(60, Bank::Attack, 0, short.clone());
-            recording.sustain = Loop::new(2_000, 3_000);
-            recording
-        };
-        let unlooped = build(
-            &Donor::Rules(Rules::new(Version::V6, Kind::Wurlitzer)),
-            &Options::new("Plain"),
-            &[one(60, Bank::Attack, 0, short.clone())],
-        )
-        .unwrap();
-        let faded = template(1);
-        // A Wurlitzer fades 7.3 dB/s at C4: 304 units of 0.024 dB/s below unity.
-        let wurlitzer = LADDER_UNITY - 304;
-        for (template, fade) in [(unlooped, wurlitzer), (faded.library().unwrap(), 0x2000)] {
-            let built =
-                build(&Donor::Template(&template), &Options::new("L"), &[looped()]).unwrap();
-            assert_eq!(built.strokes()[0].decay(), fade);
-        }
-    }
-
-    /// A template's trim belongs to its own layer, so a stroke built against it is
-    /// trimmed by its own layer value, as a rule-written 5.x stroke is.
-    #[test]
-    fn a_template_build_trims_each_stroke_by_its_own_layer() {
-        let donor = template(1);
-        let mut library = donor.library().unwrap();
-        put16(&mut library.strokes[0].record, REC_TRIM, 20);
-        let short = tone(6_000, 300.0, 1);
-        let built = build(
-            &Donor::Template(&library),
-            &Options::new("Synth"),
-            &[
-                one(60, Bank::Attack, 0, short.clone()),
-                one(60, Bank::Attack, 9, short.clone()),
-                one(60, Bank::Release, 0, short),
-            ],
-        )
-        .unwrap();
-        let trims: Vec<(u8, i16)> = built
-            .strokes()
-            .iter()
-            .map(|s| (s.layer(), s.trim()))
-            .collect();
-        assert_eq!(trims, [(0, 3), (9, 12), (0, 12)]);
-    }
-
-    /// A version 6 template states trims in tenths of a decibel and selects by
-    /// threshold, so a stroke built against one is trimmed and placed on that scale.
-    #[test]
-    fn a_version_6_template_build_trims_and_thresholds_on_its_own_scale() {
-        let mut donor = Build::new();
-        donor.version = Version::V6.stream();
-        donor.map = vec![(60, 60)];
-        donor.takes = vec![take(60, Bank::Attack, 0, 1).silent()];
-        let piano = donor.piano();
-        let mut template = piano.library().unwrap();
-        template.set_description("Suitcase").unwrap();
-        let short = tone(6_000, 300.0, 1);
-        let built = build(
-            &Donor::Template(&template),
-            &Options::new("Synth").variant("Soft"),
-            &[
-                one(60, Bank::Attack, 0, short.clone()),
-                one(60, Bank::Attack, 45, short.clone()),
-                one(60, Bank::Attack, 135, short.clone()),
-                one(60, Bank::Release, 20, short),
-            ],
-        )
-        .unwrap();
-        assert_eq!(built.version(), Version::V6);
-        assert_eq!(
-            built.description().as_deref(),
-            Some("Soft"),
-            "the variant replaces the template's description"
-        );
-        let stated: Vec<(u8, i16, u8)> = built
-            .strokes()
-            .iter()
-            .map(|s| (s.layer(), s.trim(), s.threshold()))
-            .collect();
-        assert_eq!(
-            stated,
-            [(0, 30, 0), (45, 120, 23), (135, 300, 90), (20, 120, 10)]
-        );
-    }
-
     /// A WAV's loop counts the last frame as part of the loop. On the lattice it keeps
     /// its frames exactly, and from another rate both ends land at or before where they
     /// fall.
@@ -2323,12 +2039,12 @@ mod tests {
         assert_eq!(named, Kind::ALL, "a code names a kind ALL does not list");
     }
 
-    /// A library built from rules reads back the kind, gain and damper limit the rules
-    /// state, 5.x strokes trimmed according to their layer values, and identifiers
-    /// counting the directory. The corpus suite compares these bytes with a library that
-    /// has been played.
+    /// A built library reads back the kind, gain and damper limit its rules state, 5.x
+    /// strokes trimmed according to their layer values, and identifiers counting the
+    /// directory. The corpus suite compares these bytes with a library that has been
+    /// played.
     #[test]
-    fn a_library_built_from_rules_states_them_and_needs_no_template() {
+    fn a_built_library_states_what_its_rules_say() {
         let short = tone(6_000, 300.0, 1);
         let rules = Rules {
             version: Version::V5,
@@ -2339,7 +2055,7 @@ mod tests {
             decays: true,
         };
         let built = build(
-            &Donor::Rules(rules),
+            &rules,
             &Options::new("Reeds"),
             &[
                 one(60, Bank::Attack, 0, short.clone()),
@@ -2394,7 +2110,7 @@ mod tests {
     fn a_version_6_library_built_from_rules_states_its_own_scale() {
         let short = tone(6_000, 300.0, 1);
         let built = build(
-            &Donor::Rules(Rules::new(Version::V6, Kind::Grand)),
+            &Rules::new(Version::V6, Kind::Grand),
             &Options::new("Felt").variant("Soft"),
             &[
                 one(60, Bank::Attack, 0, short.clone()),
@@ -2409,6 +2125,7 @@ mod tests {
         assert_eq!(built.header.version, 600);
         assert_eq!(be16(&built.prefix, VERSION_REPEAT_AT), Version::V6.stream());
         assert_eq!(built.long_name().as_deref(), Some("Felt"));
+        assert_eq!(built.description().as_deref(), Some("Soft"));
         let stated: Vec<(u8, u8, i16, u8)> = built
             .strokes()
             .iter()
@@ -2453,7 +2170,7 @@ mod tests {
             gain,
             ..Rules::new(version, kind)
         };
-        build(&Donor::Rules(rules), &Options::new("Level"), recordings)
+        build(&rules, &Options::new("Level"), recordings)
             .unwrap()
             .strokes()
             .iter()
@@ -2588,7 +2305,7 @@ mod tests {
         ];
         for (recordings, reason) in cases {
             let error = build(
-                &Donor::Rules(Rules::new(Version::V6, Kind::Grand)),
+                &Rules::new(Version::V6, Kind::Grand),
                 &Options::new("Level"),
                 &recordings,
             )
@@ -2612,7 +2329,7 @@ mod tests {
         let short = tone(6_000, 300.0, 1);
         let ladders = |kind| {
             build(
-                &Donor::Rules(Rules::new(Version::V6, kind)),
+                &Rules::new(Version::V6, kind),
                 &Options::new("Decay"),
                 &[
                     one(60, Bank::Attack, 0, short.clone()),
@@ -2661,7 +2378,7 @@ mod tests {
         ];
         let releases = |version| {
             build(
-                &Donor::Rules(Rules::new(version, Kind::Grand)),
+                &Rules::new(version, Kind::Grand),
                 &Options::new("Release"),
                 &recordings,
             )
@@ -2709,8 +2426,7 @@ mod tests {
     }
 
     /// A 5.x key plays no release stroke while its release level is 0, so every key whose
-    /// root records a release states one, from rules or from a template whose own table
-    /// covers other keys.
+    /// root records a release states one.
     #[test]
     fn every_key_whose_root_has_a_release_states_a_release_level() {
         let short = tone(6_000, 300.0, 1);
@@ -2719,34 +2435,19 @@ mod tests {
             one(60, Bank::Attack, 0, short.clone()),
             one(60, Bank::Release, 0, short),
         ];
-        let rules = Donor::Rules(Rules::new(Version::V5, Kind::Grand));
+        let rules = Rules::new(Version::V5, Kind::Grand);
         let built = build(&rules, &Options::new("Keys"), &recordings).unwrap();
-        let levels = |library: &Library<'_>| {
-            [40, 48, 49, 50, 60, 61, 62, 100].map(|key| library.release_level(key).unwrap())
-        };
         assert_eq!(
-            levels(&built),
+            [40, 48, 49, 50, 60, 61, 62, 100].map(|key| built.release_level(key).unwrap()),
             [0, 0, 0, RELEASE_LEVEL, RELEASE_LEVEL, RELEASE_LEVEL, 0, 0]
         );
-
-        let mut template = built.without_audio();
-        for key in 0..NOTES as u8 {
-            template.set_release_level(key, 7).unwrap();
-        }
-        let again = build(
-            &Donor::Template(&template),
-            &Options::new("Keys"),
-            &recordings,
-        )
-        .unwrap();
-        assert_eq!(levels(&again), levels(&built));
     }
 
     #[test]
     fn a_rule_written_stroke_fades_out_at_note_off() {
         let short = tone(6_000, 300.0, 1);
         let built = build(
-            &Donor::Rules(Rules::new(Version::V6, Kind::ElectricPiano)),
+            &Rules::new(Version::V6, Kind::ElectricPiano),
             &Options::new("Tines"),
             &[
                 one(60, Bank::Attack, 0, short.clone()),
@@ -2948,12 +2649,11 @@ mod tests {
 
     #[test]
     fn a_recording_a_library_cannot_state_is_refused_by_name() {
-        let donor = template(1);
-        let library = donor.library().unwrap();
+        let rules = Rules::new(Version::V5, Kind::Grand);
         let options = Options::new("Synth");
         let short = tone(6_000, 300.0, 1);
         let error = |recordings: &[Recording]| {
-            build(&Donor::Template(&library), &options, recordings)
+            build(&rules, &options, recordings)
                 .expect_err("expected a refusal")
                 .to_string()
         };
@@ -2978,7 +2678,7 @@ mod tests {
             "{unplayable}"
         );
         build(
-            &Donor::Template(&library),
+            &rules,
             &options,
             &[one(60, Bank::Attack, highest, short.clone())],
         )
@@ -2993,64 +2693,6 @@ mod tests {
             ),
         ])
         .contains("one channel count"));
-    }
-
-    /// A donor is read for its prefix and its stroke records, so a library stripped of
-    /// its audio donates everything the whole one does.
-    #[test]
-    fn a_template_donates_the_same_library_with_its_audio_dropped() {
-        let donor = template(1);
-        let library = donor.library().unwrap();
-        let skeleton = library.without_audio();
-        assert!(skeleton.strokes().iter().all(|s| s.audio().is_empty()));
-
-        let options = Options::new("Synth").variant("Test");
-        let recordings = [
-            one(60, Bank::Attack, 0, tone(6_000, 300.0, 1)),
-            one(72, Bank::Release, 4, tone(3_000, 500.0, 1)),
-        ];
-        let whole = build(&Donor::Template(&library), &options, &recordings).unwrap();
-        let stripped = build(&Donor::Template(&skeleton), &options, &recordings).unwrap();
-        assert_eq!(stripped.to_body().unwrap(), whole.to_body().unwrap());
-    }
-
-    /// A built library states the caller's name and variant, so the name is checked
-    /// against that variant, not the template's.
-    #[test]
-    fn a_name_that_fits_beside_the_variant_it_is_given_is_built() {
-        let name = "Studio Nine";
-        let donated = "Concert Grand Sml XL";
-        let donor = template(1);
-        let mut library = donor.library().unwrap();
-        library.set_variant(donated).unwrap();
-        assert!(
-            library.clone().set_name(name).is_err(),
-            "the name fits beside the template's variant, so this case tests nothing"
-        );
-
-        let built = build(
-            &Donor::Template(&library),
-            &Options::new(name),
-            &[one(60, Bank::Attack, 0, tone(6_000, 300.0, 1))],
-        )
-        .expect("a name and an empty variant that fit the field they share");
-        assert_eq!(built.name(), (name.to_string(), String::new()));
-    }
-
-    #[test]
-    fn a_template_with_only_release_strokes_cannot_donate_to_an_attack_stroke() {
-        let donor = template(1);
-        let mut library = donor.library().unwrap();
-        library.strokes[0].record[REC_BANK] = Bank::Release.code();
-        let short = tone(6_000, 300.0, 1);
-        let error = build(
-            &Donor::Template(&library),
-            &Options::new("Synth"),
-            &[one(60, Bank::Attack, 0, short)],
-        )
-        .expect_err("expected a refusal")
-        .to_string();
-        assert!(error.contains("decay coefficients"), "{error}");
     }
 
     #[test]

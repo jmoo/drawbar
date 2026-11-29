@@ -71,8 +71,7 @@ drawbar-cli piano inspect marimba.npno --keys
 ```
 
 The new library uses format 6. Use `--format 5` for an instrument that needs
-the older format. To borrow the playback settings and format of an existing
-library, pass `--template grand.npno`.
+the older format.
 
 An attack WAV with a sample loop repeats while its key is held. The build uses
 audio through the loop end. For pads and organs, use `--kind hybrid --no-decay`
@@ -122,6 +121,6 @@ command for the files it prepared. Check the listing for files it left out.
 
 **Playback and cleaning.** A take saved with **Clean audio** off in drawbar
 keeps its recorded noise. Otherwise the build reduces hum and hiss where it
-can. With no template, `--kind` sets the playback defaults. If you omit it,
-the build uses the category saved in the takes, or grand if none is set.
+can. `--kind` sets the playback defaults. If you omit it, the build uses the
+category saved in the takes, or grand if none is set.
 [Takes](../reference/takes.md) describes detection, cleaning and leveling in detail.

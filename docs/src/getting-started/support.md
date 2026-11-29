@@ -61,20 +61,20 @@ granted persistent storage. [Back up the library or move it to another browser](
 
 ## Piano libraries
 
-On an Electro 5 running OS 2.04, both 5.x and 6.x piano libraries play, built
-from drawbar's rules or with a 6.x template. Trimmed and newly built
-libraries have played in mono and stereo across their covered keys.
+On an Electro 5 running OS 2.04, both 5.x and 6.x piano libraries play. Trimmed
+and newly built libraries have played in mono and stereo across their covered
+keys.
 
-- **Touch.** The displayed velocity ranges are for the Electro 5. A 6.x library
-  built without a template switched layers within two velocity steps of the
-  predicted values. Layer levels followed their trims.
+- **Touch.** The displayed velocity ranges are for the Electro 5. A newly built
+  6.x library switched layers within two velocity steps of the predicted
+  values. Layer levels followed their trims.
 - **Sustain.** Mono and stereo WAV loops sustained at their original and
   transposed pitches on the Electro 5. Held notes and loops faded at the rates
   set by the library kind and loop fade. Hand-built loops of the same layout
   also sustained on a Stage 4.
-- **Release.** A note built without a template faded within about 30 ms of
-  key-up. Release playback followed the note's level at key-up, about 35 dB
-  below it in the 6.x test without a template.
+- **Release.** A newly built note faded within about 30 ms of key-up. Release
+  playback followed the note's level at key-up, about 35 dB below it in the
+  6.x test.
 
 Renamed or retuned pianos, remapped keys and narrowed key ranges have yet to
 be played on hardware. [Trim or build a piano](../drawbar/pianos.md).
