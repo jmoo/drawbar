@@ -535,8 +535,6 @@ const UNHELD: &[Check] = &[
     Check::UndoRestoresTheFolder,
     // Undo leaves the view other than before the change.
     Check::UndoRestoresTheView,
-    // An undo kept for what was in its way is kept again once that moves.
-    Check::KeptUndoGoes,
     // Synced drawbars show a lost row at different paths once sync settles.
     Check::Converges,
     // A save to a file bound to no entity binds a lost row's entity there, and the
