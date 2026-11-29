@@ -123,7 +123,7 @@ fn two_drawbars_on_one_folder_offer_each_undo_by_name_through_a_seeded_walk() {
 
 #[test]
 fn drawbars_on_synced_copies_offer_each_undo_by_name_while_sync_settles() {
-    let (_, reached) = walks(&SYNCED, &[2, 3], &[23]);
+    let (_, reached) = walks(&SYNCED, &[2, 3], &[9]);
     reaches(&reached, &HELD_ON_ONE_FOLDER);
     reaches(&reached, &HELD_IN_SYNC);
 }
