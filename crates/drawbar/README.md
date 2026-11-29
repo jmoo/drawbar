@@ -24,9 +24,8 @@ says what each needs.
   table.
 - Undo an edit to a sound or a change to your files and tags, in the order you
   made them.
-- Trim a piano library until it fits, build a sample instrument from WAVs or a
-  Sample Editor project, and listen to either from the screen or a MIDI
-  controller before you send it.
+- Trim a piano library until it fits, or build a sample instrument from WAVs or
+  a Sample Editor project.
 - Turn a recording of your own instrument into a piano library: find each note
   in the take, trim and loop it, hear it as the Nord will play it, then build the
   library.

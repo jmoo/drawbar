@@ -399,8 +399,8 @@ fn trailing_note(path: &str) -> Option<u8> {
         .filter(|note| (LOWEST_NOTE..=HIGHEST_NOTE).contains(note))
 }
 
-/// The stroke a WAV's name states: `060-b0-l00`, as `nord piano build` reads it, and
-/// `<stem>-060-b0-l00` as [`crate::workspace::stroke_wav_name`] writes it.
+/// The stroke a WAV's name states: `060-b0-l00`, as `nord piano build` reads it, or
+/// that after a library's name, as `<stem>-060-b0-l00`.
 fn stroke_name(path: &str) -> Option<(u8, Bank, LayerTag)> {
     let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
     parse_stroke_name(stem, Stem::Any)

@@ -19,13 +19,12 @@ use super::capability::{Fact, Offset, Stands, State as Cap};
 use super::controls::{self, Sets};
 use super::header::{Click, Loud, Tone};
 use super::keys;
-use super::sample::{self, note_picker, MapAct, MapZone, RowSpec, Sounds, State, VelocityAsk};
+use super::sample::{self, note_picker, MapZone, RowSpec, State, VelocityAsk};
 use super::table::PAD;
 use crate::app;
 use crate::builds::{self, Wav};
 use crate::folders::{Folders, Shape};
 use crate::icon::Glyph;
-use crate::midi::Played;
 use crate::store::LibPath;
 use crate::workspace::{LocalEntity, Workspace};
 
@@ -240,28 +239,10 @@ const SPAN: keys::Span = keys::Span {
 };
 
 /// The pinned key map over a project's zones.
-pub fn map(
-    ui: &mut egui::Ui,
-    state: &mut State,
-    snapshot: &Snapshot,
-    sets: &mut Sets,
-    played: &Played,
-) {
+pub fn map(ui: &mut egui::Ui, state: &mut State, snapshot: &Snapshot, sets: &mut Sets) {
     let zones = map_zones(snapshot);
-    let acts = sample::key_map(
-        ui,
-        state,
-        &zones,
-        SPAN,
-        keys::Edges::Both,
-        Sounds::NotUntilBuilt,
-        played,
-    );
-    for act in acts {
-        // A project has no audio to play, so a struck key only reads and never writes.
-        if let MapAct::Bounds(bounds) = act {
-            sets.extend(moved(&snapshot.zones, &bounds));
-        }
+    if let Some(bounds) = sample::key_map(ui, state, &zones, SPAN, keys::Edges::Both) {
+        sets.extend(moved(&snapshot.zones, &bounds));
     }
 }
 
@@ -297,7 +278,6 @@ fn map_zones(snapshot: &Snapshot) -> Vec<MapZone> {
             top: zone.top_note,
             root: zone.root_key,
             name: format!("Zone {}", zone.id),
-            velocity: played(snapshot, zone).map(|stroke| stroke.velocity),
         })
         .collect()
 }
@@ -652,10 +632,6 @@ pub const CAPABILITIES: Stands = [
     (
         Cap::ReadOnly,
         "the zones are read; nothing here removes one",
-    ),
-    (
-        Cap::NeedsEncode,
-        "a project is built into an instrument before it plays",
     ),
     (Cap::Absent, "not a thing a project has"),
     (Cap::Absent, "build into an nsmp first"),
@@ -1232,7 +1208,7 @@ mod tests {
         }
     }
 
-    /// Each enabled zone is drawn with the velocity window of the stroke it plays.
+    /// Each enabled zone is drawn over the keys it covers, marked at its root.
     #[test]
     fn the_map_shows_the_zones_that_play_a_key() {
         let snapshot = read_back(&project_bytes());
@@ -1241,7 +1217,6 @@ mod tests {
         for (zone, shown) in snapshot.zones.iter().zip(&zones) {
             assert_eq!((shown.low, shown.top), (zone.bottom_note, zone.top_note));
             assert_eq!(shown.root, zone.root_key);
-            assert!(shown.velocity.is_some(), "each zone plays one stroke");
         }
     }
 
@@ -1257,7 +1232,7 @@ mod tests {
         let input = testing::screen(egui::vec2(900.0, 400.0), events);
         let output = testing::run(ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                map(ui, state, snapshot, &mut sets, &Played::default());
+                map(ui, state, snapshot, &mut sets);
             });
         });
         (testing::painted(&output), sets)
@@ -1473,8 +1448,6 @@ mod tests {
             snapshot.zones[1].played.is_some(),
             "the other zone still plays its own"
         );
-        // A band with no stroke states no velocity window, so it is not in the field.
-        assert!(map_zones(&snapshot)[0].velocity.is_none());
     }
 
     /// ⚠️ Neither end can be dragged onto the other, and a trim the file already stores

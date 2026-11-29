@@ -74,8 +74,6 @@ wasm-bindgen-test = "0.3"
 eframe = { version = "0.32", default-features = false, features = [
   "persistence",
 ] }
-# MIDI input only. drawbar opens no output port.
-midir = "0.11"
 nord-usb = { path = "../nord-usb", version = "0.10.0", features = [
   "blocking",
   "nusb",
@@ -185,11 +183,6 @@ web-sys = { version = "0.3", features = [
   "LockManager",
   "LockOptions",
   "MessageEvent",
-  "MidiAccess",
-  "MidiInput",
-  "MidiInputMap",
-  "MidiMessageEvent",
-  "MidiPort",
   "MouseEvent",
   "Navigator",
   "Performance",

@@ -7,11 +7,6 @@ use eframe::egui;
 use nord_format::note;
 
 use crate::app;
-use crate::audio::Finger;
-use crate::icon::{painted, Glyph};
-
-/// The velocity a click on the keyboard plays at.
-pub const AUDITION_VELOCITY: u8 = 90;
 
 /// The gap between two white keys.
 const WHITE_GAP: f32 = 1.0;
@@ -129,68 +124,6 @@ impl Span {
     fn center(self, rect: egui::Rect, note: u8) -> f32 {
         (self.x_of(rect, note) + self.x_after(rect, note)) / 2.0
     }
-}
-
-/// How far a played key is from the root that sounds it.
-pub fn shifted(note: u8, root: u8) -> String {
-    format!("shifted {:+} st", note as i16 - root as i16)
-}
-
-/// A key struck, and how hard. A click on the keyboard strikes at
-/// [`AUDITION_VELOCITY`]; anything else carries the velocity it was played at.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Struck {
-    pub note: u8,
-    pub velocity: u8,
-}
-
-/// The last key struck, what struck it, and since when: the key the chip and the line
-/// under the keyboard describe.
-///
-/// ⚠️ `std::time::Instant::now()` traps on `wasm32-unknown-unknown`, so the clock is
-/// egui's frame time in seconds ([`egui::InputState::time`]), as in [`crate::log`].
-pub struct Audition {
-    pub struck: Struck,
-    pub finger: Finger,
-    pub started: f64,
-}
-
-impl Audition {
-    /// How long a clicked key stays lit, in seconds.
-    pub const HOLD: f64 = 2.2;
-
-    pub fn new(struck: Struck, finger: Finger, now: f64) -> Audition {
-        Audition {
-            struck,
-            finger,
-            started: now,
-        }
-    }
-
-    /// Whether it is still described: a click for [`Self::HOLD`], and a controller key
-    /// for as long as it is among the keys held `down`.
-    pub fn live(&self, now: f64, down: &[u8]) -> bool {
-        match self.finger {
-            Finger::Pointer => now - self.started < Audition::HOLD,
-            Finger::Key(key) => down.contains(&key),
-        }
-    }
-
-    /// How long a click stays described, so a repaint can be scheduled to clear it. A
-    /// controller key clears on release, which brings its own frame.
-    pub fn left(&self, now: f64) -> Option<f64> {
-        match self.finger {
-            Finger::Pointer => Some((Audition::HOLD - (now - self.started)).max(0.0)),
-            Finger::Key(_) => None,
-        }
-    }
-}
-
-/// The keys to light: every key held `down`, and the last key struck.
-pub fn lit(audition: Option<&Audition>, down: &[u8]) -> Vec<u8> {
-    let mut lit = down.to_vec();
-    lit.extend(audition.map(|held| held.struck.note));
-    lit
 }
 
 /// A dashed outline through `corners` in order, since egui draws dashes only along a
@@ -320,46 +253,18 @@ fn layered(span: Span) -> impl Iterator<Item = u8> {
         .chain((low..=high).filter(|note| is_black(*note)))
 }
 
-/// The key under `at`. Black keys are drawn over the white keys, so they are tested
-/// first; below the black keys' depth, the white key gets the hit.
-fn key_at(rect: egui::Rect, span: Span, at: egui::Pos2) -> Option<u8> {
-    if !rect.contains(at) {
-        return None;
-    }
-    let (low, high) = span.ends();
-    let hit = |note: &u8| key_rect(rect, span, *note).contains(at);
-    (low..=high)
-        .filter(|note| is_black(*note))
-        .find(hit)
-        .or_else(|| (low..=high).filter(|note| !is_black(*note)).find(hit))
-}
-
-/// The keyboard, one clickable key per note in `span`.
-///
-/// `lit` are the keys sounding, and `chip` is the key that gets the chip saying what it
-/// plays. Returns the key clicked, struck at [`AUDITION_VELOCITY`].
-pub fn keyboard(
-    ui: &mut egui::Ui,
-    span: Span,
-    lit: &[u8],
-    chip: Option<(u8, &str)>,
-    marks: &[Mark],
-) -> Option<Struck> {
+/// The keyboard, one key per note in `span`, with `marks` over it.
+pub fn keyboard(ui: &mut egui::Ui, span: Span, marks: &[Mark]) {
     let width = ui.available_width().max(1.0);
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(width, KEYBOARD_H), egui::Sense::click());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, KEYBOARD_H), egui::Sense::hover());
     let visuals = ui.visuals().clone();
     let painter = ui.painter().clone();
-    let hovered = response.hover_pos().and_then(|at| key_at(rect, span, at));
 
     for note in layered(span) {
         let key = key_rect(rect, span, note);
-        let black = is_black(note);
-        let fill = match (black, lit.contains(&note) || hovered == Some(note)) {
-            (true, false) => app::STOP_BLACK,
-            (true, true) => app::accent(&visuals),
-            (false, false) => app::STOP_WHITE,
-            (false, true) => visuals.selection.bg_fill,
+        let fill = match is_black(note) {
+            true => app::STOP_BLACK,
+            false => app::STOP_WHITE,
         };
         painter.rect_filled(key, 0.0, fill);
         if note % 12 == 0 {
@@ -375,80 +280,6 @@ pub fn keyboard(
 
     for mark in marks {
         root_mark(&painter, rect, span, mark, &visuals);
-    }
-    if let Some((note, said)) = chip {
-        audition_chip(ui, rect, span, note, said);
-    }
-
-    let response = match hovered {
-        Some(note) => response.on_hover_text(format!(
-            "Play {} at velocity {AUDITION_VELOCITY}",
-            note::name(note)
-        )),
-        None => response,
-    };
-    if !response.clicked() {
-        return None;
-    }
-    let note = key_at(rect, span, response.interact_pointer_pos()?)?;
-    Some(Struck {
-        note,
-        velocity: AUDITION_VELOCITY,
-    })
-}
-
-/// How tall the line under the keyboard is, whatever it says.
-pub const LINE_H: f32 = 20.0;
-
-/// The line under the keyboard: whether the last struck key sounded, and a sentence
-/// describing it.
-///
-/// ⚠️ Always one row, drawn empty when no key is lit. A sentence too long for it is
-/// truncated, with the full text on hover. A line that grew with its sentence would shift
-/// everything below it on every strike.
-pub fn line(ui: &mut egui::Ui, said: Option<(bool, &str)>) {
-    const TEXT: f32 = 11.0;
-    const GLYPH: f32 = 12.0;
-    const INDENT: f32 = 19.0;
-
-    let room = ui.available_width().max(INDENT);
-    let (line, response) = ui.allocate_exact_size(egui::vec2(room, LINE_H), egui::Sense::hover());
-    let Some((sounded, words)) = said else {
-        return;
-    };
-    let (glyph, ink) = match sounded {
-        true => (Glyph::AudioLines, app::good(ui.visuals())),
-        false => (Glyph::CircleAlert, app::warn(ui.visuals())),
-    };
-    painted(
-        ui,
-        glyph,
-        egui::Rect::from_center_size(
-            egui::pos2(line.left() + GLYPH / 2.0, line.center().y),
-            egui::Vec2::splat(GLYPH),
-        ),
-        ink,
-    );
-    let text = ui.visuals().weak_text_color();
-    let mut job = egui::text::LayoutJob::default();
-    job.append(
-        words,
-        0.0,
-        egui::TextFormat::simple(egui::FontId::proportional(TEXT), text),
-    );
-    job.wrap = egui::text::TextWrapping::truncate_at_width(line.width() - INDENT);
-    let galley = ui.painter().layout_job(job);
-    let cut = galley.elided;
-    ui.painter().galley(
-        egui::pos2(
-            line.left() + INDENT,
-            line.center().y - galley.size().y / 2.0,
-        ),
-        galley,
-        text,
-    );
-    if cut {
-        response.on_hover_text(words);
     }
 }
 
@@ -483,25 +314,6 @@ fn root_mark(
         accent,
         egui::Stroke::NONE,
     ));
-}
-
-/// What is sounding, over the key sounding it.
-///
-/// ⚠️ Painted on a foreground layer above the keyboard: the key map's own rect ends at
-/// the keys, and a chip inside it would cover the root marks.
-fn audition_chip(ui: &egui::Ui, rect: egui::Rect, span: Span, note: u8, said: &str) {
-    let painter = ui.ctx().layer_painter(egui::LayerId::new(
-        egui::Order::Foreground,
-        ui.id().with("audition"),
-    ));
-    let center = span.center(rect, note);
-    chip(
-        &painter,
-        egui::pos2(center, rect.top() - CHIP_TEXT - 4.0),
-        said,
-        app::good(ui.visuals()),
-        ui.visuals().text_color(),
-    );
 }
 
 /// One zone as the lane draws it: the keys it covers, and its name.
@@ -689,14 +501,12 @@ fn clamped(
 
 /// The zone lane: one band per zone, the keys between them hatched.
 ///
-/// `selected` is the open row, and `lit` the zone playing the auditioned key. Bands are
-/// drawn in the order given, which is file order.
+/// `selected` is the open row. Bands are drawn in the order given, which is file order.
 pub fn bands(
     ui: &mut egui::Ui,
     span: Span,
     zones: &[Band],
     selected: Option<usize>,
-    lit: Option<usize>,
     edges: Edges,
 ) -> Option<BandAct> {
     let width = ui.available_width().max(1.0);
@@ -737,7 +547,7 @@ pub fn bands(
             egui::pos2(span.x_of(rect, band.low), lane.top()),
             egui::pos2(span.x_after(rect, band.top), lane.bottom()),
         );
-        let worn = look(&visuals, selected == Some(index), lit == Some(index));
+        let worn = look(&visuals, selected == Some(index));
         painter.rect_filled(over, RADIUS, worn.fill);
         painter.rect_stroke(
             over,
@@ -833,19 +643,14 @@ struct Look {
     ink: egui::Color32,
 }
 
-fn look(visuals: &egui::Visuals, selected: bool, lit: bool) -> Look {
-    match (lit, selected) {
-        (true, _) => Look {
-            fill: visuals.selection.bg_fill,
-            stroke: app::good(visuals),
-            ink: visuals.text_color(),
-        },
-        (false, true) => Look {
+fn look(visuals: &egui::Visuals, selected: bool) -> Look {
+    match selected {
+        true => Look {
             fill: visuals.selection.bg_fill,
             stroke: app::accent(visuals),
             ink: visuals.selection.stroke.color,
         },
-        (false, false) => Look {
+        false => Look {
             fill: visuals.faint_bg_color,
             stroke: visuals.widgets.noninteractive.bg_stroke.color,
             ink: visuals.weak_text_color(),
@@ -1023,7 +828,6 @@ pub fn size_cells(
     span: Span,
     cells: &[SizeCell],
     selected: Option<usize>,
-    lit: Option<usize>,
 ) -> Option<BandAct> {
     let width = ui.available_width().max(1.0);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, CELLS_H), egui::Sense::click());
@@ -1075,11 +879,10 @@ pub fn size_cells(
             true => height(cell.kept).max(2.0),
             false => 0.0,
         };
-        let fill = match (cell.in_range, lit == Some(index), picked) {
-            (false, _, _) => egui::Color32::TRANSPARENT,
-            (true, true, _) => app::good(&visuals),
-            (true, false, true) => app::accent(&visuals),
-            (true, false, false) => visuals.weak_text_color(),
+        let fill = match (cell.in_range, picked) {
+            (false, _) => egui::Color32::TRANSPARENT,
+            (true, true) => app::accent(&visuals),
+            (true, false) => visuals.weak_text_color(),
         };
         painter.rect_filled(
             egui::Rect::from_min_max(
@@ -1303,7 +1106,7 @@ pub fn velocity(
     for (index, block) in blocks.iter().enumerate() {
         let over = cell(rect, span, block, block.window);
         let picked = selected == Some(index);
-        let worn = look(&visuals, picked, false);
+        let worn = look(&visuals, picked);
         let alpha = match picked {
             true => BLOCK_ALPHA,
             false => QUIET_ALPHA,
@@ -1677,21 +1480,13 @@ fn strokes(ui: &egui::Ui, rect: egui::Rect, span: Span) -> Vec<(u8, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{self, context, fills, words};
+    use crate::testing::{self, context, words};
 
     /// What a sample instrument covers, and what a piano library covers.
     const NSMP: Span = Span { low: 24, high: 96 };
     const NPNO: Span = Span { low: 21, high: 108 };
 
     const SCREEN: egui::Vec2 = egui::vec2(600.0, 240.0);
-
-    /// `note` as a click on the keyboard strikes it.
-    fn clicked(note: u8) -> Struck {
-        Struck {
-            note,
-            velocity: AUDITION_VELOCITY,
-        }
-    }
 
     /// One frame of `body`, returning what it painted, the rect the widget claims, and
     /// what `body` returned. The rect lets the next frame point at a key.
@@ -1760,9 +1555,8 @@ mod tests {
     fn a_keys_cell_is_the_key_the_keyboard_paints() {
         let ctx = context();
         for span in [NSMP, NPNO] {
-            let (output, rect, _) = frame(&ctx, Vec::new(), KEYBOARD_H, |ui| {
-                keyboard(ui, span, &[], None, &[])
-            });
+            let (output, rect, _) =
+                frame(&ctx, Vec::new(), KEYBOARD_H, |ui| keyboard(ui, span, &[]));
             let painted = key_shapes(&output, rect);
             assert_eq!(painted.len(), span.keys(), "one rect per key");
             for note in span.low..=span.high {
@@ -1791,9 +1585,8 @@ mod tests {
     fn a_black_key_is_centered_on_the_boundary_and_painted_over_the_whites_it_hangs_between() {
         let ctx = context();
         for span in [NSMP, NPNO] {
-            let (output, rect, _) = frame(&ctx, Vec::new(), KEYBOARD_H, |ui| {
-                keyboard(ui, span, &[], None, &[])
-            });
+            let (output, rect, _) =
+                frame(&ctx, Vec::new(), KEYBOARD_H, |ui| keyboard(ui, span, &[]));
             let painted = key_shapes(&output, rect);
             for black in (span.low..=span.high).filter(|note| is_black(*note)) {
                 let off = span.center(rect, black) - span.x_of(rect, black + 1);
@@ -1846,43 +1639,6 @@ mod tests {
         assert_eq!((0..12u8).filter(|note| is_black(*note)).count(), 5);
     }
 
-    #[test]
-    fn a_played_key_reads_as_its_distance_from_the_root() {
-        assert_eq!(shifted(63, 60), "shifted +3 st");
-        assert_eq!(shifted(57, 60), "shifted -3 st");
-        assert_eq!(shifted(60, 60), "shifted +0 st");
-    }
-
-    #[test]
-    fn a_clicked_key_is_described_until_its_hold_is_up() {
-        let struck = Audition::new(clicked(60), Finger::Pointer, 0.0);
-        assert!(struck.live(0.0, &[]));
-        assert!(struck.live(Audition::HOLD / 2.0, &[]));
-        assert!(
-            !struck.live(Audition::HOLD, &[60]),
-            "a held key is not the click"
-        );
-        assert_eq!(
-            struck.left(Audition::HOLD / 2.0),
-            Some(Audition::HOLD / 2.0)
-        );
-    }
-
-    #[test]
-    fn a_played_key_is_described_until_it_is_let_go() {
-        let struck = Audition::new(clicked(60), Finger::Key(60), 10.0);
-        assert!(struck.live(10.0 + Audition::HOLD * 10.0, &[48, 60]));
-        assert!(!struck.live(10.0, &[48]));
-        assert_eq!(struck.left(10.0), None);
-    }
-
-    #[test]
-    fn every_key_held_lights_with_the_last_key_struck() {
-        let struck = Audition::new(clicked(72), Finger::Pointer, 0.0);
-        assert_eq!(lit(Some(&struck), &[60, 64]), [60, 64, 72]);
-        assert_eq!(lit(None, &[60, 64]), [60, 64]);
-    }
-
     /// The two spans the editors draw are a six-octave sample map and a full piano, and
     /// both are laid out by their white keys.
     #[test]
@@ -1899,52 +1655,9 @@ mod tests {
     #[test]
     fn the_keyboard_labels_every_c_and_nothing_else() {
         let ctx = context();
-        let (output, _, _) = frame(&ctx, Vec::new(), KEYBOARD_H, |ui| {
-            keyboard(ui, NSMP, &[], None, &[])
-        });
+        let (output, _, _) = frame(&ctx, Vec::new(), KEYBOARD_H, |ui| keyboard(ui, NSMP, &[]));
         let said: Vec<String> = words(&output);
         assert_eq!(said, ["C1", "C2", "C3", "C4", "C5", "C6", "C7"]);
-    }
-
-    /// A click on a black key drawn over two white keys plays the black key.
-    #[test]
-    fn a_click_lands_on_the_key_under_it_black_keys_first() {
-        let ctx = context();
-        let (_, rect, _) = frame(&ctx, Vec::new(), KEYBOARD_H, |ui| {
-            keyboard(ui, NSMP, &[], None, &[])
-        });
-        for note in [60u8, 61, NSMP.low, NSMP.high] {
-            let at = key_rect(rect, NSMP, note).center();
-            let (_, _, struck) = frame(&ctx, testing::click(at), KEYBOARD_H, |ui| {
-                keyboard(ui, NSMP, &[], None, &[])
-            });
-            assert_eq!(struck, Some(clicked(note)), "at {at:?}");
-        }
-    }
-
-    /// A lit white key takes the selection color, and a lit black key the accent.
-    #[test]
-    fn every_lit_key_lights_and_the_others_keep_their_own_color() {
-        let ctx = context();
-        let visuals = ctx.style().visuals.clone();
-        let (_, rect, _) = frame(&ctx, Vec::new(), KEYBOARD_H, |ui| {
-            keyboard(ui, NSMP, &[], None, &[])
-        });
-        let (output, _, _) = frame(&ctx, Vec::new(), KEYBOARD_H, |ui| {
-            keyboard(ui, NSMP, &[60, 61], Some((61, "lit")), &[])
-        });
-        for (note, lit) in [
-            (60u8, visuals.selection.bg_fill),
-            (61, crate::app::accent(&visuals)),
-        ] {
-            assert_eq!(fills(&output, key_rect(rect, NSMP, note)), vec![lit]);
-            let quiet = key_rect(rect, NSMP, note + 12);
-            let own = match is_black(note) {
-                true => crate::app::STOP_BLACK,
-                false => crate::app::STOP_WHITE,
-            };
-            assert_eq!(fills(&output, quiet), vec![own], "an octave up is unlit");
-        }
     }
 
     /// An unlabeled marker is only the triangle: the piano lane marks many roots and has
@@ -1963,7 +1676,7 @@ mod tests {
             },
         ];
         let (output, _, _) = frame(&ctx, Vec::new(), KEYBOARD_H, |ui| {
-            keyboard(ui, NSMP, &[], None, &marks)
+            keyboard(ui, NSMP, &marks)
         });
         let said: Vec<String> = words(&output);
         assert_eq!(
@@ -2080,7 +1793,7 @@ mod tests {
     fn a_click_on_a_band_picks_it() {
         let ctx = context();
         let zones = bands_of(&[(61, 96), (41, 60), (24, 40)]);
-        let lane = |ui: &mut egui::Ui| bands(ui, NSMP, &zones, None, None, Edges::TopOnly);
+        let lane = |ui: &mut egui::Ui| bands(ui, NSMP, &zones, None, Edges::TopOnly);
         let (_, rect, _) = frame(&ctx, Vec::new(), BANDS_H, lane);
 
         let middle = egui::pos2(
@@ -2092,7 +1805,7 @@ mod tests {
 
         // With no edges to grab, the whole band takes a click, including the ends a
         // handle would otherwise cover.
-        let fixed = |ui: &mut egui::Ui| bands(ui, NSMP, &zones, None, None, Edges::Fixed);
+        let fixed = |ui: &mut egui::Ui| bands(ui, NSMP, &zones, None, Edges::Fixed);
         let (_, rect, _) = frame(&ctx, Vec::new(), BANDS_H, fixed);
         let end = egui::pos2(
             NSMP.x_after(rect, 60) - HANDLE_W / 2.0 - 1.0,
@@ -2103,7 +1816,7 @@ mod tests {
 
         // A click on the hatch over a gap picks nothing.
         let holed = bands_of(&[(61, 96), (41, 60)]);
-        let lane = |ui: &mut egui::Ui| bands(ui, NSMP, &holed, None, None, Edges::Both);
+        let lane = |ui: &mut egui::Ui| bands(ui, NSMP, &holed, None, Edges::Both);
         let (_, rect, _) = frame(&ctx, Vec::new(), BANDS_H, lane);
         let over_gap = egui::pos2(NSMP.x_of(rect, 30), rect.center().y);
         let (_, _, act) = frame(&ctx, testing::click(over_gap), BANDS_H, lane);
@@ -2131,7 +1844,7 @@ mod tests {
         for (keys, shown) in [(3u8, false), (4, true)] {
             let cells = [size_cell(60, 60 + keys - 1, 1.0, 1.0)];
             let (output, _, _) = frame(&ctx, Vec::new(), CELLS_H, |ui| {
-                size_cells(ui, span, &cells, None, None)
+                size_cells(ui, span, &cells, None)
             });
             let said: Vec<String> = words(&output);
             assert_eq!(
@@ -2152,7 +1865,7 @@ mod tests {
         let span = Span { low: 48, high: 95 };
         let cells = [size_cell(60, 71, 0.5, 2.0), size_cell(72, 83, 2.0, 2.0)];
         let (output, _, _) = frame(&ctx, Vec::new(), CELLS_H, |ui| {
-            size_cells(ui, span, &cells, None, None)
+            size_cells(ui, span, &cells, None)
         });
         let said = testing::painted(&output);
         let ink = |text: &str| {
@@ -2170,7 +1883,7 @@ mod tests {
         let ctx = context();
         let span = Span { low: 48, high: 95 };
         let cells = [size_cell(48, 59, 1.0, 1.0), size_cell(60, 71, 1.0, 1.0)];
-        let lane = |ui: &mut egui::Ui| size_cells(ui, span, &cells, None, None);
+        let lane = |ui: &mut egui::Ui| size_cells(ui, span, &cells, None);
         let (_, rect, _) = frame(&ctx, Vec::new(), CELLS_H, lane);
         let at = egui::pos2(
             (span.x_of(rect, 60) + span.x_after(rect, 71)) / 2.0,

@@ -1,4 +1,4 @@
-//! Browser sound: one `AudioBuffer` filled from the decoded samples for each voice,
+//! Browser sound: one `AudioBuffer` filled from the samples for each voice,
 //! played by a buffer source of its own. Every source goes to one destination, which
 //! mixes them.
 //!
@@ -59,7 +59,7 @@ impl Output {
             .map_err(|_| JsValue::from_str("this zone holds more samples than one buffer takes"))?
             / channels;
         if frames == 0 {
-            return Err(JsValue::from_str("this zone decoded to no frames"));
+            return Err(JsValue::from_str("there are no frames to play"));
         }
         let context = match &self.context {
             Some(context) => context,
@@ -153,7 +153,7 @@ impl Voice {
             .map_err(|_| JsValue::from_str("this zone holds more samples than one buffer takes"))?
             / channels;
         if frames == 0 {
-            return Err(JsValue::from_str("this zone decoded to no frames"));
+            return Err(JsValue::from_str("there are no frames to play"));
         }
         let source = buffer_source(&self.context, samples, channels, frames, rate)?;
         let (when, now) = (self.started + at, self.context.current_time());

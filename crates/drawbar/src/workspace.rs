@@ -1273,24 +1273,6 @@ pub(crate) fn library_filename(entity: &LocalEntity) -> String {
     }
 }
 
-/// The filename for a decoded zone's WAV: the instrument's name made path-safe, and the
-/// zone numbered as the document numbers it.
-///
-/// `nord sample decode --out` writes the same name, so a zone exported from either tool
-/// gets one name.
-pub fn zone_wav_name(instrument: &str, zone: usize) -> String {
-    let stem = filename_stem(instrument);
-    format!("{stem}-zone{zone}.wav")
-}
-
-/// The filename for a decoded piano stroke's WAV: the library's name made path-safe,
-/// and the stroke named as `nord piano decode` names it, `<root>-b<bank>-l<layer>`, with
-/// the MIDI note zero-padded to three digits.
-pub fn stroke_wav_name(library: &str, root: u8, bank: u8, layer: u8) -> String {
-    let stem = filename_stem(library);
-    format!("{stem}-{root:03}-b{bank}-l{layer:02}.wav")
-}
-
 /// A name reduced to what a path can carry: runs of whitespace, dashes, and path
 /// separators become one `-`, control characters are dropped, and leading or trailing
 /// dots and dashes are trimmed so the file is neither hidden nor option-like. A name
@@ -5501,13 +5483,6 @@ mod tests {
             "Set-1.txt",
             "words are a note, and a note is exported as one"
         );
-    }
-
-    #[test]
-    fn a_zone_wav_is_named_after_its_instrument_and_number() {
-        assert_eq!(zone_wav_name("Bass Clarinet", 2), "Bass-Clarinet-zone2.wav");
-        assert_eq!(zone_wav_name("../../etc/passwd", 1), "etc-passwd-zone1.wav");
-        assert_eq!(zone_wav_name("  ", 1), "unnamed-zone1.wav");
     }
 
     #[test]

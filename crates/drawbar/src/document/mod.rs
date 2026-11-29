@@ -13,7 +13,6 @@ use nord_usb::{Location, ObjectClass};
 use crate::device::Device;
 use crate::fields;
 use crate::log::Log;
-use crate::midi::Played;
 use crate::queue::Queue;
 use crate::rewrite::Edit;
 use crate::strings;
@@ -148,14 +147,11 @@ fn shape(entity: &LocalEntity) -> Shape {
     }
 }
 
-/// The window state a document reads: the send queue, this computer's tags, and what a
-/// MIDI controller played since the last frame.
+/// The window state a document reads: the send queue and this computer's tags.
 pub struct Around<'a> {
     pub queue: &'a Queue,
     pub sync: &'a crate::bring::Rows,
     pub tags: &'a Tags,
-    /// Keys played here strike the key map when the current face shows one.
-    pub played: &'a Played,
     pub builds: &'a crate::builds::Builds,
     pub folders: &'a crate::folders::Folders,
 }
@@ -188,8 +184,6 @@ pub struct Wants {
 /// audio, or a new asset made from this one.
 #[derive(Clone, Copy)]
 enum Asked {
-    Zone(sample::Ask),
-    Root(piano::Ask),
     /// Play the open WAV, or stop it.
     Audition,
     /// Play the open take's picked sample as the instrument will, as its controls ask.
@@ -220,8 +214,8 @@ struct Opened {
     error: Option<String>,
     /// A WAV's read and gain.
     wav: Option<wav::State>,
-    /// What the instrument editor keeps between frames: the open zone, the struck key,
-    /// the folded key table. Never an edit: edits go to the working copy immediately.
+    /// What the instrument editor keeps between frames: the open zone and the folded key
+    /// table. Never an edit: edits go to the working copy immediately.
     sample: sample::State,
     /// What the field document keeps between frames: the morph lens, where the reader
     /// is, and the two decodes a pending count is measured across. Never an edit.
@@ -306,21 +300,16 @@ pub struct Document {
     /// The Advanced table's filter and selected cell. One table serves every tab; see
     /// [`Advanced::leave`].
     advanced: Advanced,
-    /// Decoded audio for zones shown in open rows, dropped when their strokes change.
-    audio: sample::Cache,
-    /// The sounding zones, and the audio backend that plays them.
+    /// The sounding WAV, and the audio backend that plays it.
     player: crate::audio::Player,
     /// Edits the open document's cards in the dock asked for, applied with its own.
     pub(crate) docked: Sets,
-    /// The piano library's plan, the facts it is based on, and its decoded strokes.
+    /// The piano library's plan, and the facts it is based on.
     ///
     /// ⚠️ Not tied to one document. An apply runs on its own thread, and the acts it
     /// holds may come back after the tab that started it has closed. See
     /// [`Document::settle`].
     piano: piano::State,
-    /// A root or zone the user asked to hear, and the document asking, while its stroke
-    /// is read from the file. It is asked again each frame until it decodes.
-    reading: Option<(u64, Asked)>,
     /// The edits of sample instruments resting in their files.
     samples: sample::Edits,
     /// Acts waiting for the edits of assets resting in their files to be saved into
@@ -348,7 +337,6 @@ impl Document {
         log: &mut Log,
         around: &Around<'_>,
     ) -> Wants {
-        let played = around.played;
         // A file not read yet is asked for, and the tab says so until it comes; one read
         // and not yet decoded is decoded here.
         if let Some(entity) = workspace.get(id).filter(|entity| entity.unread()) {
@@ -382,23 +370,17 @@ impl Document {
                 parked,
             ));
             self.advanced.leave();
-            // ⚠️ Leaving the tab stops playback: a zone still playing over another
+            // ⚠️ Leaving the tab stops playback: a WAV still playing over another
             // document has no control on screen to stop it.
             self.player.stop();
             self.piano.leave();
         }
-        self.audio.follow(id, entity.stamp);
         // Paint marks are measured against the bytes the asset was last saved as.
         if let Some(open) = &mut self.open {
             sample::follow(&mut open.sample, id, &entity.saved);
         }
-        // A release is heard whatever face is showing: the key it lets go of may have
-        // been struck on another.
-        for key in &played.released {
-            self.player.release(*key);
-        }
         self.player.settle();
-        if self.player.sounding().next().is_some() {
+        if self.player.sounding().is_some() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(250));
         }
@@ -536,7 +518,7 @@ impl Document {
                 ui.label(egui::RichText::new(why).color(crate::app::bad(ui.visuals())));
             }
             if face == Face::Basic {
-                asked = self.pinned(ui, asset, doc.as_ref(), &mut sets, played);
+                self.pinned(ui, asset, doc.as_ref(), &mut sets);
             }
             egui::ScrollArea::vertical()
                 .id_salt(SCROLL)
@@ -583,23 +565,10 @@ impl Document {
                 device.send(cmd, log);
             }
         }
-        // A request the user made since takes the place of one still waiting.
-        let heard = |asked: &Asked| match asked {
-            Asked::Root(ask) => !matches!(ask, piano::Ask::Show(_)),
-            Asked::Zone(ask) => !matches!(ask, sample::Ask::Decode(_)),
-            _ => false,
-        };
-        let waited = self
-            .reading
-            .take()
-            .filter(|(on, _)| *on == id && !asked.iter().any(heard));
-        let asked = waited.map(|(_, ask)| ask).into_iter().chain(asked);
         for asked in asked {
             match asked {
                 Asked::Open(item) => wants.open = Some(item),
                 Asked::Export => self.export(ui.ctx(), id, workspace, log),
-                Asked::Zone(ask) => self.zone_audio(id, ask, workspace, log),
-                Asked::Root(ask) => self.root_audio(id, ask, workspace, log),
                 Asked::Audition => self.audition(id, log),
                 Asked::Hear(ask) => {
                     let player = &mut self.player;
@@ -1078,16 +1047,6 @@ impl Document {
         }
     }
 
-    /// The sounding roots that belong to this document.
-    fn sounding_roots(&self) -> Vec<u8> {
-        let opened = self.opened();
-        self.player
-            .sounding()
-            .filter(|(id, _)| Some(*id) == opened)
-            .filter_map(|(_, root)| u8::try_from(root).ok())
-            .collect()
-    }
-
     /// Draw the inspector cards of document `id`, from what it last drew, and say whether
     /// there were any: a program's Morph card while its Basic face has morph slots.
     pub fn cards(&mut self, ui: &mut egui::Ui, id: u64) -> bool {
@@ -1104,7 +1063,7 @@ impl Document {
 
     /// Close the document.
     ///
-    /// ⚠️ A zone keeps sounding until something stops it, and the stop control is on the
+    /// ⚠️ A WAV keeps sounding until something stops it, and the stop control is on the
     /// document. With no document there is nothing to click.
     pub fn leave(&mut self) {
         self.park();
@@ -1150,7 +1109,10 @@ impl Document {
                 );
                 None
             }
-            Shape::Sample => self.sample_body(ui, asset.entity, sets).map(Asked::Zone),
+            Shape::Sample => {
+                self.sample_body(ui, asset.entity, sets);
+                None
+            }
             Shape::Project => {
                 self.project_body(ui, asset.decoded()?, sets);
                 None
@@ -1160,8 +1122,8 @@ impl Document {
                 setlist::ui(ui, &mut open.list, asset.entity, seen, sets).map(Asked::Open)
             }
             Shape::Piano => {
-                let sounding = self.sounding_roots();
-                self.piano.ui(ui, &sounding).map(Asked::Root)
+                self.piano.ui(ui);
+                None
             }
             Shape::Fields => {
                 let open = self.open.as_mut()?;
@@ -1205,28 +1167,18 @@ impl Document {
         refused(played, log, "WAV");
     }
 
-    fn sample_body(
-        &mut self,
-        ui: &mut egui::Ui,
-        entity: &LocalEntity,
-        sets: &mut Sets,
-    ) -> Option<sample::Ask> {
-        let snapshot = match self.sample_snapshot(entity)? {
-            Ok(snapshot) => snapshot,
-            Err(why) => {
+    fn sample_body(&mut self, ui: &mut egui::Ui, entity: &LocalEntity, sets: &mut Sets) {
+        let snapshot = match self.sample_snapshot(entity) {
+            Some(Ok(snapshot)) => snapshot,
+            Some(Err(why)) => {
                 ui.label(egui::RichText::new(why).color(crate::app::bad(ui.visuals())));
-                return None;
+                return;
             }
+            None => return,
         };
-        let target = self.opened();
-        let sounds: Vec<sample::Sound> = (0..snapshot.zones.len())
-            .map(|index| sample::Sound {
-                decoded: self.audio.get(index),
-                playing: target.is_some_and(|id| self.player.sounds((id, index))),
-            })
-            .collect();
-        let open = self.open.as_mut()?;
-        sample::ui(ui, &mut open.sample, &snapshot, &sounds, sets)
+        if let Some(open) = self.open.as_mut() {
+            sample::ui(ui, &mut open.sample, &snapshot, sets);
+        }
     }
 
     /// What the file states about itself, shown at the top of the Advanced face.
@@ -1320,28 +1272,22 @@ impl Document {
         asset: Asset<'_>,
         doc: Option<&field::Doc<'_>>,
         sets: &mut Sets,
-        played: &Played,
-    ) -> Vec<Asked> {
+    ) {
         if asset.shape == Shape::Piano {
-            return self
-                .piano
-                .map(ui, played)
-                .into_iter()
-                .map(Asked::Root)
-                .collect();
+            self.piano.map(ui);
+            return;
         }
         if asset.shape == Shape::Sample {
             let Some(Ok(snapshot)) = self.sample_snapshot(asset.entity) else {
-                return Vec::new();
+                return;
             };
-            let Some(open) = self.open.as_mut() else {
-                return Vec::new();
-            };
-            let asks = sample::map(ui, &mut open.sample, &snapshot, sets, played);
-            return asks.into_iter().map(Asked::Zone).collect();
+            if let Some(open) = self.open.as_mut() {
+                sample::map(ui, &mut open.sample, &snapshot, sets);
+            }
+            return;
         }
         let (Some(open), Some(decoded)) = (self.open.as_mut(), asset.decoded()) else {
-            return Vec::new();
+            return;
         };
         match asset.shape {
             Shape::Fields => {
@@ -1351,7 +1297,7 @@ impl Document {
             }
             Shape::Project => {
                 if let Some(Ok(snapshot)) = project::snapshot(decoded) {
-                    project::map(ui, &mut open.sample, &snapshot, sets, played);
+                    project::map(ui, &mut open.sample, &snapshot, sets);
                 }
             }
             Shape::Piano
@@ -1362,137 +1308,10 @@ impl Document {
             | Shape::Wav
             | Shape::Undecoded => {}
         }
-        Vec::new()
     }
 
-    /// Decode, play, strike, or save one zone of a sample instrument.
-    fn zone_audio(&mut self, id: u64, ask: sample::Ask, workspace: &mut Workspace, log: &mut Log) {
-        let (zone, ask) = match ask {
-            sample::Ask::Decode(zone) => {
-                if self.audio.due(zone) {
-                    self.decode_zone(id, ask, zone, workspace);
-                }
-                return;
-            }
-            // ⚠️ An edit drops the decoded audio of a zone that is still sounding,
-            // so stopping a sounding zone must not depend on decoded audio.
-            sample::Ask::Play(zone) if self.player.sounds((id, zone)) => {
-                self.player.silence((id, zone));
-                return;
-            }
-            sample::Ask::Play(zone) => (zone, Hear::Play),
-            sample::Ask::Strike {
-                zone,
-                semitones,
-                finger,
-            } => {
-                if !self.decode_zone(id, ask, zone, workspace) {
-                    return;
-                }
-                (zone, Hear::Strike { semitones, finger })
-            }
-            sample::Ask::Save(zone) => {
-                let name = self.instrument_name(id, workspace);
-                (
-                    zone,
-                    Hear::Save(crate::workspace::zone_wav_name(&name, zone + 1)),
-                )
-            }
-        };
-        let Some(Ok(decoded)) = self.audio.get(zone) else {
-            return;
-        };
-        let audio = &decoded.audio;
-        hear(
-            &mut self.player,
-            workspace,
-            log,
-            (id, zone),
-            (&audio.samples, audio.channels, codec::FIELD_RATE),
-            ask,
-            "zone",
-        );
-    }
-
-    /// Decode one zone, from the bytes held or from its stroke's range of the file the
-    /// instrument rests in. Returns `false` while that range is still being read, and
-    /// asks again on the frames after.
-    fn decode_zone(
-        &mut self,
-        id: u64,
-        ask: sample::Ask,
-        zone: usize,
-        workspace: &Workspace,
-    ) -> bool {
-        let Some(entity) = workspace.get(id) else {
-            return true;
-        };
-        if let Some((file, index)) = sample::resting(entity) {
-            let answered = self.audio.decode_resting(file, index, zone);
-            // An open row asks for its waveform again by itself.
-            if !answered && !matches!(ask, sample::Ask::Decode(_)) {
-                self.reading = Some((id, Asked::Zone(ask)));
-            }
-            return answered;
-        }
-        if let Some(decoded) = entity.entity.as_deref() {
-            self.audio.decode(decoded, zone);
-        }
-        true
-    }
-
-    /// Show, play, or save one root of a piano library. The stroke is decoded first,
-    /// once, because every request needs it.
-    fn root_audio(&mut self, id: u64, ask: piano::Ask, workspace: &mut Workspace, log: &mut Log) {
-        let root = ask.root();
-        if ask == piano::Ask::Show(root) && !self.piano.due(root) {
-            return;
-        }
-        let Some(entity) = workspace.get(id) else {
-            return;
-        };
-        match self.piano.decode(entity, root) {
-            Ok(()) => {}
-            // An open row asks again by itself.
-            Err(piano::Unheard::Reading) if matches!(ask, piano::Ask::Show(_)) => return,
-            Err(piano::Unheard::Reading) => {
-                self.reading = Some((id, Asked::Root(ask)));
-                return;
-            }
-            // ⚠️ An open row asks for its waveform itself and shows why it has none.
-            // The log is for requests the user made.
-            Err(piano::Unheard::Refused(why)) => {
-                if !matches!(ask, piano::Ask::Show(_)) {
-                    log.error(why);
-                    log.trouble("That root could not be decoded.");
-                }
-                return;
-            }
-        }
-        let Some(sound) = self.piano.sound(root) else {
-            return;
-        };
-        let ask = match ask {
-            piano::Ask::Show(_) => return,
-            piano::Ask::Play(_) => Hear::Play,
-            piano::Ask::Strike {
-                semitones, finger, ..
-            } => Hear::Strike { semitones, finger },
-            piano::Ask::Save(_) => Hear::Save(sound.name),
-        };
-        hear(
-            &mut self.player,
-            workspace,
-            log,
-            (id, usize::from(root)),
-            (sound.samples, sound.channels, sound.rate),
-            ask,
-            "root",
-        );
-    }
-
-    /// The name a zone's WAV file is based on: the instrument's name, or the asset's
-    /// name when the instrument has none.
+    /// The name the instrument goes by: its own, or the asset's name when it has none.
+    #[cfg(test)]
     fn instrument_name(&self, id: u64, workspace: &Workspace) -> String {
         let entity = workspace.get(id);
         entity
@@ -1545,7 +1364,7 @@ impl Document {
         let Some(entity) = workspace.get(id) else {
             return Ok(());
         };
-        let (before, edited) = (entity.stamp, shape(entity));
+        let edited = shape(entity);
         let mut gained = None;
         if let (Shape::Sample, Some((file, index))) = (edited, sample::resting(entity)) {
             let kept = match workspace.edit(id) {
@@ -1616,11 +1435,6 @@ impl Document {
             let open = self.open.as_mut().filter(|open| open.id == id);
             if let Some(state) = open.and_then(|open| open.wav.as_mut()) {
                 state.made(stamp, db);
-            }
-        }
-        if let (Shape::Sample, Some(held)) = (edited, workspace.get(id)) {
-            if let Some(decoded) = held.entity.as_deref() {
-                self.audio.carry(id, (before, held.stamp), decoded);
             }
         }
         Ok(())
@@ -1776,52 +1590,6 @@ fn showing(faces: &[Face], remembered: Face) -> Face {
         true => remembered,
         false => faces.first().copied().unwrap_or(Face::Advanced),
     }
-}
-
-/// What to do with a decoded zone or root.
-enum Hear {
-    Play,
-    Strike {
-        semitones: i16,
-        finger: crate::audio::Finger,
-    },
-    /// Write it as a WAV file with this name.
-    Save(String),
-}
-
-/// Play, strike, or save decoded audio at `rate`. `what` names the zone or root in the
-/// trouble line.
-fn hear(
-    player: &mut crate::audio::Player,
-    workspace: &Workspace,
-    log: &mut Log,
-    key: crate::audio::Zone,
-    (samples, channels, rate): (&[i16], u16, u32),
-    ask: Hear,
-    what: &str,
-) {
-    let clock = rate as f32 / codec::FIELD_RATE as f32;
-    let played = match ask {
-        Hear::Play => player.toggle(key, samples, channels, clock),
-        Hear::Strike { semitones, finger } => player.strike(
-            finger,
-            key,
-            samples,
-            channels,
-            crate::audio::rate(semitones) * clock,
-        ),
-        Hear::Save(name) => {
-            match nord_format::wav::pcm16(samples, rate, channels) {
-                Ok(bytes) => workspace.save_bytes(name, bytes),
-                Err(e) => {
-                    log.error(e.to_string());
-                    log.trouble(format!("That {what} could not be written as a WAV."));
-                }
-            }
-            return;
-        }
-    };
-    refused(played, log, what);
 }
 
 /// Say so where the player refused to sound `what`.
@@ -2193,7 +1961,6 @@ mod tests {
                             sync: &Rows::default(),
                             queue: &self.queue,
                             tags: &self.tags,
-                            played: &Played::default(),
                             builds: &self.builds,
                             folders: &crate::folders::Folders::default(),
                         },
@@ -2235,11 +2002,10 @@ mod tests {
     }
 
     /// A sample instrument resting in its file opens from its index: the document draws
-    /// with nothing read whole, and an open row's waveform reads its own stroke's range
-    /// and nothing else, decoding to the audio a whole read decodes.
+    /// with no stroke read, and an open row reads none either.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn a_resting_sample_opens_from_its_index_and_decodes_a_zone_from_its_range() {
+    fn a_resting_sample_opens_from_its_index_and_reads_no_stroke() {
         let bytes = sample_bytes();
         let dir = testing::Temp::new();
         let file = testing::on_disk(&dir, "Marimba.nsmp", &bytes);
@@ -2253,26 +2019,9 @@ mod tests {
         assert_eq!(file.take_reads(), [], "the frames read no stroke");
 
         sample::pick_row(&mut open.state().sample, 0);
-        open.twice();
-        let crate::ondisk::Index::Sample(index) = &file.index else {
-            panic!("a sample's index")
-        };
-        let stroke = index.zones()[0].stream.clone();
-        assert_eq!(
-            file.take_reads(),
-            [stroke],
-            "one read, of the zone's stroke"
-        );
-        let decoded = open
-            .document
-            .audio
-            .get(0)
-            .expect("the open row asked for it");
-        let whole = nord_format::from_stream(&mut std::io::Cursor::new(&bytes)).unwrap();
-        let mut held = sample::Cache::default();
-        held.decode(&whole, 0);
-        let whole = held.get(0).unwrap().as_ref().unwrap();
-        assert!(decoded.as_ref().unwrap().audio == whole.audio);
+        let words = open.twice();
+        assert!(words.iter().any(|word| word == "ROOT KEY"), "{words:?}");
+        assert_eq!(file.take_reads(), [], "the open row read no stroke");
     }
 
     /// An edit of a sample resting in its file is held over the file, which nothing reads
@@ -3290,7 +3039,6 @@ mod tests {
                             sync: &Rows::default(),
                             queue: &queue,
                             tags: &tags,
-                            played: &Played::default(),
                             builds: &crate::builds::Builds::default(),
                             folders: &crate::folders::Folders::default(),
                         },
@@ -3583,7 +3331,6 @@ mod tests {
                             sync: &Rows::default(),
                             queue: &queue,
                             tags: &tags,
-                            played: &Played::default(),
                             builds: &crate::builds::Builds::default(),
                             folders: &crate::folders::Folders::default(),
                         },
@@ -4403,65 +4150,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_zone_decodes_on_request_and_exports_under_the_instruments_name() {
-        let source = nord_format::wav::read_pcm16(&wav_bytes()).unwrap();
-        let options = nord_format::formats::nsmp::encode::Options::new("Marimba").root_key(48);
-        let bytes = nord_format::formats::nsmp::encode::instrument(&source.samples, &options)
-            .unwrap()
-            .to_bytes()
-            .unwrap();
-        let mut open = Open::file("whatever-it-was-called.nsmp", bytes);
-        let id = open.id;
-        let stamp = open.entity().stamp;
-        open.document.audio.follow(id, stamp);
-
-        assert!(
-            open.document.audio.get(0).is_none(),
-            "nothing decodes until asked"
-        );
-        for _ in 0..2 {
-            open.document.zone_audio(
-                id,
-                sample::Ask::Decode(0),
-                &mut open.workspace,
-                &mut open.log,
-            );
-        }
-        {
-            let decoded = open.document.audio.get(0).expect("asked for");
-            let decoded = decoded.as_ref().unwrap();
-            assert!(decoded.audio.seconds() > 0.5);
-            assert_eq!(decoded.audio.channels, 1);
-            assert!(!decoded.envelope.is_empty());
-        }
-        // A frame with a decoded zone is the only path that paints its envelope.
-        open.frame(Vec::new());
-
-        assert_eq!(
-            open.document.instrument_name(id, &open.workspace),
-            "Marimba"
-        );
-        assert_eq!(
-            crate::workspace::zone_wav_name(&open.document.instrument_name(id, &open.workspace), 1),
-            "Marimba-zone1.wav",
-        );
-
-        // Bytes replaced from outside the editor may hold other strokes, so audio
-        // decoded from the old bytes is dropped.
-        let edited =
-            sample::apply(&open.entity().bytes, &[("name".into(), "Vibes".into())]).unwrap();
-        open.workspace
-            .replace_bytes(id, edited, Cause::User, &mut open.log);
-        let stamp = open.entity().stamp;
-        open.document.audio.follow(id, stamp);
-        assert!(
-            open.document.audio.get(0).is_none(),
-            "audio decoded from stale bytes is dropped"
-        );
-        assert_eq!(open.document.instrument_name(id, &open.workspace), "Vibes");
-    }
-
     /// A three-zone project from the `nord-format` fixtures, written by this project's
     /// tools.
     fn project_bytes() -> Vec<u8> {
@@ -4544,87 +4232,8 @@ mod tests {
         );
     }
 
-    /// An open row asks for its zone's decode: one frame says it is reading, the next
-    /// decodes. Nothing decodes while every row is closed, and the cache keeps later
-    /// frames from decoding again.
-    #[test]
-    fn an_open_zone_draws_its_own_waveform() {
-        let mut open = Open::file("Marimba.nsmp", sample_bytes());
-        let said = open.twice();
-        assert!(
-            open.document.audio.get(0).is_none(),
-            "a closed row decodes nothing: {said:?}"
-        );
-
-        sample::pick_row(&mut open.state().sample, 0);
-        let said = open.frame(Vec::new());
-        assert!(
-            said.iter().any(|word| word == "reading the zone…"),
-            "the row says what it is waiting on: {said:?}"
-        );
-        assert!(open.document.audio.get(0).is_none(), "{said:?}");
-        open.frame(Vec::new());
-        let decoded = open
-            .document
-            .audio
-            .get(0)
-            .expect("the open row asked for the decode")
-            .as_ref()
-            .expect("the zone decodes");
-        assert!(!decoded.envelope.is_empty());
-        let said = open.frame(Vec::new());
-        assert!(
-            said.iter().any(|word| word == "Save WAV…"),
-            "the frame after the decode draws the audio: {said:?}"
-        );
-    }
-
-    /// Moving a zone's keys does not change its stroke, so dragging across the key map
-    /// or stepping the root note keeps the open row's waveform without decoding again.
-    #[test]
-    fn an_edit_that_leaves_the_strokes_alone_keeps_the_zones_audio() {
-        let mut open = Open::file("Marimba.nsmp", sample_bytes());
-        open.frame(Vec::new());
-        sample::pick_row(&mut open.state().sample, 0);
-        open.twice();
-        let before: *const sample::Decoded = open
-            .document
-            .audio
-            .get(0)
-            .expect("the open row decoded")
-            .as_ref()
-            .expect("the zone decodes");
-
-        let stamp = open.entity().stamp;
-        let id = open.id;
-        for root in ["D4", "E4"] {
-            open.document
-                .apply(
-                    id,
-                    vec![("zone1.root_key".into(), root.into())],
-                    &mut open.workspace,
-                    &mut open.log,
-                )
-                .expect("the root key is settable");
-            let said = open.frame(Vec::new());
-            assert!(
-                !said.iter().any(|word| word == "reading the zone…"),
-                "root {root}: {said:?}"
-            );
-        }
-        assert_ne!(open.entity().stamp, stamp, "the edits made new bytes");
-        let after: *const sample::Decoded = open
-            .document
-            .audio
-            .get(0)
-            .expect("the audio outlived the edits")
-            .as_ref()
-            .expect("the zone decodes");
-        assert!(std::ptr::eq(before, after), "the zone was decoded again");
-    }
-
     /// ⚠️ A zone index belongs to the instrument it was opened on. Leaving the tab drops
-    /// the selection, the open rows, and the struck key. Edits are already on the
+    /// the selection and the open rows. Edits are already on the
     /// working copy and stay.
     #[test]
     fn leaving_a_document_forgets_the_open_zone_and_keeps_the_edit() {

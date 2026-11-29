@@ -24,7 +24,7 @@ use nord_format::wav::{Audio, Loop};
 use super::hit::Cuts;
 use super::wav;
 use crate::app;
-use crate::audio::{Finger, Player};
+use crate::audio::Player;
 use crate::icon::Glyph;
 use crate::work;
 
@@ -468,7 +468,7 @@ pub fn category(ui: &mut egui::Ui, kind: Kind) -> Option<Kind> {
 
 /// The picked sample's controls, under it beside Play original: the sample played as
 /// the instrument will play it, and whether the take is cleaned. Nothing where no
-/// attack is picked. `played` says how far the pointer's voice on one of the document's
+/// attack is picked. `played` says how far the voice on one of the document's
 /// zones has played, in seconds, where it sounds.
 pub fn controls(
     ui: &mut egui::Ui,
@@ -612,13 +612,7 @@ pub fn hear(ask: Ask, state: &mut wav::State, player: &mut Player, id: u64) -> R
             };
             state.audition.pressed = true;
             let held = sounding.held();
-            player.strike(
-                Finger::Pointer,
-                (id, HELD),
-                &held,
-                sounding.channels,
-                clock(&sounding),
-            )?;
+            player.play((id, HELD), &held, sounding.channels, clock(&sounding))?;
             state.audition.held = Some((sounding, held));
         }
         Ask::LetGo => {
@@ -630,13 +624,7 @@ pub fn hear(ask: Ask, state: &mut wav::State, player: &mut Player, id: u64) -> R
             let Some(seconds) = player.played((id, HELD)) else {
                 // A held attack that does not loop has played out: its release is left.
                 if let Some(release) = sounding.release() {
-                    player.strike(
-                        Finger::Pointer,
-                        (id, HELD),
-                        release,
-                        sounding.channels,
-                        clock(&sounding),
-                    )?;
+                    player.play((id, HELD), release, sounding.channels, clock(&sounding))?;
                 }
                 return Ok(());
             };
@@ -658,17 +646,11 @@ pub fn hear(ask: Ask, state: &mut wav::State, player: &mut Player, id: u64) -> R
                 clock(&sounding),
             )?;
             if !spliced {
-                player.strike(
-                    Finger::Pointer,
-                    (id, HELD),
-                    &after,
-                    sounding.channels,
-                    clock(&sounding),
-                )?;
+                player.play((id, HELD), &after, sounding.channels, clock(&sounding))?;
             }
         }
         Ask::Wrap | Ask::Release => {
-            // The pointer's voice is the held key's too: this one takes its place.
+            // The held key's voice is the player's only one: this takes its place.
             (state.audition.held, state.audition.pressed) = (None, false);
             let zone = match ask {
                 Ask::Wrap => WRAP,
@@ -686,13 +668,7 @@ pub fn hear(ask: Ask, state: &mut wav::State, player: &mut Player, id: u64) -> R
                 _ => sounding.release().map(<[f32]>::to_vec),
             };
             if let Some(frames) = frames {
-                player.strike(
-                    Finger::Pointer,
-                    (id, zone),
-                    &frames,
-                    sounding.channels,
-                    clock(&sounding),
-                )?;
+                player.play((id, zone), &frames, sounding.channels, clock(&sounding))?;
             }
         }
     }
