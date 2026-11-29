@@ -17,7 +17,7 @@ use crate::workspace::Workspace;
 
 /// Entries kept before the oldest is dropped. A session that opens a hundred files
 /// still fits; a runaway loop cannot grow the app without bound.
-const CAPACITY: usize = 500;
+pub(crate) const CAPACITY: usize = 500;
 
 /// The most bytes one entry keeps for its Undo.
 pub const KEPT: usize = 1 << 20;
