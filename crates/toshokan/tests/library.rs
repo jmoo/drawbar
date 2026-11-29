@@ -2445,7 +2445,7 @@ fn a_forgotten_basis_shows_only_while_its_entity_does<F: Facade>() {
     let song = untagged_on_both_copies::<F>(&folder, &clock, |_, _| {});
     let tags_of = (song, What::Field("tags".into()));
     let (mut c, _) = F::open(Probe::new(&machine(&folder)), env("c", 3, &clock)).unwrap();
-    assert_eq!(forgotten(&c.view()), [tags_of.clone()]);
+    assert_eq!(forgotten(&c.view()), std::slice::from_ref(&tags_of));
     c.commit("Delete", |i| i.delete(song)).unwrap();
     let (mut d, _) = F::open(Probe::new(&machine(&folder)), env("d", 4, &clock)).unwrap();
     settle_everything(&mut d);
@@ -2461,7 +2461,7 @@ fn a_forgotten_basis_shows_only_while_its_entity_does<F: Facade>() {
     for view in [c.view(), d.view()] {
         assert_eq!(
             forgotten(&view),
-            [tags_of.clone()],
+            std::slice::from_ref(&tags_of),
             "shown again with the song"
         );
     }
