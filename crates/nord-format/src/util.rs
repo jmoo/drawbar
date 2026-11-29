@@ -77,9 +77,9 @@ pub fn peek(reader: &mut (impl Read + Seek)) -> Result<Peek, Error> {
             // starts with, checked in full so a stray P (or a bare central directory) is
             // not called an archive.
             0x50 => {
-                let mut head = [0u8; 4];
-                reader.read_exact(&mut head)?;
-                match &head {
+                let mut head = Vec::new();
+                reader.take(4).read_to_end(&mut head)?;
+                match head.as_slice() {
                     b"PK\x03\x04" | b"PK\x05\x06" => Ok(unknown(FileType::Zip)),
                     _ => Err(ParseError::UnknownFormat(
                         String::from_utf8_lossy(&head).into_owned(),
@@ -156,11 +156,17 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_file_is_refused_as_empty() {
-        let refused = peek(&mut Cursor::new(Vec::new()))
-            .err()
-            .expect("nothing to peek");
-        assert_eq!(refused.to_string(), "the file is empty");
+    fn an_empty_or_short_file_is_refused_by_what_it_holds() {
+        for (bytes, said) in [
+            (&b""[..], "the file is empty"),
+            (b"P", "unknown format: P"),
+            (b"PK", "unknown format: PK"),
+        ] {
+            let refused = peek(&mut Cursor::new(bytes.to_vec()))
+                .err()
+                .expect("nothing to peek");
+            assert_eq!(refused.to_string(), said, "{bytes:?}");
+        }
     }
 
     #[test]
