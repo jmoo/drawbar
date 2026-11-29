@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # End-to-end installed binary checks: help, USB replay, and file edits.
-# NORD_RUNNER supports foreign binaries; POC_* select the fixtures.
+# DRAWBAR_RUNNER supports foreign binaries; POC_* select the fixtures.
 set -euo pipefail
 
 [ $# -ge 1 ] || {
-  echo "usage: $0 path/to/nord" >&2
+  echo "usage: $0 path/to/drawbar-cli" >&2
   exit 2
 }
 bin=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -14,7 +14,7 @@ export POC_SCRIPT
 : "${POC_PROJECT:=$here/../../drawbar-format/tests/fixtures/nsmpproj/one-zone.nsmpproj}"
 export POC_PROJECT
 
-run() { ${NORD_RUNNER:-} "$bin" "$@"; }
+run() { ${DRAWBAR_RUNNER:-} "$bin" "$@"; }
 
 # Work in a scratch directory so the caller's directory is left alone.
 scratch=$(mktemp -d)
@@ -33,8 +33,8 @@ run --help >help.txt 2>err.txt || {
   exit 1
 }
 cat help.txt
-grep -Eq '^Usage: nord(\.exe)? ' help.txt || {
-  echo "unexpected output: wanted nord usage"
+grep -Eq '^Usage: drawbar-cli(\.exe)? ' help.txt || {
+  echo "unexpected output: wanted drawbar-cli usage"
   exit 1
 }
 

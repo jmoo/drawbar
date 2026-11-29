@@ -111,7 +111,7 @@ pub type Source = Result<Heard, String>;
 pub enum Heard {
     /// One stroke, or one zone.
     Pcm(Pcm16),
-    /// A take whose regions are its strokes, as the take editor or `nord piano prep`
+    /// A take whose regions are its strokes, as the take editor or `drawbar-cli piano prep`
     /// marked them. Only a piano library reads one so.
     Take(Prepped),
 }
@@ -136,7 +136,7 @@ pub struct Prepped {
 impl Prepped {
     /// The take in `bytes`, if a region of it is labeled as a stroke, its file left for
     /// the caller to hand over. Refused where its settings do not read or state no kind
-    /// of instrument, as `nord piano build` refuses them, and on the web where it is too
+    /// of instrument, as `drawbar-cli piano build` refuses them, and on the web where it is too
     /// large for the browser.
     fn of(bytes: &[u8]) -> Option<Result<Prepped, String>> {
         let marks = drawbar_format::wav::read_marks(bytes).ok()?;
@@ -399,7 +399,7 @@ fn trailing_note(path: &str) -> Option<u8> {
         .filter(|note| (LOWEST_NOTE..=HIGHEST_NOTE).contains(note))
 }
 
-/// The stroke a WAV's name states: `060-b0-l00`, as `nord piano build` reads it, or
+/// The stroke a WAV's name states: `060-b0-l00`, as `drawbar-cli piano build` reads it, or
 /// that after a library's name, as `<stem>-060-b0-l00`.
 fn stroke_name(path: &str) -> Option<(u8, Bank, LayerTag)> {
     let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
@@ -477,7 +477,7 @@ impl Draft {
     }
 
     /// The draft with the category its takes state, where they agree on one. The
-    /// category picked is the build's, as `nord piano build --kind` is, so takes that
+    /// category picked is the build's, as `drawbar-cli piano build --kind` is, so takes that
     /// disagree leave it as it was for the user to pick.
     fn stated(mut self) -> Draft {
         let mut kinds = (self.takes.iter())
@@ -984,7 +984,7 @@ mod sample_loop {
     }
 }
 
-/// A category, as the word `nord piano build --kind` takes.
+/// A category, as the word `drawbar-cli piano build --kind` takes.
 mod kind {
     use super::*;
 
@@ -1129,7 +1129,7 @@ fn recorded(takes: &[Recorded], progress: &Progress) -> Result<(Vec<Recording>, 
     Ok((recordings, clipped))
 }
 
-/// The strokes of `takes`, each region one, as `nord piano build` makes them for
+/// The strokes of `takes`, each region one, as `drawbar-cli piano build` makes them for
 /// `donor`: cleaned unless a take is raw, and for a format 6 library from rules,
 /// leveled, pitched out to every key, and each release at its balance under its attack.
 /// With the samples that saturated resampling them.
@@ -1926,7 +1926,7 @@ mod tests {
         assert_eq!(
             stroke_name("060-b0-l00.wav"),
             Some((60, Bank::Attack, LayerTag::Index(0))),
-            "the spelling `nord piano build` reads"
+            "the spelling `drawbar-cli piano build` reads"
         );
         assert_eq!(
             stroke_name("Grand-060-b0-l00.wav"),
@@ -2251,7 +2251,7 @@ mod tests {
         assert_eq!((here.strokes, here.roots), (6, 3));
     }
 
-    /// The dialog builds a take as `nord piano build` does: drawbar-format's own steps, to
+    /// The dialog builds a take as `drawbar-cli piano build` does: drawbar-format's own steps, to
     /// the byte.
     #[test]
     fn a_take_builds_as_drawbar_format_s_own_steps_build_it() {

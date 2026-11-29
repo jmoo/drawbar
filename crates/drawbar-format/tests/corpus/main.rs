@@ -1,7 +1,7 @@
 //! The specimen sweep: one test per file, built at runtime with `libtest-mimic`.
 //!
 //! It reads `tests/fixtures/` and, with `--features corpus`, the tree under
-//! `NORD_CORPUS_ROOT`. `docs/src/reference/testing.md` says what every specimen must
+//! `DRAWBAR_CORPUS_ROOT`. `docs/src/reference/testing.md` says what every specimen must
 //! satisfy. The per-field mutation check runs on a sample: every fixture, every
 //! specimen with a sidecar, and one of each container shape among the rest. A sidecar
 //! needs its specimen beside it, unless the tree's `library.json` projects an R2
@@ -11,7 +11,7 @@
 //!
 //! ```sh
 //! cargo test -p drawbar-format --test corpus                        # the fixtures
-//! NORD_CORPUS_ROOT=/path/to/nord/files \
+//! DRAWBAR_CORPUS_ROOT=/path/to/nord/files \
 //!   cargo test -p drawbar-format --features corpus --test corpus    # and a corpus
 //! ```
 //!

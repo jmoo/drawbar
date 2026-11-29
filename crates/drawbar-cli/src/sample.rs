@@ -1,4 +1,4 @@
-//! `nord sample`: the verbs that apply only to a sample instrument.
+//! `drawbar-cli sample`: the verbs that apply only to a sample instrument.
 //!
 //! `verify` takes a slot wherever it takes a file, and only reads it.
 //! `encode` builds a one-zone instrument from a WAV, `build` builds one from a Sample
@@ -215,7 +215,7 @@ fn loop_points(text: &str, crossfade: f64) -> Result<encode::Loop, String> {
     Ok(encode::Loop::new(number(start, "start")?, number(end, "end")?).crossfade(crossfade))
 }
 
-/// `nord sample encode`: a WAV into a one-zone instrument of the selected generation.
+/// `drawbar-cli sample encode`: a WAV into a one-zone instrument of the selected generation.
 pub fn encode(ui: &Ui, args: EncodeArgs) -> Result<(), String> {
     let layout = args.coding.layout()?;
     let source = pcm_source(&args.wav)?;
@@ -278,7 +278,7 @@ impl Directory<'_> {
     }
 }
 
-/// `nord sample build`: a Sample Editor project into the instrument it describes.
+/// `drawbar-cli sample build`: a Sample Editor project into the instrument it describes.
 pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
     let layout = args.coding.layout()?;
 
@@ -347,7 +347,7 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
     write_file(ui, &path, &out)
 }
 
-/// `nord sample verify`: the container round trip.
+/// `drawbar-cli sample verify`: the container round trip.
 pub fn verify(ui: &Ui, args: VerifyArgs) -> Result<(), String> {
     crate::file::check_each(ui, &args.targets, "target(s) did not check out", |spec| {
         verify_target(spec)
@@ -451,7 +451,7 @@ fn destination(name: Option<String>, out: Option<PathBuf>) -> Result<(String, Pa
     }
 }
 
-/// `nord sample project new`: a Sample Editor project from one WAV per zone.
+/// `drawbar-cli sample project new`: a Sample Editor project from one WAV per zone.
 pub fn project_new(ui: &Ui, args: ProjectNewArgs) -> Result<(), String> {
     let specs: Vec<ZoneSpec> = args
         .zones
@@ -632,7 +632,7 @@ mod tests {
 
     #[test]
     fn a_project_needs_at_least_one_zone() {
-        let new = ["nord", "sample", "project", "new", "--name", "X"];
+        let new = ["drawbar-cli", "sample", "project", "new", "--name", "X"];
         assert!(crate::Cli::try_parse_from(new).is_err());
         assert!(crate::Cli::try_parse_from([&new[..], &["--zone", "a.wav=C4"]].concat()).is_ok());
     }
@@ -679,7 +679,7 @@ mod tests {
         };
         let err = crate::edit::run(&Ui::piped(), args, ObjectClass::Sample).unwrap_err();
         assert!(err.contains(nsmpproj::FORMAT), "{err}");
-        assert!(err.contains("nord edit"), "{err}");
+        assert!(err.contains("drawbar-cli edit"), "{err}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

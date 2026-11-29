@@ -1,4 +1,4 @@
-//! `nord edit`: change fields in any editable file, dispatched on the file's format,
+//! `drawbar-cli edit`: change fields in any editable file, dispatched on the file's format,
 //! so formats with no noun (the Stage programs and presets, the Sample Editor project)
 //! are editable too.
 

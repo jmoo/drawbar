@@ -2,7 +2,7 @@
 //!
 //! The organ panel stores a registration as nine nibbles, high nibble first. The field
 //! is too wide to enumerate, so `drawbar-format` spells it as its stored bits
-//! (`0x087654321`) and `nord inspect` prints the same digits (`888800000`). Nibble n is
+//! (`0x087654321`) and `drawbar-cli inspect` prints the same digits (`888800000`). Nibble n is
 //! bar n in that printed order; the rest of this module is drawing.
 
 use eframe::egui;

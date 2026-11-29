@@ -206,14 +206,14 @@ fn chunk_override(_name: &str, default: u64) -> Result<u64> {
 }
 
 fn read_chunk() -> Result<u32> {
-    let size = chunk_override("NORD_READ_CHUNK", READ_CHUNK.into())?;
-    u32::try_from(size).map_err(|_| Error::InvalidArgument("NORD_READ_CHUNK exceeds u32".into()))
+    let size = chunk_override("DRAWBAR_READ_CHUNK", READ_CHUNK.into())?;
+    u32::try_from(size).map_err(|_| Error::InvalidArgument("DRAWBAR_READ_CHUNK exceeds u32".into()))
 }
 
 fn write_chunk() -> Result<usize> {
-    let size = chunk_override("NORD_WRITE_CHUNK", WRITE_CHUNK as u64)?;
+    let size = chunk_override("DRAWBAR_WRITE_CHUNK", WRITE_CHUNK as u64)?;
     usize::try_from(size)
-        .map_err(|_| Error::InvalidArgument("NORD_WRITE_CHUNK exceeds usize".into()))
+        .map_err(|_| Error::InvalidArgument("DRAWBAR_WRITE_CHUNK exceeds usize".into()))
 }
 
 /// Read the metadata and body through the device's chunked transfer sequence, writing
@@ -995,10 +995,10 @@ mod tests {
 
     #[test]
     fn invalid_chunk_overrides_are_refused() {
-        assert!(parse_chunk("NORD_READ_CHUNK", Some("0"), READ_CHUNK.into()).is_err());
-        assert!(parse_chunk("NORD_WRITE_CHUNK", Some("bad"), WRITE_CHUNK as u64).is_err());
+        assert!(parse_chunk("DRAWBAR_READ_CHUNK", Some("0"), READ_CHUNK.into()).is_err());
+        assert!(parse_chunk("DRAWBAR_WRITE_CHUNK", Some("bad"), WRITE_CHUNK as u64).is_err());
         assert_eq!(
-            parse_chunk("NORD_READ_CHUNK", None, READ_CHUNK.into()).unwrap(),
+            parse_chunk("DRAWBAR_READ_CHUNK", None, READ_CHUNK.into()).unwrap(),
             READ_CHUNK.into()
         );
     }

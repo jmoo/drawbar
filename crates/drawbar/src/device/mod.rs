@@ -1614,7 +1614,7 @@ fn home(entity: &LocalEntity) -> Option<ObjectClass> {
         .flatten()
 }
 
-/// The name a write gives its slot, as `nord put` names it: the name a rescue's file name
+/// The name a write gives its slot, as `drawbar-cli put` names it: the name a rescue's file name
 /// carries, else an asset's name without its format suffix, and `None` for a blank name.
 pub(crate) fn slot_label(name: &str) -> Option<String> {
     // Application bound; the instrument's maximum is unknown.
@@ -2589,27 +2589,27 @@ mod tests {
     }
 
     #[test]
-    fn a_rescue_names_its_slot_as_nord_put_does() {
+    fn a_rescue_names_its_slot_as_drawbar_cli_put_does() {
         let label = |name: &str| slot_label(name);
         assert_eq!(
-            label("nord-rescued-1-4 (Grand).ne5p").as_deref(),
+            label("drawbar-rescued-1-4 (Grand).ne5p").as_deref(),
             Some("Grand")
         );
         assert_eq!(
-            label("nord-rescued-1-4 (Grand) 2.npno").as_deref(),
+            label("drawbar-rescued-1-4 (Grand) 2.npno").as_deref(),
             Some("Grand")
         );
         assert_eq!(
-            label("nord-rescued-1-4 (Mix.v2).ne5p").as_deref(),
+            label("drawbar-rescued-1-4 (Mix.v2).ne5p").as_deref(),
             Some("Mix.v2")
         );
         assert_eq!(
-            label("nord-rescued-1-4.ne5p").as_deref(),
-            Some("nord-rescued-1-4")
+            label("drawbar-rescued-1-4.ne5p").as_deref(),
+            Some("drawbar-rescued-1-4")
         );
         assert_eq!(
-            label("nord-rescued-1-4 ( ).ne5p").as_deref(),
-            Some("nord-rescued-1-4 ( )")
+            label("drawbar-rescued-1-4 ( ).ne5p").as_deref(),
+            Some("drawbar-rescued-1-4 ( )")
         );
     }
 

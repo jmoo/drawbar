@@ -8,13 +8,13 @@ checks placement, forks, runs, certificates, dismissals, restores of the folder
 and of one directory, and dropped versions, over an abstract merge.
 
 ```sh
-nix build .#nord.toshokan-spec       # small bounds, a few minutes; `nix flake check` runs it
-nix build .#nord.toshokan-spec-deep  # larger bounds, much longer
+nix build .#drawbarPackages.toshokan-spec       # small bounds, a few minutes; `nix flake check` runs it
+nix build .#drawbarPackages.toshokan-spec-deep  # larger bounds, much longer
 ```
 
 [models.nix](models.nix) holds the models TLC checks: each one's scenario, the
 constants it changes from a baseline, what it checks, and the build that runs
-it. To run one by hand, `nix build .#nord.toshokan-spec-configs`, which writes
+it. To run one by hand, `nix build .#drawbarPackages.toshokan-spec-configs`, which writes
 `Portable.tla` and every model's config to `result`, copy those to a writable
 directory, and there run `tlc -workers 8 -lncheck final -config Portable.cfg
 Portable.tla` under `nix shell nixpkgs#tlaplus18`.

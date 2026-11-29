@@ -51,7 +51,7 @@ fn tag_text(tag: &[u8]) -> Option<String> {
 /// Filename for the bytes rescued from the slot `info` describes, named before any of
 /// them are read: [`RESCUED`], the location as the instrument labels it, the occupant's
 /// name in parentheses, and its format tag, or `bin` without one, so the file can be
-/// written straight back under its own name, as `nord-rescued-7-50 (Grand).ne5p`.
+/// written straight back under its own name, as `drawbar-rescued-7-50 (Grand).ne5p`.
 ///
 /// The name is left out unless every character is a letter, a digit, a space or one of
 /// `-_.,'&+!`, and it is at most 160 bytes, so every supported system can hold the file
@@ -73,7 +73,7 @@ pub fn rescue_name_for(info: &ProgramInfo) -> String {
 
 /// The longest occupant's name, in bytes, a rescue's file name carries. It leaves room
 /// under the 255 bytes of a file name for the rest of it and the longest name a caller
-/// derives from it, as `nord`'s `.link-100.partial` probe.
+/// derives from it, as `drawbar-cli`'s `.link-100.partial` probe.
 const LONGEST_NAME: usize = 160;
 
 /// What a rescue's file name says.
@@ -94,7 +94,7 @@ impl Rescued {
         if !is_rescue(file_name) {
             return None;
         }
-        let rest = file_name.strip_prefix(RESCUED)?;
+        let rest = after_rescued(file_name)?;
         let (bank, rest) = rest.split_once('-')?;
         let digits = rest
             .find(|c: char| !c.is_ascii_digit())
@@ -126,7 +126,19 @@ fn plain(c: char) -> bool {
 }
 
 /// Every rescued file's name starts with this.
-pub const RESCUED: &str = "nord-rescued-";
+pub const RESCUED: &str = "drawbar-rescued-";
+
+/// What a rescued file's name started with in earlier releases. Such a file may still be
+/// a slot's only copy.
+const RESCUED_BEFORE: &str = "nord-rescued-";
+
+/// What follows the prefix of a rescued file's name, whole or still being written. `None`
+/// for any other name.
+pub fn after_rescued(name: &str) -> Option<&str> {
+    [RESCUED, RESCUED_BEFORE]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
+}
 
 /// How the name of a rescue still being written ends. Nothing is deleted until the rescue
 /// is whole and has its own name, so a file so named is never a slot's only copy.
@@ -134,7 +146,7 @@ pub const PARTIAL: &str = ".partial";
 
 /// Whether `name` is a rescue's, written whole: a file that may be a slot's only copy.
 pub fn is_rescue(name: &str) -> bool {
-    name.starts_with(RESCUED) && !name.ends_with(PARTIAL)
+    after_rescued(name).is_some() && !name.ends_with(PARTIAL)
 }
 
 /// Wrap a wire body in a `CBIN` header, producing the bytes of a `.ne5p`-style file.
@@ -548,10 +560,10 @@ mod tests {
     fn a_rescue_is_named_for_its_slot_its_occupant_and_its_format() {
         let at = Location { bank: 6, slot: 49 };
         let named = |format, name| rescue_name_for(&occupant(at, format, name));
-        assert_eq!(named("ne5p", "Grand"), "nord-rescued-7-50 (Grand).ne5p");
-        assert_eq!(named("ne5t", "Gig"), "nord-rescued-7-50 (Gig).ne5t");
-        assert_eq!(named("npno", ""), "nord-rescued-7-50.npno");
-        assert_eq!(named("nsp\0", "Pad"), "nord-rescued-7-50 (Pad).bin");
+        assert_eq!(named("ne5p", "Grand"), "drawbar-rescued-7-50 (Grand).ne5p");
+        assert_eq!(named("ne5t", "Gig"), "drawbar-rescued-7-50 (Gig).ne5t");
+        assert_eq!(named("npno", ""), "drawbar-rescued-7-50.npno");
+        assert_eq!(named("nsp\0", "Pad"), "drawbar-rescued-7-50 (Pad).bin");
     }
 
     /// `put` restores the slot's name from its rescue, so a name the file carries is
@@ -592,7 +604,7 @@ mod tests {
             "tab\there",
         ] {
             let file = rescue_name_for(&occupant(at, "ne5p", name));
-            assert_eq!(file, "nord-rescued-3-12.ne5p", "{name:?}");
+            assert_eq!(file, "drawbar-rescued-3-12.ne5p", "{name:?}");
         }
     }
 
@@ -601,7 +613,7 @@ mod tests {
         let at = Location::from_user(1, 1);
         let name = "a".repeat(LONGEST_NAME + 1);
         let file = rescue_name_for(&occupant(at, "ne5p", &name));
-        assert_eq!(file, "nord-rescued-1-1.ne5p");
+        assert_eq!(file, "drawbar-rescued-1-1.ne5p");
         let fits = "a".repeat(LONGEST_NAME);
         let file = rescue_name_for(&occupant(at, "ne5p", &fits));
         assert_eq!(Rescued::parse(&file).map(|r| r.name), Some(fits.clone()));
@@ -614,32 +626,46 @@ mod tests {
         assert!(probe.len() <= 255, "{probe}");
     }
 
-    /// A copy numbered to make its name free, by `nord` or by a library, still says
+    /// A copy numbered to make its name free, by `drawbar-cli` or by a library, still says
     /// where it came from.
     #[test]
     fn a_numbered_rescue_still_names_its_slot_and_occupant() {
         let rescued = |name: &str| Rescued::parse(name).map(|r| (r.at, r.name));
         let at = Location::from_user(1, 4);
         let grand = Some((at, "Grand".to_string()));
-        assert_eq!(rescued("nord-rescued-1-4 (Grand)-2.npno"), grand);
-        assert_eq!(rescued("nord-rescued-1-4 (Grand) 2.npno"), grand);
+        assert_eq!(rescued("drawbar-rescued-1-4 (Grand)-2.npno"), grand);
+        assert_eq!(rescued("drawbar-rescued-1-4 (Grand) 2.npno"), grand);
         assert_eq!(
-            rescued("nord-rescued-1-4 2.npno"),
+            rescued("drawbar-rescued-1-4 2.npno"),
             Some((at, String::new()))
         );
         assert_eq!(
-            rescued("nord-rescued-1-4-2.npno"),
+            rescued("drawbar-rescued-1-4-2.npno"),
             Some((at, String::new()))
         );
         assert_eq!(
-            rescued("nord-rescued-3-12.ne5p"),
+            rescued("drawbar-rescued-3-12.ne5p"),
             Some((Location::from_user(3, 12), String::new()))
         );
-        assert_eq!(rescued("nord-rescued-0-4.npno"), None);
-        assert_eq!(rescued("nord-rescued-notes.npno"), None);
-        assert_eq!(rescued("nord-rescued-+1-4 (Grand).ne5p"), None);
-        assert_eq!(rescued("nord-rescued-1-4foo.ne5p"), None);
+        assert_eq!(rescued("drawbar-rescued-0-4.npno"), None);
+        assert_eq!(rescued("drawbar-rescued-notes.npno"), None);
+        assert_eq!(rescued("drawbar-rescued-+1-4 (Grand).ne5p"), None);
+        assert_eq!(rescued("drawbar-rescued-1-4foo.ne5p"), None);
         assert_eq!(rescued("Grand.npno"), None);
+    }
+
+    #[test]
+    fn a_rescue_an_earlier_release_named_is_still_one() {
+        let name = "nord-rescued-1-4 (Grand).npno";
+        assert!(is_rescue(name));
+        assert_eq!(
+            Rescued::parse(name),
+            Some(Rescued {
+                at: Location::from_user(1, 4),
+                name: "Grand".to_string()
+            })
+        );
+        assert!(!is_rescue(&format!("{name}{PARTIAL}")));
     }
 
     #[test]

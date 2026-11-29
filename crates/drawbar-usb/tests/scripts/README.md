@@ -10,7 +10,7 @@ content live in the private corpus.
 
 ```sh
 cargo test -p drawbar-usb --features replay --test replay            # these
-NORD_CORPUS_ROOT=/path/to/nord-corpus \
+DRAWBAR_CORPUS_ROOT=/path/to/nord-corpus \
   cargo test -p drawbar-usb --features corpus --test replay          # and the corpus
 ```
 
@@ -62,7 +62,7 @@ of several sections, driven in order on one transport.
 
 `expect` names the outcome of its own section and may sit anywhere inside it, with the
 intent or under the frames it judges. A recorder only learns the outcome after the frames
-are written, so `nord --record` puts it there, and only when the transaction failed. A
+are written, so `drawbar-cli --record` puts it there, and only when the transaction failed. A
 section with no `expect` expects `ok`.
 
 | `expect` | Passes on |
@@ -129,7 +129,7 @@ an error, because the frames in between would belong to nothing.
 
 ## Writing one
 
-`nord … --record <path>` writes all of this itself: the header, every step including the
+`drawbar-cli … --record <path>` writes all of this itself: the header, every step including the
 reads that timed out, an `intent` for every transaction it opens, and an `expect` under
 each one that failed, such as the empty slot a pre-check names before a `put`, or a
 rename the library classes refuse. A recording made that way is a complete replay

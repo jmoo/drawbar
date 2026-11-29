@@ -142,7 +142,7 @@ let
   tests = crane.mkCargoDerivation (
     testArgs
     // {
-      NORD_TEST_FEATURES = concatStringsSep "," testFeatures;
+      DRAWBAR_TEST_FEATURES = concatStringsSep "," testFeatures;
       buildPhaseCargoCommand = "bash ${./scripts/test.bash}";
       cargoArtifacts = testArtifacts;
       doInstallCargoArtifacts = false;
@@ -210,10 +210,10 @@ let
     drawbar-cli =
       (mkCrate {
         crate = "drawbar-cli";
-        meta.mainProgram = "nord";
+        meta.mainProgram = "drawbar-cli";
       }).overrideAttrs
         (pocInstallCheck {
-          bin = "bin/nord";
+          bin = "bin/drawbar-cli";
         });
   };
 
@@ -490,7 +490,7 @@ let
     # off the dependency build, whose workspace binary is Crane's inert stand-in.
     if crate == "drawbar-cli" && emulators ? ${name} then
       pkg.overrideAttrs (pocInstallCheck {
-        bin = if spec.crossPkgs.stdenv.hostPlatform.isWindows then "nord.exe" else "nord";
+        bin = if spec.crossPkgs.stdenv.hostPlatform.isWindows then "drawbar-cli.exe" else "drawbar-cli";
         emulator = emulators.${name};
       })
     else
@@ -730,14 +730,24 @@ let
     meta.description = "the drawbar user guide";
   };
 
-  # The stable name under drawbar.app/download/ of each release file scripts/assets.tsv lists.
+  # The stable names under drawbar.app/download/ of each release file scripts/assets.tsv
+  # lists. A name after the first is one that links published earlier still use.
   downloadNames = {
-    drawbar-app = "macos";
-    drawbar-appimage = "linux";
-    drawbar-cli-linux-aarch64-tarball = "nord-linux-aarch64";
-    drawbar-cli-linux-x86_64-tarball = "nord-linux-x86_64";
-    drawbar-cli-windows = "nord-windows";
-    drawbar-windows = "windows";
+    drawbar-app = [ "macos" ];
+    drawbar-appimage = [ "linux" ];
+    drawbar-cli-linux-aarch64-tarball = [
+      "drawbar-cli-linux-aarch64"
+      "nord-linux-aarch64"
+    ];
+    drawbar-cli-linux-x86_64-tarball = [
+      "drawbar-cli-linux-x86_64"
+      "nord-linux-x86_64"
+    ];
+    drawbar-cli-windows = [
+      "drawbar-cli-windows"
+      "nord-windows"
+    ];
+    drawbar-windows = [ "windows" ];
   };
 
   # A page per release file that redirects to it at the given crate versions.
@@ -745,7 +755,7 @@ let
     versions:
     final.symlinkJoin {
       name = "drawbar-downloads";
-      paths = map (
+      paths = concatMap (
         line:
         let
           row = splitString "\t" line;
@@ -754,13 +764,16 @@ let
           asset = replaceStrings [ "@version@" ] [ versions.${crate} ] (elemAt row 5);
           url = "https://github.com/jmoo/drawbar/releases/download/${tag}/${asset}";
         in
-        final.writeTextDir "download/${downloadNames.${elemAt row 2}}/index.html" ''
-          <!doctype html>
-          <meta charset="utf-8">
-          <meta http-equiv="refresh" content="0; url=${url}">
-          <title>${asset}</title>
-          <p><a href="${url}">Download ${asset}</a></p>
-        ''
+        map (
+          name:
+          final.writeTextDir "download/${name}/index.html" ''
+            <!doctype html>
+            <meta charset="utf-8">
+            <meta http-equiv="refresh" content="0; url=${url}">
+            <title>${asset}</title>
+            <p><a href="${url}">Download ${asset}</a></p>
+          ''
+        ) downloadNames.${elemAt row 2}
       ) (tail (filter (line: line != "") (splitString "\n" (readFile ./scripts/assets.tsv))));
     };
 
@@ -904,14 +917,14 @@ let
     listToAttrs (map (n: nameValuePair "${crate}-${n}" (mkCross crate n targets.${n})) names)
   ) crateTargets;
 
-  # What a release attaches for each static target: `nord`, the project's license, and
+  # What a release attaches for each static target: `drawbar-cli`, the project's license, and
   # the notices of what is compiled into it.
   tarballs = mapAttrs' (
     name: spec:
     let
       inherit (manifests.drawbar-cli) version;
       inherit (spec.crossPkgs.stdenv.hostPlatform) parsed;
-      stem = "nord-${version}-${parsed.cpu.name}-${parsed.kernel.name}";
+      stem = "drawbar-cli-${version}-${parsed.cpu.name}-${parsed.kernel.name}";
       notices = ./crates/drawbar-cli/THIRD-PARTY-NOTICES.txt;
     in
     nameValuePair "drawbar-cli-${name}-tarball" (
@@ -941,7 +954,7 @@ let
           '';
           installPhaseCommand = ''
             mkdir -p "${stem}" "$out"
-            cp ${crossBuilds."drawbar-cli-${name}"}/nord "${stem}/nord"
+            cp ${crossBuilds."drawbar-cli-${name}"}/drawbar-cli "${stem}/drawbar-cli"
             cp ${./crates/LICENSE} "${stem}/LICENSE"
             cp ${notices} "${stem}/THIRD-PARTY-NOTICES.txt"
             chmod -R u+w,go-w "${stem}"
@@ -975,7 +988,7 @@ let
       doInstallCheck = true;
       installCheckPhase = ''
         runHook preInstallCheck
-        NORD_RUNNER=${optionalString (emulator != null) emulator.cmd} \
+        DRAWBAR_RUNNER=${optionalString (emulator != null) emulator.cmd} \
           POC_SCRIPT=${pocScript} \
           POC_PROJECT=${pocProject} \
           bash ${./crates/drawbar-cli/checks}/check.sh "$out/${bin}"
@@ -1007,8 +1020,8 @@ let
   # still flow into their suites.
   committed = genAttrs corpusCrates (
     name:
-    final.nord.crates.${name}.override {
-      NORD_CORPUS_ROOT = "${corpus}";
+    final.drawbarPackages.crates.${name}.override {
+      DRAWBAR_CORPUS_ROOT = "${corpus}";
       cargoTestExtraArgs = featureArgs (testFeaturesFor name ++ [ "corpus" ]);
       pname = "${name}-corpus";
     }
@@ -1018,7 +1031,7 @@ let
   full = mapAttrs (
     name: suite:
     suite.override {
-      NORD_CORPUS_ROOT = "${corpusFull}";
+      DRAWBAR_CORPUS_ROOT = "${corpusFull}";
       pname = "${name}-corpus-full";
     }
   ) committed;
@@ -1026,7 +1039,7 @@ let
 in
 {
   # Crates, cross builds, corpus suites, roll-ups and flake metadata share one scope.
-  nord =
+  drawbarPackages =
     crates
     // crossed
     # Not in `all`: they start browsers, and only on Linux.
@@ -1129,7 +1142,7 @@ in
           # the wasm. `no-cache` forces revalidation; the ETag still answers 304.
           miniserve --index index.html --interfaces 127.0.0.1 --port "$port" \
             --header "Cache-Control: no-cache" \
-            ${final.nord.site} &
+            ${final.drawbarPackages.site} &
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
 

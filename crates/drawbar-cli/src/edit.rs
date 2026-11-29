@@ -1,5 +1,5 @@
-//! `nord program edit`, `nord live edit`, `nord setlist edit`, `nord settings
-//! edit` and `nord sample edit`: change fields in an Electro 5 body or a sample
+//! `drawbar-cli program edit`, `drawbar-cli live edit`, `drawbar-cli setlist edit`, `drawbar-cli settings
+//! edit` and `drawbar-cli sample edit`: change fields in an Electro 5 body or a sample
 //! instrument.
 //!
 //! Field paths come from the registry `#[bitbody]` generates, so `--fields` cannot go
@@ -158,7 +158,7 @@ fn editor_for(entity: &mut Entity) -> Result<Box<dyn Fields + '_>, String> {
     let id = entity.identity();
     editor(entity).ok_or_else(|| {
         format!(
-            "nothing in a {} ({}) is settable yet; `nord inspect` still reads it",
+            "nothing in a {} ({}) is settable yet; `drawbar-cli inspect` still reads it",
             id.kind, id.format,
         )
     })
@@ -190,10 +190,10 @@ pub(crate) fn mismatch(entity: &mut Entity, class: ObjectClass) -> String {
 /// the message never points at a command that does not exist.
 fn steer(entity: &mut Entity) -> String {
     match crate::file::noun(entity.identity().format) {
-        Some(noun) => format!(" — try `nord {noun} edit`"),
+        Some(noun) => format!(" — try `drawbar-cli {noun} edit`"),
         // Everything else editable (the Stage bodies, the Sample Editor project)
         // has no noun and is edited with the file verb.
-        None if editable(entity) => " — try `nord edit`".to_string(),
+        None if editable(entity) => " — try `drawbar-cli edit`".to_string(),
         None => String::new(),
     }
 }
@@ -337,7 +337,7 @@ pub(crate) fn replace_with(
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
     let mut temp = name.to_os_string();
-    temp.push(format!(".nord{}.tmp", std::process::id()));
+    temp.push(format!(".drawbar-cli{}.tmp", std::process::id()));
     let temp = target.with_file_name(temp);
     let existing = std::fs::metadata(&target).ok().map(|m| m.permissions());
 
@@ -466,17 +466,17 @@ pub(crate) mod tests {
     fn a_mismatched_target_steers_to_the_command_that_edits_it() {
         let mut live = Entity::Live(Live::Electro5(ne5::live::new((0, 0).try_into().unwrap())));
         let err = mismatch(&mut live, ObjectClass::Program);
-        assert!(err.contains("nord live edit"), "{err}");
+        assert!(err.contains("drawbar-cli live edit"), "{err}");
 
         let mut program = Entity::Program(Program::Electro5(ne5::program::new(
             (0, 0).try_into().unwrap(),
         )));
         let err = mismatch(&mut program, ObjectClass::Live);
-        assert!(err.contains("nord program edit"), "{err}");
+        assert!(err.contains("drawbar-cli program edit"), "{err}");
 
         let mut settings = Entity::Settings(Settings::Electro5(ne5::settings::new()));
         let err = mismatch(&mut settings, ObjectClass::Program);
-        assert!(err.contains("nord settings edit"), "{err}");
+        assert!(err.contains("drawbar-cli settings edit"), "{err}");
 
         let mut song = Entity::Song(Song::Electro5(
             ne5::song::new(
@@ -487,7 +487,7 @@ pub(crate) mod tests {
             .unwrap(),
         ));
         let err = mismatch(&mut song, ObjectClass::Program);
-        assert!(err.contains("nord setlist edit"), "{err}");
+        assert!(err.contains("drawbar-cli setlist edit"), "{err}");
 
         // A registry body with no noun of its own goes to the file verb.
         let mut stage = drawbar_format::from_stream(&mut std::io::Cursor::new(
@@ -495,7 +495,7 @@ pub(crate) mod tests {
         ))
         .unwrap();
         let err = mismatch(&mut stage, ObjectClass::Program);
-        assert!(err.contains("nord edit"), "{err}");
+        assert!(err.contains("drawbar-cli edit"), "{err}");
 
         // A pipe-organ library has no edit anywhere, so no steer may be invented.
         let mut pipe =
@@ -545,7 +545,7 @@ pub(crate) mod tests {
     pub(crate) fn scratch(what: &str) -> std::path::PathBuf {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "nord-{what}-{}-{}",
+            "drawbar-cli-{what}-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::SeqCst)
         ));

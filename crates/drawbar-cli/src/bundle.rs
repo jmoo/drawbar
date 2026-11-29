@@ -1,4 +1,4 @@
-//! `nord bundle`: Nord Sound Manager bundles, made from the instrument or a folder, and
+//! `drawbar-cli bundle`: Nord Sound Manager bundles, made from the instrument or a folder, and
 //! unpacked to a folder.
 
 use std::io::{BufWriter, Read, Write};
@@ -57,7 +57,7 @@ fn fresh_dir(path: &Path, what: &str) -> Result<PathBuf, String> {
         .file_name()
         .ok_or_else(|| format!("{}: not a file or folder to write", path.display()))?
         .to_os_string();
-    name.push(format!(".nord{}.{what}", std::process::id()));
+    name.push(format!(".drawbar-cli{}.{what}", std::process::id()));
     let dir = path.with_file_name(name);
     std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir)

@@ -8,16 +8,16 @@ repository.workspace = true
 version = "0.11.0"
 
 [[bin]]
-name = "nord"
+name = "drawbar-cli"
 path = "src/main.rs"
 
 [features]
-# `nord device wedge`, which puts the instrument into its known-bad state so recovery
+# `drawbar-cli device wedge`, which puts the instrument into its known-bad state so recovery
 # can be tested against it. Off by default, because it breaks the attached instrument.
-# `nord device recover` undoes it and always ships.
+# `drawbar-cli device recover` undoes it and always ships.
 wedge = []
 
-# `NORD_FAIL_AFTER_DELETE`, which makes a replace fail after the slot is deleted and the
+# `DRAWBAR_FAIL_AFTER_DELETE`, which makes a replace fail after the slot is deleted and the
 # backup is in hand. The restore and rescue paths exist for that state, which is otherwise
 # reachable only by pulling the cable within a few milliseconds. Off by default, like
 # `wedge`, because it deletes a slot.
@@ -29,7 +29,7 @@ clap = { version = "4", features = ["derive"] }
 # terminal's own line discipline cannot be given a starting buffer. Default features are
 # off because the password, editor and fuzzy prompts are unused.
 dialoguer = { version = "0.12", default-features = false }
-# `bundle` lets `nord inspect` read ZIP bundles and backups.
+# `bundle` lets `drawbar-cli inspect` read ZIP bundles and backups.
 drawbar-format = { path = "../drawbar-format", version = "0.11.0", features = [
   "bundle",
 ] }

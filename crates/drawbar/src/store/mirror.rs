@@ -3174,9 +3174,7 @@ impl Store {
             .filter_map(|entry| {
                 let name = entry.file_name().into_string().ok()?;
                 let path = entry.path();
-                if !name.starts_with(drawbar_usb::envelope::RESCUED) {
-                    return None;
-                }
+                drawbar_usb::envelope::after_rescued(&name)?;
                 if !drawbar_usb::envelope::is_rescue(&name) {
                     let _ = std::fs::remove_file(&path);
                     return None;

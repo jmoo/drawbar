@@ -1191,7 +1191,7 @@ impl LocalEntity {
 
     /// The bytes the wire would carry: the file with its container stripped.
     ///
-    /// The counterpart of `nord … get --body` pointed at a file. `None` for anything
+    /// The counterpart of `drawbar-cli … get --body` pointed at a file. `None` for anything
     /// that is not a CBIN container.
     pub fn raw_body(&self) -> Option<Vec<u8>> {
         wire_body(&self.bytes)
@@ -1329,7 +1329,7 @@ fn format_tag(bytes: &[u8]) -> String {
     "bin".to_string()
 }
 
-/// Re-encode and compare, the same check `nord verify` runs on a file.
+/// Re-encode and compare, the same check `drawbar-cli verify` runs on a file.
 fn verify(entity: &Entity, bytes: &[u8]) -> VerifyState {
     if matches!(entity, Entity::Bundle(_)) {
         return VerifyState::NotApplicable("a bundle is an archive; it does not re-encode");

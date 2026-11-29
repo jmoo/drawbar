@@ -72,7 +72,7 @@ lets you try a demo piano without a keyboard. If something goes wrong, see
 
 ## Also in this guide
 
-- **The `nord` command** inspects files, makes the same edit across several
+- **The `drawbar-cli` command** inspects files, makes the same edit across several
   patches and copies sounds to and from a keyboard, from a terminal. Start with
   its [overview](drawbar-cli/overview.md).
 - **Reference** is for developers: [building from source](reference/building.md),

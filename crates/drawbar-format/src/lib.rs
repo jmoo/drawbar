@@ -48,7 +48,7 @@
 //!   Nord Sound Manager bundles, backups and Drum banks. It pulls in `zip`. The
 //!   [`bundle`] module needs no feature.
 //! - `corpus` and `synthetic` are for tests. `corpus` runs the suites over the tree of
-//!   Nord files that `NORD_CORPUS_ROOT` names, and `synthetic` exposes
+//!   Nord files that `DRAWBAR_CORPUS_ROOT` names, and `synthetic` exposes
 //!   `formats::npno::synthetic` to another crate's tests.
 //!
 //! The other runtime dependencies are `crcxx` and `thiserror`. The crate does no I/O

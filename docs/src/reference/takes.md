@@ -1,6 +1,6 @@
 # Takes
 
-How `nord piano prep` reads a recorded take, and how `nord piano build` turns a
+How `drawbar-cli piano prep` reads a recorded take, and how `drawbar-cli piano build` turns a
 take's regions into strokes. [Make a piano from a recording](../drawbar/recording.md)
 and [Work with samples and pianos](../drawbar-cli/libraries.md#building-from-a-recorded-take)
 say how to use them.

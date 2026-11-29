@@ -72,7 +72,7 @@ pub fn cut_path(label: &str, cut: hit::Cut) -> String {
 }
 
 /// The path of the kind of instrument a take is heard and built as, by the name
-/// `nord piano build --kind` takes: `wurlitzer`.
+/// `drawbar-cli piano build --kind` takes: `wurlitzer`.
 pub const KIND: &str = "kind";
 
 /// The path of whether the build cleans a take: `on` or `off`.
@@ -89,7 +89,7 @@ pub fn is_wav(bytes: &[u8]) -> bool {
     bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE"
 }
 
-/// Whether these bytes mark a region labeled as a stroke: a take `nord piano prep` has
+/// Whether these bytes mark a region labeled as a stroke: a take `drawbar-cli piano prep` has
 /// cut, against one as recorded.
 pub fn is_take(bytes: &[u8]) -> bool {
     wav::read_marks(bytes).is_ok_and(|marks| marks_a_stroke(&marks))
@@ -345,7 +345,7 @@ pub struct State {
 /// The notes of the original, each by its quietest and loudest integer sample, so the
 /// notes a gain clips are counted before it is applied.
 ///
-/// A note runs from its onset, as `nord piano prep` finds it, to the next one; what comes
+/// A note runs from its onset, as `drawbar-cli piano prep` finds it, to the next one; what comes
 /// before the first belongs to the first. A file with no onset is one note. A note clips
 /// where its loudest sample of either sign does.
 #[derive(Default)]

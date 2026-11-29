@@ -280,7 +280,7 @@ pub enum Qualifier {
     Family(Family),
     /// `v2`, `v3` or `v4`, as [`drawbar_format::Sample::generation`] spells it.
     Generation(&'static str),
-    /// A WAV that marks a stroke region, as `nord piano prep` writes: a take ready to
+    /// A WAV that marks a stroke region, as `drawbar-cli piano prep` writes: a take ready to
     /// build, against one as recorded.
     Processed,
 }

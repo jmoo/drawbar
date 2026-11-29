@@ -4,7 +4,7 @@
 set -euo pipefail
 
 # The Nix build supplies the list its dependency build used.
-features=${NORD_TEST_FEATURES-$(cargo metadata --locked --no-deps --format-version 1 | jq -r '
+features=${DRAWBAR_TEST_FEATURES-$(cargo metadata --locked --no-deps --format-version 1 | jq -r '
   [.packages[] | .name as $crate | .metadata.nix.testFeatures[]? | "\($crate)/\(.)"]
   | sort | join(",")')}
 cargo test --locked --workspace --profile release-tests --features "$features"
@@ -14,8 +14,8 @@ for folder in browser copying; do
   DRAWBAR_TEST_FOLDER=$folder cargo test --locked --workspace --profile release-tests \
     --features "$features" --lib -- store:: app::
 done
-bin=$(cargo build --locked --workspace --profile release-tests --features "$features" --bin nord \
-  --message-format json | jq -r 'select(.reason == "compiler-artifact" and .target.name == "nord")
+bin=$(cargo build --locked --workspace --profile release-tests --features "$features" --bin drawbar-cli \
+  --message-format json | jq -r 'select(.reason == "compiler-artifact" and .target.name == "drawbar-cli")
   | .executable // empty')
 if command -v cygpath >/dev/null; then bin=$(cygpath -u "$bin"); fi
 bash drawbar-cli/checks/check.sh "$bin"

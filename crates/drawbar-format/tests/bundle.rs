@@ -172,7 +172,7 @@ fn a_malformed_backup_manifest_is_refused() {
     }
 }
 
-/// `nord inspect` reads a bundle through this check, and `nord bundle unpack` runs it.
+/// `drawbar-cli inspect` reads a bundle through this check, and `drawbar-cli bundle unpack` runs it.
 #[test]
 fn an_archive_whose_backup_manifest_is_malformed_is_refused() {
     let broken = b"<?xml bogus?>\n<backup broken/>\n";
@@ -195,7 +195,7 @@ fn the_manifest_is_not_a_skipped_member() {
 }
 
 /// The archive layer's refusals hold for the decoded bundle too, so a bundle that
-/// `nord inspect` reads is one an unpack accepts.
+/// `drawbar-cli inspect` reads is one an unpack accepts.
 #[test]
 fn an_archive_the_bundle_reader_refuses_fails_the_read() {
     let refused = |members: &[(&str, &[u8])]| {

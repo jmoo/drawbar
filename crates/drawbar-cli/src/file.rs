@@ -42,12 +42,12 @@ pub(crate) fn noun(format: &str) -> Option<String> {
 }
 
 /// Refuse a file whose format tag belongs to another class's noun: summarizing a set
-/// list under `nord program` would mislabel everything it prints.
+/// list under `drawbar-cli program` would mislabel everything it prints.
 fn check(path: &Path, format: &str, class: ObjectClass) -> Result<(), String> {
     match tag(class) {
         Some(want) if want != format => {
             let steer = match noun(format) {
-                Some(n) => format!(" — try `nord {n}`"),
+                Some(n) => format!(" — try `drawbar-cli {n}`"),
                 None => String::new(),
             };
             Err(format!(
@@ -193,7 +193,7 @@ pub(crate) fn stored_deps(ui: &Ui, label: &str, entity: &Entity, note: &str) -> 
         (Some(refs), _) => refs,
         (None, Entity::Song(_)) => {
             return Err("a set list names program slots, not library objects; \
-                 `nord setlist deps BANK:SLOT` asks the instrument, which resolves them"
+                 `drawbar-cli setlist deps BANK:SLOT` asks the instrument, which resolves them"
                 .into())
         }
         (None, _) => return Err(format!("{label}: {format} carries no dependency ids")),
@@ -374,7 +374,7 @@ mod tests {
     #[test]
     fn a_wrong_class_is_steered_to_the_right_noun() {
         let err = check(Path::new("x.ne5t"), "ne5t", ObjectClass::Program).unwrap_err();
-        assert!(err.contains("nord setlist"), "{err}");
+        assert!(err.contains("drawbar-cli setlist"), "{err}");
         assert!(check(Path::new("x.ne5t"), "ne5t", ObjectClass::SetList).is_ok());
         // A class with no known tag cannot be checked, so nothing is refused.
         assert!(check(Path::new("x.bin"), "abcd", ObjectClass::Unknown(9)).is_ok());

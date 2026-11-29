@@ -15,7 +15,7 @@ const ID: &[u8; 4] = b"npno";
 /// What a take states about how it is built, each `None` where it states nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
-    /// The kind of instrument, as `nord piano build --kind` names it: `wurlitzer`.
+    /// The kind of instrument, as `drawbar-cli piano build --kind` names it: `wurlitzer`.
     pub kind: Option<String>,
     /// Whether the build cleans the take's regions of its hum and hiss.
     pub clean: Option<bool>,

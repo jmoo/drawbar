@@ -56,7 +56,7 @@ pub(crate) fn answer(task: Task, progress: &Progress) -> Result<wire::Message, S
     }
 }
 
-/// Find a take's samples by `nord piano prep`'s rules with no note list, at the take's
+/// Find a take's samples by `drawbar-cli piano prep`'s rules with no note list, at the take's
 /// own rate where prep first resamples it: each hit named by its pitch, its layers chosen
 /// by level, a hit under `min_snr_db` over the floor left out.
 #[derive(Serialize, Deserialize)]

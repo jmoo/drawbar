@@ -186,7 +186,7 @@ impl Kind {
         self as u8
     }
 
-    /// The kind's name as `nord piano build --kind` takes it and a take's settings
+    /// The kind's name as `drawbar-cli piano build --kind` takes it and a take's settings
     /// state it: `wurlitzer`.
     pub fn word(self) -> &'static str {
         match self {

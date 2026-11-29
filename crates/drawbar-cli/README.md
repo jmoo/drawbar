@@ -1,16 +1,16 @@
 # drawbar-cli
 
-**Your Nord from the terminal.** `nord` inspects, edits and moves the sounds in
+**Your Nord from the terminal.** `drawbar-cli` inspects, edits and moves the sounds in
 Nord files and on a connected instrument, with output you can pipe and commands
 you can script.
 
 ```sh
-nord inspect patch.ne5p                    # what is in a file
-nord program get 7:4 -o patch.ne5p         # copy bank 7, slot 4 off the instrument
-nord program edit patch.ne5p --set center_panel.gain=96 -o louder.ne5p
-nord program put louder.ne5p 7:4 --yes     # and send it back
-nord piano build strokes/ --name Marimba -o marimba.npno   # a piano library from WAVs
-nord bundle get setlist 1:2 -o b3.ne5tbundle   # a song with everything it plays
+drawbar-cli inspect patch.ne5p                    # what is in a file
+drawbar-cli program get 7:4 -o patch.ne5p         # copy bank 7, slot 4 off the instrument
+drawbar-cli program edit patch.ne5p --set center_panel.gain=96 -o louder.ne5p
+drawbar-cli program put louder.ne5p 7:4 --yes     # and send it back
+drawbar-cli piano build strokes/ --name Marimba -o marimba.npno   # a piano library from WAVs
+drawbar-cli bundle get setlist 1:2 -o b3.ne5tbundle   # a song with everything it plays
 ```
 
 Anything that changes the instrument says what it is about to replace and asks
@@ -22,9 +22,9 @@ cargo install drawbar-cli
 nix run github:jmoo/drawbar#drawbar-cli -- --help
 ```
 
-Or download `nord` for [Windows](https://drawbar.app/download/nord-windows) or
-Linux ([x86-64](https://drawbar.app/download/nord-linux-x86_64),
-[ARM64](https://drawbar.app/download/nord-linux-aarch64)).
+Or download `drawbar-cli` for [Windows](https://drawbar.app/download/drawbar-cli-windows) or
+Linux ([x86-64](https://drawbar.app/download/drawbar-cli-linux-x86_64),
+[ARM64](https://drawbar.app/download/drawbar-cli-linux-aarch64)).
 
 The [guide](../../docs/src/drawbar-cli/overview.md) covers every command, and
 [What is supported](../../docs/src/getting-started/support.md) says what has been

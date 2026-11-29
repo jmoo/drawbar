@@ -1,7 +1,7 @@
 //! The accessor-backed editors: bodies whose settable fields come from typed
 //! accessors instead of the generated registry. These are the sample instrument,
 //! the set list, and the Sample Editor project. Each takes `--set path=value`,
-//! with paths named the way `nord inspect` prints the same things.
+//! with paths named the way `drawbar-cli inspect` prints the same things.
 
 use drawbar_format::cbin::Cbin;
 use drawbar_format::formats::ne5::{program, song, Song};
@@ -260,7 +260,7 @@ const PERCENT: &str = "a percentage of the loop's length";
 /// key range, each stroke's trim, loop, gain and velocity window, the
 /// instrument's velocity defaults, and each audio file's path.
 ///
-/// Zones and files are addressed by the ids `nord inspect` prints, and a stroke
+/// Zones and files are addressed by the ids `drawbar-cli inspect` prints, and a stroke
 /// by the global id that both blocks holding it use.
 pub struct ProjectEditor<'a>(pub &'a mut Project);
 

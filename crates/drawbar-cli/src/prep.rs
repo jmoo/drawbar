@@ -1,4 +1,4 @@
-//! `nord piano prep`: a recorded take's hits as the regions `piano build` reads.
+//! `drawbar-cli piano prep`: a recorded take's hits as the regions `piano build` reads.
 
 use std::path::{Path, PathBuf};
 
@@ -184,7 +184,7 @@ pub fn prep(ui: &Ui, args: PrepArgs) -> Result<(), String> {
         written.push(quoted(&out.display().to_string()));
     }
     ui.note(format!(
-        "build a library from them with `nord piano build {}`",
+        "build a library from them with `drawbar-cli piano build {}`",
         written.join(" ")
     ));
     Ok(())
@@ -393,7 +393,7 @@ fn prep_set(ui: &Ui, dir: &Path, args: &PrepArgs, layers: Option<usize>) -> Resu
         written.push(quoted(&out.display().to_string()));
     }
     ui.note(format!(
-        "build a library from them with `nord piano build {}`",
+        "build a library from them with `drawbar-cli piano build {}`",
         written.join(" ")
     ));
     Ok(())
@@ -772,7 +772,7 @@ mod tests {
     }
 
     fn prep_args(argv: &[&str]) -> PrepArgs {
-        match crate::Cli::try_parse_from([&["nord", "piano", "prep"], argv].concat()) {
+        match crate::Cli::try_parse_from([&["drawbar-cli", "piano", "prep"], argv].concat()) {
             Ok(crate::Cli {
                 command:
                     crate::Command::Piano {
@@ -861,7 +861,7 @@ mod tests {
 
         let npno = dir.join("take.npno");
         let Ok(crate::PianoAction::Build(build)) = crate::Cli::try_parse_from([
-            "nord",
+            "drawbar-cli",
             "piano",
             "build",
             out_s,
@@ -883,7 +883,7 @@ mod tests {
 
     fn build_args(argv: &[&str]) -> crate::piano::BuildArgs {
         let cli = crate::Cli::try_parse_from(
-            [&["nord", "piano", "build", "--name", "Set"], argv].concat(),
+            [&["drawbar-cli", "piano", "build", "--name", "Set"], argv].concat(),
         );
         match cli.map(|cli| cli.command) {
             Ok(crate::Command::Piano {
@@ -1064,7 +1064,14 @@ mod tests {
         let npno = dir.join("take.npno");
         let npno_s = npno.to_str().unwrap();
         let cli = crate::Cli::try_parse_from([
-            "nord", "piano", "build", take, "--name", "S", "-o", npno_s,
+            "drawbar-cli",
+            "piano",
+            "build",
+            take,
+            "--name",
+            "S",
+            "-o",
+            npno_s,
         ]);
         let Ok(crate::Command::Piano {
             action: crate::PianoAction::Build(build),
