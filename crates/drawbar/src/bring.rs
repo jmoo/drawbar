@@ -902,12 +902,15 @@ impl Seen {
     }
 
     /// Whether `now` is still the file shown for going `way`. A write sends the body as
-    /// it is, or as Sync saves the edits it was shown with; bringing a slot in replaces
-    /// the file, so nothing about it may have moved.
+    /// it is, or as Sync saves the edits it was shown with; one shown saved goes only
+    /// while it is saved as it was. Bringing a slot in replaces the file, so nothing
+    /// about it may have moved.
     fn still(&self, now: &Seen, way: Way) -> bool {
         match (way, self.unsaved) {
             (Way::Up, true) => self.held == now.held,
-            (Way::Up, false) => (self.body, &self.held) == (now.body, &now.held),
+            (Way::Up, false) => {
+                (self.body, self.saved, &self.held) == (now.body, now.saved, &now.held)
+            }
             (Way::Down, _) => self == now,
         }
     }
@@ -2617,6 +2620,26 @@ mod tests {
             .as_ref()
             .expect("back for a second look");
         assert_eq!(sheet.picked, Some(ahead));
+    }
+
+    /// A file whose save is undone after its ↑ row was accepted is not written by that
+    /// Sync, which would save it again once the write landed.
+    #[test]
+    fn a_file_whose_save_was_undone_after_its_row_was_accepted_is_not_written() {
+        let mut bench = Bench::new();
+        walked(&mut bench, &[Some(crc(&body()))]);
+        let id = linked(&mut bench, "A.ne5p", gained("40"), 1, &body());
+        open_read(&mut bench);
+        let sync = Rows::of(&bench.device.state, &bench.workspace, &bench.queue);
+        accept(&mut bench.device, &sync, &bench.workspace);
+        assert_eq!(writes(&bench.device), [id]);
+
+        bench.workspace.rebase(id, body(), &mut bench.log);
+        let entity = bench.workspace.get(id).unwrap();
+        assert!(entity.is_unsaved(), "the file holds what it did before");
+        assert_eq!(entity.bytes.to_vec(), gained("40"));
+        bench.act(vec![Act::SyncAll]);
+        assert_eq!(written(&bench), []);
     }
 
     /// A file saved again after its ↓ row was accepted, before the slot's bytes arrive,
