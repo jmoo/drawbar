@@ -59,7 +59,7 @@ set list calls up, and keep a note with stage cues beside them.
 
 Map your WAV recordings across the keys as a sample instrument, or build a piano
 from separate notes or one long take. Trim a piano to fit the memory your
-keyboard has left, and listen through the computer before you send it.
+keyboard has left.
 
 [Build your own sounds](drawbar/building.md) · [Samples](drawbar/samples.md) · [Pianos](drawbar/pianos.md) · [From a recording](drawbar/recording.md)
 
