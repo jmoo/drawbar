@@ -106,12 +106,8 @@ fn a_sidecar_value_of_the_wrong_type_is_refused() {
             "render.channels",
         ),
         (
-            r#"{"schema":1,"render":{"frames":1,"channels":1,"secondary_start":1.5,"differs_at":[4]}}"#,
+            r#"{"schema":1,"render":{"frames":1,"channels":1,"secondary_start":1.5,"differs_at":[-4]}}"#,
             "render.differs_at",
-        ),
-        (
-            r#"{"schema":1,"impulses":{"left":[-1],"right":[]}}"#,
-            "impulses.left",
         ),
     ] {
         let error = load(json).expect_err(&format!("{json} loaded"));
@@ -157,11 +153,8 @@ fn a_sidecar_stating_every_key_at_its_declared_type_loads() {
         "source": "projects/specimen.nsmpproj",
         "wide_renders": ["specimen.nsmp3"],
         "edited_from": "before.nsmp",
-        "audio_differs_from": "base.nsmp",
         "render": {"frames": 4409, "channels": 2, "secondary_start": 551.128186,
-                   "silent": true, "differs_at": [24]},
-        "impulses": {"left": [1000], "right": [2000]},
-        "recordings_from": "full.npno",
+                   "differs_at": [24]},
         "refusal": "NWS"
     }"#;
     load(json).expect("a sidecar with every key");
@@ -177,4 +170,9 @@ fn an_unknown_schema_or_key_is_refused() {
     assert!(load(r#"{"schema":1,"feilds":{}}"#)
         .expect_err("an unknown key loaded")
         .contains("feilds"));
+    assert!(load(
+        r#"{"schema":1,"render":{"frames":1,"channels":1,"secondary_start":0,"silent":true}}"#
+    )
+    .expect_err("an unknown render key loaded")
+    .contains("render.silent"));
 }

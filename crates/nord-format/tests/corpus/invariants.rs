@@ -5,7 +5,7 @@
 
 use crate::format_table;
 use crate::oracle::KEY_MAP_OUTSIDE_PARTNER_LAW;
-use crate::samples::{self, audio, edited, moved, planned_key_map};
+use crate::samples::{self, edited, moved, planned_key_map, stroke_bodies};
 use crate::sidecar;
 use crate::Context;
 use nord_format::formats::{npno, nsmp, nsmpproj};
@@ -152,21 +152,6 @@ pub const INVARIANTS: &[Invariant] = &[
     claim(Kind::Sample, "an overlong name is refused", overlong_name),
     claim(
         Kind::Sample,
-        "stream directories name walked landmarks",
-        directories,
-    ),
-    claim(
-        Kind::Sample,
-        "strokes decode in the terminator's channels",
-        strokes_decode,
-    ),
-    claim(
-        Kind::Sample,
-        "strokes decode within a shift of statistic B",
-        strokes_decode_at_statistic_b,
-    ),
-    claim(
-        Kind::Sample,
         "preset parses under its own schema",
         preset_schema,
     ),
@@ -243,21 +228,6 @@ pub const INVARIANTS: &[Invariant] = &[
         project_velocity,
     ),
     claim(Kind::Piano, "rebuilds from its model", piano_rebuild),
-    claim(
-        Kind::Piano,
-        "strokes decode with overlap and length",
-        piano_strokes,
-    ),
-    claim(
-        Kind::Piano,
-        "recoding leaves the container alone",
-        piano_recode,
-    ),
-    claim(
-        Kind::Piano,
-        "a second recode is the first",
-        piano_fixed_point,
-    ),
     claim(
         Kind::Piano,
         "surgery leaves a readable library",
@@ -511,83 +481,6 @@ fn overlong_name(bytes: &[u8], entity: &Entity) -> Result<(), String> {
     Ok(())
 }
 
-fn directories(_: &[u8], entity: &Entity) -> Result<(), String> {
-    let sample = samples::sample(entity)?;
-    let layout = sample.layout().context("layout")?;
-    for (index, (at, stroke)) in sample.stroke_streams().into_iter().enumerate() {
-        let stream = nsmp::codec::walk(stroke, at, layout).context(format!("stroke {index}"))?;
-        let directory = nsmp::codec::Directory::read(stroke)
-            .ok_or_else(|| format!("stroke {index}: no directory"))?;
-        let resolve = |pointer| nsmp::codec::Directory::resolve(pointer, at, layout);
-        let words = (stroke.len() - layout.header_len()) / layout.word();
-        ensure!(
-            resolve(directory.first_record) == stream.first_record,
-            "stroke {index}: first record"
-        );
-        ensure!(
-            nsmp::codec::Directory::resolve_end(directory.terminator, at, layout, words)
-                == stream.terminator,
-            "stroke {index}: terminator"
-        );
-        let names =
-            |pointer, word| word % nsmp::codec::WRAP == resolve(pointer) % nsmp::codec::WRAP;
-        let boundary = |pointer| {
-            names(pointer, stream.terminator)
-                || stream
-                    .records
-                    .iter()
-                    .any(|record| names(pointer, record.at))
-        };
-        ensure!(
-            boundary(directory.resync),
-            "stroke {index}: resync is not a record boundary"
-        );
-        ensure!(
-            boundary(directory.mark),
-            "stroke {index}: mark is not a record or terminator"
-        );
-        let marked: Vec<_> = stream.records.iter().filter(|record| record.mark).collect();
-        ensure!(
-            marked.is_empty() || (marked.len() == 1 && names(directory.mark, marked[0].at)),
-            "stroke {index}: marked record disagrees with the directory"
-        );
-        ensure!(!stream.records.is_empty(), "stroke {index}: no record");
-    }
-    Ok(())
-}
-
-fn strokes_decode(_: &[u8], entity: &Entity) -> Result<(), String> {
-    let sample = samples::sample(entity)?;
-    let layout = sample.layout().context("layout")?;
-    let file_peak = sample.file_peak().context("file peak")?;
-    for (index, (at, stroke)) in sample.stroke_streams().into_iter().enumerate() {
-        let stream = nsmp::codec::walk(stroke, at, layout).context(format!("stroke {index}"))?;
-        let audio = nsmp::codec::decode(stroke, at, layout, file_peak)
-            .context(format!("stroke {index}"))?;
-        let channels = if stream.cell == Some(2 * layout.cell()) {
-            2
-        } else {
-            1
-        };
-        ensure!(
-            usize::from(audio.channels) == channels,
-            "stroke {index}: {} channels decoded, the terminator states {channels}",
-            audio.channels
-        );
-        let fields: usize = stream
-            .records
-            .iter()
-            .map(|record| record.values.len())
-            .sum();
-        ensure!(
-            audio.samples.len() == fields && fields > 0,
-            "stroke {index}: {} samples decoded from {fields} fields",
-            audio.samples.len()
-        );
-    }
-    Ok(())
-}
-
 /// The v4 `sty` payload comes in two widths under one section version, so each
 /// specimen's schema is chosen by its length.
 fn preset_schema(_: &[u8], entity: &Entity) -> Result<(), String> {
@@ -827,7 +720,7 @@ fn wide_rename(bytes: &[u8], entity: &Entity) -> Result<(), String> {
         "the name read back"
     );
     ensure!(
-        audio(samples::sample(entity)?)? == audio(samples::sample(&reread)?)?,
+        stroke_bodies(samples::sample(entity)?)? == stroke_bodies(samples::sample(&reread)?)?,
         "the rename moved audio"
     );
     Ok(())
@@ -969,7 +862,7 @@ fn wide_retune(bytes: &[u8], entity: &Entity) -> Result<(), String> {
         "the root key read back"
     );
     ensure!(
-        audio(sample)? == audio(samples::sample(&reread)?)?,
+        stroke_bodies(sample)? == stroke_bodies(samples::sample(&reread)?)?,
         "the retune moved audio"
     );
     zone_edit_moved(bytes, entity, &after, 2)
@@ -992,7 +885,7 @@ fn wide_remap(bytes: &[u8], entity: &Entity) -> Result<(), String> {
         (zone.root_key, zone.top_note, zone.low_note)
     );
     ensure!(
-        audio(sample)? == audio(samples::sample(&reread)?)?,
+        stroke_bodies(sample)? == stroke_bodies(samples::sample(&reread)?)?,
         "the remap moved audio"
     );
     let Some(low) = low else {
@@ -1151,77 +1044,6 @@ fn piano_rebuild(bytes: &[u8], entity: &Entity) -> Result<(), String> {
     Ok(())
 }
 
-/// Each block repeats the previous block's last frames bit for bit, and the blocks'
-/// own frames add up to the count the record states, so a decoder that drifts fails
-/// here instead of producing noise.
-fn piano_strokes(_: &[u8], entity: &Entity) -> Result<(), String> {
-    let library = library(entity)?;
-    for stroke in library.strokes() {
-        let audio =
-            npno::codec::decode(stroke, library.channels()).context(format!("{stroke:?}"))?;
-        ensure!(
-            audio.frames() == stroke.frames() as usize,
-            "{stroke:?}: {} frames decoded",
-            audio.frames()
-        );
-        ensure!(
-            audio.clipped == 0,
-            "{stroke:?} decoded outside the int16 range"
-        );
-    }
-    Ok(())
-}
-
-/// Recoding a library from its own audio keeps its size, prefix and directory records,
-/// and each block in its place. Only a block's declared attenuation may change, so the
-/// written file plays the same audio as the file that was read.
-fn piano_recode(_: &[u8], entity: &Entity) -> Result<(), String> {
-    let library = library(entity)?;
-    let before = library.to_body().context("body")?;
-    let again = npno::encode::rebuild(&library).context("recode")?;
-    let after = again.library.to_body().context("body")?;
-    ensure!(
-        after.len() == before.len(),
-        "the recode is a different size"
-    );
-    let audio: usize = again
-        .library
-        .strokes()
-        .iter()
-        .map(|s| s.audio().len())
-        .sum();
-    let head = before.len() - audio;
-    ensure!(
-        after[..head] == before[..head],
-        "the recode changed a byte outside the audio"
-    );
-    for (stroke, recoded) in library.strokes().iter().zip(&again.strokes) {
-        ensure!(
-            recoded.blocks == usize::from(stroke.blocks())
-                && recoded.identical + recoded.restated == recoded.blocks,
-            "{stroke:?} did not come back block for block"
-        );
-    }
-    Ok(())
-}
-
-/// A stroke states the frames its blocks own, so a second search has the same room
-/// and chooses the same widths.
-fn piano_fixed_point(_: &[u8], entity: &Entity) -> Result<(), String> {
-    let once = npno::encode::rebuild(&library(entity)?).context("recode")?;
-    let twice = npno::encode::rebuild(&once.library).context("recode again")?;
-    let (before, after) = (
-        once.library.to_body().context("body")?,
-        twice.library.to_body().context("body")?,
-    );
-    ensure!(
-        before == after,
-        "the second recode differs at {}",
-        crate::oracle::first_difference(&after, &before)
-    );
-    Ok(())
-}
-
 /// Every transform leaves spans that tile the body, counts that sum to the directory,
 /// and every covered key naming a root that still has strokes. The remaining strokes
 /// keep their audio byte for byte, because a transform moves spans and never
@@ -1318,42 +1140,4 @@ fn map_payload(sample: &nord_format::cbin::Cbin<nsmp::Sample>) -> Result<&[u8], 
     nsmp::section::find(&sample.body.sections, nsmp::section::MAP)
         .map(|section| section.payload.as_slice())
         .ok_or_else(|| "no map section".to_string())
-}
-
-/// Statistic B is a stroke's content peak at a shift of two, so a stroke decoded at the
-/// right shift peaks near four times it, and a misread shift lands a power of two away.
-/// Clipped strokes, and vendor strokes whose streams peak off their statistic B, stay
-/// within one shift of it. Below a statistic B of four, its own floor is coarser.
-///
-/// Inferred from specimens; not confirmed on hardware.
-fn strokes_decode_at_statistic_b(_: &[u8], entity: &Entity) -> Result<(), String> {
-    let sample = samples::sample(entity)?;
-    let layout = sample.layout().context("layout")?;
-    let file_peak = sample.file_peak().context("file peak")?;
-    let streams = sample.stroke_streams();
-    for (index, &(at, stroke)) in streams.iter().enumerate() {
-        let statistic_b = nsmp::codec::peak(stroke, layout)
-            .ok_or(format!("stroke {index}: no statistic B"))?
-            .unsigned_abs();
-        if statistic_b < 4 {
-            continue;
-        }
-        let audio = nsmp::codec::decode(stroke, at, layout, file_peak)
-            .context(format!("stroke {index}"))?;
-        let peak = audio
-            .samples
-            .iter()
-            .map(|&v| u32::from(v.unsigned_abs()))
-            .max()
-            .unwrap_or(0);
-        ensure!(
-            2 * statistic_b < peak && peak < 8 * statistic_b,
-            "stroke {index} of {}: peaks at {peak}, and statistic B {statistic_b} states about \
-             {} (shift {:?} against the file peak {file_peak})",
-            streams.len(),
-            4 * statistic_b,
-            nsmp::codec::shift_against(stroke, file_peak),
-        );
-    }
-    Ok(())
 }

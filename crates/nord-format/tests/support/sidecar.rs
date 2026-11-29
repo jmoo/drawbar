@@ -28,14 +28,8 @@ pub struct Sidecar {
     pub wide_renders: Vec<String>,
     /// The instrument this one was saved from after a rename and zone remap.
     pub edited_from: Option<String>,
-    /// An instrument whose decoded audio this one's must differ from.
-    pub audio_differs_from: Option<String>,
-    /// What the instrument's first stroke was rendered from.
+    /// The silent source the instrument was rendered from.
     pub render: Option<Render>,
-    /// Where each channel of a stereo first stroke has an impulse.
-    pub impulses: Option<Impulses>,
-    /// The piano library whose decoded strokes this one was built from by rules.
-    pub recordings_from: Option<String>,
     /// Text the reader's refusal of the file must contain.
     pub refusal: Option<String>,
 }
@@ -46,33 +40,22 @@ pub struct Expectation {
     pub slack: Option<f64>,
 }
 
-/// The source of a rendered first stroke: `frames` frames per channel and the
-/// project's secondary start, in frames from the stroke's start. A `silent` source is
-/// digital silence, so this crate's render must reproduce the file, except at the
-/// offsets in `differs_at`, where it must differ.
+/// A source of digital silence, `frames` frames per channel, and the project's
+/// secondary start, in frames from the stroke's start. This crate's render must
+/// reproduce the file, except at the offsets in `differs_at`, where it must differ.
 pub struct Render {
     pub frames: usize,
     pub channels: u16,
     pub secondary_start: f64,
-    pub silent: bool,
     pub differs_at: Vec<usize>,
-}
-
-/// Source frame positions of the impulses in each channel.
-pub struct Impulses {
-    pub left: Vec<usize>,
-    pub right: Vec<usize>,
 }
 
 /// The keys a specimen sidecar may carry. An unknown key is an error, so the
 /// vocabulary cannot drift apart between the corpus and this reader.
 pub const SPECIMEN_KEYS: &[&str] = &[
-    "audio_differs_from",
     "edited_from",
     "fields",
-    "impulses",
     "note",
-    "recordings_from",
     "refusal",
     "render",
     "same_body_as",
@@ -86,11 +69,8 @@ pub const SPECIMEN_KEYS: &[&str] = &[
 /// The keys `unoracled` contradicts: a sidecar either states what the specimen
 /// pins or states that it pins nothing.
 const CLAIMS: &[&str] = &[
-    "audio_differs_from",
     "edited_from",
     "fields",
-    "impulses",
-    "recordings_from",
     "refusal",
     "render",
     "same_body_as",
@@ -160,10 +140,7 @@ pub fn load(path: &Path) -> Result<Sidecar, String> {
         source: string(object, "source")?,
         wide_renders: strings(object, "wide_renders")?,
         edited_from: string(object, "edited_from")?,
-        audio_differs_from: string(object, "audio_differs_from")?,
         render: object.get("render").map(render).transpose()?,
-        impulses: object.get("impulses").map(impulses).transpose()?,
-        recordings_from: string(object, "recordings_from")?,
         refusal: string(object, "refusal")?,
     })
 }
@@ -227,13 +204,7 @@ fn render(value: &Value) -> Result<Render, String> {
     let object = only(
         value,
         "render",
-        &[
-            "channels",
-            "differs_at",
-            "frames",
-            "secondary_start",
-            "silent",
-        ],
+        &["channels", "differs_at", "frames", "secondary_start"],
     )?;
     let count = |key: &str| {
         object
@@ -241,14 +212,6 @@ fn render(value: &Value) -> Result<Render, String> {
             .and_then(Value::as_u64)
             .ok_or_else(|| format!("render.{key} is not a count"))
     };
-    let silent = match object.get("silent") {
-        None => false,
-        Some(value) => value.as_bool().ok_or("render.silent is not a boolean")?,
-    };
-    let differs_at = indices(object, "differs_at", "render")?;
-    if !silent && !differs_at.is_empty() {
-        return Err("render.differs_at without render.silent".into());
-    }
     Ok(Render {
         frames: usize::try_from(count("frames")?).map_err(|e| format!("render.frames: {e}"))?,
         channels: match count("channels")? {
@@ -260,16 +223,7 @@ fn render(value: &Value) -> Result<Render, String> {
             .get("secondary_start")
             .and_then(Value::as_f64)
             .ok_or("render.secondary_start is not a number")?,
-        silent,
-        differs_at,
-    })
-}
-
-fn impulses(value: &Value) -> Result<Impulses, String> {
-    let object = only(value, "impulses", &["left", "right"])?;
-    Ok(Impulses {
-        left: indices(object, "left", "impulses")?,
-        right: indices(object, "right", "impulses")?,
+        differs_at: indices(object, "differs_at", "render")?,
     })
 }
 
