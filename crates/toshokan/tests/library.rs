@@ -639,6 +639,8 @@ through_both!(
     a_forgotten_basis_shows_only_while_its_entity_does,
     a_forgotten_file_row_whose_record_another_writer_replaced_is_settled,
     a_forgotten_file_row_naming_a_file_another_record_holds_is_hidden_and_the_rest_taken,
+    a_run_that_makes_a_record_whose_file_is_gone_lists_it_and_refuses_its_take,
+    a_record_a_forgotten_basis_would_bring_back_with_no_file_is_not_offered,
     a_forgotten_file_shows_only_while_the_folder_holds_it,
     a_gap_shows_only_while_a_take_of_it_can_land,
     a_restored_folder_makes_the_writer_rekey,
@@ -2528,6 +2530,74 @@ fn a_forgotten_file_row_naming_a_file_another_record_holds_is_hidden_and_the_res
     settle_everything(&mut c);
     assert_eq!(c.view().items(), [], "every item settled");
     assert_eq!(tags(&c.view(), song), ["new"], "the untag taken");
+}
+
+fn a_run_that_makes_a_record_whose_file_is_gone_lists_it_and_refuses_its_take<F: Facade>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    let root = machine(&folder);
+    let (mut a, _) = F::open(Probe::new(&root), env("a", 1, &clock)).unwrap();
+    create(&mut a, "song.npno", b"song");
+    a.close().unwrap();
+    let mut made = None;
+    close_all(fork::<F>(&root, "a", 10, &clock, |library, side| {
+        clock.advance(10);
+        match side {
+            "here" => made = Some(create(library, "other.npno", b"other")),
+            _ => _ = create(library, "third.npno", b"third"),
+        }
+    }));
+    let other = made.unwrap();
+    let (mut c, _) = F::open(Probe::new(&machine(&folder)), env("c", 3, &clock)).unwrap();
+    c.rescan().unwrap();
+    let held = Expect::Holds(identity(b"other"));
+    c.commit("Trash", |i| i.trash_file(&path("other.npno"), held))
+        .unwrap();
+    let view = c.view();
+    let revive = FactChange::Revive { entity: other };
+    let item = item_making(&view, &revive);
+    let mut rows = item.changes.iter().filter(|change| change.entity == other);
+    assert!(rows.clone().all(|change| !change.forgotten), "{item:?}");
+    let file = rows.find_map(|change| match &change.change {
+        Some(file @ FactChange::File { .. }) => Some(file.clone()),
+        _ => None,
+    });
+    let file = file.unwrap_or_else(|| panic!("the run places the file: {item:?}"));
+    let taken = c.commit("Keep", |i| i.take(item.run, revive).take(item.run, file));
+    assert!(
+        matches!(
+            taken,
+            Err(Error::Refused(Refusal::Invalid(Invalid::Unbindable { .. })))
+        ),
+        "{taken:?}"
+    );
+    assert!(
+        c.view().entity(other).is_none(),
+        "no record without its file"
+    );
+}
+
+fn a_record_a_forgotten_basis_would_bring_back_with_no_file_is_not_offered<F: Facade>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    let song = untagged_on_both_copies::<F>(&folder, &clock, |original, song| {
+        original.commit("Delete", |i| i.delete(song)).unwrap();
+        original.commit("Revive", |i| i.revive(song)).unwrap();
+    });
+    let (mut c, _) = F::open(Probe::new(&machine(&folder)), env("c", 3, &clock)).unwrap();
+    c.rescan().unwrap();
+    assert!(
+        forgotten(&c.view()).contains(&(song, What::Created)),
+        "{:?}",
+        c.view().items()
+    );
+    c.commit("Delete", |i| i.delete(song)).unwrap();
+    settle_everything(&mut c);
+    assert_eq!(c.view().items(), [], "every item settled");
+    assert!(
+        c.view().entity(song).is_none(),
+        "not brought back with no file"
+    );
 }
 
 fn a_forgotten_file_shows_only_while_the_folder_holds_it<F: Facade>() {

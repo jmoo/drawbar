@@ -143,8 +143,10 @@ pub enum ItemKind {
 /// would change nothing; a gap only while it would change something, and
 /// unplaced lines while they would and no dismissal names exactly their `run`.
 /// A change of a gap, or a forgotten basis, is shown only while a take of it
-/// can land, and a change that brings an entity back only while the item's
-/// change to its file, if any, can land: see [`ItemChange::forgotten`].
+/// can land, and a change that brings an entity back only while the item
+/// still shows its change to that entity's file, if any, and, if only a take
+/// settles it, while the entity would have a file: see
+/// [`ItemChange::forgotten`].
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Item {
     pub kind: ItemKind,

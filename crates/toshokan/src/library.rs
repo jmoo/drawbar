@@ -1359,8 +1359,9 @@ impl Library {
     /// only while a take of it can land: on an entity shown or one the item
     /// brings back, under a key the schema declares with its kind, and of a file,
     /// while the folder holds that file for the entity. The item brings an entity
-    /// back only while its file change of the entity, if any, can land. `None`
-    /// where that leaves nothing to show and nothing to dismiss.
+    /// back only while it still shows its change to that entity's file, if any,
+    /// and, where only a take settles that, while the entity would have a file.
+    /// `None` where that leaves nothing to show and nothing to dismiss.
     fn item(
         &self,
         writer: WriterId,
@@ -1381,16 +1382,22 @@ impl Library {
             }
             _ => false,
         };
-        let placed = |entity: EntityId| {
-            let mut files = changes
-                .iter()
-                .filter(|c| c.entity == entity && c.what == What::File);
-            files.all(file_lands)
+        let only_taken = |change: &ItemChange| change.forgotten || item.kind == ItemKind::Gap;
+        let file_shown = |change: &ItemChange| !only_taken(change) || file_lands(change);
+        let files_of = |entity: EntityId| {
+            let files = changes.iter();
+            files.filter(move |c| c.entity == entity && c.what == What::File)
+        };
+        let has_file = |entity: EntityId| {
+            files_of(entity).any(file_shown) || !self.folded.file(entity).is_empty()
+        };
+        let revives = |change: &ItemChange, entity: EntityId| {
+            files_of(entity).all(file_shown) && (!only_taken(change) || has_file(entity))
         };
         let revived: BTreeSet<EntityId> = changes
             .iter()
             .filter_map(|change| match change.change {
-                Some(FactChange::Revive { entity }) if placed(entity) => Some(entity),
+                Some(FactChange::Revive { entity }) if revives(change, entity) => Some(entity),
                 _ => None,
             })
             .collect();
@@ -1413,7 +1420,6 @@ impl Library {
             Some(FactChange::Revive { entity }) => !revived.contains(&entity),
             _ => false,
         };
-        let only_taken = |change: &ItemChange| change.forgotten || item.kind == ItemKind::Gap;
         let changes: Vec<ItemChange> = changes
             .into_iter()
             .filter(|change| (!only_taken(change) || lands(change)) && !unplaced(change))

@@ -252,12 +252,14 @@ A change only a take settles, a gap's or a forgotten basis, is shown only while 
 take of it can land: the merged state shows its entity or the same item brings
 the entity back, the reader's schema declares its key with its kind, and, of a
 file, the last scan found that file at its path, bound to no other entity. An
-item's change that brings an entity back is shown only while the item's change
-to that entity's file, if it has one, can land. Each is shown again once that
-holds again. An item left with nothing to show and no entry to dismiss is not
-shown. The file condition reads the reader's last scan, not only its files:
-readers that see the same files can differ until each has scanned, and a reader
-just opened shows no such file change before its first scan.
+item's change that brings an entity back is shown only while the item still
+shows its change to that entity's file, if it has one, and, if only a take
+settles it, while the entity would have a file: that change, or one the merged
+state holds. Each is shown again once that holds again. An item left with
+nothing to show and no entry to dismiss is not shown. The file condition reads
+the reader's last scan, not only its files: readers that see the same files can
+differ until each has scanned, and a reader just opened shows no such file
+change before its first scan.
 
 ### What a reader holds
 
