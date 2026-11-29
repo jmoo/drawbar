@@ -8,7 +8,6 @@ use drawbar_format::take::folder::{self, Listed};
 use drawbar_format::wav::Audio;
 use eframe::egui;
 
-use super::joined;
 use super::take::{self, Lane, Marked, Source, Summary, View};
 
 pub use super::take::Hit;
@@ -22,6 +21,11 @@ pub enum Pick {
     /// Its first hit, or its last, as stepping into it from the WAV before or after.
     First,
     Last,
+}
+
+/// The frames of silence the overview draws after each WAV, at `rate`: a quarter second.
+fn gap(rate: u32) -> u32 {
+    rate / 4
 }
 
 /// One WAV of a set as the overview draws it: its peaks, length and marks, read from it
@@ -126,7 +130,7 @@ impl Overview {
             })
             .collect();
         let order = folder::order(&listed);
-        let gap = outlines.first().map_or(0, |o| joined::gap(o.rate) as usize);
+        let gap = outlines.first().map_or(0, |o| gap(o.rate) as usize);
         let (mut tiles, mut at) = (Vec::with_capacity(order.len()), 0);
         let mut marked = Marked::default();
         for wav in order {
@@ -219,7 +223,6 @@ impl Overview {
             &marked,
             view,
             &named,
-            None,
             &faded,
         );
         let asked = (self.view.picked != before.picked)
@@ -330,7 +333,7 @@ mod tests {
             outlines: &overview.outlines,
             tiles: &overview.tiles,
         };
-        let gap = joined::gap(1000) as usize;
+        let gap = gap(1000) as usize;
         assert_eq!(joined.frames(), 2048 + gap + 2048);
         assert_eq!(joined.loudest(), 0.5);
         let lane = joined.levels(0..joined.frames(), joined.frames() / 16);
@@ -345,7 +348,7 @@ mod tests {
             outline(1, "a.wav", 2000, 0.5, &["060-b0-l00"]),
             outline(2, "b.wav", 2000, 0.25, &["062-b0-l00"]),
         ]);
-        let gap = joined::gap(1000) as usize;
+        let gap = gap(1000) as usize;
         assert_eq!(overview.at(10), Some(1));
         assert_eq!(
             overview.at(2000 + gap / 2),

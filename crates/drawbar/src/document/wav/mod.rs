@@ -76,10 +76,6 @@ pub fn cut_path(label: &str, cut: hit::Cut) -> String {
 /// `drawbar-cli piano build --kind` takes: `wurlitzer`.
 pub const KIND: &str = "kind";
 
-/// The path of the order a piano project's long view shows its recordings in: `note`,
-/// by each one's lowest note and loudness, or `added`, as they were added.
-pub const ORDER: &str = "order";
-
 /// The path of whether the build cleans a take: `on` or `off`.
 pub const CLEAN: &str = "clean";
 
@@ -89,19 +85,6 @@ pub const DECAYS: &str = "decays";
 
 /// The gains the control offers, in dB.
 pub(in crate::document) const GAINS: RangeInclusive<f64> = -24.0..=24.0;
-
-/// The gains the control offers a piano project, in dB: what the library's own gain
-/// holds over the [`encode::DEFAULT_GAIN`] a library states, in its tenths of a
-/// decibel, since a project's gain is built as that gain and never scales the audio.
-pub(in crate::document) const PROJECT_GAINS: RangeInclusive<f64> = -17.8..=7.7;
-
-/// The library gain a piano project's gain of `db` builds as, in tenths of a decibel;
-/// none outside [`PROJECT_GAINS`].
-pub(crate) fn library_gain(db: f64) -> Option<i8> {
-    PROJECT_GAINS
-        .contains(&db)
-        .then(|| (f64::from(encode::DEFAULT_GAIN) + (db * 10.0).round()) as i8)
-}
 
 /// Whether these bytes are in a RIFF/WAVE container.
 ///
@@ -380,12 +363,6 @@ pub struct State {
     /// piano project's recordings each by the note found in it or its name states, which
     /// a hit added there is named after when its own pitch is not read.
     pub(crate) found_notes: Vec<(std::ops::Range<u32>, u8)>,
-    /// The recordings a piano project's long view joins, each by its frames in the take
-    /// and its path, in the order shown. Empty for a WAV on its own.
-    pub(crate) recordings: Vec<(std::ops::Range<u32>, String)>,
-    /// The order the long view's order button puts its recordings in, where that would
-    /// change what it shows.
-    pub(crate) offer: Option<take::Order>,
 }
 
 /// The notes of the original, each by its quietest and loudest integer sample, so the
@@ -627,8 +604,6 @@ impl State {
             audition: audition::Audition::default(),
             detect: Detect::default(),
             found_notes: Vec::new(),
-            recordings: Vec::new(),
-            offer: None,
         }
     }
 
@@ -823,17 +798,15 @@ impl State {
                 &audio.samples[at(mark.frames.start)..at(mark.frames.end)]
             })
             .fold(0.0f32, |most, v| most.max(v.abs()));
-        // A release in its attack's own recording keeps its recorded balance with it.
-        let balanced = match (&cuts.attack, &cuts.release) {
-            (Some(attack), Some(release)) => {
-                self.recordings.is_empty()
-                    || (self.recordings.iter()).any(|(span, _)| {
-                        span.contains(&attack.start) && span.contains(&release.start)
-                    })
-            }
-            _ => true,
-        };
+        // A release in its attack's own recording keeps its recorded balance with it: a
+        // WAV is one recording.
+        let balanced = true;
         audition::Sounding::of(audio, &cuts, root, &rules, noise, loudest, balanced)
+    }
+
+    /// The shape of the set the take was made in, as its settings state it.
+    pub(crate) fn shape(&self) -> Option<drawbar_format::take::folder::SetShape> {
+        self.read.settings.shape
     }
 
     /// Whether the file marks hits, so the take's cards show.
@@ -858,10 +831,6 @@ impl State {
     }
 
     fn detect_now(&mut self, ctx: &egui::Context) {
-        if self.detect.over_set {
-            self.detect.wanted = true;
-            return;
-        }
         if let Ok(audio) = &self.read.source {
             self.detect.start(ctx, audio);
         }
@@ -1028,18 +997,7 @@ pub fn ui(
                 summary: &read.summary,
             };
             if !state.in_set {
-                let reordered = take::ui(
-                    ui,
-                    &heard,
-                    &mut read.drawn,
-                    marked,
-                    &mut state.view,
-                    &state.recordings,
-                    state.offer,
-                );
-                if let Some(order) = reordered {
-                    sets.push((ORDER.to_string(), order.word().to_string()));
-                }
+                take::ui(ui, &heard, &mut read.drawn, marked, &mut state.view, &[]);
                 ui.add_space(10.0);
             }
             let (dropped, wanted) = hit::ui(
@@ -1228,15 +1186,10 @@ pub const APPLY_GAIN: &str = "Apply gain";
 ///
 /// ⚠️ Applied by a click and not as the control moves: every sample is written again.
 fn gain(ui: &mut egui::Ui, state: &mut State, sets: &mut Sets) {
-    // A piano project's gain is built as the library's own: it changes no sample.
-    let project = !state.recordings.is_empty();
     ui.label("Gain");
     ui.add(
         egui::DragValue::new(&mut state.gain)
-            .range(match project {
-                true => PROJECT_GAINS,
-                false => GAINS,
-            })
+            .range(GAINS)
             .speed(0.1)
             .fixed_decimals(1)
             .suffix(" dB"),
@@ -1245,9 +1198,6 @@ fn gain(ui: &mut egui::Ui, state: &mut State, sets: &mut Sets) {
     let apply = ui.add_enabled(state.gain != state.applied, egui::Button::new(APPLY_GAIN));
     if apply.clicked() {
         sets.push((GAIN.to_string(), format!("{:.1}", state.gain)));
-        return;
-    }
-    if project {
         return;
     }
     let (said, ink) = match state.clipping(state.gain) {

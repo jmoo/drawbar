@@ -517,44 +517,9 @@ pub const ZOOM_IN: &str = "Zoom in";
 pub const ZOOM_OUT: &str = "Zoom out";
 pub const WHOLE: &str = "Whole file";
 
-/// An order a piano project's long view shows its recordings in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Order {
-    /// By each recording's lowest note, then loudness.
-    ByNote,
-    /// As the recordings were added to the project.
-    AsAdded,
-}
-
-impl Order {
-    /// What the button that puts the recordings in this order says.
-    pub fn label(self) -> &'static str {
-        match self {
-            Order::ByNote => "Sort by note",
-            Order::AsAdded => "Original order",
-        }
-    }
-
-    /// Its word in a set's value.
-    pub fn word(self) -> &'static str {
-        match self {
-            Order::ByNote => "note",
-            Order::AsAdded => "added",
-        }
-    }
-
-    /// The order a set's value names.
-    pub fn from_word(word: &str) -> Option<Order> {
-        [Order::ByNote, Order::AsAdded]
-            .into_iter()
-            .find(|order| order.word() == word)
-    }
-}
-
 /// Draw the take's lane: its caption, legend and zoom, the waveform with the marks over
-/// it, the times under it, and a scroll bar while zoomed. Where `offer` is some, a button
-/// puts the long view's recordings in that order, and the order clicked is returned.
-#[allow(clippy::too_many_arguments)]
+/// it, the times under it, and a scroll bar while zoomed. `recordings` names the
+/// stretches of the lane over it, as an overview names its WAVs.
 pub fn ui(
     ui: &mut egui::Ui,
     source: &impl Source,
@@ -562,19 +527,8 @@ pub fn ui(
     marked: &Result<Marked, String>,
     view: &mut View,
     recordings: &[(Range<u32>, String)],
-    offer: Option<Order>,
-) -> Option<Order> {
-    ui_faded(
-        ui,
-        "Take",
-        source,
-        drawn,
-        marked,
-        view,
-        recordings,
-        offer,
-        &[],
-    )
+) {
+    ui_faded(ui, "Take", source, drawn, marked, view, recordings, &[]);
 }
 
 /// As [`ui`], captioned `caption`, with the frames of `faded` drawn faded: an
@@ -588,10 +542,8 @@ pub(super) fn ui_faded(
     marked: &Result<Marked, String>,
     view: &mut View,
     recordings: &[(Range<u32>, String)],
-    offer: Option<Order>,
     faded: &[Range<u32>],
-) -> Option<Order> {
-    let mut reordered = None;
+) {
     let rate = f64::from(source.rate().max(1));
     let total = source.frames() as f64;
     let none = Marked::default();
@@ -635,11 +587,6 @@ pub(super) fn ui_faded(
             .clicked()
         {
             view.span = None;
-        }
-        if let Some(order) = offer {
-            if ui.button(order.label()).clicked() {
-                reordered = Some(order);
-            }
         }
     });
     if let Err(why) = marked {
@@ -777,7 +724,6 @@ pub(super) fn ui_faded(
     if view.span.is_some() {
         scroll(ui, view, total, rate);
     }
-    reordered
 }
 
 /// How hard each step of a lane's scale bends a level toward log: none, so the first
@@ -1238,7 +1184,6 @@ mod tests {
                         &Ok(marks.clone()),
                         &mut view,
                         &[],
-                        None,
                     );
                 });
             },
@@ -1293,7 +1238,6 @@ mod tests {
                         &Ok(marks.clone()),
                         &mut view,
                         &recordings,
-                        None,
                     );
                 });
             },

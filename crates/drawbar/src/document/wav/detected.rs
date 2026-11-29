@@ -17,12 +17,8 @@ pub(in crate::document) fn detect_loud(state: &State) -> crate::document::header
         click: Click::Detect,
     };
     if state.detect.running() {
-        let label = match &state.detect.set {
-            Some((_, _, said)) if !said.is_empty() => format!("{said}…"),
-            _ => "Detecting…".to_string(),
-        };
         return Loud {
-            label,
+            label: "Detecting…".to_string(),
             short: "Detecting…".to_string(),
             tone: Tone::Idle,
             hint: "finding the take's hits".to_string(),
@@ -53,20 +49,9 @@ pub struct Detect {
     pub found: Option<Result<(crate::work::Detected, f64), String>>,
     /// Whether Detect waits for the user to confirm it may replace the take's regions.
     pub(super) asking: bool,
-    /// Whether the take is a piano project's long view, whose Detect plans the project's
-    /// recordings as a set: confirmed, it only asks the document to start it.
-    ///
-    /// ⚠️ The joined audio is never searched: a set's layers and notes come from its
-    /// recordings, which the take alone does not know.
-    pub(in crate::document) over_set: bool,
-    /// Whether each of the set's recordings holds one note, as a piano project of a
-    /// recording per note does: a hit added finds its key-up only where a damper fell.
+    /// Whether the take is one of a set's WAVs of one note each: a hit added finds its
+    /// key-up only where a damper fell.
     pub(in crate::document) one_note: bool,
-    /// Whether the document is asked to start Detect on the project's recordings.
-    pub(in crate::document) wanted: bool,
-    /// The project's search running a batch of its recordings at a time, the limit it
-    /// was given, and what it last said it is doing: "Detecting 3 of 50".
-    pub(in crate::document) set: Option<(crate::detecting::Detecting, f64, String)>,
 }
 
 /// What Detect asks before it replaces a take's regions.
@@ -82,10 +67,7 @@ impl Default for Detect {
             running: None,
             found: None,
             asking: false,
-            over_set: false,
             one_note: false,
-            wanted: false,
-            set: None,
         }
     }
 }
@@ -93,7 +75,7 @@ impl Default for Detect {
 impl Detect {
     /// Whether a search is running.
     pub fn running(&self) -> bool {
-        self.running.is_some() || self.set.is_some()
+        self.running.is_some()
     }
 
     /// Start finding the samples of `audio`, unless a search is running.

@@ -604,14 +604,6 @@ fn ready(act: &Act, workspace: &mut Workspace) -> Ready {
             continue;
         };
         if let VerifyState::NotRead(why) = &entity.verify() {
-            // ⚠️ A piano project refused for want of room opens all the same: its tab lists
-            // the unsaved files holding the room, to save or revert there.
-            let roomless = matches!(act, Act::Open(_))
-                && *why == crate::store::too_much()
-                && matches!(super::Kind::of(entity), super::Kind::PianoProject);
-            if roomless {
-                continue;
-            }
             return Ready::Never(format!("“{}” could not be read: {why}.", entity.name));
         }
         workspace.hurry(id);
@@ -2054,34 +2046,6 @@ mod tests {
                 at: at(3),
             },
         ]
-    }
-
-    /// ⚠️ A piano project refused for room opens its tab, which lists what holds the room:
-    /// refused here, the click would only log a line and open nothing.
-    #[test]
-    fn a_piano_project_refused_for_room_opens_and_other_refusals_do_not() {
-        let mut bench = Bench::new();
-        let mut refused = |name: &str, why: String| {
-            let at = LibPath::parse(&format!("Grand/{name}")).unwrap();
-            let workspace = &mut bench.workspace;
-            let id = workspace.ingest(name.into(), Origin::Fresh, b"{}".to_vec(), &mut bench.log);
-            workspace.place(id, at);
-            assert!(workspace.evict(id).is_some(), "{name} let go");
-            workspace.unreadable(id, why, &mut bench.log);
-            id
-        };
-        let project = refused("Grand.drawbar-piano", crate::store::too_much());
-        let wav = refused("c.wav", crate::store::too_much());
-        let broken = refused("Old.drawbar-piano", "permission denied".into());
-        let workspace = &mut bench.workspace;
-        let open = |id| Act::Open(Item::Local(id));
-        assert!(matches!(ready(&open(project), workspace), Ready::Now));
-        assert!(matches!(ready(&open(wav), workspace), Ready::Never(_)));
-        assert!(matches!(ready(&open(broken), workspace), Ready::Never(_)));
-        assert!(matches!(
-            ready(&Act::Build(project), workspace),
-            Ready::Never(_)
-        ));
     }
 
     #[test]

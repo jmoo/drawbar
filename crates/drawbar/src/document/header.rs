@@ -1059,7 +1059,6 @@ fn stored_name(
         | Shape::Text
         | Shape::Verbatim
         | Shape::Wav
-        | Shape::PianoProject
         | Shape::Undecoded => None,
     }
 }
@@ -1226,14 +1225,6 @@ pub(super) fn badge(entity: &LocalEntity) -> (String, String) {
         Kind::Project => (
             "project".to_string(),
             "a Nord Sample Editor project, which builds an nsmp".to_string(),
-        ),
-        Kind::PianoProject => (
-            "piano project".to_string(),
-            concat!(
-                "recordings with their notes, layers, loops and key-offs marked, ",
-                "ready to build a piano library"
-            )
-            .to_string(),
         ),
         Kind::Program => (format!("program v{}", version.unwrap_or(0)), sentence),
         Kind::SetList => ("set list".to_string(), sentence),

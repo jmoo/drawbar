@@ -22,7 +22,6 @@ use drawbar_format::wav::{self, Marks};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 
-use crate::document::piano_project::Shape;
 use crate::folders::Folders;
 use crate::log::Log;
 use crate::store::{names, wire, LibPath};
@@ -70,6 +69,48 @@ const SET_CAPTION: &str =
      originals.";
 const ASKED: &str = "What do you have?";
 const UNMARKED: &str = "left unmarked";
+
+/// What the recordings are, as **New ▸ Piano project…** asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Shape {
+    /// One recording of the whole instrument.
+    Take,
+    /// A few recordings, each playing every note once at one level, the loudest first.
+    PerLayer,
+    /// A few recordings, each playing its own notes at every level.
+    PerRange,
+    /// One recording per note struck.
+    PerNote,
+    /// Finished strokes, cut and looped.
+    Strokes,
+}
+
+impl From<Shape> for drawbar_format::take::folder::SetShape {
+    fn from(shape: Shape) -> Self {
+        use drawbar_format::take::folder::SetShape;
+        match shape {
+            Shape::Take => SetShape::Take,
+            Shape::PerLayer => SetShape::PerLayer,
+            Shape::PerRange => SetShape::PerRange,
+            Shape::PerNote => SetShape::PerNote,
+            Shape::Strokes => SetShape::Strokes,
+        }
+    }
+}
+
+impl From<drawbar_format::take::folder::SetShape> for Shape {
+    fn from(shape: drawbar_format::take::folder::SetShape) -> Self {
+        use drawbar_format::take::folder::SetShape;
+        match shape {
+            SetShape::Take => Shape::Take,
+            SetShape::PerLayer => Shape::PerLayer,
+            SetShape::PerRange => Shape::PerRange,
+            SetShape::PerNote => Shape::PerNote,
+            SetShape::Strokes => Shape::Strokes,
+        }
+    }
+}
 
 /// The picked WAVs, while the dialog is open.
 pub struct Setup {
@@ -551,9 +592,8 @@ fn found_each(files: &[(String, Vec<u8>)], have: Option<Have>, progress: &Progre
     found
 }
 
-/// Why `files` cannot be one set where their rates or channel counts differ, as the
-/// long view refuses them, read from their headers only. A file that does not read is
-/// its own row's reason.
+/// Why `files` cannot be one set where their rates or channel counts differ, read from
+/// their headers only. A file that does not read is its own row's reason.
 fn mixed(files: &[(String, Vec<u8>)]) -> Option<String> {
     let formats: Vec<(&str, u32, u16)> = (files.iter())
         .filter_map(|(path, bytes)| {
@@ -561,7 +601,27 @@ fn mixed(files: &[(String, Vec<u8>)]) -> Option<String> {
             Some((path.as_str(), layout.format.rate, layout.format.channels))
         })
         .collect();
-    crate::document::mixed(&formats)
+    first_differing(&formats)
+}
+
+/// Why recordings of different rates or channel counts cannot be one set, naming the
+/// first that differs from the first: each its name, rate and channels.
+fn first_differing(formats: &[(&str, u32, u16)]) -> Option<String> {
+    let (first, rate, channels) = formats.first()?;
+    let (other, at, with) = formats
+        .iter()
+        .find(|(_, r, c)| (r, c) != (rate, channels))?;
+    let said = |channels: u16| match channels {
+        1 => "mono".to_string(),
+        2 => "stereo".to_string(),
+        n => format!("{n} channels"),
+    };
+    Some(format!(
+        "{other} is {at} Hz {}, but {first} is {rate} Hz {}; a set needs one rate and \
+         channel count.",
+        said(*with),
+        said(*channels)
+    ))
 }
 
 /// The marks a finished stroke's copy gets from its name: one region over the whole
@@ -929,6 +989,20 @@ pub fn dialog(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_set_of_mixed_rates_or_channels_is_refused_by_name() {
+        let formats = [("Grand-01.wav", 48_000, 1), ("Grand-02.wav", 44_100, 2)];
+        assert_eq!(
+            first_differing(&formats).as_deref(),
+            Some(
+                "Grand-02.wav is 44100 Hz stereo, but Grand-01.wav is 48000 Hz mono; a set \
+                 needs one rate and channel count."
+            )
+        );
+        let same = [("a.wav", 44_100, 2), ("b.wav", 44_100, 2)];
+        assert_eq!(first_differing(&same), None);
+    }
 
     #[test]
     fn a_project_is_named_after_its_first_wav() {

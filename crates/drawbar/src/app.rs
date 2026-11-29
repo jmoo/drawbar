@@ -1586,7 +1586,6 @@ impl DrawbarApp {
         if let Some(name) = wants.rename {
             acts.push(browser::Act::RenameLocal { id, name });
         }
-        acts.extend(wants.acts);
     }
 }
 

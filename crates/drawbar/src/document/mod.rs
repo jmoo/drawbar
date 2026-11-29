@@ -28,16 +28,10 @@ mod field;
 mod header;
 pub(crate) use header::{BUILD_PIANO, SKIP_HINT};
 mod hit;
-mod joined;
 pub mod keys;
-mod long;
-mod memory;
 pub(crate) mod overview;
-pub(crate) use joined::mixed;
-pub(crate) use long::first_shown;
 mod panel;
 pub(crate) mod piano;
-pub(crate) mod piano_project;
 mod project;
 pub(crate) mod sample;
 pub(crate) mod setlist;
@@ -86,8 +80,6 @@ pub(super) enum Shape {
     Verbatim,
     /// A WAV: its waveform, audition, and gain.
     Wav,
-    /// A piano project: its recordings in the take editor, as one long take.
-    PianoProject,
     /// Bytes that did not decode.
     Undecoded,
 }
@@ -125,7 +117,6 @@ fn shape(entity: &LocalEntity) -> Shape {
         return match crate::browser::Kind::of(entity) {
             crate::browser::Kind::Wav => Shape::Wav,
             crate::browser::Kind::Text => Shape::Text,
-            crate::browser::Kind::PianoProject => Shape::PianoProject,
             _ => Shape::Undecoded,
         };
     };
@@ -189,8 +180,6 @@ pub struct Wants {
     ///
     /// ⚠️ Never by reopening the document, which would discard everything else it keeps.
     pub rename: Option<String>,
-    /// Saves and reverts a body asked for, such as a piano project's to make room.
-    pub acts: Vec<crate::browser::Act>,
 }
 
 /// Requests from the Basic face that cannot run while the asset is borrowed for drawing:
@@ -240,12 +229,6 @@ struct Opened {
     text: text::State,
     /// Where a project's WAVs are in the library.
     wavs: project::Located,
-    /// A piano project's long view, once its recordings are found and read, or why it
-    /// cannot be had. Its take editor state is [`Opened::wav`].
-    long: Option<Result<long::Long, String>>,
-    /// Where the long view could not be had for want of room: what holds it, and the
-    /// recordings refused.
-    room: Option<(memory::Room, Vec<u64>)>,
 }
 
 impl Opened {
@@ -282,7 +265,6 @@ impl Opened {
                 | Shape::Piano
                 | Shape::Text
                 | Shape::Verbatim
-                | Shape::PianoProject
                 | Shape::Undecoded => None,
             },
             sample: sample::State::default(),
@@ -290,8 +272,6 @@ impl Opened {
             list: setlist::State::default(),
             text: text::State::default(),
             wavs: project::Located::default(),
-            long: None,
-            room: None,
         }
     }
 
@@ -337,9 +317,6 @@ pub struct Document {
     /// Acts waiting for the edits of assets resting in their files to be saved into
     /// those files.
     saving: Vec<Saving>,
-    /// A piano project whose own file could not be read for want of room, by id, and its
-    /// panel. See [`Document::roomless`].
-    roomless: Option<(u64, memory::Room)>,
     /// Whether the document is a WAV shown under its set's overview: the set's own row
     /// then holds Detect and Build, and the WAV shows its picked hit's editor alone.
     pub(crate) in_set: bool,
@@ -373,39 +350,6 @@ impl Document {
         self.picking = Some((id, pick));
     }
 
-    /// Draw the panel of a piano project whose own file drawbar could not read for want
-    /// of room, as [`memory::ui`] does for its recordings, or none where `id` is not one.
-    ///
-    /// ⚠️ The file is small, but where unsaved edits hold all the room, no file can be
-    /// read. Once room is made it is read again of itself, and Try again asks at once.
-    fn roomless(&mut self, ui: &mut egui::Ui, id: u64, workspace: &mut Workspace) -> Option<Wants> {
-        let refused = workspace.get(id).is_some_and(|entity| {
-            entity.unread()
-                && matches!(entity.verify(), VerifyState::NotRead(why) if why == crate::store::too_much())
-                && matches!(
-                    crate::browser::Kind::of(entity),
-                    crate::browser::Kind::PianoProject
-                )
-        });
-        if !refused {
-            self.roomless = None;
-            return None;
-        }
-        let room = match &mut self.roomless {
-            Some((at, room)) if *at == id => room,
-            other => &mut other.insert((id, memory::Room::default())).1,
-        };
-        room.holders = memory::holders(workspace, id);
-        memory::ui(ui, room);
-        if std::mem::take(&mut room.retry) {
-            workspace.retry(id);
-        }
-        Some(Wants {
-            acts: std::mem::take(&mut room.acts),
-            ..Wants::default()
-        })
-    }
-
     /// Draw the open tab's document: the header full bleed, and the body under it.
     pub fn ui(
         &mut self,
@@ -418,9 +362,6 @@ impl Document {
     ) -> Wants {
         // A file not read yet is asked for, and the tab says so until it comes; one read
         // and not yet decoded is decoded here.
-        if let Some(wants) = self.roomless(ui, id, workspace) {
-            return wants;
-        }
         if let Some(entity) = workspace.get(id).filter(|entity| entity.unread()) {
             let said = match &entity.verify() {
                 VerifyState::NotRead(why) => format!("“{}” could not be read: {why}", entity.name),
@@ -431,16 +372,6 @@ impl Document {
             return Wants::default();
         }
         workspace.read_now([id], log);
-        if let Some((room, refused)) = (self.open.as_mut())
-            .filter(|open| open.id == id)
-            .and_then(|open| open.room.as_mut())
-            .filter(|(room, _)| room.retry)
-        {
-            room.retry = false;
-            for refused in refused.iter() {
-                workspace.retry(*refused);
-            }
-        }
         self.follow_sample(id, workspace);
         let Some(entity) = workspace.get(id) else {
             return Wants::default();
@@ -491,9 +422,7 @@ impl Document {
         if let (Shape::Fields, Some(open)) = (shape, self.open.as_mut()) {
             open.fields.follow(entity);
         }
-        if shape == Shape::PianoProject {
-            self.follow_long(entity, workspace, around.folders);
-        } else if let Some(held) = self.open.as_mut().and_then(|open| open.wav.as_mut()) {
+        if let Some(held) = self.open.as_mut().and_then(|open| open.wav.as_mut()) {
             held.follow(entity);
         }
         let doc = match (decoded, registry.as_deref()) {
@@ -527,17 +456,15 @@ impl Document {
                 None => header::Extras::default(),
             },
             Shape::Wav if self.in_set => header::Extras::default(),
-            Shape::Wav | Shape::PianoProject => {
-                match self.open.as_ref().and_then(|open| open.wav.as_ref()) {
-                    Some(held) if !viewing => header::Extras {
-                        loud: Some(wav::detect_loud(held)),
-                        limit: Some(held.detect.limit),
-                        piano: Some(held.builds()),
-                        ..header::Extras::default()
-                    },
-                    _ => extras(asset, device, workspace, pending),
-                }
-            }
+            Shape::Wav => match self.open.as_ref().and_then(|open| open.wav.as_ref()) {
+                Some(held) if !viewing => header::Extras {
+                    loud: Some(wav::detect_loud(held)),
+                    limit: Some(held.detect.limit),
+                    piano: Some(held.builds()),
+                    ..header::Extras::default()
+                },
+                _ => extras(asset, device, workspace, pending),
+            },
             Shape::Fields
             | Shape::SetList
             | Shape::Sample
@@ -556,6 +483,10 @@ impl Document {
         }
         if let Some(held) = self.open.as_mut().and_then(|open| open.wav.as_mut()) {
             held.in_set = self.in_set;
+            // A set of one note per WAV finds an added hit's key-up only where a damper
+            // fell, as its own shape line says.
+            let per_note = held.shape() == Some(drawbar_format::take::folder::SetShape::PerNote);
+            held.detect.one_note = self.in_set && per_note;
             // A WAV picked in a set shows its first hit, as the overview stands in for the
             // lane it would be picked from.
             if self.in_set {
@@ -691,20 +622,10 @@ impl Document {
                 }
             }
         }
-        if let Some((room, _)) = self.open.as_mut().and_then(|open| open.room.as_mut()) {
-            wants.acts.append(&mut room.acts);
-        }
         if act.export {
             self.export(ui.ctx(), id, workspace, log);
         }
-        if act.piano && shape == Shape::PianoProject {
-            if let Some(handed) = self.handed(id, workspace, log) {
-                workspace.draft_from(crate::newproject::Making::Piano, handed.files);
-                if let Some(draft) = workspace.draft_mut() {
-                    draft.gain = handed.gain;
-                }
-            }
-        } else if act.piano {
+        if act.piano {
             // The take as it is now, unsaved edits and all, as if picked from disk.
             if let Some(held) = workspace.get(id) {
                 let files = vec![(held.name.clone(), held.bytes.to_vec())];
@@ -728,9 +649,6 @@ impl Document {
                 // The table keeps a refused cell open with what was typed in it.
                 self.advanced.settled(outcome);
             }
-        }
-        if shape == Shape::PianoProject {
-            self.detect_long(ui.ctx(), id, workspace, log);
         }
         self.replan(id, workspace, log);
         // The strip was drawn before this frame's edit reached the document; one more
@@ -1226,21 +1144,6 @@ impl Document {
     ) -> Option<Asked> {
         match asset.shape {
             Shape::Wav => self.wav_body(ui, asset.entity.id, sets),
-            Shape::PianoProject => {
-                if let Some(open) = self.open.as_mut().filter(|open| open.long.is_some()) {
-                    if let (Some(Err(_)), Some((room, _))) = (&open.long, open.room.as_mut()) {
-                        memory::ui(ui, room);
-                        return None;
-                    }
-                }
-                let said = match self.open.as_ref().and_then(|open| open.long.as_ref()) {
-                    Some(Ok(_)) => return self.wav_body(ui, asset.entity.id, sets),
-                    Some(Err(why)) => egui::RichText::new(why).color(crate::app::bad(ui.visuals())),
-                    None => egui::RichText::new("Reading…").weak(),
-                };
-                ui.label(said);
-                None
-            }
             Shape::Undecoded => {
                 ui.label(
                     egui::RichText::new(
@@ -1341,12 +1244,7 @@ impl Document {
                     project::metadata(ui, &snapshot);
                 }
             }
-            Shape::SetList
-            | Shape::Verbatim
-            | Shape::Text
-            | Shape::Wav
-            | Shape::PianoProject
-            | Shape::Undecoded => {}
+            Shape::SetList | Shape::Verbatim | Shape::Text | Shape::Wav | Shape::Undecoded => {}
         }
     }
 
@@ -1403,7 +1301,7 @@ impl Document {
                 verbatim::bytes(ui, asset.entity);
                 false
             }
-            Shape::Text | Shape::Wav | Shape::PianoProject | Shape::Undecoded => false,
+            Shape::Text | Shape::Wav | Shape::Undecoded => false,
         }
     }
 
@@ -1452,7 +1350,6 @@ impl Document {
             | Shape::Text
             | Shape::Verbatim
             | Shape::Wav
-            | Shape::PianoProject
             | Shape::Undecoded => {}
         }
     }
@@ -1502,354 +1399,6 @@ impl Document {
         }
     }
 
-    /// Open a piano project's long view once its recordings are found and read, and again
-    /// where its order changed, or the project or a recording changed from elsewhere, by a
-    /// revert or an undo. A
-    /// recording not read yet is asked for, and the view waits for it.
-    ///
-    /// ⚠️ Opening reads every sample of every recording, so it happens only then and never
-    /// per frame.
-    fn follow_long(
-        &mut self,
-        entity: &LocalEntity,
-        workspace: &Workspace,
-        folders: &crate::folders::Folders,
-    ) {
-        let Some(open) = self.open.as_mut().filter(|open| open.id == entity.id) else {
-            return;
-        };
-        let project = match piano_project::Project::read(&entity.bytes) {
-            Ok(project) => project,
-            Err(why) => {
-                open.long = Some(Err(why));
-                return;
-            }
-        };
-        if let (Some(Ok(long)), Some(held)) = (&open.long, open.wav.as_mut()) {
-            // ⚠️ Every recording is needed for as long as the view is open: one let go
-            // for room comes back under a new stamp, which would open the view again and
-            // ask for every recording, letting go of others, round and round.
-            for id in &long.ids {
-                workspace.hurry(*id);
-            }
-            let same = |(id, stamp): (&u64, &u64)| {
-                workspace.get(*id).is_some_and(|held| held.stamp == *stamp)
-            };
-            let settings = drawbar_format::wav::read_settings(&long.take.bytes).unwrap_or_default();
-            if long.paths == project.recordings
-                && (long.kept == project.shown || long.shown() == project.shown)
-                && long.ids.iter().zip(&long.stamps).all(same)
-                && (settings.kind, settings.clean, settings.decays)
-                    == (project.kind.clone(), project.clean, project.decays)
-            {
-                if held.applied() != project.gain {
-                    held.made(long.take.stamp, project.gain);
-                    held.gain = project.gain;
-                }
-                return;
-            }
-        }
-        let dir = crate::builds::dir_of(entity);
-        let wavs = crate::builds::Wavs::of(workspace, folders);
-        let mut found = Vec::with_capacity(project.recordings.len());
-        for path in &project.recordings {
-            match crate::builds::locate(&dir, path, &wavs) {
-                crate::builds::Wav::Listed(_, id) => found.push(id),
-                other => {
-                    let why = other.trouble().unwrap_or_default();
-                    open.long = Some(Err(format!("{path}: {why}")));
-                    return;
-                }
-            }
-        }
-        let mut waiting = false;
-        let mut read = Vec::with_capacity(found.len());
-        let roomless: Vec<u64> = (found.iter().copied())
-            .filter(|id| {
-                workspace.get(*id).is_some_and(|recording| {
-                    matches!(recording.verify(), VerifyState::NotRead(why) if why == crate::store::too_much())
-                })
-            })
-            .collect();
-        if !roomless.is_empty() {
-            // ⚠️ Only a refusal for room shows the panel: saving or reverting what holds
-            // the room is what lets the recordings be read.
-            let mut room = open.room.take().map(|(room, _)| room).unwrap_or_default();
-            room.holders = memory::holders(workspace, entity.id);
-            open.room = Some((room, roomless));
-            open.long = Some(Err(crate::store::too_much()));
-            return;
-        }
-        open.room = None;
-        for id in &found {
-            let Some(recording) = workspace.get(*id) else {
-                continue;
-            };
-            if let VerifyState::NotRead(why) = recording.verify() {
-                open.long = Some(Err(format!("{} could not be read: {why}", recording.name)));
-                return;
-            }
-            // Those read already are needed too, so none is let go while the rest come.
-            workspace.hurry(*id);
-            if recording.unread() {
-                waiting = true;
-                continue;
-            }
-            match recording.whole() {
-                Ok(bytes) => read.push((*id, recording.stamp, bytes)),
-                Err(e) => {
-                    open.long = Some(Err(format!("{} did not read: {e}", recording.name)));
-                    return;
-                }
-            }
-        }
-        if waiting {
-            open.long = None;
-            return;
-        }
-        let held: Vec<(u64, u64, &[u8])> = (read.iter())
-            .map(|(id, stamp, bytes)| (*id, *stamp, &bytes[..]))
-            .collect();
-        let name = strings::display_name(&entity.name);
-        match long::Long::open(name, &project, &held) {
-            Ok((long, mut state)) => {
-                if let Some(old) = open.wav.take() {
-                    (state.view, state.close, state.audition, state.detect) =
-                        (old.view, old.close, old.audition, old.detect);
-                }
-                open.wav = Some(state);
-                open.long = Some(Ok(long));
-            }
-            Err(why) => {
-                open.wav = None;
-                open.long = Some(Err(why));
-            }
-        }
-    }
-
-    /// Apply this frame's changes to a piano project's long view: its marks to the
-    /// recordings they moved in, as unsaved edits of each, and its gain, kind and
-    /// cleaning to the project's own file. All of them or none.
-    fn apply_long(
-        &mut self,
-        id: u64,
-        sets: &Sets,
-        workspace: &mut Workspace,
-        log: &mut Log,
-    ) -> Result<(), String> {
-        let made = {
-            let Some(entity) = workspace.get(id) else {
-                return Ok(());
-            };
-            let open = self.open.as_mut().filter(|open| open.id == id);
-            let Some((Some(Ok(long)), Some(held))) =
-                open.map(|open| (open.long.as_mut(), open.wav.as_mut()))
-            else {
-                return Ok(());
-            };
-            let ids = long.ids.clone();
-            let read = &*workspace;
-            piano_project::Project::read(&entity.bytes).and_then(|project| {
-                long.apply(held, &project, sets, |at| {
-                    let recording = read.get(ids[at]).ok_or("a recording left the library")?;
-                    (recording.whole())
-                        .map(std::borrow::Cow::into_owned)
-                        .map_err(|e| format!("{} did not read: {e}", recording.name))
-                })
-            })
-        };
-        let made = match made {
-            Ok(made) => made,
-            Err(why) => {
-                log.error(why.clone());
-                self.refused(Some(why.clone()));
-                if let Some(state) = self.open.as_mut().and_then(|open| open.wav.as_mut()) {
-                    state.refused();
-                }
-                return Err(why);
-            }
-        };
-        self.refused(None);
-        let project = made
-            .project
-            .as_ref()
-            .map(piano_project::Project::bytes)
-            .transpose()?;
-        let mut stamps = Vec::with_capacity(made.recordings.len());
-        for (recording, bytes) in made.recordings {
-            workspace.replace_bytes(recording, bytes, crate::workspace::Cause::User, log);
-            if let Some(now) = workspace.get(recording) {
-                stamps.push((recording, now.stamp));
-            }
-        }
-        if let Some(bytes) = project {
-            workspace.replace_bytes(id, bytes, crate::workspace::Cause::User, log);
-        }
-        if let Some(open) = self.open.as_mut() {
-            if let Some(state) = open.wav.as_mut() {
-                state.taken();
-            }
-            if let Some(Ok(long)) = open.long.as_mut() {
-                for (recording, stamp) in stamps {
-                    if let Some(at) = long.ids.iter().position(|id| *id == recording) {
-                        long.stamps[at] = stamp;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// What Build piano library… hands New ▸ Piano library from the open piano project:
-    /// each recording the long view was made from, as it is now, unsaved edits and all,
-    /// with the project's kind and cleaning in the copy, and the library gain its gain
-    /// builds as. A recording left out, or a project that does not build, is logged.
-    fn handed(&self, id: u64, workspace: &Workspace, log: &mut Log) -> Option<long::Handed> {
-        let open = self.open.as_ref().filter(|open| open.id == id)?;
-        let Some(Ok(long)) = &open.long else {
-            return None;
-        };
-        let entity = workspace.get(id)?;
-        let read = || {
-            let project = piano_project::Project::read(&entity.bytes)?;
-            let mut recordings = Vec::with_capacity(long.ids.len());
-            for id in &long.ids {
-                let recording = workspace.get(*id).ok_or("a recording left the library")?;
-                let bytes = (recording.whole())
-                    .map_err(|e| format!("{} did not read: {e}", recording.name))?;
-                recordings.push((recording.name.clone(), bytes.into_owned()));
-            }
-            long::handed(&project, recordings)
-        };
-        let handed = match read() {
-            Ok(read) => read,
-            Err(why) => {
-                log.error(why);
-                return None;
-            }
-        };
-        for name in &handed.left_out {
-            log.warn(format!(
-                "{name}: marks no notes, so it is left out of the build"
-            ));
-        }
-        Some(handed)
-    }
-
-    /// Detect in a piano project's long view: started once the user confirms, on the
-    /// project's recordings planned as its shape says, and once it answers, each
-    /// recording's new marks written as an unsaved edit of the recordings they changed,
-    /// the project's order found again from them, and the view opened again in it.
-    ///
-    /// ⚠️ A recording changed while Detect ran, as by an edit in the view, lets the
-    /// answer go: it was found in bytes no longer there. Nothing changes where no hit is
-    /// kept anywhere, as on one take.
-    fn detect_long(
-        &mut self,
-        ctx: &egui::Context,
-        id: u64,
-        workspace: &mut Workspace,
-        log: &mut Log,
-    ) {
-        let Some(open) = self.open.as_mut().filter(|open| open.id == id) else {
-            return;
-        };
-        let (Some(Ok(long)), Some(held)) = (open.long.as_ref(), open.wav.as_mut()) else {
-            return;
-        };
-        let Some(entity) = workspace.get(id) else {
-            return;
-        };
-        let project = match piano_project::Project::read(&entity.bytes) {
-            Ok(project) => project,
-            Err(why) => {
-                held.detect.wanted = false;
-                held.detect.found = Some(Err(why));
-                return;
-            }
-        };
-        let detect = &mut held.detect;
-        if std::mem::take(&mut detect.wanted) && detect.set.is_none() {
-            let mut wavs = Vec::with_capacity(long.ids.len());
-            for (at, recording) in long.ids.iter().enumerate() {
-                let Some(held) = workspace.get(*recording) else {
-                    return;
-                };
-                wavs.push(crate::detecting::Wav {
-                    id: *recording,
-                    name: project.recordings.get(at).cloned().unwrap_or_default(),
-                    stamp: held.stamp,
-                });
-            }
-            let detecting = crate::detecting::Detecting::start(wavs, project.shape, detect.limit);
-            detect.set = Some((detecting, detect.limit, String::new()));
-            detect.found = None;
-        }
-        let Some((detecting, limit, said)) = &mut detect.set else {
-            return;
-        };
-        let limit = *limit;
-        let read = |wav: &crate::detecting::Wav| match workspace.get(wav.id) {
-            Some(held) => (held.whole())
-                .map(|bytes| bytes.into_owned())
-                .map_err(|e| e.to_string()),
-            None => Err("it is no longer in the library".to_string()),
-        };
-        let found = match detecting.poll(ctx, read) {
-            crate::detecting::Polled::Running(now) => {
-                *said = now;
-                return;
-            }
-            crate::detecting::Polled::Done(found) => found,
-        };
-        let stamps: Vec<(u64, u64)> = (detecting.wavs().iter())
-            .map(|wav| (wav.id, wav.stamp))
-            .collect();
-        let same = |(recording, stamp): &(u64, u64)| {
-            workspace
-                .get(*recording)
-                .is_some_and(|held| held.stamp == *stamp)
-        };
-        let unchanged = stamps.len() == long.ids.len() && stamps.iter().all(same);
-        detect.set = None;
-        let found = match found {
-            Ok(_) if !unchanged => {
-                Err("the take's audio changed while Detect ran: run it again".to_string())
-            }
-            found => found,
-        };
-        let found = match found {
-            Ok(found) => found,
-            Err(why) => {
-                detect.found = Some(Err(why));
-                return;
-            }
-        };
-        if found.found.kept == 0 {
-            detect.found = Some(Ok((found.found, limit)));
-            return;
-        }
-        let made = remarked(workspace, &project, &stamps, &found.marks);
-        let (recordings, project) = match made {
-            Ok(made) => made,
-            Err(why) => {
-                log.error(why.clone());
-                detect.found = Some(Err(why));
-                return;
-            }
-        };
-        detect.found = Some(Ok((found.found, limit)));
-        for (recording, bytes) in recordings {
-            workspace.replace_bytes(recording, bytes, crate::workspace::Cause::User, log);
-        }
-        if let Some(bytes) = project {
-            workspace.replace_bytes(id, bytes, crate::workspace::Cause::User, log);
-        }
-        // Opened again on the next frame, in the order the new marks give.
-        open.long = None;
-        ctx.request_repaint();
-    }
-
     /// Apply this frame's changes to the working copy.
     ///
     /// All of them or none: a control that owns two fields must not leave one half
@@ -1865,9 +1414,6 @@ impl Document {
             return Ok(());
         };
         let edited = shape(entity);
-        if edited == Shape::PianoProject {
-            return self.apply_long(id, &sets, workspace, log);
-        }
         let mut gained = None;
         if let (Shape::Sample, Some((file, index))) = (edited, sample::resting(entity)) {
             let kept = match workspace.edit(id) {
@@ -1910,8 +1456,6 @@ impl Document {
             Shape::Fields | Shape::Verbatim | Shape::Undecoded => {
                 fields::apply(&entity.bytes, &sets).map(|(_, out)| Some(out))
             }
-            // Applied by `apply_long` above, never here.
-            Shape::PianoProject => Ok(None),
         };
         let made = match made {
             Ok(made) => made,
@@ -2030,7 +1574,7 @@ fn faces(shape: Shape) -> &'static [Face] {
         | Shape::Piano
         | Shape::Text
         | Shape::Verbatim => &[Face::Basic, Face::Advanced],
-        Shape::Wav | Shape::PianoProject => &[Face::Basic],
+        Shape::Wav => &[Face::Basic],
         Shape::Undecoded => &[Face::Advanced],
     }
 }
@@ -2084,7 +1628,6 @@ fn extras(
         | Shape::Piano
         | Shape::Text
         | Shape::Wav
-        | Shape::PianoProject
         | Shape::Undecoded => header::Extras::default(),
     }
 }
@@ -2277,53 +1820,6 @@ fn current_model(fields: &[Field]) -> Option<u32> {
 /// it.
 pub(crate) fn library_id(value: &str) -> Option<u32> {
     fields::number(value).and_then(|number| u32::try_from(number).ok())
-}
-
-/// Each of a project's `recordings`, by id and stamp, marked with `marks` as Detect
-/// found them, a `detect` set's value or none for none: the new bytes of those whose
-/// marks changed, and the project's own bytes where its order did.
-///
-/// ⚠️ Marks are compared, not bytes: a recording Detect marks as it already was is not
-/// written, so it is not left unsaved. Only the marks are rewritten, as by any edit.
-#[allow(clippy::type_complexity)]
-fn remarked(
-    workspace: &Workspace,
-    project: &piano_project::Project,
-    recordings: &[(u64, u64)],
-    marks: &[Option<String>],
-) -> Result<(Vec<(u64, Vec<u8>)>, Option<Vec<u8>>), String> {
-    let mut changed = Vec::new();
-    let mut all = Vec::with_capacity(recordings.len());
-    for ((recording, _), value) in recordings.iter().zip(marks) {
-        let held = workspace
-            .get(*recording)
-            .ok_or("a recording left the library")?;
-        let bytes = (held.whole())
-            .map(std::borrow::Cow::into_owned)
-            .map_err(|e| format!("{} did not read: {e}", held.name))?;
-        let marks = match value {
-            Some(value) => wav::detected_marks(value)?,
-            None => drawbar_format::wav::Marks::default(),
-        };
-        let before = drawbar_format::wav::read_marks(&bytes).map_err(|e| e.to_string())?;
-        if before == marks {
-            all.push(bytes);
-            continue;
-        }
-        let out = drawbar_format::wav::with_marks(&bytes, &marks)
-            .map_err(|e| format!("{}: {e}", held.name))?;
-        all.push(out.clone());
-        changed.push((*recording, out));
-    }
-    let held: Vec<&[u8]> = all.iter().map(Vec::as_slice).collect();
-    let mut now = project.clone();
-    let names: Vec<&str> = project.recordings.iter().map(String::as_str).collect();
-    now.shown = first_shown(&held, &names)?;
-    let project = match now != *project {
-        true => Some(now.bytes()?),
-        false => None,
-    };
-    Ok((changed, project))
 }
 
 #[cfg(test)]
@@ -4737,475 +4233,6 @@ mod tests {
             "nothing asked before the click"
         );
         assert!(open.wants(testing::click(build)).build);
-    }
-
-    /// A take of one hit labeled `label`, its attack and release, at 8 kHz.
-    fn recording(label: &str) -> Vec<u8> {
-        use drawbar_format::wav as prep;
-        let rate = 8000;
-        let audio = prep::Audio {
-            rate,
-            channels: 1,
-            samples: (0..rate * 2)
-                .map(|i| 0.2 * (i as f32 * 0.05).sin())
-                .collect(),
-        };
-        let region = |start: u32, frames: u32, label: String| prep::Region {
-            start,
-            frames,
-            label,
-        };
-        let marks = prep::Marks {
-            regions: vec![
-                region(1000, 6000, label.to_string()),
-                region(7000, 4000, label.replace("b0", "b2")),
-            ],
-            loops: Vec::new(),
-        };
-        let bytes = prep::write(&audio, prep::Encoding::Int { bits: 16 }).unwrap();
-        prep::with_marks(&bytes, &marks).unwrap()
-    }
-
-    /// A piano project of two recordings in `Grand/`, the second `missing` where asked.
-    fn piano_project(missing: bool) -> (Open, Vec<u64>) {
-        let project = piano_project::Project::new(
-            piano_project::Shape::PerNote,
-            vec!["Grand/a.wav".into(), "Grand/b.wav".into()],
-        );
-        let mut open = Open::file("Grand.drawbar-piano", project.bytes().unwrap());
-        let mut ids = Vec::new();
-        for (at, label) in [("Grand/a.wav", "060-b0-v00"), ("Grand/b.wav", "060-b0-v40")] {
-            if missing && at.ends_with("b.wav") {
-                continue;
-            }
-            let at = crate::store::LibPath::parse(at).unwrap();
-            let wav = open.workspace.ingest(
-                at.leaf().into(),
-                Origin::Fresh,
-                recording(label),
-                &mut open.log,
-            );
-            open.workspace.place(wav, at);
-            ids.push(wav);
-        }
-        (open, ids)
-    }
-
-    #[test]
-    fn a_piano_project_opens_its_recordings_as_one_take() {
-        let (mut open, _) = piano_project(false);
-        open.twice();
-        let state = open.state();
-        let Some(Ok(long)) = &state.long else {
-            panic!(
-                "the long view opens: {:?}",
-                state.long.as_ref().map(|l| l.as_ref().err())
-            );
-        };
-        assert_eq!(long.ids.len(), 2);
-        assert!(state.wav.is_some(), "the take editor holds the take");
-        assert_eq!(faces(shape(open.entity())), &[Face::Basic]);
-        assert_eq!(
-            header::badge(open.entity()),
-            (
-                "piano project".to_string(),
-                concat!(
-                    "recordings with their notes, layers, loops and key-offs marked, ",
-                    "ready to build a piano library"
-                )
-                .to_string()
-            )
-        );
-    }
-
-    /// ⚠️ A recording let go for room comes back under a new stamp, which opens the view
-    /// again and asks for them all: with a library over its memory budget, round and round.
-    #[test]
-    fn an_open_piano_project_keeps_its_recordings_from_being_let_go() {
-        let (mut open, ids) = piano_project(false);
-        for _ in 0..4 {
-            open.workspace.poll(&mut open.log);
-            open.twice();
-        }
-        assert!(
-            matches!(open.state().long, Some(Ok(_))),
-            "the long view opens"
-        );
-        for id in ids {
-            assert_eq!(
-                open.workspace.evictable(id),
-                None,
-                "recording {id} is needed"
-            );
-        }
-    }
-
-    /// A recording refused for room shows what holds the room, by folder, with a Save
-    /// that saves that folder's unsaved files in one frame and a Revert that asks first.
-    #[test]
-    fn a_project_without_room_lists_the_unsaved_files_holding_it() {
-        let (mut open, ids) = piano_project(false);
-        let at = crate::store::LibPath::parse("Upright/c.wav").unwrap();
-        let other = open.workspace.ingest(
-            at.leaf().into(),
-            Origin::Fresh,
-            recording("060-b0-v00"),
-            &mut open.log,
-        );
-        open.workspace.place(other, at);
-        let edited = recording("062-b0-v00");
-        open.workspace
-            .replace_bytes(other, edited, crate::workspace::Cause::User, &mut open.log);
-        assert!(open.workspace.get(other).unwrap().is_unsaved());
-        assert!(
-            open.workspace.evict(ids[1]).is_some(),
-            "b.wav let go for room"
-        );
-        let why = crate::store::too_much();
-        open.workspace.unreadable(ids[1], why, &mut open.log);
-
-        open.twice();
-        let said = open.painted(Vec::new());
-        let words: Vec<&str> = said.iter().map(|word| word.text.as_str()).collect();
-        for word in [
-            "Not enough memory to open this project",
-            "Upright",
-            "1 unsaved WAV",
-        ] {
-            assert!(words.contains(&word), "{word} in {words:?}");
-        }
-        assert!(!words.contains(&"Reading…"), "{words:?}");
-
-        let save = testing::where_(&said, "Save").center();
-        let wants = open.wants(testing::click(save));
-        assert_eq!(wants.acts, [crate::browser::Act::SaveDoc(other)]);
-
-        let said = open.painted(Vec::new());
-        // The header has a Revert of its own, drawn first.
-        let revert = (said.iter().rev())
-            .find(|word| word.text == "Revert")
-            .expect("the row's Revert")
-            .rect
-            .center();
-        let wants = open.wants(testing::click(revert));
-        assert!(wants.acts.is_empty(), "Revert asks first");
-        let said = open.painted(Vec::new());
-        let discard = testing::where_(&said, "Discard").center();
-        let wants = open.wants(testing::click(discard));
-        assert_eq!(wants.acts, [crate::browser::Act::Revert(other)]);
-    }
-
-    /// ⚠️ Where unsaved edits hold all the room, even the project's own small file is
-    /// refused: its tab shows the same panel, not a line saying it could not be read.
-    #[test]
-    fn a_project_whose_own_file_found_no_room_lists_what_holds_it() {
-        let (mut open, _) = piano_project(false);
-        let at = crate::store::LibPath::parse("Upright/c.wav").unwrap();
-        let other = open.workspace.ingest(
-            at.leaf().into(),
-            Origin::Fresh,
-            recording("060-b0-v00"),
-            &mut open.log,
-        );
-        open.workspace.place(other, at);
-        open.workspace.replace_bytes(
-            other,
-            recording("062-b0-v00"),
-            crate::workspace::Cause::User,
-            &mut open.log,
-        );
-        assert!(
-            open.workspace.evict(open.id).is_some(),
-            "the project let go for room"
-        );
-        let why = crate::store::too_much();
-        open.workspace.unreadable(open.id, why, &mut open.log);
-
-        let said = open.painted(Vec::new());
-        let words: Vec<&str> = said.iter().map(|word| word.text.as_str()).collect();
-        for word in ["Not enough memory to open this project", "Upright", "Save"] {
-            assert!(words.contains(&word), "{word} in {words:?}");
-        }
-        let save = testing::where_(&said, "Save").center();
-        let wants = open.wants(testing::click(save));
-        assert_eq!(wants.acts, [crate::browser::Act::SaveDoc(other)]);
-
-        let said = open.painted(Vec::new());
-        let again = testing::where_(&said, "Try again").center();
-        open.wants(testing::click(again));
-        assert!(
-            !matches!(open.entity().verify(), VerifyState::NotRead(_)),
-            "Try again asks for the project again"
-        );
-    }
-
-    #[test]
-    fn a_cut_moved_in_a_piano_project_is_an_edit_of_its_own_recording() {
-        let (mut open, ids) = piano_project(false);
-        open.twice();
-        let Some(Ok(long)) = &open.state().long else {
-            panic!("the long view opens");
-        };
-        let to = long.frame_of(1, 1500).expect("shown");
-        let project_before = open.entity().bytes.to_vec();
-        let sets = vec![(
-            wav::cut_path("060-b0-v40", hit::Cut::AttackStart),
-            to.to_string(),
-        )];
-        let (id, ctx) = (open.id, &mut open);
-        ctx.document
-            .apply(id, sets, &mut ctx.workspace, &mut ctx.log)
-            .expect("applies");
-        let a = open.workspace.get(ids[0]).unwrap();
-        assert!(!a.is_unsaved(), "the other recording is untouched");
-        let b = open.workspace.get(ids[1]).unwrap();
-        assert!(b.is_unsaved(), "an unsaved edit of the recording");
-        let marks = drawbar_format::wav::read_marks(&b.bytes).unwrap();
-        assert_eq!(marks.regions[0].start, 1500);
-        assert_eq!(open.entity().bytes[..], project_before[..]);
-
-        // The edit is the view's own, so the next frame does not open it again.
-        let stamp = match &open.state().long {
-            Some(Ok(long)) => long.take.stamp,
-            _ => panic!("still open"),
-        };
-        open.twice();
-        match &open.state().long {
-            Some(Ok(long)) => assert_eq!(long.take.stamp, stamp),
-            _ => panic!("still open"),
-        }
-    }
-
-    /// ⚠️ One Save of a piano project asks, in its one frame, for the save of the project
-    /// and of each recording its long view edited, and of no other: the library takes
-    /// what one frame asks as one change. The project keeps the long view's order.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn a_piano_project_s_gain_is_written_to_the_project_not_the_recordings() {
-        let (mut open, ids) = piano_project(false);
-        open.twice();
-        let sets = vec![(wav::GAIN.to_string(), "-3".to_string())];
-        let (id, ctx) = (open.id, &mut open);
-        ctx.document
-            .apply(id, sets, &mut ctx.workspace, &mut ctx.log)
-            .expect("applies");
-        let project = piano_project::Project::read(&open.entity().bytes).unwrap();
-        assert_eq!(project.gain, -3.0);
-        for id in ids {
-            assert!(!open.workspace.get(id).unwrap().is_unsaved());
-        }
-        open.twice();
-        let held = open.state().wav.as_ref().expect("the take editor");
-        assert_eq!((held.gain, held.applied()), (-3.0, -3.0));
-    }
-
-    /// ⚠️ The category picked in a project's long view, saved or not, is the one Build
-    /// piano library… starts its dialog on.
-    #[test]
-    fn the_category_picked_in_a_project_is_the_build_s() {
-        use drawbar_format::formats::npno::encode::Kind;
-        let (mut open, _) = piano_project(false);
-        open.twice();
-        open.document
-            .docked
-            .push((wav::KIND.to_string(), Kind::Upright.word().to_string()));
-        open.twice();
-        let project = piano_project::Project::read(&open.entity().bytes).unwrap();
-        assert_eq!(
-            project.kind.as_deref(),
-            Some("upright"),
-            "the project's kind"
-        );
-        let said = open.painted(Vec::new());
-        open.frame(testing::click(
-            testing::where_(&said, header::BUILD_PIANO).center(),
-        ));
-        let draft = open.workspace.draft_mut().expect("a draft");
-        assert_eq!(draft.kind, Kind::Upright);
-    }
-
-    /// ⚠️ Build piano library… on a project drafts from its recordings, the project's
-    /// gain, kind and cleaning in the copies and never in the recordings; one marking no
-    /// notes is left out, and the log says so.
-    #[test]
-    fn a_piano_project_builds_from_copies_of_its_marked_recordings() {
-        use drawbar_format::formats::npno::encode::Kind;
-        let mut project = piano_project::Project::new(
-            piano_project::Shape::PerNote,
-            vec![
-                "Grand/a.wav".into(),
-                "Grand/b.wav".into(),
-                "Grand/c.wav".into(),
-            ],
-        );
-        (project.gain, project.kind, project.clean) = (-6.0, Some("upright".into()), Some(false));
-        let mut open = Open::file("Grand.drawbar-piano", project.bytes().unwrap());
-        let unmarked = {
-            let bytes = recording("060-b0-v00");
-            drawbar_format::wav::with_marks(&bytes, &drawbar_format::wav::Marks::default()).unwrap()
-        };
-        let mut stored = Vec::new();
-        for (at, bytes) in [
-            ("Grand/a.wav", recording("060-b0-v00")),
-            ("Grand/b.wav", recording("060-b0-v40")),
-            ("Grand/c.wav", unmarked),
-        ] {
-            let at = crate::store::LibPath::parse(at).unwrap();
-            let wav = open.workspace.ingest(
-                at.leaf().into(),
-                Origin::Fresh,
-                bytes.clone(),
-                &mut open.log,
-            );
-            open.workspace.place(wav, at);
-            stored.push((wav, bytes));
-        }
-        open.twice();
-        let said = open.painted(Vec::new());
-        open.frame(testing::click(
-            testing::where_(&said, header::BUILD_PIANO).center(),
-        ));
-        let draft = open.workspace.draft_mut().expect("a draft");
-        assert_eq!(draft.making, crate::newproject::Making::Piano);
-        let paths: Vec<&str> = draft.takes.iter().map(|take| take.path.as_str()).collect();
-        assert_eq!(paths, ["a.wav", "b.wav"]);
-        assert_eq!(draft.kind, Kind::Upright, "the project's kind");
-        assert_eq!(draft.refusal(), None);
-        for (id, bytes) in stored {
-            let held = open.workspace.get(id).unwrap();
-            assert!(!held.is_unsaved(), "{}", held.name);
-            assert_eq!(held.bytes[..], bytes[..], "{} as stored", held.name);
-        }
-        assert!(
-            open.log
-                .transcript()
-                .contains("c.wav: marks no notes, so it is left out of the build"),
-            "{}",
-            open.log.transcript()
-        );
-    }
-
-    /// ⚠️ Detect in the long view asks first, then marks each recording as the set's
-    /// plan places it, never by the joined audio: one note per file here, so the soft
-    /// C3 is its note's second layer. Only the recording whose marks change is left
-    /// unsaved, and the view opens again in the order the new marks give.
-    #[test]
-    fn detect_in_a_piano_project_asks_then_marks_each_recording_by_the_set() {
-        use crate::newpiano::tests::take;
-        use drawbar_format::take::layers::Placed;
-        use drawbar_format::take::plan::{self, PlanOptions};
-        use drawbar_format::take::set;
-        let takes = [
-            take(&[(48, -6.0)]),
-            take(&[(48, -24.0)]),
-            take(&[(55, -6.0)]),
-        ];
-        let options = PlanOptions::new(Vec::new(), None);
-        let read = |i: usize| {
-            let audio = drawbar_format::wav::read(&takes[i]).map_err(|e| e.to_string())?;
-            Ok((plan::mono(&audio), audio.rate))
-        };
-        let planned = set::plan(3, set::Shape::PerNote, &options, &[], read).unwrap();
-        let wanted: Vec<drawbar_format::wav::Marks> = (planned.iter())
-            .map(|planned| {
-                let planned = planned.as_ref().unwrap();
-                assert!(matches!(planned.placed, Some(Placed::Layer { .. })));
-                drawbar_format::wav::Marks {
-                    regions: planned.plan.regions(),
-                    loops: planned.plan.loops(),
-                }
-            })
-            .collect();
-        // The soft C3 is left unmarked, so it shows at the end.
-        let held = [
-            drawbar_format::wav::with_marks(&takes[0], &wanted[0]).unwrap(),
-            takes[1].clone(),
-            drawbar_format::wav::with_marks(&takes[2], &wanted[2]).unwrap(),
-        ];
-        let paths = ["Grand/a.wav", "Grand/b.wav", "Grand/c.wav"];
-        let mut project = piano_project::Project::new(
-            piano_project::Shape::PerNote,
-            paths.iter().map(|path| path.to_string()).collect(),
-        );
-        let slices: Vec<&[u8]> = held.iter().map(Vec::as_slice).collect();
-        project.shown = first_shown(&slices, &paths).unwrap();
-        let mut open = Open::file("Grand.drawbar-piano", project.bytes().unwrap());
-        let mut ids = Vec::new();
-        for (path, bytes) in paths.iter().zip(&held) {
-            let at = crate::store::LibPath::parse(path).unwrap();
-            let wav = (open.workspace).ingest(
-                at.leaf().into(),
-                Origin::Fresh,
-                bytes.clone(),
-                &mut open.log,
-            );
-            open.workspace.place(wav, at);
-            ids.push(wav);
-        }
-        open.twice();
-        let order = |open: &mut Open| -> Vec<usize> {
-            match &open.state().long {
-                Some(Ok(long)) => long.shown().iter().map(|shown| shown.recording).collect(),
-                other => panic!(
-                    "the long view is open: {:?}",
-                    other.as_ref().map(|l| l.as_ref().err())
-                ),
-            }
-        };
-        assert_eq!(order(&mut open), [0, 2, 1], "the unmarked one last");
-
-        let ctx = open.ctx.clone();
-        fn held_state(open: &mut Open) -> &mut wav::State {
-            open.state().wav.as_mut().expect("the take editor")
-        }
-        held_state(&mut open).start_detect(&ctx);
-        // A new modal is sized on its first frame and drawn on the next.
-        open.frame(Vec::new());
-        let said = open.painted(Vec::new());
-        assert!(said.iter().any(|word| word.text == wav::DETECT_REPLACES));
-        assert!(!held_state(&mut open).detect.running(), "it asks first");
-        assert!(ids
-            .iter()
-            .all(|id| !open.workspace.get(*id).unwrap().is_unsaved()));
-
-        let confirm = testing::where_(&said, "Confirm").center();
-        open.frame(testing::click(confirm));
-        let mut frames = 0;
-        while held_state(&mut open).detect.running() || open.state().long.is_none() {
-            frames += 1;
-            assert!(frames < 10_000, "Detect answers");
-            std::thread::yield_now();
-            open.frame(Vec::new());
-        }
-        open.twice();
-
-        for (at, id) in ids.iter().enumerate() {
-            let recording = open.workspace.get(*id).unwrap();
-            let marks = drawbar_format::wav::read_marks(&recording.bytes).unwrap();
-            assert_eq!(
-                marks, wanted[at],
-                "recording {at} is marked as the set places it"
-            );
-            assert_eq!(
-                recording.is_unsaved(),
-                at == 1,
-                "only the changed one, {at}"
-            );
-        }
-        let now = piano_project::Project::read(&open.entity().bytes).unwrap();
-        let kept: Vec<usize> = now.shown.iter().map(|shown| shown.recording).collect();
-        assert_eq!(kept, [0, 1, 2], "C3 loud, C3 soft, then G3");
-        assert_eq!(order(&mut open), [0, 1, 2], "and the view opens in it");
-    }
-
-    #[test]
-    fn a_piano_project_names_a_recording_it_cannot_find() {
-        let (mut open, _) = piano_project(true);
-        let said = open.twice();
-        assert!(
-            said.iter().any(|word| word == "Grand/b.wav: missing"),
-            "{said:?}"
-        );
     }
 
     /// Basic shows the panel, and Advanced the record with the format's capability

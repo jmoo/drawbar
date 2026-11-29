@@ -881,14 +881,3 @@ fn a_detect_result_for_audio_since_changed_is_let_go() {
         "{said}"
     );
 }
-
-/// A piano project's gain is the library's own over its +5.0 dB, within what that holds.
-#[test]
-fn a_project_gain_builds_as_the_library_gain() {
-    assert_eq!(library_gain(0.0), Some(50));
-    assert_eq!(library_gain(-6.0), Some(-10));
-    assert_eq!(library_gain(*PROJECT_GAINS.end()), Some(i8::MAX));
-    assert_eq!(library_gain(*PROJECT_GAINS.start()), Some(i8::MIN));
-    assert_eq!(library_gain(8.0), None);
-    assert_eq!(library_gain(-18.0), None);
-}

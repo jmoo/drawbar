@@ -17,8 +17,8 @@ use drawbar_format::wav::{self, Marks};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 
-use crate::document::piano_project::Shape;
 use crate::newpiano::SetDetected;
+use crate::newpiano::Shape;
 use crate::store::wire;
 use crate::work::{self, Answer, Job, Progress, Task, Work};
 

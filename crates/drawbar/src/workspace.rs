@@ -761,15 +761,6 @@ impl LocalEntity {
         held
     }
 
-    /// A WAV held only in memory: never in the library, never listed, saved or sent. A
-    /// piano project's long view is one, so the take editor can open the project's
-    /// recordings joined without a joined file being written.
-    pub(crate) fn held_only(name: String, bytes: Vec<u8>) -> LocalEntity {
-        let mut held = LocalEntity::undecoded(0, name, Origin::Fresh, bytes.into(), 0);
-        held.kept = false;
-        held
-    }
-
     /// An asset whose file nothing has read yet, `len` bytes long. It is
     /// [`VerifyState::Reading`], and its kind is what its name says.
     fn listed(id: u64, name: String, origin: Origin, len: u64, stamp: u64) -> LocalEntity {
@@ -1094,10 +1085,9 @@ impl LocalEntity {
     }
 
     /// Whether these bytes have no format to decode, so a parse error is no failure: a
-    /// note, a WAV, or a piano project, which is drawbar's own.
+    /// note or a WAV.
     pub fn has_no_format(&self) -> bool {
-        let project = matches!(self.by_name, Some((_, crate::browser::Kind::PianoProject)));
-        self.is_text() || self.is_wav() || project
+        self.is_text() || self.is_wav()
     }
 
     /// Name it, and take what the new name says it is.
@@ -5181,17 +5171,6 @@ mod tests {
         assert_eq!(
             crate::browser::Kind::of(&entity),
             crate::browser::Kind::Text
-        );
-    }
-
-    #[test]
-    fn a_piano_project_has_no_drawbar_format_to_fail() {
-        let entity = ingest("Grand.drawbar-piano", b"{\"version\": 1}\n".to_vec());
-        assert!(entity.has_no_format());
-        assert!(!entity.is_text(), "it is no note");
-        assert_eq!(
-            crate::browser::Kind::of(&entity),
-            crate::browser::Kind::PianoProject
         );
     }
 

@@ -399,11 +399,6 @@ fn stroke_name(path: &str) -> Option<(u8, Bank, LayerTag)> {
     parse_stroke_name(stem, Stem::Any)
 }
 
-/// Whether a WAV's name states the stroke it holds, so a piano library builds it whole.
-pub(crate) fn names_a_stroke(path: &str) -> bool {
-    stroke_name(path).is_some()
-}
-
 /// Whether a dropped file goes to an open draft instead of opening as a document. Only
 /// the extension is checked; a file that will not read is listed with the reader's error
 /// beside it.
