@@ -8,9 +8,9 @@
 
 use std::ops::{Range, RangeInclusive};
 
+use drawbar_format::formats::npno::encode::LayerTag;
+use drawbar_format::wav::{self, Audio};
 use eframe::egui;
-use nord_format::formats::npno::encode::LayerTag;
-use nord_format::wav::{self, Audio};
 
 use super::take::{self, Drawn, Hit, Marked, Part, Summary};
 use crate::app;
@@ -498,7 +498,7 @@ pub fn named(text: &str) -> Result<Hit, String> {
     let (Some(root), Some(tag)) = (words.next(), words.next()) else {
         return Err(bad());
     };
-    let root = nord_format::note::parse(root).map_err(|_| bad())?;
+    let root = drawbar_format::note::parse(root).map_err(|_| bad())?;
     let tag = match (tag.get(..1), tag.get(1..).map(str::parse::<u8>)) {
         (Some("v" | "V"), Some(Ok(value))) => LayerTag::Value(value),
         (Some("l" | "L"), Some(Ok(index))) => LayerTag::Index(index),
@@ -973,7 +973,7 @@ mod tests {
             "none in room"
         );
     }
-    use nord_format::formats::npno::encode::LayerTag;
+    use drawbar_format::formats::npno::encode::LayerTag;
 
     fn marked() -> Marked {
         let region = |start: u32, end: u32, label: &str| take::mark(label, start..end);

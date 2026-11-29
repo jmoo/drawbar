@@ -8,7 +8,7 @@
 }:
 mkCrate {
   inherit crate;
-  NORD_CORPUS_ROOT = "${corpus}";
+  DRAWBAR_CORPUS_ROOT = "${corpus}";
   cargoTestExtraArgs = workspace.featureArgs (workspace.testFeaturesFor crate ++ [ "corpus" ]);
   pname = "${crate}-${tier}";
 }

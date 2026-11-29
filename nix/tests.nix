@@ -21,7 +21,7 @@ in
 craneLib.mkCargoDerivation (
   args
   // {
-    NORD_TEST_FEATURES = lib.concatStringsSep "," workspace.testFeatures;
+    DRAWBAR_TEST_FEATURES = lib.concatStringsSep "," workspace.testFeatures;
     buildPhaseCargoCommand = "bash ${../scripts/test.bash}";
     cargoArtifacts = craneLib.buildDepsOnly args;
     doInstallCargoArtifacts = false;

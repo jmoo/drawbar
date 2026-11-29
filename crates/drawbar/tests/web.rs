@@ -12,10 +12,10 @@ use drawbar::store::{
     Backend, Cmd, Event, Failure, Fault, Found, Intent, Key, LibPath, Moving, Outdated, Picked,
     RescueIo, Root, Slot, Source, Unrun, Worker, RESCUED,
 };
+use drawbar_format::formats::nsmp;
+use drawbar_format::take::detect::Floor;
 use eframe::egui;
 use js_sys::{Array, Function, Promise, Reflect, Uint8Array};
-use nord_format::formats::nsmp;
-use nord_format::take::detect::Floor;
 use toshokan::web::{private_dir, Folder, Hint, Hints};
 use toshokan::{Expect, RelPath};
 use wasm_bindgen::JsCast as _;
@@ -26,7 +26,7 @@ use web_sys::FileSystemDirectoryHandle;
 wasm_bindgen_test_configure!(run_in_browser);
 
 /// A sample instrument drawbar rests in its file, made by drawbar's own demo.
-const SAMPLE: &[u8] = include_bytes!("../../nord-format/tests/fixtures/demo/drawbar-pad.nsmp");
+const SAMPLE: &[u8] = include_bytes!("../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp");
 
 fn path(text: &str) -> LibPath {
     LibPath::parse(text).unwrap()
@@ -589,7 +589,10 @@ async fn a_rescue_written_through_a_worker_is_found_at_the_next_look_and_a_parti
     wipe(&opfs().await).await;
     let dir = Root::Private.local().join(RESCUED).unwrap();
     let writer = Worker::rescues(&dir).await.unwrap();
-    let (whole, cut) = ("nord-rescued-1-1.npno", "nord-rescued-1-2.npno.partial");
+    let (whole, cut) = (
+        "drawbar-rescued-1-1.npno",
+        "drawbar-rescued-1-2.npno.partial",
+    );
     let partial = format!("{whole}.partial");
     let ask = async |io| writer.rescue(io).await.unwrap();
     assert!(
@@ -645,9 +648,9 @@ async fn a_rescue_another_tab_is_writing_is_let_be_until_it_lets_go() {
     let writer = Worker::rescues(&dir).await.unwrap();
     let ask = async |io| writer.rescue(io).await.unwrap();
     let (writing, sending, left) = (
-        "nord-rescued-1-1.npno",
-        "nord-rescued-1-2.npno",
-        "nord-rescued-1-3.npno",
+        "drawbar-rescued-1-1.npno",
+        "drawbar-rescued-1-2.npno",
+        "drawbar-rescued-1-3.npno",
     );
     let partial = format!("{writing}.partial");
     for held in [writing, sending] {
@@ -1005,7 +1008,7 @@ async fn a_copy_is_not_opened_into_a_library_open_in_another_tab() {
 
 /// A stereo take of `seconds` at 44.1 kHz: a quiet hum and hiss, and a strike at a
 /// quarter of the way in that decays.
-fn take(seconds: usize) -> nord_format::wav::Audio {
+fn take(seconds: usize) -> drawbar_format::wav::Audio {
     let rate = 44_100u32;
     let frames = rate as usize * seconds;
     let mut seed = 0x2545_f491_u32;
@@ -1027,7 +1030,7 @@ fn take(seconds: usize) -> nord_format::wav::Audio {
         let v = (hum + hiss + strike) as f32;
         samples.extend([v, v * 0.9]);
     }
-    nord_format::wav::Audio {
+    drawbar_format::wav::Audio {
         rate,
         channels: 2,
         samples,
@@ -1049,8 +1052,8 @@ async fn answered<T>(job: &drawbar::work::Job<T>) -> drawbar::work::Answer<T> {
 async fn a_take_s_noise_found_in_a_worker_is_the_noise_found_on_the_page() {
     use drawbar::work::{self, FindNoise, FoundNoise};
     let audio = take(12);
-    let here = nord_format::take::clean::Noise::of(
-        &nord_format::take::plan::mono(&audio),
+    let here = drawbar_format::take::clean::Noise::of(
+        &drawbar_format::take::plan::mono(&audio),
         audio.rate,
         Floor::Take,
     );

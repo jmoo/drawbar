@@ -42,8 +42,8 @@ in
 
   # The crates with a `corpus` feature.
   corpusCrates = [
-    "nord-format"
-    "nord-usb"
+    "drawbar-format"
+    "drawbar-usb"
   ];
 
   featureArgs =

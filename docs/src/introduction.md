@@ -1,6 +1,6 @@
 # drawbar
 
-drawbar manages the sounds on your Nord keyboard. Copy them to your computer,
+drawbar manages the sounds on your keyboard. Copy them to your computer,
 keep them organized and backed up, edit programs and set lists, and build new
 samples and pianos from your own recordings.
 
@@ -72,9 +72,9 @@ lets you try a demo piano without a keyboard. If something goes wrong, see
 
 ## Also in this guide
 
-- **The `nord` command** inspects files, makes the same edit across several
+- **The `drawbar-cli` command** inspects files, makes the same edit across several
   patches and copies sounds to and from a keyboard, from a terminal. Start with
-  its [overview](nord-cli/overview.md).
+  its [overview](drawbar-cli/overview.md).
 - **Reference** is for developers: [building from source](reference/building.md),
   the [file formats](reference/file-formats.md), the USB protocol and how to
   contribute. The source is on [GitHub](https://github.com/jmoo/drawbar).

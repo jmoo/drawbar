@@ -9,8 +9,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use drawbar_format::fields::Field;
 use eframe::egui;
-use nord_format::fields::Field;
 
 /// What every cell needs and none of them should compute twice.
 ///

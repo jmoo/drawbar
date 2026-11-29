@@ -1,0 +1,39 @@
+[package]
+name = "drawbar-cli"
+description = "Your keyboard from the terminal: inspect, edit and move the sounds in its files and on a connected instrument"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+version = "0.11.0"
+
+[[bin]]
+name = "drawbar-cli"
+path = "src/main.rs"
+
+[features]
+# `drawbar-cli device wedge`, which puts the instrument into its known-bad state so recovery
+# can be tested against it. Off by default, because it breaks the attached instrument.
+# `drawbar-cli device recover` undoes it and always ships.
+wedge = []
+
+# `DRAWBAR_FAIL_AFTER_DELETE`, which makes a replace fail after the slot is deleted and the
+# backup is in hand. The restore and rescue paths exist for that state, which is otherwise
+# reachable only by pulling the cable within a few milliseconds. Off by default, like
+# `wedge`, because it deletes a slot.
+fault-injection = ["drawbar-usb/fault-injection"]
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+# Line editing for `--sweep`, which prefills each prompt with the previous answer. The
+# terminal's own line discipline cannot be given a starting buffer. Default features are
+# off because the password, editor and fuzzy prompts are unused.
+dialoguer = { version = "0.12", default-features = false }
+# `bundle` lets `drawbar-cli inspect` read ZIP bundles and backups.
+drawbar-format = { path = "../drawbar-format", version = "0.11.0", features = [
+  "bundle",
+] }
+drawbar-usb = { path = "../drawbar-usb", version = "0.10.0", features = [
+  "blocking",
+  "replay",
+] }

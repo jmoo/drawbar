@@ -5,14 +5,14 @@ use std::io;
 use std::ops::Range;
 use std::sync::Arc;
 
-use nord_format::bundle::archive::{Directory, DosTime, Entry};
+use drawbar_format::bundle::archive::{Directory, DosTime, Entry};
 #[cfg(target_arch = "wasm32")]
-use nord_format::bundle::archive::{Tail, TAIL_MAX};
-use nord_format::bundle::{manifest, Class, Item, Key, Plan};
-use nord_format::cbin::Header;
-use nord_format::components::library_id;
-use nord_format::{Entity, Program};
-use nord_usb::{Location, ObjectClass};
+use drawbar_format::bundle::archive::{Tail, TAIL_MAX};
+use drawbar_format::bundle::{manifest, Class, Item, Key, Plan};
+use drawbar_format::cbin::Header;
+use drawbar_format::components::library_id;
+use drawbar_format::{Entity, Program};
+use drawbar_usb::{Location, ObjectClass};
 
 use crate::browser::Kind;
 use crate::device::DeviceState;
@@ -238,7 +238,7 @@ fn member(
     let decoded = match (Class::of(&header), entity.entity.as_deref()) {
         (Some(Class::Program | Class::SetList), Some(decoded)) => Some(decoded),
         (Some(Class::Program | Class::SetList), None) => {
-            owned = nord_format::from_stream(&mut io::Cursor::new(&entity.bytes[..]))
+            owned = drawbar_format::from_stream(&mut io::Cursor::new(&entity.bytes[..]))
                 .map_err(|e| format!("“{}” does not decode: {e}", entity.name))?;
             Some(&owned)
         }
@@ -303,7 +303,7 @@ pub fn needed(need: Key, workspace: &Workspace, device: &DeviceState) -> String 
         },
         Key::Program(bank, slot) => format!(
             "the program at {}",
-            crate::strings::shown(nord_usb::Location {
+            crate::strings::shown(drawbar_usb::Location {
                 bank: bank.into(),
                 slot: slot.into()
             },)
@@ -370,12 +370,12 @@ async fn entries(export: &Export, manifest: &[u8], modified: DosTime) -> io::Res
     let mut entries = Vec::new();
     for (item, body) in export.plan.members.iter().zip(&export.bodies) {
         let (len, crc) = match body {
-            Body::Held(bytes) => (bytes.len() as u64, nord_format::crc::crc32(bytes)),
+            Body::Held(bytes) => (bytes.len() as u64, drawbar_format::crc::crc32(bytes)),
             Body::Resting(file) => (file.len, file.crc_now().await?),
         };
         entries.push(entry(&item.path, len, crc, modified)?);
     }
-    let crc = nord_format::crc::crc32(manifest);
+    let crc = drawbar_format::crc::crc32(manifest);
     entries.push(entry(manifest::PATH, manifest.len() as u64, crc, modified)?);
     Ok(entries)
 }
@@ -410,7 +410,7 @@ pub async fn write(export: Export) -> io::Result<String> {
 /// file renamed over `path` once it is whole.
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn write_to(export: &Export, path: &std::path::Path) -> io::Result<()> {
-    use nord_format::bundle::archive::Writer;
+    use drawbar_format::bundle::archive::Writer;
     use std::io::Write as _;
 
     let manifest = export.plan.manifest.to_bytes();
@@ -445,7 +445,7 @@ pub async fn write_to(export: &Export, path: &std::path::Path) -> io::Result<()>
 /// directory written here, so no member passes through this tab whole.
 #[cfg(target_arch = "wasm32")]
 pub async fn write(export: Export) -> io::Result<String> {
-    use nord_format::bundle::archive::Frame;
+    use drawbar_format::bundle::archive::Frame;
 
     let manifest = export.plan.manifest.to_bytes();
     let entries = entries(&export, &manifest, now()).await?;
@@ -491,7 +491,7 @@ mod tests {
         use crate::device::Device;
         use crate::log::Log;
         use crate::workspace::{Fresh, Origin};
-        use nord_usb::wire::Dependency;
+        use drawbar_usb::wire::Dependency;
 
         let (class, at) = (ObjectClass::Program, Location { bank: 6, slot: 0 });
         let (in_file, in_slot) = (0x0a0b_0c0d, 0x0102_0304);

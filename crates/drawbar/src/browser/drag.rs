@@ -3,10 +3,10 @@
 //! Pure rules over the two places a sound can be. Apart from [`ghost`], nothing here
 //! draws or touches the instrument, so the rules are testable without a frame.
 
+use drawbar_format::accept::Family;
+use drawbar_format::EntityKind;
+use drawbar_usb::{Location, ObjectClass};
 use eframe::egui;
-use nord_format::accept::Family;
-use nord_format::EntityKind;
-use nord_usb::{Location, ObjectClass};
 
 use super::Act;
 use crate::device::{read_only, DeviceState};
@@ -16,7 +16,7 @@ use crate::workspace::{LocalEntity, Workspace};
 
 /// What an asset is, which decides the folder it belongs in.
 ///
-/// Every decoded [`nord_format::Entity`] has a kind of its own, so a decoded file is never
+/// Every decoded [`drawbar_format::Entity`] has a kind of its own, so a decoded file is never
 /// called only a file. Declaration order matches [`Kind::ALL`], the order any set of kinds
 /// is listed in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -235,7 +235,7 @@ impl Kind {
 }
 
 /// The tag a file of this name is kept under, by its extension, and the kind of asset
-/// it holds: a format `nord-format` reads, a note, or a WAV. `None` for a file drawbar
+/// it holds: a format `drawbar-format` reads, a note, or a WAV. `None` for a file drawbar
 /// does not open.
 pub fn tagged(name: &str) -> Option<(&'static str, Kind)> {
     use crate::document::{text, wav};
@@ -249,7 +249,7 @@ pub fn tagged(name: &str) -> Option<(&'static str, Kind)> {
     if extension.eq_ignore_ascii_case(wav::EXTENSION) {
         return Some((wav::EXTENSION, Kind::Wav));
     }
-    let format = nord_format::formats::by_extension(extension)?;
+    let format = drawbar_format::formats::by_extension(extension)?;
     Some((format.tag, Kind::of_entity(format.entity)))
 }
 
@@ -278,9 +278,9 @@ pub fn kinds_present(workspace: &Workspace, device: &DeviceState) -> Vec<Kind> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Qualifier {
     Family(Family),
-    /// `v2`, `v3` or `v4`, as [`nord_format::Sample::generation`] spells it.
+    /// `v2`, `v3` or `v4`, as [`drawbar_format::Sample::generation`] spells it.
     Generation(&'static str),
-    /// A WAV that marks a stroke region, as `nord piano prep` writes: a take ready to
+    /// A WAV that marks a stroke region, as `drawbar-cli piano prep` writes: a take ready to
     /// build, against one as recorded.
     Processed,
 }
@@ -677,14 +677,14 @@ mod tests {
         let v2 = add(
             &mut workspace,
             "drawbar-pad.nsmp",
-            include_bytes!("../../../nord-format/tests/fixtures/demo/drawbar-pad.nsmp"),
+            include_bytes!("../../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp"),
         );
         assert_eq!(word(&workspace, v2), "sample", "one generation on the list");
 
         let v4 = add(
             &mut workspace,
             "drawbar-pad.nsmp4",
-            include_bytes!("../../../nord-format/tests/fixtures/demo/drawbar-pad.nsmp4"),
+            include_bytes!("../../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp4"),
         );
         let program = workspace.create(Fresh::Program, &mut log).unwrap();
         assert_eq!(word(&workspace, v2), "v2 sample");

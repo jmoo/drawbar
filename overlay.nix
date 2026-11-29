@@ -5,23 +5,33 @@ let
     concatMapAttrs
     filterAttrs
     genAttrs
+    listToAttrs
     mapAttrs
     mapAttrs'
     nameValuePair
-    optionalAttrs
     ;
-  inherit (final.stdenv.hostPlatform) isDarwin isLinux;
+
+  workspace = import ./nix/workspace.nix { inherit lib; };
+
+  # `<crate>-<suffix>` for each corpus crate.
+  corpusNamed =
+    suffix: suites:
+    listToAttrs (
+      map (crate: nameValuePair "${crate}-${suffix}" suites.${crate}) workspace.corpusCrates
+    );
 in
 {
   # Everything the project builds, and what builds it. Each file states its inputs
   # as arguments, which `callPackage` fills from this scope and then from nixpkgs.
+  # ⚠️ No attribute name here may depend on `self`: listing the scope's names would
+  # then need the scope.
   drawbarPackages = lib.makeScope final.newScope (
     self:
     let
-      inherit (self) callPackage workspace;
+      inherit (self) callPackage;
     in
     {
-      workspace = import ./nix/workspace.nix { inherit lib; };
+      inherit workspace;
 
       craneLib = lib.crane;
       commonArgs = import ./nix/common-args.nix {
@@ -41,7 +51,7 @@ in
           self.mkCrate { inherit crate; }
       ) workspace.dirs;
 
-      nordInstallCheck = callPackage ./crates/nord-cli/install-check.nix { };
+      cliInstallCheck = callPackage ./crates/drawbar-cli/install-check.nix { };
 
       inherit (callPackage ./nix/cross/targets.nix { }) crateTargets emulators targets;
       crossEnv = import ./nix/cross/env.nix { inherit lib; };
@@ -51,7 +61,7 @@ in
       ) self.crateTargets;
 
       tarballs = mapAttrs (
-        target: spec: callPackage ./crates/nord-cli/tarball.nix { inherit spec target; }
+        target: spec: callPackage ./crates/drawbar-cli/tarball.nix { inherit spec target; }
       ) (filterAttrs (_: spec: spec.static or false) self.targets);
 
       # Every `<crate>-<target>` this host builds, the release tarballs and the web
@@ -59,7 +69,7 @@ in
       # enumerating them cannot write the list down.
       crossPackages =
         concatMapAttrs (crate: mapAttrs' (target: nameValuePair "${crate}-${target}")) self.cross
-        // mapAttrs' (target: nameValuePair "nord-cli-${target}-tarball") self.tarballs
+        // mapAttrs' (target: nameValuePair "drawbar-cli-${target}-tarball") self.tarballs
         // {
           inherit (self) drawbar-web;
         };
@@ -85,6 +95,9 @@ in
       toshokan-browser-crash = callPackage ./crates/toshokan/power-loss/browser {
         wasm = callPackage ./crates/toshokan/power-loss/browser/wasm.nix { };
       };
+      # `nix run .#toshokan-browser-crash -- --stride 1`: the whole crash sweep,
+      # with WebKit on macOS.
+      toshokan-browser-crash-sweep = self.toshokan-browser-crash.sweep;
 
       # The portable-root protocol, model-checked: the small suite, and the deep one.
       toshokan-spec = callPackage ./crates/toshokan/spec { suite = "toshokan-spec"; };
@@ -133,49 +146,7 @@ in
         mapAttrs (_: crate: crate.overrideAttrs { doCheck = false; }) self.crates
       );
     }
+    // corpusNamed "corpus" self.corpusSuites.committed
+    // corpusNamed "corpus-full" self.corpusSuites.full
   );
-
-  # The names flake.nix, CI and the scripts address the scope by.
-  nord =
-    let
-      scope = final.drawbarPackages;
-    in
-    scope.crates
-    // scope.crossPackages
-    # Not in `all`: they start browsers, and only on Linux.
-    // optionalAttrs isLinux {
-      inherit (scope) browser-tests drawbar-appimage toshokan-browser-crash;
-    }
-    // optionalAttrs isDarwin { inherit (scope) drawbar-app; }
-    // mapAttrs' (name: nameValuePair "${name}-corpus") scope.corpusSuites.committed
-    // mapAttrs' (name: nameValuePair "${name}-corpus-full") scope.corpusSuites.full
-    // {
-      inherit (scope)
-        all
-        all-corpus
-        all-corpus-full
-        clippy
-        corpus
-        corpus-full
-        crates
-        crossPackages
-        docs
-        drawbar-web-launch
-        guiLibs
-        rustdoc
-        site
-        tests
-        toshokan-spec
-        toshokan-spec-configs
-        toshokan-spec-deep
-        ;
-      inherit (scope.workspace) edition;
-      inherit (final) rustfmt;
-
-      packages = scope.shipping;
-
-      # `nix run .#toshokan-browser-crash -- --stride 1`: the whole crash sweep,
-      # with WebKit on macOS.
-      toshokan-browser-crash-sweep = scope.toshokan-browser-crash.sweep;
-    };
 }

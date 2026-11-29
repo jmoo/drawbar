@@ -663,12 +663,12 @@ async fn rescues(local: &RelPath) -> Vec<Rescue> {
     let mut found = Vec::new();
     for (name, handle) in entries(&dir).await.unwrap_or_default() {
         if handle.kind() != FileSystemHandleKind::File
-            || !name.starts_with(nord_usb::envelope::RESCUED)
+            || drawbar_usb::envelope::after_rescued(&name).is_none()
         {
             continue;
         }
         let named = name
-            .strip_suffix(nord_usb::envelope::PARTIAL)
+            .strip_suffix(drawbar_usb::envelope::PARTIAL)
             .unwrap_or(&name);
         let Ok(lock) = RelPath::new(named) else {
             continue;
@@ -691,14 +691,14 @@ async fn rescue(
     name: String,
     handle: &FileSystemHandle,
 ) -> Option<Rescue> {
-    if !nord_usb::envelope::is_rescue(&name) {
+    if !drawbar_usb::envelope::is_rescue(&name) {
         let _ = JsFuture::from(dir.remove_entry(&name)).await;
         return None;
     }
     let file = snapshot(handle.unchecked_ref()).await.ok()?;
     let source = Ok(crate::ondisk::Sliced::new(file.clone()));
     Some(Rescue {
-        slot: nord_usb::envelope::Rescued::parse(&name).map(|rescued| rescued.at),
+        slot: drawbar_usb::envelope::Rescued::parse(&name).map(|rescued| rescued.at),
         at: format!("{at}/{name}").into(),
         broken: super::unwhole(source).await,
         file,
@@ -788,7 +788,7 @@ async fn copy_blob(folder: &Folder) -> Result<(web_sys::Blob, usize), String> {
         let len = file.size() as u64;
         let held = super::names::inside(&path, super::keys::DIR) && len <= HELD;
         let parts = js_sys::Array::new();
-        let mut crc = nord_format::crc::Crc32Stream::new();
+        let mut crc = drawbar_format::crc::Crc32Stream::new();
         let mut at = 0;
         while at < len {
             let end = len.min(at + CHUNK as u64);

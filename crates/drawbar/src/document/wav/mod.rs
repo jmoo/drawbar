@@ -8,9 +8,9 @@
 
 use std::ops::{Range, RangeInclusive};
 
+use drawbar_format::take::detect::{self, Envelope};
+use drawbar_format::wav::{self, Audio, Encoding, Layout};
 use eframe::egui;
-use nord_format::take::detect::{self, Envelope};
-use nord_format::wav::{self, Audio, Encoding, Layout};
 
 use super::controls::Sets;
 use super::header::{Body, Cell};
@@ -19,7 +19,7 @@ use crate::app;
 use crate::browser::Kind;
 use crate::icon::Glyph;
 use crate::workspace::{Bytes, LocalEntity};
-use nord_format::formats::npno::{encode, Bank};
+use drawbar_format::formats::npno::{encode, Bank};
 
 mod detected;
 mod edits;
@@ -72,7 +72,7 @@ pub fn cut_path(label: &str, cut: hit::Cut) -> String {
 }
 
 /// The path of the kind of instrument a take is heard and built as, by the name
-/// `nord piano build --kind` takes: `wurlitzer`.
+/// `drawbar-cli piano build --kind` takes: `wurlitzer`.
 pub const KIND: &str = "kind";
 
 /// The path of whether the build cleans a take: `on` or `off`.
@@ -89,7 +89,7 @@ pub fn is_wav(bytes: &[u8]) -> bool {
     bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE"
 }
 
-/// Whether these bytes mark a region labeled as a stroke: a take `nord piano prep` has
+/// Whether these bytes mark a region labeled as a stroke: a take `drawbar-cli piano prep` has
 /// cut, against one as recorded.
 pub fn is_take(bytes: &[u8]) -> bool {
     wav::read_marks(bytes).is_ok_and(|marks| marks_a_stroke(&marks))
@@ -127,7 +127,7 @@ pub fn apply(
     current: &[u8],
     sets: &[(String, String)],
 ) -> Result<(Vec<u8>, Option<f64>), String> {
-    let error = |e: nord_format::error::Error| e.to_string();
+    let error = |e: drawbar_format::error::Error| e.to_string();
     let layout = wav::layout(original).map_err(error)?;
     let mut total = None;
     let mut marks: Option<wav::Marks> = None;
@@ -240,11 +240,12 @@ pub fn edited(
 }
 
 /// Refuse `marks` for the take in `current` where the build would refuse them, as
-/// [`nord_format::take::build::cuts`] checks, but would build the take as it is: an edit
+/// [`drawbar_format::take::build::cuts`] checks, but would build the take as it is: an edit
 /// never breaks a take that builds, and a take that does not yet can still be mended.
 fn refused_by_build(current: &[u8], marks: &wav::Marks) -> Result<(), String> {
     let frames = wav::layout(current).map_err(|e| e.to_string())?.frames();
-    let builds = |marks: &wav::Marks| nord_format::take::build::cuts("", marks, frames).map(|_| ());
+    let builds =
+        |marks: &wav::Marks| drawbar_format::take::build::cuts("", marks, frames).map(|_| ());
     let Err(why) = builds(marks) else {
         return Ok(());
     };
@@ -344,7 +345,7 @@ pub struct State {
 /// The notes of the original, each by its quietest and loudest integer sample, so the
 /// notes a gain clips are counted before it is applied.
 ///
-/// A note runs from its onset, as `nord piano prep` finds it, to the next one; what comes
+/// A note runs from its onset, as `drawbar-cli piano prep` finds it, to the next one; what comes
 /// before the first belongs to the first. A file with no onset is one note. A note clips
 /// where its loudest sample of either sign does.
 #[derive(Default)]
@@ -364,7 +365,7 @@ impl Notes {
         let Ok(samples) = wav::int_samples(bytes, layout.data, bits) else {
             return Notes::default();
         };
-        let x = detect::highpassed(&nord_format::take::plan::mono(audio), audio.rate);
+        let x = detect::highpassed(&drawbar_format::take::plan::mono(audio), audio.rate);
         let env = Envelope::of(&x, audio.rate);
         // ⚠️ A file shorter than one envelope frame has no floor to find onsets over.
         let onsets = match env.db.is_empty() {
@@ -736,7 +737,7 @@ impl State {
     }
 
     /// How the take's noise floor is read where it is cleaned, as prep read it.
-    pub fn cleaned(&self) -> Option<nord_format::take::detect::Floor> {
+    pub fn cleaned(&self) -> Option<drawbar_format::take::detect::Floor> {
         self.clean()
             .then(|| self.read.settings.floor.unwrap_or_default())
     }
@@ -747,7 +748,7 @@ impl State {
     /// ⚠️ Shapes the hit's audio: run when it is asked to play, not per frame.
     pub fn sounding(
         &self,
-        noise: Option<&nord_format::take::clean::Noise>,
+        noise: Option<&drawbar_format::take::clean::Noise>,
     ) -> Option<audition::Sounding> {
         let (cuts, audio, root) = (self.cuts()?, self.audio()?, self.view.picked?.0);
         let rules = audition::Sounding::rules(self.kind());

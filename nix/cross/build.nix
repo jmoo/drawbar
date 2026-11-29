@@ -6,7 +6,7 @@
   emulators,
   file,
   lib,
-  nordInstallCheck,
+  cliInstallCheck,
   rustc,
   workspace,
 }:
@@ -122,9 +122,9 @@ let
 in
 # Add the executable check only where a runner exists. `overrideAttrs` keeps it
 # off the dependency build, whose workspace binary is Crane's inert stand-in.
-if crate == "nord-cli" && emulators ? ${name} then
-  pkg.overrideAttrs (nordInstallCheck {
-    bin = if spec.crossPkgs.stdenv.hostPlatform.isWindows then "nord.exe" else "nord";
+if crate == "drawbar-cli" && emulators ? ${name} then
+  pkg.overrideAttrs (cliInstallCheck {
+    bin = if spec.crossPkgs.stdenv.hostPlatform.isWindows then "drawbar-cli.exe" else "drawbar-cli";
     emulator = emulators.${name};
   })
 else

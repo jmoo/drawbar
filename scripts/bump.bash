@@ -115,7 +115,7 @@ if ((${#bumped[@]} == 0)); then
 fi
 
 for crate in "${bumped[@]}"; do
-  printf '%-18s %s -> %s  (%s)\n' "$crate" "$(crate_version "$crate")" "${resolved[$crate]}" "${reason[$crate]}"
+  printf '%-20s %s -> %s  (%s)\n' "$crate" "$(crate_version "$crate")" "${resolved[$crate]}" "${reason[$crate]}"
 done
 
 ((dry_run)) && exit 0

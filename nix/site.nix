@@ -1,14 +1,14 @@
 # The GitHub Pages tree: the browser build at the root, the guide under /docs,
 # and the download redirects under /download.
 # Copies, not links: the tree leaves the store as a tarball.
-# `web` and `nordCliVersion` are parameters so the deployed tree can pair released
+# `web` and `drawbarCliVersion` are parameters so the deployed tree can pair released
 # builds with this checkout's guide; scripts/site.bash overrides them, and passes
 # the release before `web` as `previous`.
 {
   docs,
   lib,
   mkDownloads,
-  nordCliVersion ? workspace.manifests.nord-cli.version,
+  drawbarCliVersion ? workspace.manifests.drawbar-cli.version,
   previous ? null,
   runCommand,
   web,
@@ -25,7 +25,7 @@ runCommand "drawbar-site-${web.version}"
     cp -rL ${
       mkDownloads {
         drawbar = web.version;
-        nord-cli = nordCliVersion;
+        drawbar-cli = drawbarCliVersion;
       }
     }/. "$out/"
 

@@ -6,11 +6,11 @@
 
 use std::collections::HashMap;
 
+use drawbar_format::cbin::Cbin;
+use drawbar_format::formats::ne5::{program, song, Song};
+use drawbar_format::Entity;
+use drawbar_usb::{Location, ObjectClass};
 use eframe::egui;
-use nord_format::cbin::Cbin;
-use nord_format::formats::ne5::{program, song, Song};
-use nord_format::Entity;
-use nord_usb::{Location, ObjectClass};
 
 use super::capability::{facts, Fact};
 use super::controls::{self, Sets};
@@ -28,14 +28,14 @@ const SLOTS: usize = song::PROGRAM_COUNT;
 
 fn song(entity: &Entity) -> Option<&Cbin<Song>> {
     match entity {
-        Entity::Song(nord_format::Song::Electro5(song)) => Some(song),
+        Entity::Song(drawbar_format::Song::Electro5(song)) => Some(song),
         _ => None,
     }
 }
 
 fn song_mut(entity: &mut Entity) -> Option<&mut Cbin<Song>> {
     match entity {
-        Entity::Song(nord_format::Song::Electro5(song)) => Some(song),
+        Entity::Song(drawbar_format::Song::Electro5(song)) => Some(song),
         _ => None,
     }
 }
@@ -75,12 +75,12 @@ fn set(file: &mut Cbin<Song>, path: &str, value: &str) -> Result<(), String> {
 /// the registry bodies follow.
 pub fn apply(bytes: &[u8], sets: &[(String, String)]) -> Result<Vec<u8>, String> {
     let mut entity =
-        nord_format::from_stream(&mut std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+        drawbar_format::from_stream(&mut std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
     let file = song_mut(&mut entity).ok_or("not an Electro 5 set list")?;
     for (path, value) in sets {
         set(file, path, value)?;
     }
-    nord_format::to_bytes(&entity).map_err(|e| e.to_string())
+    drawbar_format::to_bytes(&entity).map_err(|e| e.to_string())
 }
 
 /// Which half of an address a box holds.
@@ -395,7 +395,7 @@ pub fn ui(
     sets: &mut Sets,
 ) -> Option<Item> {
     let file = song(entity.entity.as_deref()?)?;
-    let saved = nord_format::from_stream(&mut std::io::Cursor::new(&entity.saved.bytes())).ok();
+    let saved = drawbar_format::from_stream(&mut std::io::Cursor::new(&entity.saved.bytes())).ok();
     let rows = read(file, saved.as_ref().and_then(song), seen);
     let (reading, ink) = health(&rows);
     let tint = ink.color(ui.visuals());
@@ -758,8 +758,8 @@ pub fn stored(ui: &mut egui::Ui, entity: &Entity) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nord_format::formats::ne5;
-    use nord_usb::ObjectClass;
+    use drawbar_format::formats::ne5;
+    use drawbar_usb::ObjectClass;
 
     use crate::device::Device;
     use crate::log::Log;
@@ -773,9 +773,9 @@ mod tests {
             [(0, 0).try_into().unwrap(); 4],
         )
         .unwrap();
-        nord_format::to_bytes(&nord_format::Entity::Song(nord_format::Song::Electro5(
-            song,
-        )))
+        drawbar_format::to_bytes(&drawbar_format::Entity::Song(
+            drawbar_format::Song::Electro5(song),
+        ))
         .unwrap()
     }
 
@@ -788,10 +788,10 @@ mod tests {
     fn a_slot_edit_lands_and_round_trips() {
         let bytes = set_list();
         let out = apply(&bytes, &[("slot2".into(), "3:14".into())]).unwrap();
-        let entity = nord_format::from_stream(&mut std::io::Cursor::new(&out)).unwrap();
+        let entity = drawbar_format::from_stream(&mut std::io::Cursor::new(&out)).unwrap();
         let file = song(&entity).unwrap();
         assert_eq!(file.get(song::Slot::B).inner(), (2, 13));
-        assert_eq!(nord_format::to_bytes(&entity).unwrap(), out);
+        assert_eq!(drawbar_format::to_bytes(&entity).unwrap(), out);
     }
 
     /// An address the bank map cannot hold is refused before anything is encoded.
@@ -853,7 +853,7 @@ mod tests {
         .unwrap();
         let held = [at(1, 1), at(2, 2), at(3, 3), at(4, 4)];
         let moved = apply(&bytes, &reorder(&held, 0, 3)).unwrap();
-        let entity = nord_format::from_stream(&mut std::io::Cursor::new(&moved)).unwrap();
+        let entity = drawbar_format::from_stream(&mut std::io::Cursor::new(&moved)).unwrap();
         let file = song(&entity).unwrap();
         assert_eq!(
             file.programs().map(panel),

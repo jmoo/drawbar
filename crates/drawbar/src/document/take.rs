@@ -1,18 +1,18 @@
 //! A take's lane in the WAV document: the waveform with the regions and loops the file
 //! marks drawn over it, zoomed and panned in time, and the hit a click picks.
 //!
-//! A region is read by its label, as `nord piano build` reads it: an attack `060-b0-v22`
+//! A region is read by its label, as `drawbar-cli piano build` reads it: an attack `060-b0-v22`
 //! and its release `060-b2-v22` fill the lane, a loop fills it too,
 //! and a dying attack's fade `060-b0-v22-fade` fills the lower half of the attack's end. A region labeled otherwise is
 //! drawn by its label, so nothing the file marks is hidden.
 
 use std::ops::Range;
 
+use drawbar_format::formats::npno::encode::{parse_stroke_name, LayerTag, Stem, FADE_SUFFIX};
+use drawbar_format::formats::npno::Bank;
+use drawbar_format::note;
+use drawbar_format::wav::{self, Audio};
 use eframe::egui;
-use nord_format::formats::npno::encode::{parse_stroke_name, LayerTag, Stem, FADE_SUFFIX};
-use nord_format::formats::npno::Bank;
-use nord_format::note;
-use nord_format::wav::{self, Audio};
 
 use crate::app;
 
@@ -97,7 +97,7 @@ pub(super) fn layer(tag: LayerTag) -> String {
     }
 }
 
-/// The region labeled `label` over `frames`, read as `nord piano build` reads it.
+/// The region labeled `label` over `frames`, read as `drawbar-cli piano build` reads it.
 pub(super) fn mark(label: &str, frames: Range<u32>) -> Mark {
     let (stroke, fade) = match label.strip_suffix(FADE_SUFFIX) {
         Some(stroke) => (stroke, true),

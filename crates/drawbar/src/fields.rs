@@ -1,17 +1,17 @@
 //! The registry plumbing under the document: which bodies have fields, how a change is
 //! applied, and what changed.
 //!
-//! Field paths, values, and refusals all come from `nord-format`, so declaring a field
+//! Field paths, values, and refusals all come from `drawbar-format`, so declaring a field
 //! there makes it editable here.
 
 use std::io::Cursor;
 
-use nord_format::fields::Field;
-use nord_format::{Entity, Settings, Song};
+use drawbar_format::fields::Field;
+use drawbar_format::{Entity, Settings, Song};
 
 /// Every registered field's current value, for a body that has a registry.
 ///
-/// Dispatches through `nord-format`'s [`Entity::registry`], so this app keeps no list
+/// Dispatches through `drawbar-format`'s [`Entity::registry`], so this app keeps no list
 /// of bodies.
 pub fn fields_of(entity: &Entity) -> Option<Vec<Field>> {
     entity.registry().map(|body| body.fields())
@@ -43,7 +43,7 @@ pub fn is_set_list(entity: &Entity) -> bool {
 /// fields, such as the transpose pair, move both or neither.
 pub fn apply(bytes: &[u8], sets: &[(String, String)]) -> Result<(Vec<Field>, Vec<u8>), String> {
     let mut entity =
-        nord_format::from_stream(&mut Cursor::new(bytes)).map_err(|e| e.to_string())?;
+        drawbar_format::from_stream(&mut Cursor::new(bytes)).map_err(|e| e.to_string())?;
     {
         let body = entity
             .registry_mut()
@@ -56,7 +56,7 @@ pub fn apply(bytes: &[u8], sets: &[(String, String)]) -> Result<(Vec<Field>, Vec
         .registry()
         .ok_or("this entity has no field registry")?
         .fields();
-    let out = nord_format::to_bytes(&entity).map_err(|e| e.to_string())?;
+    let out = drawbar_format::to_bytes(&entity).map_err(|e| e.to_string())?;
     Ok((fields, out))
 }
 
@@ -65,7 +65,7 @@ pub fn apply(bytes: &[u8], sets: &[(String, String)]) -> Result<(Vec<Field>, Vec
 /// The document draws the working copy and compares it with its last saved bytes; both
 /// decodes come through here.
 pub fn decoded(bytes: &[u8]) -> Option<Vec<Field>> {
-    let entity = nord_format::from_stream(&mut Cursor::new(bytes)).ok()?;
+    let entity = drawbar_format::from_stream(&mut Cursor::new(bytes)).ok()?;
     fields_of(&entity)
 }
 
@@ -105,16 +105,16 @@ pub fn changed(saved: &[u8], current: &[u8]) -> Vec<String> {
 /// [`Fresh::bytes`]: crate::workspace::Fresh::bytes
 #[cfg(test)]
 pub mod blank {
-    use nord_format::cbin::{Cbin, Header, RawBody};
-    use nord_format::formats::ns3;
-    use nord_format::{Entity, Song};
+    use drawbar_format::cbin::{Cbin, Header, RawBody};
+    use drawbar_format::formats::ns3;
+    use drawbar_format::{Entity, Song};
 
     pub fn stage3_song() -> Vec<u8> {
         let file = Cbin {
             header: Header::new(ns3::song::FORMAT, (0, 0), 0),
             body: RawBody(vec![0u8; ns3::song::BODY_LEN]),
         };
-        nord_format::to_bytes(&Entity::Song(Song::Stage3(file))).expect("a stub encodes")
+        drawbar_format::to_bytes(&Entity::Song(Song::Stage3(file))).expect("a stub encodes")
     }
 }
 
@@ -123,8 +123,8 @@ mod tests {
     use super::*;
     use crate::drawbar_widget;
     use crate::workspace::Fresh;
-    use nord_format::formats::ne5;
-    use nord_format::Program;
+    use drawbar_format::formats::ne5;
+    use drawbar_format::Program;
 
     /// A spelling that is not a number is refused, not read as zero.
     #[test]
@@ -144,7 +144,7 @@ mod tests {
         let entity = Entity::Program(Program::Electro5(ne5::program::new(
             (0, 0).try_into().unwrap(),
         )));
-        nord_format::to_bytes(&entity).unwrap()
+        drawbar_format::to_bytes(&entity).unwrap()
     }
 
     #[test]

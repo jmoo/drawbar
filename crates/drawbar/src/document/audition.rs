@@ -11,15 +11,15 @@
 
 use std::ops::Range;
 
+use drawbar_format::formats::npno::encode::{self, Kind, Rules};
+use drawbar_format::formats::npno::{Bank, Version};
+use drawbar_format::formats::nsmp::codec;
+use drawbar_format::take::clean::{self, Noise};
+use drawbar_format::take::detect::Floor;
+use drawbar_format::take::layers;
+use drawbar_format::take::sustain;
+use drawbar_format::wav::{Audio, Loop};
 use eframe::egui;
-use nord_format::formats::npno::encode::{self, Kind, Rules};
-use nord_format::formats::npno::{Bank, Version};
-use nord_format::formats::nsmp::codec;
-use nord_format::take::clean::{self, Noise};
-use nord_format::take::detect::Floor;
-use nord_format::take::layers;
-use nord_format::take::sustain;
-use nord_format::wav::{Audio, Loop};
 
 use super::hit::Cuts;
 use super::wav;

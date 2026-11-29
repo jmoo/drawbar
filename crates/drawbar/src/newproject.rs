@@ -9,23 +9,23 @@
 //! of each WAV it plays beside it, each named by a bare leaf, so Build and the Sample
 //! Editor find them.
 
-use eframe::egui;
-use nord_format::formats::npno::encode::{
+use drawbar_format::formats::npno::encode::{
     build, parse_stroke_name, resample, sustain, Clash, Donor, Kind, LayerTag, Options, Recording,
     Rules, Stem,
 };
-use nord_format::formats::npno::{Bank, Library, Version};
-use nord_format::formats::nsmp::codec::{Layout, SOURCE_RATE};
-use nord_format::formats::nsmp::zone::derive_top_notes;
-use nord_format::formats::nsmp::{encode, MAX_NAME_LEN};
-use nord_format::formats::nsmpproj::{
+use drawbar_format::formats::npno::{Bank, Library, Version};
+use drawbar_format::formats::nsmp::codec::{Layout, SOURCE_RATE};
+use drawbar_format::formats::nsmp::zone::derive_top_notes;
+use drawbar_format::formats::nsmp::{encode, MAX_NAME_LEN};
+use drawbar_format::formats::nsmpproj::{
     project_frames, NewZone, Project, HIGHEST_NOTE, LOWEST_NOTE, PROJECT_RATE,
 };
-use nord_format::note;
-use nord_format::take::build as take_build;
-use nord_format::take::detect::Floor;
-use nord_format::wav::{Loop, Marks, Pcm16, Play};
-use nord_format::Entity;
+use drawbar_format::note;
+use drawbar_format::take::build as take_build;
+use drawbar_format::take::detect::Floor;
+use drawbar_format::wav::{Loop, Marks, Pcm16, Play};
+use drawbar_format::Entity;
+use eframe::egui;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::document::controls::fits;
@@ -83,9 +83,9 @@ impl Making {
 
     pub fn extension(self) -> &'static str {
         match self {
-            Making::Project => nord_format::formats::nsmpproj::FORMAT,
+            Making::Project => drawbar_format::formats::nsmpproj::FORMAT,
             Making::Instrument => Layout::V2.extension(),
-            Making::Piano => nord_format::formats::npno::FORMAT,
+            Making::Piano => drawbar_format::formats::npno::FORMAT,
         }
     }
 
@@ -111,7 +111,7 @@ pub type Source = Result<Heard, String>;
 pub enum Heard {
     /// One stroke, or one zone.
     Pcm(Pcm16),
-    /// A take whose regions are its strokes, as the take editor or `nord piano prep`
+    /// A take whose regions are its strokes, as the take editor or `drawbar-cli piano prep`
     /// marked them. Only a piano library reads one so.
     Take(Prepped),
 }
@@ -136,10 +136,10 @@ pub struct Prepped {
 impl Prepped {
     /// The take in `bytes`, if a region of it is labeled as a stroke, its file left for
     /// the caller to hand over. Refused where its settings do not read or state no kind
-    /// of instrument, as `nord piano build` refuses them, and on the web where it is too
+    /// of instrument, as `drawbar-cli piano build` refuses them, and on the web where it is too
     /// large for the browser.
     fn of(bytes: &[u8]) -> Option<Result<Prepped, String>> {
-        let marks = nord_format::wav::read_marks(bytes).ok()?;
+        let marks = drawbar_format::wav::read_marks(bytes).ok()?;
         if !crate::document::wav::marks_a_stroke(&marks) {
             return None;
         }
@@ -147,8 +147,8 @@ impl Prepped {
             if let Some(why) = crate::document::wav::web_refusal(bytes.len()) {
                 return Err(why);
             }
-            let layout = nord_format::wav::layout(bytes).map_err(|e| e.to_string())?;
-            let settings = nord_format::wav::read_settings(bytes).map_err(|e| e.to_string())?;
+            let layout = drawbar_format::wav::layout(bytes).map_err(|e| e.to_string())?;
+            let settings = drawbar_format::wav::read_settings(bytes).map_err(|e| e.to_string())?;
             let kind = match settings.kind.as_deref() {
                 Some(word) => Some(Kind::from_word(word).ok_or_else(|| {
                     format!("states kind {word:?}, which is no kind of instrument")
@@ -220,7 +220,7 @@ fn read(making: Making, bytes: &[u8]) -> Source {
             return prepped.map(Heard::Take);
         }
     }
-    nord_format::wav::read_pcm16(bytes)
+    drawbar_format::wav::read_pcm16(bytes)
         .map(Heard::Pcm)
         .map_err(|e| e.to_string())
 }
@@ -399,7 +399,7 @@ fn trailing_note(path: &str) -> Option<u8> {
         .filter(|note| (LOWEST_NOTE..=HIGHEST_NOTE).contains(note))
 }
 
-/// The stroke a WAV's name states: `060-b0-l00`, as `nord piano build` reads it, or
+/// The stroke a WAV's name states: `060-b0-l00`, as `drawbar-cli piano build` reads it, or
 /// that after a library's name, as `<stem>-060-b0-l00`.
 fn stroke_name(path: &str) -> Option<(u8, Bank, LayerTag)> {
     let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
@@ -477,7 +477,7 @@ impl Draft {
     }
 
     /// The draft with the category its takes state, where they agree on one. The
-    /// category picked is the build's, as `nord piano build --kind` is, so takes that
+    /// category picked is the build's, as `drawbar-cli piano build --kind` is, so takes that
     /// disagree leave it as it was for the user to pick.
     fn stated(mut self) -> Draft {
         let mut kinds = (self.takes.iter())
@@ -720,7 +720,7 @@ impl Draft {
             .collect();
         let modified = crate::work::unix_seconds().unwrap_or(0);
         let project = Project::new(&self.name, &zones, modified).map_err(|e| e.to_string())?;
-        nord_format::to_bytes(&Entity::SampleProject(project)).map_err(|e| e.to_string())
+        drawbar_format::to_bytes(&Entity::SampleProject(project)).map_err(|e| e.to_string())
     }
 
     /// One `stk` per file, highest root first, each zone reaching up to where
@@ -984,7 +984,7 @@ mod sample_loop {
     }
 }
 
-/// A category, as the word `nord piano build --kind` takes.
+/// A category, as the word `drawbar-cli piano build --kind` takes.
 mod kind {
     use super::*;
 
@@ -1093,7 +1093,7 @@ impl Coding {
         let (strokes, roots) = (library.strokes().len(), library.roots().len());
         let piano = library.to_piano().map_err(|e| e.to_string())?;
         Ok(Built {
-            bytes: nord_format::to_bytes(&Entity::Piano(piano)).map_err(|e| e.to_string())?,
+            bytes: drawbar_format::to_bytes(&Entity::Piano(piano)).map_err(|e| e.to_string())?,
             strokes,
             roots,
             clipped,
@@ -1129,7 +1129,7 @@ fn recorded(takes: &[Recorded], progress: &Progress) -> Result<(Vec<Recording>, 
     Ok((recordings, clipped))
 }
 
-/// The strokes of `takes`, each region one, as `nord piano build` makes them for
+/// The strokes of `takes`, each region one, as `drawbar-cli piano build` makes them for
 /// `donor`: cleaned unless a take is raw, and for a format 6 library from rules,
 /// leveled, pitched out to every key, and each release at its balance under its attack.
 /// With the samples that saturated resampling them.
@@ -1147,9 +1147,9 @@ fn marked(
     let mut read = Vec::with_capacity(takes.len());
     for take in takes {
         let bytes = take.bytes.into_inner().unwrap_or_default();
-        let named = |e: nord_format::error::Error| format!("{}: {e}", take.path);
-        let audio = nord_format::wav::read(&bytes).map_err(named)?;
-        let marks = nord_format::wav::read_marks(&bytes).map_err(named)?;
+        let named = |e: drawbar_format::error::Error| format!("{}: {e}", take.path);
+        let audio = drawbar_format::wav::read(&bytes).map_err(named)?;
+        let marks = drawbar_format::wav::read_marks(&bytes).map_err(named)?;
         read.push((take.path, audio, marks, take.clean, take.floor));
     }
     let inputs: Vec<take_build::Take> = read
@@ -1177,7 +1177,7 @@ fn marked(
 }
 
 /// The layer value of each take's stroke in a `version` library, in list order, as
-/// [`nord_format::formats::npno::encode::layer_values`] computes it. A value no velocity
+/// [`drawbar_format::formats::npno::encode::layer_values`] computes it. A value no velocity
 /// selects is refused by the take that names it.
 fn layer_values(takes: &[Take], version: Version) -> Result<Vec<u8>, String> {
     let named: Vec<(u8, Bank, LayerTag)> = takes
@@ -1188,7 +1188,7 @@ fn layer_values(takes: &[Take], version: Version) -> Result<Vec<u8>, String> {
 }
 
 /// The layer value of each `named` stroke in a `version` library, as
-/// [`nord_format::formats::npno::encode::layer_values`] computes it, a value no velocity
+/// [`drawbar_format::formats::npno::encode::layer_values`] computes it, a value no velocity
 /// selects refused by the stroke `whose` names by its place.
 fn stated_values(
     named: &[(u8, Bank, LayerTag)],
@@ -1196,7 +1196,7 @@ fn stated_values(
     whose: impl Fn(usize) -> String,
 ) -> Result<Vec<u8>, String> {
     let values =
-        nord_format::formats::npno::encode::layer_values(named, version).map_err(|clash| {
+        drawbar_format::formats::npno::encode::layer_values(named, version).map_err(|clash| {
             let what = format!("root {} {}", note::name(clash.root), clash.bank.name());
             match clash.how {
                 Clash::BothForms => format!(
@@ -1590,15 +1590,15 @@ fn answered(workspace: &mut Workspace, log: &mut Log) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nord_format::formats::npno::Loop;
-    use nord_format::wav::{Audio, Region};
+    use drawbar_format::formats::npno::Loop;
+    use drawbar_format::wav::{Audio, Region};
 
     #[test]
     fn every_refusal_says_which_limit_it_hit() {
         let refused = |samples: &[i16], rate, channels| {
             encodable(&read(
                 Making::Instrument,
-                &nord_format::wav::pcm16(samples, rate, channels).unwrap(),
+                &drawbar_format::wav::pcm16(samples, rate, channels).unwrap(),
             ))
             .err()
         };
@@ -1667,7 +1667,7 @@ mod tests {
     }
 
     fn wav(rate: u32, frames: usize) -> Vec<u8> {
-        nord_format::wav::mono_pcm16(&vec![0i16; frames], rate).unwrap()
+        drawbar_format::wav::mono_pcm16(&vec![0i16; frames], rate).unwrap()
     }
 
     #[test]
@@ -1696,7 +1696,7 @@ mod tests {
         assert!(draft.refusal().is_none());
 
         let bytes = draft.bytes().expect("a project");
-        let entity = nord_format::from_stream(&mut std::io::Cursor::new(&bytes)).unwrap();
+        let entity = drawbar_format::from_stream(&mut std::io::Cursor::new(&bytes)).unwrap();
         let Entity::SampleProject(project) = &entity else {
             panic!("a Sample Editor project");
         };
@@ -1715,14 +1715,14 @@ mod tests {
             .map(|zone| zone.root_key)
             .collect();
         assert_eq!(roots, [72, 48], "zones are stored high to low");
-        assert_eq!(nord_format::to_bytes(&entity).unwrap(), bytes);
+        assert_eq!(drawbar_format::to_bytes(&entity).unwrap(), bytes);
     }
 
     /// The same pick made into an instrument: the audio itself, one zone per file, and
     /// bytes that round-trip.
     #[test]
     fn a_draft_becomes_an_instrument_over_the_same_files() {
-        use nord_format::formats::nsmp::encode::MIN_FRAMES;
+        use drawbar_format::formats::nsmp::encode::MIN_FRAMES;
 
         let draft = Draft::plan(
             Making::Instrument,
@@ -1736,9 +1736,9 @@ mod tests {
         assert!(draft.refusal().is_none());
 
         let bytes = draft.bytes().expect("an instrument");
-        let entity = nord_format::from_stream(&mut std::io::Cursor::new(&bytes)).unwrap();
+        let entity = drawbar_format::from_stream(&mut std::io::Cursor::new(&bytes)).unwrap();
         assert!(matches!(entity, Entity::Sample(_)), "{entity:?}");
-        assert_eq!(nord_format::to_bytes(&entity).unwrap(), bytes);
+        assert_eq!(drawbar_format::to_bytes(&entity).unwrap(), bytes);
 
         let snapshot = crate::document::sample::snapshot(&entity)
             .expect("a sample instrument")
@@ -1780,7 +1780,10 @@ mod tests {
             Making::Instrument,
             vec![(
                 "Marimba.wav".into(),
-                wav(SOURCE_RATE, nord_format::formats::nsmp::encode::MIN_FRAMES),
+                wav(
+                    SOURCE_RATE,
+                    drawbar_format::formats::nsmp::encode::MIN_FRAMES,
+                ),
             )],
         )
         .unwrap();
@@ -1853,7 +1856,8 @@ mod tests {
         let samples: Vec<i16> = (0..frames)
             .map(|n| ((n as f64 * 0.05).sin() * 8_000.0) as i16)
             .collect();
-        nord_format::wav::mono_pcm16(&samples, nord_format::formats::npno::codec::RATE).unwrap()
+        drawbar_format::wav::mono_pcm16(&samples, drawbar_format::formats::npno::codec::RATE)
+            .unwrap()
     }
 
     fn piano_draft(stems: &[&str]) -> Draft {
@@ -1874,7 +1878,7 @@ mod tests {
         ]);
         let coding = || {
             let mut coding = draft.coding(None).expect("the takes state a library");
-            coding.takes[0].sample_loop = Some(nord_format::wav::Loop::forward(400, 2_400));
+            coding.takes[0].sample_loop = Some(drawbar_format::wav::Loop::forward(400, 2_400));
             coding
         };
         let here = coding().code(&Progress::default()).expect("a library");
@@ -1922,7 +1926,7 @@ mod tests {
         assert_eq!(
             stroke_name("060-b0-l00.wav"),
             Some((60, Bank::Attack, LayerTag::Index(0))),
-            "the spelling `nord piano build` reads"
+            "the spelling `drawbar-cli piano build` reads"
         );
         assert_eq!(
             stroke_name("Grand-060-b0-l00.wav"),
@@ -2006,9 +2010,9 @@ mod tests {
         assert_eq!((built.strokes, built.roots), (4, 2));
         assert_eq!(built.clipped, 0);
 
-        let entity = nord_format::from_stream(&mut std::io::Cursor::new(&built.bytes)).unwrap();
+        let entity = drawbar_format::from_stream(&mut std::io::Cursor::new(&built.bytes)).unwrap();
         assert!(matches!(entity, Entity::Piano(_)), "{entity:?}");
-        assert_eq!(nord_format::to_bytes(&entity).unwrap(), built.bytes);
+        assert_eq!(drawbar_format::to_bytes(&entity).unwrap(), built.bytes);
         let library = Library::borrow(&built.bytes).unwrap();
         assert_eq!(library.name(), ("Grand".to_string(), String::new()));
         let strokes: Vec<(u8, Option<Bank>, u8)> = library
@@ -2065,9 +2069,9 @@ mod tests {
     /// A WAV's `smpl` loop reaches the built stroke.
     #[test]
     fn a_wav_with_a_loop_builds_a_stroke_that_loops_there() {
-        let mut looped = nord_format::wav::mono_pcm16(
+        let mut looped = drawbar_format::wav::mono_pcm16(
             &vec![1_000i16; 10_000],
-            nord_format::formats::npno::codec::RATE,
+            drawbar_format::formats::npno::codec::RATE,
         )
         .unwrap();
         let mut sampler = vec![0u8; 36];
@@ -2110,7 +2114,8 @@ mod tests {
 
         let mut edited = Library::borrow(&rules).unwrap();
         edited.set_damper_top(100).unwrap();
-        let template = nord_format::to_bytes(&Entity::Piano(edited.to_piano().unwrap())).unwrap();
+        let template =
+            drawbar_format::to_bytes(&Entity::Piano(edited.to_piano().unwrap())).unwrap();
 
         let mut again = piano_draft(&["Grand-060-b0-l00"]);
         let donor = Library::borrow(&template).unwrap().without_audio();
@@ -2124,9 +2129,9 @@ mod tests {
     /// the takes still there.
     #[test]
     fn what_the_coder_refuses_comes_back_as_the_dialogs_own_line() {
-        let stereo = nord_format::wav::pcm16(
+        let stereo = drawbar_format::wav::pcm16(
             &vec![1_000i16; 6_000],
-            nord_format::formats::npno::codec::RATE,
+            drawbar_format::formats::npno::codec::RATE,
             2,
         )
         .unwrap();
@@ -2172,7 +2177,7 @@ mod tests {
     /// A take 1.8 s of a tone at the rate the piano section plays, marked with an attack
     /// that loops and its key-off, stating it is an upright built raw.
     fn marked_take() -> Vec<u8> {
-        let rate = nord_format::formats::npno::codec::RATE;
+        let rate = drawbar_format::formats::npno::codec::RATE;
         let samples: Vec<f32> = (0..63_000)
             .map(|n| ((n as f64 * 0.05).sin() * 0.3 * (-(n as f64) / 60_000.0).exp()) as f32)
             .collect();
@@ -2182,7 +2187,8 @@ mod tests {
             samples,
         };
         let bytes =
-            nord_format::wav::write(&audio, nord_format::wav::Encoding::Int { bits: 24 }).unwrap();
+            drawbar_format::wav::write(&audio, drawbar_format::wav::Encoding::Int { bits: 24 })
+                .unwrap();
         let marks = Marks {
             regions: vec![
                 Region {
@@ -2196,15 +2202,15 @@ mod tests {
                     label: "060-b2-v00".into(),
                 },
             ],
-            loops: vec![nord_format::wav::Loop::forward(20_000, 29_999)],
+            loops: vec![drawbar_format::wav::Loop::forward(20_000, 29_999)],
         };
-        let bytes = nord_format::wav::with_marks(&bytes, &marks).unwrap();
-        let settings = nord_format::wav::Settings {
+        let bytes = drawbar_format::wav::with_marks(&bytes, &marks).unwrap();
+        let settings = drawbar_format::wav::Settings {
             kind: Some("upright".into()),
             clean: Some(false),
             ..Default::default()
         };
-        nord_format::wav::with_settings(&bytes, &settings).unwrap()
+        drawbar_format::wav::with_settings(&bytes, &settings).unwrap()
     }
 
     #[test]
@@ -2245,10 +2251,10 @@ mod tests {
         assert_eq!((here.strokes, here.roots), (6, 3));
     }
 
-    /// The dialog builds a take as `nord piano build` does: nord-format's own steps, to
+    /// The dialog builds a take as `drawbar-cli piano build` does: drawbar-format's own steps, to
     /// the byte.
     #[test]
-    fn a_take_builds_as_nord_format_s_own_steps_build_it() {
+    fn a_take_builds_as_drawbar_format_s_own_steps_build_it() {
         let bytes = marked_take();
         let draft = Draft::plan(Making::Piano, vec![("take.wav".into(), bytes.clone())]).unwrap();
         let built = draft
@@ -2257,9 +2263,9 @@ mod tests {
             .code(&Progress::default())
             .unwrap();
 
-        let audio = nord_format::wav::read(&bytes).unwrap();
-        let marks = nord_format::wav::read_marks(&bytes).unwrap();
-        let settings = nord_format::wav::read_settings(&bytes).unwrap();
+        let audio = drawbar_format::wav::read(&bytes).unwrap();
+        let marks = drawbar_format::wav::read_marks(&bytes).unwrap();
+        let settings = drawbar_format::wav::read_settings(&bytes).unwrap();
         let take = take_build::Take::stated("take.wav", &audio, &marks, &settings);
         let kind = take_build::stated_kind([("take.wav", &settings)])
             .unwrap()
@@ -2280,7 +2286,8 @@ mod tests {
             &recordings,
         )
         .unwrap();
-        let expected = nord_format::to_bytes(&Entity::Piano(library.to_piano().unwrap())).unwrap();
+        let expected =
+            drawbar_format::to_bytes(&Entity::Piano(library.to_piano().unwrap())).unwrap();
         assert!(built.bytes == expected, "the same file, to the byte");
     }
 
@@ -2289,11 +2296,11 @@ mod tests {
     #[test]
     fn a_take_stating_no_known_kind_is_refused() {
         let bytes = marked_take();
-        let settings = nord_format::wav::Settings {
+        let settings = drawbar_format::wav::Settings {
             kind: Some("theremin".into()),
             ..Default::default()
         };
-        let bytes = nord_format::wav::with_settings(&bytes, &settings).unwrap();
+        let bytes = drawbar_format::wav::with_settings(&bytes, &settings).unwrap();
         let draft = Draft::plan(Making::Piano, vec![("take.wav".into(), bytes)]).unwrap();
         let refused = draft.refusal().expect("refused");
         assert!(refused.contains("no kind of instrument"), "{refused}");

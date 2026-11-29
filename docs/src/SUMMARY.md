@@ -26,13 +26,13 @@
 - [Help](drawbar/help.md)
   - [Shortcuts](drawbar/shortcuts.md)
 
-# nord
+# drawbar-cli
 
-- [Overview](nord-cli/overview.md)
-- [Files](nord-cli/files.md)
-- [Editing](nord-cli/editing.md)
-- [Instrument](nord-cli/instrument.md)
-- [Samples and pianos](nord-cli/libraries.md)
+- [Overview](drawbar-cli/overview.md)
+- [Files](drawbar-cli/files.md)
+- [Editing](drawbar-cli/editing.md)
+- [Instrument](drawbar-cli/instrument.md)
+- [Samples and pianos](drawbar-cli/libraries.md)
 
 # Reference
 

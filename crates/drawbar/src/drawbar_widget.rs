@@ -1,8 +1,8 @@
 //! The namesake: nine organ drawbars over a wide register field.
 //!
 //! The organ panel stores a registration as nine nibbles, high nibble first. The field
-//! is too wide to enumerate, so `nord-format` spells it as its stored bits
-//! (`0x087654321`) and `nord inspect` prints the same digits (`888800000`). Nibble n is
+//! is too wide to enumerate, so `drawbar-format` spells it as its stored bits
+//! (`0x087654321`) and `drawbar-cli inspect` prints the same digits (`888800000`). Nibble n is
 //! bar n in that printed order; the rest of this module is drawing.
 
 use eframe::egui;
@@ -60,7 +60,7 @@ pub fn written(bits: u64, moved: [u8; BARS]) -> Option<u64> {
 }
 
 /// A stored register in the form `set_field` accepts. It matches the form
-/// `nord_format::fields::settable_form` produces, so an unedited field compares equal.
+/// `drawbar_format::fields::settable_form` produces, so an unedited field compares equal.
 pub fn spell(bits: u64) -> String {
     format!("{bits:#x}")
 }

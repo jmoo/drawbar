@@ -4,9 +4,9 @@
 //! is carried untouched. With no fields to draw, the page says why and lists what the
 //! container states. The body's bytes are on the Advanced face.
 
+use drawbar_format::accept::Family;
+use drawbar_format::cbin::Generation;
 use eframe::egui;
-use nord_format::accept::Family;
-use nord_format::cbin::Generation;
 
 use super::capability::{facts, Fact};
 use super::{controls, sample};

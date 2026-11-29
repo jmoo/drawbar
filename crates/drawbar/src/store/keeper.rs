@@ -1804,7 +1804,7 @@ impl<'l, F: Fs + 'l> Parting<'l, '_, F> {
                 let answering = Answering::Saved {
                     id,
                     len: bytes.len() as u64,
-                    crc: nord_format::crc::crc32(&bytes),
+                    crc: drawbar_format::crc::crc32(&bytes),
                     identity: keys::identity_of_bytes(&path, &bytes),
                     path: path.clone(),
                 };
@@ -2126,7 +2126,7 @@ impl Fill {
             Fill::Bytes(bytes) => put(0, bytes).await,
             Fill::Outside(from) => {
                 let mut source = super::outside_source(&from)?;
-                let len = nord_usb::FileSource::len(&source);
+                let len = drawbar_usb::FileSource::len(&source);
                 copy(&mut source, 0..len, put).await.map(drop)
             }
             Fill::Part(part) => {
@@ -2205,11 +2205,11 @@ async fn whole(
 /// Copy `range` of `from` through `put` a chunk at a time, from offset 0, and return
 /// its CRC-32. A source shorter than the range fails the copy.
 async fn copy(
-    from: &mut impl nord_usb::FileSource,
+    from: &mut impl drawbar_usb::FileSource,
     range: std::ops::Range<u64>,
     mut put: impl AsyncFnMut(u64, Vec<u8>) -> io::Result<()>,
 ) -> io::Result<u32> {
-    let mut crc = nord_format::crc::Crc32Stream::new();
+    let mut crc = drawbar_format::crc::Crc32Stream::new();
     let mut at = range.start;
     while at < range.end {
         let len = CHUNK.min(range.end - at);
@@ -2693,13 +2693,13 @@ mod tests {
         /// Run one command, and every answer it gives.
         fn run_one(&mut self, cmd: Cmd) -> Vec<Event> {
             let mut answers = Vec::new();
-            nord_usb::block_on(self.run(cmd, &mut |event| answers.push(event)));
+            drawbar_usb::block_on(self.run(cmd, &mut |event| answers.push(event)));
             answers
         }
 
         fn trash_now(&mut self) -> Vec<toshokan::report::TrashItem> {
             let trash = self.library.as_mut().unwrap().trash();
-            nord_usb::block_on(trash).unwrap()
+            drawbar_usb::block_on(trash).unwrap()
         }
 
         /// The stat the library listed for the file at `path`.
@@ -2833,14 +2833,14 @@ mod tests {
     fn electro(serial: &str, slot: u32, crc: u32) -> Link {
         use crate::link::{Held, Keyboard, Print};
 
-        let at = nord_usb::Location { bank: 0, slot };
+        let at = drawbar_usb::Location { bank: 0, slot };
         Link {
             keyboard: Keyboard {
                 model: "Nord Electro 5".into(),
                 serial: Some(serial.into()),
             },
             held: Held::new(
-                nord_usb::ObjectClass::Program,
+                drawbar_usb::ObjectClass::Program,
                 at,
                 "",
                 Print { crc, len: 121 },
@@ -2921,7 +2921,7 @@ mod tests {
             let key = AGREED.name().to_owned();
             let agreed = agreed.map(|value| FactChange::Set { entity, key, value });
             let made = agreed.into_iter().fold(made, Built::change);
-            nord_usb::block_on(made.as_final().commit()).unwrap();
+            drawbar_usb::block_on(made.as_final().commit()).unwrap();
             entity
         }
     }
@@ -3351,7 +3351,7 @@ mod tests {
             let library = self.library.as_mut().unwrap();
             let stored = library.intent("Link");
             let stored = stored.change(FactChange::Set { entity, key, value });
-            nord_usb::block_on(stored.as_final().commit()).unwrap();
+            drawbar_usb::block_on(stored.as_final().commit()).unwrap();
         }
     }
 
@@ -4010,7 +4010,7 @@ mod tests {
             name: "Live".into(),
             make: false,
         }));
-        nord_usb::block_on(keeper.close());
+        drawbar_usb::block_on(keeper.close());
         let (_saved, copy) = saved(&from);
 
         let to = Temp::new();
@@ -4087,7 +4087,7 @@ mod tests {
             came: None,
         }));
         assert_eq!(to.read("theirs.ne5p"), b"theirs");
-        nord_usb::block_on(other.close());
+        drawbar_usb::block_on(other.close());
         drop(other);
         let answers = unopened(&to).run_one(Cmd::Restore(copy));
         let [Event::Restored(Err(why))] = &answers[..] else {
@@ -4138,7 +4138,7 @@ mod tests {
             other: std::cell::RefCell::new(Some((second, other_copy))),
             raced: std::cell::RefCell::default(),
         };
-        let restored = nord_usb::block_on(super::super::copy::restore(&racing, &copy));
+        let restored = drawbar_usb::block_on(super::super::copy::restore(&racing, &copy));
         assert_eq!(restored, Ok(1));
         let raced = racing.raced.take().expect("the second copy was tried");
         let why = raced.expect_err("the second copy is refused");
@@ -4188,7 +4188,7 @@ mod tests {
         assert_eq!(root.names(""), names, "nothing written");
 
         let mut closed = windows.pop().unwrap();
-        nord_usb::block_on(closed.close());
+        drawbar_usb::block_on(closed.close());
         let mut next = keeper(&root);
         let answers = next.run_one(new_file("next.ne5p"));
         assert!(
@@ -4232,13 +4232,13 @@ mod tests {
         fn fs(keeper: &Keeper) -> &Counted<Blocking> {
             keeper.library.as_ref().unwrap().fs()
         }
-        let held = nord_usb::block_on(fs(&first).perform(Io::Lock { name: taking_in() }));
+        let held = drawbar_usb::block_on(fs(&first).perform(Io::Lock { name: taking_in() }));
         assert_eq!(held, Ok(Reply::Lock(Lock::Acquired)));
         let answers = second.run_one(take_in());
         assert!(elsewhere(&answers), "while the lock is held: {answers:?}");
         assert!(!root.names("").contains(&"Gig".to_string()), "nothing made");
 
-        nord_usb::block_on(fs(&first).perform(Io::Unlock { name: taking_in() })).unwrap();
+        drawbar_usb::block_on(fs(&first).perform(Io::Unlock { name: taking_in() })).unwrap();
         first.run_one(take_in());
         assert!(root.names("").contains(&"Gig".to_string()), "taken in");
         let answers = second.run_one(take_in());
@@ -4335,7 +4335,7 @@ mod tests {
         let mut keeper = super::Keeper::new(unlisted, env);
         let mut answers = Vec::new();
         let mut run = |keeper: &mut super::Keeper<Unlisted>, cmd| {
-            nord_usb::block_on(keeper.run(cmd, &mut |event| answers.push(event)));
+            drawbar_usb::block_on(keeper.run(cmd, &mut |event| answers.push(event)));
         };
         run(&mut keeper, Cmd::Open);
         run(&mut keeper, Cmd::Rescan);
@@ -4385,7 +4385,7 @@ mod tests {
         let mut keeper = super::Keeper::new(unlisted, env);
         let mut answers = Vec::new();
         let mut run = |keeper: &mut super::Keeper<Unlisted>, cmd| {
-            nord_usb::block_on(keeper.run(cmd, &mut |event| answers.push(event)));
+            drawbar_usb::block_on(keeper.run(cmd, &mut |event| answers.push(event)));
         };
         run(&mut keeper, Cmd::Open);
         run(&mut keeper, Cmd::Rescan);
@@ -4423,7 +4423,7 @@ mod tests {
         let mut keeper = super::Keeper::new(Unsynced(fs, Rc::clone(&failing)), env);
         let mut answers = Vec::new();
         let mut run = |keeper: &mut super::Keeper<Unsynced>, cmd| {
-            nord_usb::block_on(keeper.run(cmd, &mut |event| answers.push(event)));
+            drawbar_usb::block_on(keeper.run(cmd, &mut |event| answers.push(event)));
         };
         let tag = |name: &str| {
             Cmd::Intent(Intent::Tag {
@@ -4468,7 +4468,7 @@ mod tests {
         let (fs, env) = native.unopened.take().unwrap();
         let mut keeper = super::Keeper::new(Unlockable(fs), env);
         let mut answers = Vec::new();
-        nord_usb::block_on(keeper.run(Cmd::Open, &mut |event| answers.push(event)));
+        drawbar_usb::block_on(keeper.run(Cmd::Open, &mut |event| answers.push(event)));
         let [Event::Opened(Err(why))] = &answers[..] else {
             panic!("{answers:?}")
         };
@@ -4538,7 +4538,7 @@ mod tests {
         fs::write(old.join("gone.txt"), b"history").unwrap();
         fs::write(old.join("kept.txt"), b"history").unwrap();
         let (fs, _) = unopened(&to).unopened.take().unwrap();
-        let restored = nord_usb::block_on(super::super::copy::restore(&Unremovable(fs), &copy));
+        let restored = drawbar_usb::block_on(super::super::copy::restore(&Unremovable(fs), &copy));
         assert!(restored.is_err(), "{restored:?}");
         assert!(
             to.at(super::super::copy::OPENING).exists(),
@@ -4634,7 +4634,7 @@ mod tests {
         assert_eq!(trash(&mut second), [], "a session stopped short left it");
         save(&mut second, b"fourth");
         assert_eq!(trash(&mut second).len(), 1, "the session's undo needs it");
-        nord_usb::block_on(second.close());
+        drawbar_usb::block_on(second.close());
         let mut third = keeper(&root);
         assert_eq!(trash(&mut third), [], "the closed session's undo needed it");
     }
@@ -4883,7 +4883,7 @@ mod tests {
                 crc: 7,
                 identity: mine,
             };
-            let landed = nord_usb::block_on(answering.landed(&toshokan::MemDisk::new(), &files));
+            let landed = drawbar_usb::block_on(answering.landed(&toshokan::MemDisk::new(), &files));
             let Some(Event::Saved {
                 result: Ok(print), ..
             }) = landed
@@ -4979,7 +4979,7 @@ mod tests {
         let mut keeper = super::Keeper::new(fs, env);
         let run = |keeper: &mut super::Keeper<Meddled>, cmd| {
             let mut answers = Vec::new();
-            nord_usb::block_on(keeper.run(cmd, &mut |event| answers.push(event)));
+            drawbar_usb::block_on(keeper.run(cmd, &mut |event| answers.push(event)));
             answers
         };
         run(&mut keeper, Cmd::Open);
@@ -5087,8 +5087,8 @@ mod tests {
 
     /// A piano library the size a vendor ships, in 64 strokes.
     fn large_piano() -> Vec<u8> {
-        use nord_format::formats::npno::synthetic::{take, Build};
-        use nord_format::formats::npno::Bank;
+        use drawbar_format::formats::npno::synthetic::{take, Build};
+        use drawbar_format::formats::npno::Bank;
 
         Build {
             version: 0x464,
@@ -5152,7 +5152,7 @@ mod tests {
         };
         assert_eq!(index.library().strokes().len(), 32);
         assert_eq!(index.library().name().0, "Trimmed");
-        let info = nord_format::cbin::inspect(&mut File::open(root.at("Grand.npno")).unwrap());
+        let info = drawbar_format::cbin::inspect(&mut File::open(root.at("Grand.npno")).unwrap());
         assert!(info.unwrap().checksum_ok);
         assert_eq!(
             root.names(""),
@@ -5207,7 +5207,7 @@ mod tests {
             );
         }
         assert!(root.read("Copy.npno") == bytes);
-        let info = nord_format::cbin::inspect(&mut File::open(root.at("Edited.npno")).unwrap());
+        let info = drawbar_format::cbin::inspect(&mut File::open(root.at("Edited.npno")).unwrap());
         assert!(info.unwrap().checksum_ok);
     }
 }

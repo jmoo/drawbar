@@ -8,10 +8,10 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+use drawbar_format::accept::Family;
+use drawbar_usb::wire::ProgramInfo;
+use drawbar_usb::{Location, ObjectClass};
 use eframe::egui;
-use nord_format::accept::Family;
-use nord_usb::wire::ProgramInfo;
-use nord_usb::{Location, ObjectClass};
 
 use crate::app::{accent, tint, ui as ui_text, warn};
 use crate::bring::{Rows, Sign, Synced};

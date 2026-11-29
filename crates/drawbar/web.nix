@@ -66,7 +66,7 @@ craneLib.buildPackage (
         --replace-fail @wasmBytes@ "$(stat -c %s "$out/pkg/$wasm")"
       cp ${./favicon.svg} "$out/favicon.svg"
       # The demo sounds the welcome sheet fetches, beside the app that reads them.
-      cp -r --no-preserve=mode ${../nord-format/tests/fixtures/demo} "$out/demo"
+      cp -r --no-preserve=mode ${../drawbar-format/tests/fixtures/demo} "$out/demo"
 
       if grep -qF drawbar_bg.wasm "$out/pkg/$js"; then
         echo "an unhashed asset name survived the rewrite" >&2

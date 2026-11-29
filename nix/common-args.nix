@@ -17,7 +17,7 @@ in
       (
         craneLib.filterCargoSources path type
         || hasSuffix ".script" path
-        || hasInfix "/nord-cli/checks/" path
+        || hasInfix "/drawbar-cli/checks/" path
         # The About box's test compares its copy against this.
         || path == toString (root + "/LICENSE")
         # The committed specimens and replay scripts, whatever their extensions.

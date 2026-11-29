@@ -67,13 +67,13 @@ in
       linux-aarch64 = null;
     };
 
-  # Cross-build applications to exercise their whole dependency stack. `nord-usb`
+  # Cross-build applications to exercise their whole dependency stack. `drawbar-usb`
   # also keeps wasip1 because its own suite executes there in a wasm VM, and
   # `toshokan` builds for Windows because its Windows renames compile only there.
   crateTargets = {
     # A CLI has no use on WASI.
-    nord-cli = filter (t: t != "wasip1") (attrNames targets);
-    nord-usb = [ "wasip1" ];
+    drawbar-cli = filter (t: t != "wasip1") (attrNames targets);
+    drawbar-usb = [ "wasip1" ];
     drawbar = [ "windows" ];
     toshokan = [ "windows" ];
   };

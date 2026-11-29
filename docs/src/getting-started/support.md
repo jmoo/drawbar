@@ -12,7 +12,7 @@ tables below to check your file, your USB connection and your browser separately
 | Stage 2, 3 and 4 programs and live slots, and Stage 3 and 4 presets | View and edit. Support comes from documentation and specimen files. These edits have yet to be tested on the instruments. |
 | Sample instruments (`.nsmp`, `.nsmp3`, `.nsmp4`) | Edit zones and transfer. The app builds v2 files from WAVs or Sample Editor projects. V2 playback has been tested. Files encoded as v3 or v4 have not been played on an instrument. |
 | Piano libraries (`.npno`) | Trim, rename, tune, map keys and build from WAVs, including loops. The CLI can also split libraries. [Hardware playback results](#piano-libraries) |
-| Electro 5 program and song bundles (`.ne5pbundle`, `.ne5tbundle`) | Import and export uncompressed bundles in the form Nord Sound Manager writes. Sound Manager opens drawbar's bundles and sends them to the instrument. Bundles from the instrument match those made by nord-cli. Sending a drawbar-built piano or sample *inside* a bundle remains untested. |
+| Electro 5 program and song bundles (`.ne5pbundle`, `.ne5tbundle`) | Import and export uncompressed bundles in the form Nord Sound Manager writes. Sound Manager opens drawbar's bundles and sends them to the instrument. Bundles from the instrument match those made by drawbar-cli. Sending a drawbar-built piano or sample *inside* a bundle remains untested. |
 | Other recognized Nord files | Keep and copy the original file byte for byte. Editing depends on the format. |
 
 WAV recordings, Sample Editor projects and text notes can live alongside your
