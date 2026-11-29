@@ -10,10 +10,10 @@
 //! Editor find them.
 
 use drawbar_format::formats::npno::encode::{
-    build, parse_stroke_name, resample, sustain, Clash, Donor, Kind, LayerTag, Options, Recording,
-    Rules, Stem,
+    build, parse_stroke_name, resample, sustain, Clash, Kind, LayerTag, Options, Recording, Rules,
+    Stem,
 };
-use drawbar_format::formats::npno::{Bank, Library, Version};
+use drawbar_format::formats::npno::{Bank, Version};
 use drawbar_format::formats::nsmp::codec::{Layout, SOURCE_RATE};
 use drawbar_format::formats::nsmp::zone::derive_top_notes;
 use drawbar_format::formats::nsmp::{encode, MAX_NAME_LEN};
@@ -341,12 +341,10 @@ pub struct Draft {
     pub making: Making,
     pub name: String,
     pub takes: Vec<Take>,
-    /// The piano document a build copies its playback fields from, if one is chosen.
-    pub template: Option<u64>,
-    /// The format a piano library is written in: the template's, once one is chosen.
+    /// The format a piano library is written in.
     pub version: Version,
-    /// The category a piano library without a template is built as, whose rules it
-    /// follows: the one a picked take states, until another is chosen.
+    /// The category a piano library is built as, whose rules it follows: the one a
+    /// picked take states, until another is chosen.
     pub kind: Kind,
     /// Whether a piano library's held notes decay from note-on, as its category's do;
     /// off, each keeps its recording's own decay and its loop holds its level.
@@ -465,7 +463,6 @@ impl Draft {
                 making,
                 name: draft_name(making, &paths),
                 takes,
-                template: None,
                 version: Version::default(),
                 kind: Kind::Grand,
                 decays: true,
@@ -584,9 +581,8 @@ impl Draft {
     }
 
     /// Everything a build needs, owned, so it can run apart from the dialog.
-    fn coding(&self, donor: Option<(Version, Skeleton)>) -> Result<Coding, String> {
-        let version = donor.as_ref().map_or(self.version, |(version, _)| *version);
-        let donor = donor.map(|(_, template)| template);
+    fn coding(&self) -> Result<Coding, String> {
+        let version = self.version;
         let mut takes = Vec::new();
         let mut marked = Vec::new();
         if self.takes.iter().any(|take| take.prepped().is_some()) {
@@ -627,7 +623,6 @@ impl Draft {
         Ok(Coding {
             name: self.name.clone(),
             version,
-            donor,
             kind: self.kind,
             decays: self.decays,
             takes,
@@ -635,13 +630,9 @@ impl Draft {
         })
     }
 
-    /// Start building the library, copying from `donor` if a template was chosen.
-    fn begin(
-        &mut self,
-        ctx: &egui::Context,
-        donor: Option<(Version, Skeleton)>,
-    ) -> Result<(), String> {
-        let coding = self.coding(donor)?;
+    /// Start building the library.
+    fn begin(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        let coding = self.coding()?;
         self.refused = None;
         self.job = Some(work::hand(ctx, coding));
         Ok(())
@@ -829,78 +820,17 @@ struct Marked {
 #[derive(Serialize, Deserialize)]
 pub struct Coding {
     name: String,
-    /// The format written where no template donates one.
     #[serde(with = "version")]
     version: Version,
-    donor: Option<Skeleton>,
-    /// The category whose rules a library without a template follows.
+    /// The category whose rules the library follows.
     #[serde(with = "kind")]
     kind: Kind,
-    /// Whether held notes decay from note-on, without a template.
+    /// Whether held notes decay from note-on.
     decays: bool,
     /// The WAVs of one stroke each, or none where takes are built.
     takes: Vec<Recorded>,
     /// The takes, each region a stroke, or none.
     marked: Vec<Marked>,
-}
-
-/// A template's prefix and stroke records, as a build takes them.
-pub enum Skeleton {
-    /// Read already, where the build runs beside the page: the desktop.
-    Parsed(Library<'static>),
-    /// The template's file, which the build's worker reads: the browser. A file crosses
-    /// to the worker without a copy in the page's memory.
-    #[cfg(target_arch = "wasm32")]
-    File(crate::store::Outside),
-}
-
-impl Skeleton {
-    fn read(self) -> Result<Library<'static>, String> {
-        match self {
-            Skeleton::Parsed(library) => Ok(library),
-            #[cfg(target_arch = "wasm32")]
-            Skeleton::File(file) => {
-                let js = |e: wasm_bindgen::JsValue| crate::js::describe(&e);
-                let reader = web_sys::FileReaderSync::new().map_err(js)?;
-                let buffer = reader.read_as_array_buffer(&file).map_err(js)?;
-                let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
-                Library::borrow(&bytes)
-                    .map(|library| library.without_audio())
-                    .map_err(|e| format!("{}: {e}", file.name()))
-            }
-        }
-    }
-}
-
-impl Serialize for Skeleton {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::Error as _;
-        match self {
-            Skeleton::Parsed(_) => {
-                let _ = serializer;
-                Err(S::Error::custom("a template read on the page stays there"))
-            }
-            #[cfg(target_arch = "wasm32")]
-            Skeleton::File(file) => wire::outside::serialize(file, serializer),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for Skeleton {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Skeleton, D::Error> {
-        #[cfg(target_arch = "wasm32")]
-        {
-            wire::outside::deserialize(deserializer).map(Skeleton::File)
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            use serde::de::Error as _;
-            let _ = deserializer;
-            Err(D::Error::custom(
-                "a template's file is handed over only in the browser",
-            ))
-        }
-    }
 }
 
 /// A take's samples, as their little-endian bytes beside a message's text.
@@ -1070,7 +1000,6 @@ pub struct Built {
 
 impl Coding {
     fn code(self, progress: &Progress) -> Result<Built, String> {
-        let template = self.donor.map(Skeleton::read).transpose()?;
         let rules = Rules {
             decays: self.decays,
             loop_fade: match self.decays {
@@ -1079,17 +1008,13 @@ impl Coding {
             },
             ..Rules::new(self.version, self.kind)
         };
-        let donor = match &template {
-            Some(template) => Donor::Template(template),
-            None => Donor::Rules(rules),
-        };
         let (recordings, clipped) = match self.marked.is_empty() {
             true => recorded(&self.takes, progress)?,
-            false => marked(self.marked, &donor, progress)?,
+            false => marked(self.marked, self.version, progress)?,
         };
         progress.say(format!("coding {} strokes…", recordings.len()));
         let library =
-            build(&donor, &Options::new(&self.name), &recordings).map_err(|e| e.to_string())?;
+            build(&rules, &Options::new(&self.name), &recordings).map_err(|e| e.to_string())?;
         let (strokes, roots) = (library.strokes().len(), library.roots().len());
         let piano = library.to_piano().map_err(|e| e.to_string())?;
         Ok(Built {
@@ -1129,20 +1054,16 @@ fn recorded(takes: &[Recorded], progress: &Progress) -> Result<(Vec<Recording>, 
     Ok((recordings, clipped))
 }
 
-/// The strokes of `takes`, each region one, as `drawbar-cli piano build` makes them for
-/// `donor`: cleaned unless a take is raw, and for a format 6 library from rules,
-/// leveled, pitched out to every key, and each release at its balance under its attack.
-/// With the samples that saturated resampling them.
+/// The strokes of `takes`, each region one, as `drawbar-cli piano build` makes them in a
+/// `version` library: cleaned unless a take is raw, and in format 6, leveled, pitched
+/// out to every key, and each release at its balance under its attack. With the samples
+/// that saturated resampling them.
 fn marked(
     takes: Vec<Marked>,
-    donor: &Donor,
+    version: Version,
     progress: &Progress,
 ) -> Result<(Vec<Recording>, usize), String> {
-    let version = match donor {
-        Donor::Template(template) => template.version(),
-        Donor::Rules(rules) => rules.version,
-    };
-    let leveled = matches!((donor, version), (Donor::Rules(_), Version::V6));
+    let leveled = version == Version::V6;
     progress.say(format!("reading {} take(s)…", takes.len()));
     let mut read = Vec::with_capacity(takes.len());
     for take in takes {
@@ -1231,10 +1152,6 @@ pub fn dialog(
         return Some(made);
     }
     let making = workspace.draft_mut()?.making;
-    let templates = match making {
-        Making::Piano => templates(workspace),
-        Making::Project | Making::Instrument => Vec::new(),
-    };
 
     let mut make = false;
     let mut cancel = false;
@@ -1254,19 +1171,15 @@ pub fn dialog(
             ui.add(egui::TextEdit::singleline(&mut draft.name).desired_width(240.0));
             if making == Making::Piano {
                 ui.add_space(12.0);
-                ui.add_enabled_ui(draft.template.is_none(), |ui| {
-                    ui.label(crate::document::audition::CATEGORY);
-                    egui::ComboBox::from_id_salt("draft_category")
-                        .selected_text(crate::document::piano::kind_name(draft.kind.code()))
-                        .show_ui(ui, |ui| {
-                            for kind in Kind::ALL {
-                                let name = crate::document::piano::kind_name(kind.code());
-                                ui.selectable_value(&mut draft.kind, kind, name);
-                            }
-                        })
-                        .response
-                        .on_disabled_hover_text("the template decides");
-                });
+                ui.label(crate::document::audition::CATEGORY);
+                egui::ComboBox::from_id_salt("draft_category")
+                    .selected_text(crate::document::piano::kind_name(draft.kind.code()))
+                    .show_ui(ui, |ui| {
+                        for kind in Kind::ALL {
+                            let name = crate::document::piano::kind_name(kind.code());
+                            ui.selectable_value(&mut draft.kind, kind, name);
+                        }
+                    });
             }
         });
         ui.add_space(4.0);
@@ -1330,18 +1243,14 @@ pub fn dialog(
         if making == Making::Piano {
             ui.add_space(4.0);
             egui::CollapsingHeader::new("Advanced").show(ui, |ui| {
-                template_picker(ui, draft, &templates);
                 format_picker(ui, draft);
-                ui.add_enabled_ui(draft.template.is_none(), |ui| {
-                    let mut held = !draft.decays;
-                    ui.checkbox(&mut held, "Don't decay long notes")
-                        .on_hover_text(
-                            "Held notes keep their recording's own decay, and loops hold \
-                             their level: for organs and other steady sounds.",
-                        )
-                        .on_disabled_hover_text("the template decides");
-                    draft.decays = !held;
-                });
+                let mut held = !draft.decays;
+                ui.checkbox(&mut held, "Don't decay long notes")
+                    .on_hover_text(
+                        "Held notes keep their recording's own decay, and loops hold their \
+                         level: for organs and other steady sounds.",
+                    );
+                draft.decays = !held;
             });
         }
         let refusal = draft.refusal();
@@ -1429,133 +1338,30 @@ fn stroke_controls(ui: &mut egui::Ui, i: usize, take: &mut Take, version: Versio
     }
 }
 
-/// The template picker's label for no template, also shown when the list is empty.
-const NO_TEMPLATE: &str = "none (default rules)";
-
-/// A piano document a build can donate from: its id, its name and its format.
-struct Template {
-    id: u64,
-    name: String,
-    version: Version,
-}
-
-fn template_picker(ui: &mut egui::Ui, draft: &mut Draft, templates: &[Template]) {
-    ui.horizontal(|ui| {
-        ui.label("Template");
-        let shown = draft
-            .template
-            .and_then(|id| templates.iter().find(|open| open.id == id))
-            .map_or(NO_TEMPLATE, |open| open.name.as_str());
-        egui::ComboBox::from_id_salt("draft_template")
-            .width(300.0)
-            .selected_text(shown)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut draft.template, None, NO_TEMPLATE);
-                for open in templates {
-                    if ui
-                        .selectable_value(&mut draft.template, Some(open.id), &open.name)
-                        .clicked()
-                    {
-                        draft.version = open.version;
-                    }
-                }
-            });
-    });
-}
-
-/// The format a library without a template is written in. A template's format decides
-/// once one is chosen.
 fn format_picker(ui: &mut egui::Ui, draft: &mut Draft) {
     ui.horizontal(|ui| {
         ui.label("Format");
-        ui.add_enabled_ui(draft.template.is_none(), |ui| {
-            egui::ComboBox::from_id_salt("draft_format")
-                .width(80.0)
-                .selected_text(draft.version.to_string())
-                .show_ui(ui, |ui| {
-                    for version in Version::ALL {
-                        ui.selectable_value(&mut draft.version, version, version.to_string());
-                    }
-                })
-                .response
-                .on_hover_text(
-                    "6.x states velocity on a finer scale; 5.x is for instruments that do not \
-                     play 6.x. A template's format decides when one is chosen.",
-                )
-                .on_disabled_hover_text("the template's format decides");
-        });
+        egui::ComboBox::from_id_salt("draft_format")
+            .width(80.0)
+            .selected_text(draft.version.to_string())
+            .show_ui(ui, |ui| {
+                for version in Version::ALL {
+                    ui.selectable_value(&mut draft.version, version, version.to_string());
+                }
+            })
+            .response
+            .on_hover_text(
+                "6.x states velocity on a finer scale; 5.x is for instruments that do not \
+                 play 6.x.",
+            );
     });
 }
 
-/// The piano documents on this computer, by name, for a build to donate from.
-fn templates(workspace: &Workspace) -> Vec<Template> {
-    let mut open: Vec<Template> = workspace
-        .entities()
-        .iter()
-        .filter_map(|entity| {
-            let version = match (entity.indexed(), entity.entity.as_deref()) {
-                (Some(crate::ondisk::Index::Piano(index)), _) => index.library().version(),
-                (_, Some(Entity::Piano(piano))) => {
-                    Version::from_stream(piano.stream_version().ok()?)?
-                }
-                _ => return None,
-            };
-            Some(Template {
-                id: entity.id,
-                name: entity.name.clone(),
-                version,
-            })
-        })
-        .collect();
-    open.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
-    open
-}
-
-/// A template's format, and its prefix and stroke records as a build takes them: read
-/// here because a build cannot borrow the document's bytes, or in the browser, its file,
-/// read here only far enough to refuse one that does not read.
-fn skeleton(workspace: &Workspace, id: u64) -> Result<(Version, Skeleton), String> {
-    let entity = workspace
-        .get(id)
-        .ok_or_else(|| "the template is no longer open".to_string())?;
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let library = match entity.indexed() {
-            Some(crate::ondisk::Index::Piano(index)) => index.library().clone(),
-            _ => Library::borrow(&entity.bytes)
-                .map(|library| library.without_audio())
-                .map_err(|e| format!("{}: {e}", entity.name))?,
-        };
-        Ok((library.version(), Skeleton::Parsed(library)))
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let js = |e: wasm_bindgen::JsValue| crate::js::describe(&e);
-        if let Some(crate::ondisk::Index::Piano(index)) = entity.indexed() {
-            let file = entity.saved.file().and_then(|file| file.snapshot());
-            let file = file.ok_or_else(|| format!("{}: its file is gone", entity.name))?;
-            return Ok((index.library().version(), Skeleton::File(file)));
-        }
-        let version = Library::borrow(&entity.bytes)
-            .map(|library| library.version())
-            .map_err(|e| format!("{}: {e}", entity.name))?;
-        let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(&entity.bytes[..]));
-        let file = web_sys::File::new_with_u8_array_sequence(&parts, &entity.name).map_err(js)?;
-        Ok((version, Skeleton::File(file)))
-    }
-}
-
-/// Start the build with the template chosen under Advanced, if any.
 fn start(ctx: &egui::Context, workspace: &mut Workspace, log: &mut Log) {
-    let chosen = workspace.draft_mut().and_then(|draft| draft.template);
-    let donor = match chosen {
-        Some(id) => skeleton(workspace, id).map(Some),
-        None => Ok(None),
-    };
     let Some(draft) = workspace.draft_mut() else {
         return;
     };
-    if let Err(why) = donor.and_then(|donor| draft.begin(ctx, donor)) {
+    if let Err(why) = draft.begin(ctx) {
         draft.refused = Some(why.clone());
         log.error(format!("new piano library: {why}"));
     }
@@ -1590,7 +1396,7 @@ fn answered(workspace: &mut Workspace, log: &mut Log) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use drawbar_format::formats::npno::Loop;
+    use drawbar_format::formats::npno::{Library, Loop};
     use drawbar_format::wav::{Audio, Region};
 
     #[test]
@@ -1877,7 +1683,7 @@ mod tests {
             "Grand-072-b2-l00",
         ]);
         let coding = || {
-            let mut coding = draft.coding(None).expect("the takes state a library");
+            let mut coding = draft.coding().expect("the takes state a library");
             coding.takes[0].sample_loop = Some(drawbar_format::wav::Loop::forward(400, 2_400));
             coding
         };
@@ -1894,22 +1700,6 @@ mod tests {
             (there.strokes, there.roots, there.clipped),
             (here.strokes, here.roots, here.clipped)
         );
-    }
-
-    #[test]
-    fn a_template_read_on_the_page_is_not_sent() {
-        let draft = piano_draft(&["Grand-060-b0-l00"]);
-        let rules = {
-            let mut plain = piano_draft(&["Grand-060-b0-l00"]);
-            plain.begin(&egui::Context::default(), None).unwrap();
-            finish(&mut plain).expect("a library").bytes
-        };
-        let donor = Library::borrow(&rules).unwrap().without_audio();
-        let coding = draft
-            .coding(Some((donor.version(), Skeleton::Parsed(donor))))
-            .unwrap();
-        let refused = wire::encode(&Task::from(coding)).expect_err("refused");
-        assert!(refused.contains("stays there"), "{refused}");
     }
 
     fn finish(draft: &mut Draft) -> Result<Built, String> {
@@ -2004,7 +1794,7 @@ mod tests {
         assert!(draft.refusal().is_none());
 
         draft
-            .begin(&egui::Context::default(), None)
+            .begin(&egui::Context::default())
             .expect("the takes state a library");
         let built = finish(&mut draft).expect("a library");
         assert_eq!((built.strokes, built.roots), (4, 2));
@@ -2043,7 +1833,7 @@ mod tests {
         let mut draft = piano_draft(&["060-b0-l00", "060-b0-l01"]);
         draft.version = Version::V5;
         draft
-            .begin(&egui::Context::default(), None)
+            .begin(&egui::Context::default())
             .expect("the takes state a library");
         let built = finish(&mut draft).expect("a library");
         let library = Library::borrow(&built.bytes).unwrap();
@@ -2093,36 +1883,11 @@ mod tests {
             ],
         )
         .expect("files were picked");
-        draft.begin(&egui::Context::default(), None).unwrap();
+        draft.begin(&egui::Context::default()).unwrap();
         let built = finish(&mut draft).expect("a library");
         let library = Library::borrow(&built.bytes).unwrap();
         let loops: Vec<_> = library.strokes().iter().map(|s| s.sustain()).collect();
         assert_eq!(loops, [Loop::new(2_000, 5_000), None]);
-    }
-
-    /// A template supplies the playback fields a recording cannot carry, and is read
-    /// without its audio because a build cannot borrow the document's bytes.
-    #[test]
-    fn a_template_donates_what_the_recordings_do_not_state() {
-        let mut plain = piano_draft(&["Grand-060-b0-l00"]);
-        plain.begin(&egui::Context::default(), None).unwrap();
-        let rules = finish(&mut plain).expect("a library").bytes;
-        assert_eq!(
-            Library::borrow(&rules).unwrap().damper_top(),
-            Kind::Grand.damper_top()
-        );
-
-        let mut edited = Library::borrow(&rules).unwrap();
-        edited.set_damper_top(100).unwrap();
-        let template =
-            drawbar_format::to_bytes(&Entity::Piano(edited.to_piano().unwrap())).unwrap();
-
-        let mut again = piano_draft(&["Grand-060-b0-l00"]);
-        let donor = Library::borrow(&template).unwrap().without_audio();
-        let donor = (donor.version(), Skeleton::Parsed(donor));
-        again.begin(&egui::Context::default(), Some(donor)).unwrap();
-        let built = finish(&mut again).expect("a library");
-        assert_eq!(Library::borrow(&built.bytes).unwrap().damper_top(), 100);
     }
 
     /// ⚠️ The encoder reports the rules the dialog does not check, in its own words, with
@@ -2142,7 +1907,7 @@ mod tests {
         let mut draft = Draft::plan(Making::Piano, files).unwrap();
         assert!(draft.refusal().is_none(), "the dialog does not check this");
 
-        draft.begin(&egui::Context::default(), None).unwrap();
+        draft.begin(&egui::Context::default()).unwrap();
         let why = finish(&mut draft).expect_err("takes of two channel counts");
         assert!(why.contains("one channel count"), "{why}");
         assert_eq!(draft.refused.as_deref(), Some(why.as_str()));
@@ -2236,12 +2001,8 @@ mod tests {
         assert_eq!(draft.kind, Kind::Upright, "the category the take states");
         assert_eq!(draft.refusal(), None);
 
-        let here = draft
-            .coding(None)
-            .unwrap()
-            .code(&Progress::default())
-            .unwrap();
-        let sent = wire::encode(&Task::from(draft.coding(None).unwrap())).unwrap();
+        let here = draft.coding().unwrap().code(&Progress::default()).unwrap();
+        let sent = wire::encode(&Task::from(draft.coding().unwrap())).unwrap();
         let task: Task = wire::decode(sent).unwrap();
         let answered = crate::work::answer(task, &Progress::default()).unwrap();
         let there: Result<Built, String> = wire::decode(answered).unwrap();
@@ -2257,11 +2018,7 @@ mod tests {
     fn a_take_builds_as_drawbar_format_s_own_steps_build_it() {
         let bytes = marked_take();
         let draft = Draft::plan(Making::Piano, vec![("take.wav".into(), bytes.clone())]).unwrap();
-        let built = draft
-            .coding(None)
-            .unwrap()
-            .code(&Progress::default())
-            .unwrap();
+        let built = draft.coding().unwrap().code(&Progress::default()).unwrap();
 
         let audio = drawbar_format::wav::read(&bytes).unwrap();
         let marks = drawbar_format::wav::read_marks(&bytes).unwrap();
@@ -2280,12 +2037,7 @@ mod tests {
             .iter()
             .map(|stroke| stroke.recording().unwrap().0)
             .collect();
-        let library = build(
-            &Donor::Rules(rules),
-            &Options::new(&draft.name),
-            &recordings,
-        )
-        .unwrap();
+        let library = build(&rules, &Options::new(&draft.name), &recordings).unwrap();
         let expected =
             drawbar_format::to_bytes(&Entity::Piano(library.to_piano().unwrap())).unwrap();
         assert!(built.bytes == expected, "the same file, to the byte");

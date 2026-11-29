@@ -88,10 +88,10 @@ stays silent.
 
 ## Levels
 
-A format 6 library built without a template plays each stroke at the level of its
-root's loudest layer, whatever the stroke's own level, and each root at the level of
-its loudest layer's audio. So before rounding, `build` brings every region of a take
-to a peak of -13 dBFS. The soft layers keep their detail above the 16-bit steps, and
+A format 6 library plays each stroke at the level of its root's loudest layer,
+whatever the stroke's own level, and each root at the level of its loudest layer's
+audio. So before rounding, `build` brings every region of a take to a peak of
+-13 dBFS. The soft layers keep their detail above the 16-bit steps, and
 a note recorded quieter plays as loud as the others. The library grows, because
 louder audio takes more bits to code.
 
@@ -105,8 +105,7 @@ toward 14 dB under the attack, so a quiet key-off stays quiet without being lost
 release with no such attack, or one from a directory of WAVs, plays 18 dB under its
 root's loudest attack.
 
-A format 5 library, or one built against a template, plays each stroke's audio at
-its own level, so nothing is raised.
+A format 5 library plays each stroke's audio at its own level, so nothing is raised.
 
 ## Layers, trims and loops
 
@@ -115,12 +114,12 @@ and at most 0 to 100, and format 5 uses a fifth of each value.
 
 A format 6 library trims in tenths of a decibel and can also boost a stroke, by up
 to about 10.8 dB together with the instrument gain. A format 5 library trims in
-whole decibels and cannot boost. Without a template, format 6 plays softer layers a
-little louder as the kind's own pianos have them, up to 6 dB for a Wurlitzer. When
+whole decibels and cannot boost. Format 6 plays softer layers a little louder as
+the kind's own pianos have them, up to 6 dB for a Wurlitzer. When
 a soft layer or release needs more boost than the instrument gives at its gain, the
 whole library is turned down to fit, but a release from a take just plays quieter.
-A format 5 library, like one built on a template, trims each attack and resonance
-stroke 3 dB more than its layer's value states, and each release stroke 12 dB.
+A format 5 library trims each attack and resonance stroke 3 dB more than its
+layer's value states, and each release stroke 12 dB.
 
 Audio after a loop's end is not used, and the loop's last four samples are replaced
 by the four just before its start, which a seamless loop already has. A loop is

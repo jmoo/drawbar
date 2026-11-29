@@ -332,8 +332,7 @@ enum PianoAction {
     /// Each WAV's name gives the root, bank and layer it holds, and any sample rate is
     /// resampled. A WAV whose `smpl` chunk declares a loop builds a stroke that loops
     /// there while the key is held. What the audio does not decide comes from
-    /// `--template`, or without one from `--kind`, `--gain`, `--damper-top` and
-    /// `--loop-fade`.
+    /// `--kind`, `--gain`, `--damper-top` and `--loop-fade`.
     Build(piano::BuildArgs),
 
     /// Find the hits of a recorded take and write them into it as the regions `build`

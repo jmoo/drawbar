@@ -130,9 +130,9 @@ pub struct BuildArgs {
     /// Or one WAV, a take, whose regions are the strokes: each region labeled as a
     /// stroke's WAV is named (`060-b0-l00`), with the `smpl` loop it holds, if any, as
     /// its loop. The take may be PCM of 8 to 32 bits or float; each region is rounded to
-    /// 16 bits, as a 16-bit WAV of it would be. In a format 6 library without a
-    /// template, a softer region is first raised to its root's loudest layer's peak,
-    /// which keeps its detail and does not change how loud it plays.
+    /// 16 bits, as a 16-bit WAV of it would be. In a format 6 library a softer region
+    /// is first raised to its root's loudest layer's peak, which keeps its detail and
+    /// does not change how loud it plays.
     ///
     /// The `frames` column in the output counts the WAV's frames. A stroke pads them
     /// out to whole blocks, or ends with the block holding its loop's end.
@@ -142,52 +142,39 @@ pub struct BuildArgs {
     #[arg(value_name = "DIR|TAKE", required = true, num_args = 1..)]
     pub input: Vec<PathBuf>,
 
-    /// A library to take everything the audio does not decide from: the decay
-    /// coefficients, per-note tables, playback parameters, format and the word at the
-    /// start of the body. Each new stroke inherits from the template's stroke of the
-    /// same bank and nearest root, and is trimmed by its own layer value.
-    #[arg(long, value_name = "FILE")]
-    pub template: Option<PathBuf>,
-
     /// The piano format to write. Format 6 states velocity on a finer scale, and format
-    /// 5 is for instruments that do not play format 6. A template's format decides
-    /// instead.
-    #[arg(long, value_enum, default_value_t = FormatName::Six, conflicts_with = "template")]
+    /// 5 is for instruments that do not play format 6.
+    #[arg(long, value_enum, default_value_t = FormatName::Six)]
     pub format: FormatName,
 
     /// The kind of instrument the library holds. It sets the damper limit and how the
     /// instrument files the library. Defaults to the kind the takes state, as drawbar's
     /// take editor saves it, and otherwise to grand.
-    #[arg(long, value_parser = kind_parser(), conflicts_with = "template")]
+    #[arg(long, value_parser = kind_parser())]
     pub kind: Option<encode::Kind>,
 
     /// A gain over the whole library, in decibels. Stored in tenths, so the range is
     /// -12.8 to 12.7.
-    #[arg(
-        long,
-        value_name = "DB",
-        default_value_t = 5.0,
-        conflicts_with = "template"
-    )]
+    #[arg(long, value_name = "DB", default_value_t = 5.0)]
     pub gain: f64,
 
     /// The highest key the instrument damps at note-off; keys above it ring on. A note
     /// name or 0-127, defaulting to what `--kind` implies. Anything above the top key
     /// the instrument plays damps every key.
-    #[arg(long, value_name = "KEY", conflicts_with = "template")]
+    #[arg(long, value_name = "KEY")]
     pub damper_top: Option<String>,
 
     /// How fast a held loop at middle C fades, in decibels per second, from the loop's
     /// start until the key is released. The rate rises up the keyboard as it does on
     /// the instrument's own pianos of `--kind`, which also sets the default. 0 holds
     /// every loop at its level.
-    #[arg(long, value_name = "DB_PER_S", conflicts_with = "template")]
+    #[arg(long, value_name = "DB_PER_S")]
     pub loop_fade: Option<f64>,
 
     /// Held notes keep their level: no fade from note-on, and loops held at their
     /// level, for sounds that sustain, such as organ, strings or pads. A note still has
     /// its recording's own decay.
-    #[arg(long, conflicts_with_all = ["template", "loop_fade"])]
+    #[arg(long, conflicts_with = "loop_fade")]
     pub no_decay: bool,
 
     /// The library's name, the half of its name field before the `#`.
@@ -911,8 +898,8 @@ fn layer_values(files: &[StrokeFile], version: Version) -> Result<Vec<u8>, Strin
     Ok(values)
 }
 
-/// The rules a build follows without a template, from the flags that set them, and
-/// `stated`, the kind the takes state, where `--kind` says none.
+/// The rules a build follows, from the flags that set them, and `stated`, the kind the
+/// takes state, where `--kind` says none.
 fn build_rules(args: &BuildArgs, stated: Option<encode::Kind>) -> Result<encode::Rules, String> {
     let kind = args.kind.or(stated).unwrap_or_default();
     let tenths = (args.gain * 10.0).round();
@@ -1062,36 +1049,21 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
             .collect::<Result<Vec<_>, String>>()?,
     };
     let names: Vec<String> = args.input.iter().map(|p| p.display().to_string()).collect();
-    // --kind, or a template's kind, decides over what the takes state.
-    let stated = match args.kind.is_none() && args.template.is_none() {
-        true => stated_kind(&names, &takes)?,
-        false => None,
+    // --kind decides over what the takes state.
+    let stated = match args.kind {
+        None => stated_kind(&names, &takes)?,
+        Some(_) => None,
     };
     let rules = build_rules(&args, stated)?;
-    let template = match &args.template {
-        Some(path) => {
-            refuse_in_place(path, &args.out)?;
-            Some(read(path)?.1)
-        }
-        None => None,
-    };
-    let template = match &template {
-        Some(piano) => Some(piano.library().map_err(|e| e.to_string())?),
-        None => None,
-    };
-    let version = template.as_ref().map_or(rules.version, |t| t.version());
-    let donor = match &template {
-        Some(library) => encode::Donor::Template(library),
-        None => encode::Donor::Rules(rules),
-    };
+    let version = rules.version;
 
     ui.out(ui.dim(format!(
         "  {:>26}  {:>6} {:>10} {:>5} {:>9} {:>8}",
         "wav", "root", "bank", "value", "frames", "seconds"
     )));
-    // A format 6 build without a template plays each stroke at its root's loudest
-    // layer, so a take's strokes are pitched to reach every key and leveled.
-    let leveled = matches!((&donor, version), (encode::Donor::Rules(_), Version::V6));
+    // A format 6 build plays each stroke at its root's loudest layer, so a take's
+    // strokes are pitched to reach every key and leveled.
+    let leveled = version == Version::V6;
     let (files, values, gains, balances) = match takes.is_empty() {
         true => {
             let files = stroke_files(&args.input[0])?;
@@ -1120,7 +1092,7 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
     let (recordings, counts) = recordings(ui, &files, values, gains, balances)?;
 
     let options = encode::Options::new(&args.name).variant(&args.variant);
-    let library = encode::build(&donor, &options, &recordings).map_err(|e| e.to_string())?;
+    let library = encode::build(&rules, &options, &recordings).map_err(|e| e.to_string())?;
     let bytes = to_bytes(&library, &args.out)?;
     write_file(ui, &args.out, &bytes)?;
 
@@ -1157,22 +1129,20 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
             20.0 * most.log10()
         ));
     }
-    if !rules.decays && args.template.is_none() {
+    if !rules.decays {
         ui.note("held notes do not fade from note-on; each has its recording's own decay");
     }
     if looped > 0 {
         ui.note(format!(
             "{looped} stroke(s) loop where their WAV's smpl chunk says while the key is held"
         ));
-        if args.template.is_none() {
-            ui.note(match rules.loop_fade {
-                0 => "a held loop keeps its level until the key is released".to_string(),
-                tenths => format!(
-                    "a held loop fades {:.1} dB/s at C4, faster up the keyboard",
-                    f64::from(tenths) / 10.0
-                ),
-            });
-        }
+        ui.note(match rules.loop_fade {
+            0 => "a held loop keeps its level until the key is released".to_string(),
+            tenths => format!(
+                "a held loop fades {:.1} dB/s at C4, faster up the keyboard",
+                f64::from(tenths) / 10.0
+            ),
+        });
     }
     if clipped > 0 {
         ui.note(format!(
@@ -1180,25 +1150,19 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
              loud enough that the resampling filter overshoots"
         ));
     }
-    ui.note(match &args.template {
-        Some(_) => format!(
-            "{} takes the decay coefficients, per-note tables, playback parameters and \
-             the word at the start of the body from the template",
-            args.out.display()
-        ),
-        None => format!(
-            "{} uses playback rules in place of a template: each stroke decaying as the \
-             instrument's own pianos of its kind do, {}, a fade at key-up, {:+.1} dB of \
-             library gain, and the damper reaching {}",
-            args.out.display(),
-            match version {
-                Version::V5 => "each stroke trimmed by its own layer value",
-                Version::V6 => "each layer trimmed to its root's loudest, softer layers lifted as its kind's are",
-            },
-            f64::from(rules.gain) / 10.0,
-            damper_reach(rules.damper_top),
-        ),
-    });
+    ui.note(format!(
+        "{} uses playback rules: each stroke decaying as the instrument's own pianos of \
+         its kind do, {}, a fade at key-up, {:+.1} dB of library gain, and the damper \
+         reaching {}",
+        args.out.display(),
+        match version {
+            Version::V5 => "each stroke trimmed by its own layer value",
+            Version::V6 =>
+                "each layer trimmed to its root's loudest, softer layers lifted as its kind's are",
+        },
+        f64::from(rules.gain) / 10.0,
+        damper_reach(rules.damper_top),
+    ));
     Ok(())
 }
 
@@ -1251,7 +1215,7 @@ mod tests {
     }
 
     #[test]
-    fn no_decay_holds_notes_and_cannot_be_given_a_loop_fade_or_template() {
+    fn no_decay_holds_notes_and_cannot_be_given_a_loop_fade() {
         let build = |extra: &[&str]| {
             let argv = [
                 &[
@@ -1272,15 +1236,10 @@ mod tests {
         let plain = build(&[]).unwrap();
         assert!(plain.decays);
         assert_eq!(plain.loop_fade, encode::Kind::Grand.loop_fade());
-        for clash in [
-            &["--no-decay", "--loop-fade", "2"][..],
-            &["--no-decay", "--template", "t.npno"],
-        ] {
-            assert_eq!(
-                build(clash).err(),
-                Some(clap::error::ErrorKind::ArgumentConflict)
-            );
-        }
+        assert_eq!(
+            build(&["--no-decay", "--loop-fade", "2"]).err(),
+            Some(clap::error::ErrorKind::ArgumentConflict)
+        );
     }
 
     #[test]
@@ -1618,9 +1577,8 @@ mod tests {
         ]) else {
             panic!("build did not parse");
         };
-        let donor = encode::Donor::Rules(build_rules(&args, None).unwrap());
         let library = encode::build(
-            &donor,
+            &build_rules(&args, None).unwrap(),
             &encode::Options::new("Take").variant(&args.variant),
             &recordings,
         )
@@ -1789,21 +1747,15 @@ mod tests {
             refused.contains("electric-piano") && refused.contains("grand"),
             "{refused}"
         );
-        let template = dir.join("raw.npno");
         let out = dir.join("chosen.npno");
-        for chosen in [
-            ["--kind", "grand"],
-            ["--template", template.to_str().unwrap()],
-        ] {
-            let mut words = vec!["build", path.to_str().unwrap(), other.to_str().unwrap()];
-            words.extend(["--name", "Take", "-o", out.to_str().unwrap()]);
-            words.extend(chosen);
-            let Ok(crate::PianoAction::Build(args)) = piano(&words) else {
-                panic!("build did not parse");
-            };
-            let both = build(&Ui::piped(), args);
-            assert!(both.is_ok(), "{chosen:?} decides the kind: {both:?}");
-        }
+        let mut words = vec!["build", path.to_str().unwrap(), other.to_str().unwrap()];
+        words.extend(["--name", "Take", "--kind", "grand"]);
+        words.extend(["-o", out.to_str().unwrap()]);
+        let Ok(crate::PianoAction::Build(args)) = piano(&words) else {
+            panic!("build did not parse");
+        };
+        let both = build(&Ui::piped(), args);
+        assert!(both.is_ok(), "--kind decides the kind: {both:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

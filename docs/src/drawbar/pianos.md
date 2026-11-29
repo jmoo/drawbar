@@ -94,11 +94,10 @@ by then. Release WAVs cannot loop.
 </details>
 
 <details>
-<summary>Format and template</summary>
+<summary>Format</summary>
 
 A new library uses format 6.x. If your keyboard needs 5.x, choose it under
-**Advanced ▸ Format**. To borrow playback settings from an existing piano,
-choose it under **Advanced ▸ Template**. The template also sets the format.
+**Advanced ▸ Format**.
 
 </details>
 

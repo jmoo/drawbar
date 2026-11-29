@@ -6,7 +6,7 @@
 //! ```
 #![cfg(feature = "bundle")]
 
-use drawbar_format::formats::npno::encode::{self as piano, Donor, Kind, Recording, Rules};
+use drawbar_format::formats::npno::encode::{self as piano, Kind, Recording, Rules};
 use drawbar_format::formats::npno::{Bank, Version};
 use drawbar_format::formats::nsmp::codec::Layout;
 use drawbar_format::formats::nsmp::encode as sample;
@@ -66,7 +66,7 @@ fn piano_bytes(version: Version) -> Vec<u8> {
         under_attack: None,
     };
     let library = piano::build(
-        &Donor::Rules(Rules::new(version, Kind::Grand)),
+        &Rules::new(version, Kind::Grand),
         &piano::Options::new("Tone"),
         &[recording],
     )
