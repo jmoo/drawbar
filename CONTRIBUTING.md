@@ -252,9 +252,7 @@ anything `nix fmt` would change and treats Clippy and rustdoc warnings as
 failures. Release and deployment wait for `check` and the required `build`
 check. [Checks](docs/src/reference/building.md#checks) lists the jobs.
 
-The `autofix` PR label runs `nix fmt` on the branch and pushes a `style: nix fmt`
-commit when it changes anything; it reruns on pushes while the label is on. The
-public suite must compile and pass without private corpus access.
+The public suite must compile and pass without private corpus access.
 `tests/corpus` discovers the committed fixtures, plus the corpus when enabled, by
 content, and applies sidecar `.oracle.json` files where present. Test code names
 no corpus path: a claim about every file of a kind runs once per such file, and a
@@ -324,6 +322,26 @@ anything proprietary stay out.
 
 Issues and pull requests that implement an RFC cite it in their titles, such as
 `feat: rfc-0268 …`. Code and comments do not cite RFC numbers.
+
+## Issues
+
+Title an issue as a pull request is titled, so the scope names the crate. Every
+issue has a Type: Bug, Feature, or Task. Every open issue carries exactly one
+state label:
+
+- `ready`: the next step is clear and waits on no decision. That step may be a
+  diagnosis.
+- `needs-design`: a decision, scoping, or an RFC comes first.
+- `blocked`: it waits on something outside the repository, such as an instrument.
+
+`small` marks work that fits one pull request in one crate, and `large` work that
+takes several pull requests or an RFC. An issue with neither is in between.
+
+An issue that waits on another issue is its sub-issue, or is marked as blocked by
+it. The milestone names the release an issue belongs to.
+
+Pull requests carry none of these labels. The title states the type and the
+crate, and the only labels a pull request takes are `rfc` and `bump`.
 
 ## Pull requests and releases
 
