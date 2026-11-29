@@ -8,8 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use toshokan::{EntityId, FileState, RelPath, View};
 
-use super::keys::{Came, ORIGIN, TAGS, TAG_NAMES, TAKEN_IN};
+use super::keys::{self, Came, AGREED, LINKS, ORIGIN, TAGS, TAG_NAMES, TAKEN_IN};
 use super::{Key, LibPath, Stat};
+use crate::link::Link;
 
 #[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Shown {
@@ -24,6 +25,8 @@ pub struct Shown {
     pub came: BTreeMap<EntityId, Came>,
     /// The tags each entity wears.
     pub worn: BTreeMap<EntityId, BTreeSet<String>>,
+    /// The links of each entity that has any: one per keyboard, in order.
+    pub links: BTreeMap<EntityId, Vec<Link>>,
     /// The library's list of tags.
     pub names: BTreeSet<String>,
     /// The lists older drawbars kept that the library took in, by their hashes.
@@ -38,6 +41,7 @@ pub struct Showing {
     lost: Option<LibPath>,
     came: Option<Came>,
     worn: Option<BTreeSet<String>>,
+    links: Option<Vec<Link>>,
 }
 
 /// What an answer's view changed of what the app shows.
@@ -125,6 +129,7 @@ impl Shown {
             self.lost.remove(&entity);
             self.came.remove(&entity);
             self.worn.remove(&entity);
+            self.links.remove(&entity);
         }
     }
 
@@ -135,6 +140,7 @@ impl Shown {
             lost,
             came,
             worn,
+            links,
         } = showing;
         if let Some(entity) = key.entity() {
             if let Some(lost) = lost {
@@ -145,6 +151,9 @@ impl Shown {
             }
             if let Some(worn) = worn {
                 self.worn.insert(entity, worn);
+            }
+            if let Some(links) = links {
+                self.links.insert(entity, links);
             }
         }
         if let Some(other) = other {
@@ -180,16 +189,14 @@ impl Showing {
             return showing;
         }
         showing.came = toshokan::Field::shown(&shown.get(ORIGIN)).copied();
-        let joined = view.joined().iter().filter(|joined| joined.into == entity);
-        let joined = joined.filter_map(|joined| view.entity(joined.entity));
+        let holders = holders(view, entity).into_iter();
         let (mut worn, mut unreadable) = (BTreeSet::new(), false);
-        for members in std::iter::once(shown)
-            .chain(joined)
-            .map(|e| e.members(TAGS))
-        {
+        for members in holders.filter_map(|held| Some(view.entity(held)?.members(TAGS))) {
             unreadable |= !members.unreadable.is_empty();
             worn.extend(members.values);
         }
+        let links = links(view, entity);
+        showing.links = (!links.is_empty()).then_some(links);
         let tagged = !worn.is_empty() || unreadable;
         if !worn.is_empty() {
             showing.worn = Some(worn);
@@ -264,6 +271,38 @@ impl Change {
 
 /// The most keys a change names before it may be sent whole.
 const MOST_KEYS: usize = 1024;
+
+/// The entity a file is bound to, then each that a join will bring into it.
+pub(super) fn holders(view: &View, entity: EntityId) -> Vec<EntityId> {
+    let joined = view.joined().iter().filter(|joined| joined.into == entity);
+    let joined = joined.map(|joined| joined.entity);
+    std::iter::once(entity).chain(joined).collect()
+}
+
+/// What `holders` hold under [`AGREED`], whatever the values beside each other are.
+pub(super) fn agreed(view: &View, holders: &[EntityId]) -> keys::Agreed {
+    let held = holders.iter();
+    let held = held.flat_map(|held| view.folded().register(*held, AGREED.name()));
+    keys::Agreed::of(held.map(|write| write.value))
+}
+
+/// The links `view` shows for the file `entity` is bound to, one for each keyboard, in
+/// order: of the members that it and the entities a join will bring into it hold on a
+/// keyboard, the greatest as stored, as it stands in what they hold under [`AGREED`].
+pub(super) fn links(view: &View, entity: EntityId) -> Vec<Link> {
+    let holders = holders(view, entity);
+    let agreed = agreed(view, &holders);
+    let held = holders.iter();
+    let held = held.flat_map(|held| view.folded().members(*held, LINKS.name()));
+    let members = keys::members(held).into_iter();
+    let greatest: BTreeMap<_, _> = members
+        .map(|(_, member)| (member.keyboard.clone(), member))
+        .collect();
+    greatest
+        .values()
+        .map(|member| agreed.link(member))
+        .collect()
+}
 
 /// Every value of the set `key` on any entity.
 fn values(view: &View, key: toshokan::Set<String>) -> BTreeSet<String> {

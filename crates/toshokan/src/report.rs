@@ -142,6 +142,10 @@ pub enum ItemKind {
 /// dismissed. A run is shown until it is dismissed, with no changes once it
 /// would change nothing; a gap only while it would change something, and
 /// unplaced lines while they would and no dismissal names exactly their `run`.
+/// A change of a gap, or a forgotten basis, is shown only while a take of it
+/// can land, and a change that brings an entity back only while the item
+/// still shows its change to that entity's file, if any: see
+/// [`ItemChange::forgotten`].
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Item {
     pub kind: ItemKind,
@@ -171,7 +175,11 @@ pub struct ItemChange {
     /// [`crate::Invalid::Unbindable`].
     pub change: Option<FactChange>,
     /// Shown whatever the merged state holds: the run replaced an earlier own
-    /// write no reader holds any more, so only a take settles it.
+    /// write no reader holds any more, so only a take settles it. Such a change,
+    /// like a gap's, is shown only while its entity is shown or the item brings
+    /// it back, its key is declared with its kind, and, of a file, while the
+    /// last scan found that file at its path bound to no other entity. A reader
+    /// shows no such file change before its first scan.
     pub forgotten: bool,
 }
 
@@ -247,7 +255,7 @@ pub struct Committed {
     pub files: Vec<FileFact>,
     /// Whether it is a step of this instance's undo history, as every intent is
     /// but one that only dismisses runs, only joins entities or settles another
-    /// writer's record.
+    /// writer's record, or one committed as final.
     pub undoable: bool,
     /// Whether this instance's own state caught up with the commit.
     pub local: Local,
