@@ -213,6 +213,8 @@ pub struct Kept {
     pub run: toshokan::log::Run,
     pub title: String,
     pub rows: Vec<KeptRow>,
+    /// Whether a dismissal would name anything not yet dismissed.
+    pub dismissible: bool,
 }
 
 /// One change of a [`Kept`].

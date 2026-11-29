@@ -2257,9 +2257,10 @@ struct Listed {
 /// item names. Moved there, it is listed only while it would change that entity, and
 /// making or placing the item's entity is not listed. A change to an entity nothing can
 /// make is not listed. A gap, which waits for the history it follows, lists its changes
-/// as they are. A change under [`AGREED`] is listed as one that cannot be taken: taken,
-/// it would replace what every link of the file has agreed on since. Where only a take
-/// settles it, it is listed as the change to what its entity holds there already.
+/// as they are, and so does a forgotten basis, which only a take of its run settles. A
+/// change under [`AGREED`] is listed as one that cannot be taken: taken, it would replace
+/// what every link of the file has agreed on since. Where only a take settles it, it is
+/// listed as the change to what its entity holds there already.
 fn listed(item: &Item, view: &View) -> Vec<Listed> {
     let kept = view.items().iter().flat_map(|item| &item.changes);
     let files = kept.filter_map(|change| match &change.change {
@@ -2280,7 +2281,7 @@ fn listed(item: &Item, view: &View) -> Vec<Listed> {
             change: change.clone(),
             onto: false,
         };
-        if item.kind == ItemKind::Gap || view.entity(change.entity).is_some() {
+        if item.kind == ItemKind::Gap || change.forgotten || view.entity(change.entity).is_some() {
             return Some(own());
         }
         let Some(to) = onto.get(&change.entity) else {
@@ -2562,7 +2563,8 @@ fn kept<F: Fs>(library: &Library<F>) -> Vec<super::KeptApart> {
             .collect(),
         ..item.clone()
     });
-    let items = items.filter(|item| item.kind == ItemKind::Run || !item.changes.is_empty());
+    let dismissible = |item: &Item| item.kind == ItemKind::Run && item.entries > 0;
+    let items = items.filter(|item| dismissible(item) || !item.changes.is_empty());
     items.map(|item| super::KeptApart::of(&item)).collect()
 }
 
