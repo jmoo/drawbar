@@ -7214,41 +7214,73 @@ fn changes_kept_apart_are_taken_whole_or_dismissed_for_every_reader() {
     assert_eq!(there.worn(at_there), ["New", "There"]);
 }
 
+/// Another drawbar's session that tagged Grand.ne5p “Sunday” and closed, then tagged it
+/// “Monday”, with the snapshot the first session left moved away as a sync that has not
+/// brought it yet would leave it. Returns where the snapshot is and where it was moved.
+fn snapshot_not_brought(root: &Temp, held: &Temp) -> (std::path::PathBuf, std::path::PathBuf) {
+    let other = Temp::new();
+    let mut theirs = Session::elsewhere(root, &other);
+    let grand = theirs.named("Grand.ne5p");
+    theirs.tag(&[grand], "Sunday");
+    theirs.close();
+    let mut theirs = Session::elsewhere(root, &other);
+    let grand = theirs.named("Grand.ne5p");
+    theirs.tag(&[grand], "Monday");
+    theirs.settle();
+    let writers = fs::read_dir(root.at(".drawbar/library/writers.2")).unwrap();
+    let files = writers.flat_map(|writer| fs::read_dir(writer.unwrap().path()).unwrap());
+    let snapshot = files
+        .map(|entry| entry.unwrap().path())
+        .find(|file| file.extension().is_some_and(|ext| ext == "json"))
+        .expect("the snapshot the first session left");
+    let away = held.0.join("snapshot.json");
+    fs::rename(&snapshot, &away).unwrap();
+    (snapshot, away)
+}
+
 /// What another drawbar logged after a part of its history the folder does not hold yet
 /// waits apart, to take or leave, and is merged once that part arrives.
 #[test]
 fn changes_after_history_a_sync_has_not_brought_wait_apart_until_it_does() {
     let root = Temp::new();
     fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
-    let other = Temp::new();
-    let mut theirs = Session::elsewhere(&root, &other);
-    let grand = theirs.named("Grand.ne5p");
-    theirs.tag(&[grand], "Sunday");
-    theirs.close();
-    let mut theirs = Session::elsewhere(&root, &other);
-    let grand = theirs.named("Grand.ne5p");
-    theirs.tag(&[grand], "Monday");
-    theirs.settle();
-    let writers = fs::read_dir(root.at(".drawbar/library/writers.2")).unwrap();
-    let writer = writers.map(|entry| entry.unwrap().path()).next().unwrap();
-    let snapshot = fs::read_dir(&writer)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|file| file.extension().is_some_and(|ext| ext == "json"))
-        .expect("the snapshot the first session left");
-    let held = Temp::new();
-    let away = held.0.join("snapshot.json");
-    fs::rename(&snapshot, &away).unwrap();
-
     let mut ours = Session::listed(&root);
+    let grand = ours.named("Grand.ne5p");
+    ours.tag(&[grand], "Made");
+    let held = Temp::new();
+    let (snapshot, away) = snapshot_not_brought(&root, &held);
+
+    ours.refresh();
     let kept = ours.kept("gains the tag “Monday”");
     assert_eq!(kept.kind, KeptKind::Gap);
     assert_eq!(crate::browser::kept::offers(kept.kind), (true, false));
-    assert_eq!(tagged(&ours), Vec::<(String, Vec<String>)>::new());
+    assert_eq!(tagged(&ours), [wears("Grand.ne5p", &["Made"])]);
 
     fs::rename(&away, &snapshot).unwrap();
     ours.settle();
     assert_eq!(ours.bench.browser.folders.kept(), Vec::new(), "merged");
+    assert_eq!(
+        tagged(&ours),
+        [wears("Grand.ne5p", &["Made", "Monday", "Sunday"])]
+    );
+}
+
+/// A change logged after the part of another drawbar's history that recorded its asset
+/// is not kept apart while that part has not arrived, since nothing could take it, and
+/// is merged once it does.
+#[test]
+fn changes_to_an_asset_whose_record_a_sync_has_not_brought_are_not_listed() {
+    let root = Temp::new();
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let held = Temp::new();
+    let (snapshot, away) = snapshot_not_brought(&root, &held);
+
+    let mut ours = Session::listed(&root);
+    assert_eq!(ours.bench.browser.folders.kept(), Vec::new());
+    assert_eq!(tagged(&ours), Vec::<(String, Vec<String>)>::new());
+
+    fs::rename(&away, &snapshot).unwrap();
+    ours.settle();
     assert_eq!(tagged(&ours), [wears("Grand.ne5p", &["Monday", "Sunday"])]);
 }
 
