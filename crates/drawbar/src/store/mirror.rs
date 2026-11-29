@@ -4710,7 +4710,11 @@ fn kept_rows(
             (What::Created, _) if lists.contains(&change.entity) && !change.forgotten => {
                 return None
             }
-            (what, Some(KeptDo::Gain(tag))) if *what == catalog && gained(tag) => return None,
+            (what, Some(KeptDo::Gain(tag)))
+                if *what == catalog && gained(tag) && !change.forgotten =>
+            {
+                return None
+            }
             (what, Some(KeptDo::Gain(tag))) if *what == catalog => format!("Made the tag “{tag}”"),
             (what, Some(KeptDo::Lose(tag))) if *what == catalog => {
                 format!("Removed the tag “{tag}”")
