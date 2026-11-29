@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use drawbar_format::formats::npno::encode::{parse_stroke_name, LayerTag, Stem};
+use drawbar_format::formats::npno::encode::{parse_stroke_name, Kind, LayerTag, Stem};
 use drawbar_format::formats::npno::Bank;
 use drawbar_format::note;
 use drawbar_format::take::layers::Placed;
@@ -22,7 +22,7 @@ use drawbar_format::wav::{self, Marks};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 
-use crate::document::piano_project::{Project, Shape, EXTENSION};
+use crate::document::piano_project::Shape;
 use crate::folders::Folders;
 use crate::log::Log;
 use crate::store::{names, wire, LibPath};
@@ -74,6 +74,8 @@ const UNMARKED: &str = "left unmarked";
 /// The picked WAVs, while the dialog is open.
 pub struct Setup {
     pub name: String,
+    /// The category every copy is made as: the first WAV's, until another is chosen.
+    kind: Kind,
     files: Vec<(String, Vec<u8>)>,
     /// What the user has, once drawbar has guessed it or the user chose. None for one WAV.
     have: Option<Have>,
@@ -85,14 +87,26 @@ impl Setup {
     /// The dialog over `files`, read in the background from the next frame. None for an
     /// empty pick, as a canceled picker gives.
     pub fn of(files: Vec<(String, Vec<u8>)>) -> Option<Setup> {
-        let first = files.first()?.0.clone();
+        let (first, bytes) = files.first()?;
+        let kind = (wav::read_settings(bytes).ok())
+            .and_then(|settings| settings.kind)
+            .and_then(|word| Kind::from_word(&word))
+            .unwrap_or_default();
         Some(Setup {
-            name: project_name(&first),
+            name: project_name(first),
+            kind,
             files,
             have: None,
             job: None,
             found: None,
         })
+    }
+
+    /// Add `files` to the pick, from any folder, and read the set again.
+    pub fn add(&mut self, files: Vec<(String, Vec<u8>)>) {
+        self.files.extend(files);
+        self.job = None;
+        self.found = None;
     }
 
     /// Start reading the files for the current choice, unless a read is running.
@@ -142,9 +156,9 @@ impl Setup {
         self.found.as_ref().map(|found| found.shape)
     }
 
-    /// Copy the WAVs, with what was found marked in each copy, into a new folder in the
-    /// library's root named after the project, write the project beside them, and give
-    /// its id.
+    /// Copy the WAVs, with what was found marked in each copy and the set's shape and
+    /// category stated in it, into a new folder in the library's root named after the
+    /// project, and give the folder's id: the folder is the project.
     fn make(
         &self,
         workspace: &mut Workspace,
@@ -164,22 +178,15 @@ impl Setup {
                 }
                 None => bytes.clone(),
             };
-            // The shape line makes the project's folder a set of its WAVs.
+            // The shape line makes the project's folder a set of its WAVs, and the
+            // category is the set's, chosen once.
             let settings = wav::Settings {
                 shape: Some(shape.into()),
+                kind: Some(self.kind.word().to_string()),
                 ..wav::read_settings(&copy).map_err(error)?
             };
             copies.push(wav::with_settings(&copy, &settings).map_err(error)?);
         }
-        let held: Vec<&[u8]> = copies.iter().map(Vec::as_slice).collect();
-        let mut project = Project::new(shape, leaves.clone());
-        if found.notes.iter().any(Option::is_some) {
-            project.notes = found.notes.clone();
-        }
-        let names: Vec<&str> = leaves.iter().map(String::as_str).collect();
-        project.shown = crate::document::first_shown(&held, &names)?;
-        let bytes = project.bytes()?;
-
         let name = names::portable(self.name.trim());
         let root = LibPath::root();
         let folder = folders.free(&root, &name, workspace);
@@ -187,16 +194,13 @@ impl Setup {
             .named_or_made(&root, &folder, workspace)
             .ok_or_else(|| format!("“{folder}” is taken"))?;
         let dir = root.join(&folder);
-        // Named as its folder, so a second project of one name is told apart in the
-        // library, which lists projects by their file's name.
-        let file = format!("{folder}.{EXTENSION}");
-        let made = workspace.ingest(file.clone(), Origin::Fresh, bytes, log);
-        workspace.place(made, dir.join(&file));
         for (leaf, copy) in leaves.into_iter().zip(copies) {
             let wav = workspace.ingest(leaf.clone(), Origin::Fresh, copy, log);
             workspace.place(wav, dir.join(&leaf));
         }
-        Ok(made)
+        folders
+            .id_of(&dir)
+            .ok_or_else(|| format!("“{folder}” was not made"))
     }
 }
 
@@ -787,8 +791,8 @@ fn stroke_row(path: &str, bytes: &[u8]) -> String {
     }
 }
 
-/// The New ▸ Piano project… dialog, while a pick is open, and the project's id once it
-/// is made.
+/// The New ▸ Piano project… dialog, while a pick is open, and the project's folder's id
+/// once it is made.
 pub fn dialog(
     ctx: &egui::Context,
     workspace: &mut Workspace,
@@ -806,6 +810,7 @@ pub fn dialog(
     let mut chose = None;
     let mut make = false;
     let mut cancel = false;
+    let mut add = false;
     egui::Modal::new(egui::Id::new("new_piano_project")).show(ctx, |ui| {
         ui.set_width(620.0);
         ui.heading("New piano project");
@@ -818,6 +823,10 @@ pub fn dialog(
         ui.horizontal(|ui| {
             ui.label("Name");
             ui.add(egui::TextEdit::singleline(&mut setup.name).desired_width(240.0));
+            ui.add_space(16.0);
+            if let Some(kind) = crate::document::audition::category(ui, setup.kind) {
+                setup.kind = kind;
+            }
         });
         if several {
             ui.add_space(8.0);
@@ -864,6 +873,11 @@ pub fn dialog(
                     });
                 }
             });
+        ui.add_space(4.0);
+        add = ui
+            .button("Add WAVs…")
+            .on_hover_text("adds more WAVs, from any folder")
+            .clicked();
         let refusal = setup.refusal();
         if let (Some(why), false) = (&refusal, reading) {
             ui.add_space(4.0);
@@ -891,6 +905,9 @@ pub fn dialog(
         setup.job = None;
         setup.read(ctx);
     }
+    if add {
+        workspace.pick_more_piano_wavs();
+    }
     if cancel {
         workspace.take_piano_setup();
         return None;
@@ -907,22 +924,6 @@ pub fn dialog(
             None
         }
     }
-}
-
-/// `files` read here and made into a project at once, as Create would after the read.
-#[cfg(test)]
-pub(crate) fn made_now(
-    files: Vec<(String, Vec<u8>)>,
-    workspace: &mut Workspace,
-    folders: &mut Folders,
-    log: &mut Log,
-) -> Result<u64, String> {
-    let mut setup = Setup::of(files).ok_or("no files")?;
-    setup.found = Some(found(&setup.files, None, &Progress::default()));
-    if let Some(why) = setup.refusal() {
-        return Err(why);
-    }
-    setup.make(workspace, folders, log)
 }
 
 #[cfg(test)]
@@ -1189,8 +1190,19 @@ pub(crate) mod tests {
         assert!(found.refused.is_some());
     }
 
+    /// Add WAVs… adds to the pick, from any folder, and the set is read again with them.
     #[test]
-    fn create_copies_the_wavs_marked_into_a_folder_with_the_project() {
+    fn more_wavs_join_the_pick_and_the_set_is_read_again() {
+        let mut setup = Setup::of(picked(&[("a/Grand-01.wav", take(&[(48, -6.0)]))])).unwrap();
+        setup.found = Some(super::found(&setup.files, None, &Progress::default()));
+        setup.add(picked(&[("b/Grand-02.wav", take(&[(50, -6.0)]))]));
+        let names: Vec<&str> = setup.files.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["a/Grand-01.wav", "b/Grand-02.wav"]);
+        assert!(setup.found.is_none(), "read again");
+    }
+
+    #[test]
+    fn create_copies_the_wavs_marked_into_a_folder_that_is_the_project() {
         let mut workspace = Workspace::new(crate::testing::context());
         let mut folders = Folders::default();
         let mut log = Log::default();
@@ -1204,12 +1216,13 @@ pub(crate) mod tests {
         ]);
         let mut setup = Setup::of(files).unwrap();
         assert_eq!(setup.name, "Grand");
+        setup.kind = Kind::Upright;
         setup.found = Some(super::found(&setup.files, None, &Progress::default()));
         assert_eq!(setup.refusal(), None);
-        let id = setup.make(&mut workspace, &mut folders, &mut log).unwrap();
+        let made = setup.make(&mut workspace, &mut folders, &mut log).unwrap();
 
         let dir = LibPath::parse("Grand").unwrap();
-        assert!(folders.id_of(&dir).is_some(), "a folder of its own");
+        assert_eq!(folders.id_of(&dir), Some(made), "a folder of its own");
         let mut filed: Vec<(String, Vec<u8>)> = (workspace.listed())
             .filter(|entity| entity.path.as_ref().is_some_and(|at| at.parent() == dir))
             .map(|entity| (entity.name.clone(), entity.bytes.to_vec()))
@@ -1218,12 +1231,8 @@ pub(crate) mod tests {
         let names: Vec<&str> = filed.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(
             names,
-            [
-                "Grand-01.wav",
-                "Grand-02.wav",
-                "Grand-03.wav",
-                "Grand.drawbar-piano"
-            ]
+            ["Grand-01.wav", "Grand-02.wav", "Grand-03.wav"],
+            "the WAVs and no project file: the folder is the project"
         );
         for ((_, copy), original) in filed.iter().zip([&one, &two, &three]) {
             assert_ne!(copy, original, "the copy carries the marks");
@@ -1235,25 +1244,21 @@ pub(crate) mod tests {
                 Some(drawbar_format::take::folder::SetShape::PerNote),
                 "the shape line makes the folder a set"
             );
+            let kind = wav::read_settings(copy).unwrap().kind;
+            assert_eq!(
+                kind.as_deref(),
+                Some(Kind::Upright.word()),
+                "the set's category"
+            );
             let (a, b) = (wav::read(copy).unwrap(), wav::read(original).unwrap());
             assert_eq!(a.samples, b.samples, "and the same audio");
         }
 
-        let project = Project::read(&workspace.get(id).unwrap().bytes).unwrap();
-        assert_eq!(project.shape, Shape::PerNote);
-        assert_eq!(
-            project.recordings,
-            ["Grand-03.wav", "Grand-02.wav", "Grand-01.wav"]
-        );
-        let order: Vec<usize> = project.shown.iter().map(|shown| shown.recording).collect();
-        assert_eq!(order, [2, 1, 0], "C3 loud, C3 soft, then G3");
-
         let again = setup.make(&mut workspace, &mut folders, &mut log).unwrap();
-        let named = workspace.get(again).unwrap().path.clone().unwrap();
         assert_eq!(
-            named,
-            LibPath::parse("Grand 2/Grand 2.drawbar-piano").unwrap(),
-            "a second project of one name is named as its own folder"
+            folders.path_of(again),
+            Some(&LibPath::parse("Grand 2").unwrap()),
+            "a second project of one name gets a folder of its own"
         );
     }
 

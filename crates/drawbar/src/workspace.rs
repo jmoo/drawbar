@@ -1636,6 +1636,8 @@ enum Incoming {
     },
     /// Every file a pick for New ▸ Piano project… returned.
     PianoWavs(Vec<(String, Vec<u8>)>),
+    /// Every file a pick for the open New ▸ Piano project… dialog's Add WAVs… returned.
+    MorePianoWavs(Vec<(String, Vec<u8>)>),
     /// Every demo file, fetched; see [`crate::demo`].
     Demos(Vec<(String, Vec<u8>)>),
     Note(String),
@@ -3636,6 +3638,11 @@ impl Workspace {
                 Incoming::Unbundled(read) => self.unbundled.push(read),
                 Incoming::Wavs { making, files } => self.draft = Draft::plan(making, files),
                 Incoming::PianoWavs(files) => self.piano_setup = crate::newpiano::Setup::of(files),
+                Incoming::MorePianoWavs(files) => {
+                    if let Some(setup) = self.piano_setup.as_mut() {
+                        setup.add(files);
+                    }
+                }
                 Incoming::Demos(files) => self.demos = Some(files),
                 Incoming::Note(text) => log.say(text),
                 Incoming::Failed(text) => log.trouble(text),
@@ -3729,6 +3736,11 @@ impl Workspace {
     /// Ask for the WAVs of a new piano project.
     pub fn pick_piano_wavs(&self) {
         self.pick_wavs_for("piano project", Incoming::PianoWavs);
+    }
+
+    /// Ask for more WAVs for the open New ▸ Piano project… dialog, from any folder.
+    pub fn pick_more_piano_wavs(&self) {
+        self.pick_wavs_for("piano project", Incoming::MorePianoWavs);
     }
 
     fn pick_wavs_for(

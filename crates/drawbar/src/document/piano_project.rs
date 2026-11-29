@@ -103,6 +103,7 @@ pub struct Project {
 }
 
 impl Project {
+    #[cfg(test)]
     pub fn new(shape: Shape, recordings: Vec<String>) -> Project {
         Project {
             version: VERSION,

@@ -4791,34 +4791,6 @@ mod tests {
         (open, ids)
     }
 
-    /// ⚠️ What New ▸ Piano project… makes is what the long view opens: its copies, their
-    /// marks and the order it wrote.
-    #[test]
-    fn a_new_piano_project_opens_on_its_copies_in_note_order() {
-        use crate::newpiano::tests::take;
-        let mut open = Open::empty();
-        let mut folders = crate::folders::Folders::default();
-        let files = vec![
-            ("Grand-03.wav".to_string(), take(&[(55, -6.0)])),
-            ("Grand-02.wav".to_string(), take(&[(48, -24.0)])),
-            ("Grand-01.wav".to_string(), take(&[(48, -6.0)])),
-        ];
-        open.id =
-            crate::newpiano::made_now(files, &mut open.workspace, &mut folders, &mut open.log)
-                .expect("made");
-        open.twice();
-        let state = open.state();
-        let Some(Ok(long)) = &state.long else {
-            panic!(
-                "the long view opens: {:?}",
-                state.long.as_ref().map(|l| l.as_ref().err())
-            );
-        };
-        assert_eq!(long.paths, ["Grand-03.wav", "Grand-02.wav", "Grand-01.wav"]);
-        let order: Vec<usize> = long.shown().iter().map(|shown| shown.recording).collect();
-        assert_eq!(order, [2, 1, 0], "C3 loud, C3 soft, then G3");
-    }
-
     #[test]
     fn a_piano_project_opens_its_recordings_as_one_take() {
         let (mut open, _) = piano_project(false);

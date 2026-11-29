@@ -1258,13 +1258,18 @@ impl eframe::App for DrawbarApp {
         ) {
             self.tabs.open(made);
         }
-        if let Some(made) = crate::newpiano::dialog(
+        if let Some(folder) = crate::newpiano::dialog(
             ctx,
             &mut self.workspace,
             &mut self.browser.folders,
             &mut self.log,
         ) {
-            self.tabs.open(made);
+            // The folder is the project: it opens as its set tab, on its first WAV.
+            let first = (self.browser.folders.path_of(folder))
+                .and_then(|dir| crate::sets::first_in(dir, &self.workspace));
+            if let Some(first) = first {
+                self.tabs.open_set(folder, first);
+            }
         }
         let asked = self.splash.show(ctx, crate::splash::Usb::of(&self.device));
         if crate::about::dialog(ctx, &mut self.about) {
