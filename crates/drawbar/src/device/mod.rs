@@ -1098,7 +1098,7 @@ pub(crate) fn slot_label(name: &str) -> Option<String> {
     let name = name.trim();
     let rescued = nord_usb::envelope::Rescued::parse(name)
         .map(|rescued| rescued.name)
-        .filter(|carried| !carried.is_empty());
+        .filter(|carried| !carried.trim().is_empty());
     let label = rescued
         .as_deref()
         .unwrap_or_else(|| without_tag(name))
@@ -2082,6 +2082,10 @@ mod tests {
         assert_eq!(
             label("nord-rescued-1-4.ne5p").as_deref(),
             Some("nord-rescued-1-4")
+        );
+        assert_eq!(
+            label("nord-rescued-1-4 ( ).ne5p").as_deref(),
+            Some("nord-rescued-1-4 ( )")
         );
     }
 
