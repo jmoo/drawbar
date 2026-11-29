@@ -8,6 +8,7 @@ use std::fs;
 use super::exec::MOST_BYTES;
 use super::*;
 use crate::browser::Kind;
+use crate::link::{self, standing, Keyboard, Link, Print, Spot, Standing, There};
 use crate::testing::{Bench, Temp};
 use crate::timeline::{Asked, Documents, Timeline, Went};
 use crate::workspace::{Cause, Fresh, Origin, VerifyState, Working};
@@ -375,6 +376,7 @@ impl Session {
             builds,
             ..
         } = &mut self.bench;
+        let sync = crate::bring::Rows::of(&device.state, workspace, queue);
         let input = crate::testing::screen(eframe::egui::vec2(1280.0, 720.0), Vec::new());
         let output = crate::testing::run(&ctx.clone(), input, |ctx| {
             eframe::egui::CentralPanel::default().show(ctx, |ui| {
@@ -386,6 +388,7 @@ impl Session {
                     log,
                     &crate::document::Around {
                         queue,
+                        sync: &sync,
                         tags: &browser.tags,
                         played: &crate::midi::Played::default(),
                         builds,
@@ -532,6 +535,112 @@ fn a_save_made_while_the_first_write_is_in_flight_lands_after_it() {
     );
     session.close();
     assert_eq!(root.read("untitled.ne5p"), edited);
+}
+
+#[test]
+fn a_send_landing_what_the_file_already_holds_saves_nothing() {
+    let root = Temp::new();
+    let mut session = Session::open(&root);
+    let id = session.create();
+    session.sync();
+    let sent = session.bytes(id);
+    let Bench { workspace, log, .. } = &mut session.bench;
+    workspace.replace_bytes(id, with_gain(&sent, "96"), Cause::User, log);
+    assert!(workspace.take_file_asks().is_empty());
+
+    workspace.landed(id, sent);
+
+    let asks = workspace.take_file_asks();
+    assert!(asks.is_empty(), "the file holds what was sent: {asks:?}");
+    assert!(workspace.get(id).unwrap().is_unsaved());
+}
+
+/// A program saved in the library, edited with `gain` and not saved, with a write of it
+/// queued: the session, the program, and the bytes the write carries.
+fn queued_edit(root: &Temp, gain: &str) -> (Session, u64, Vec<u8>) {
+    let mut session = Session::open(root);
+    let id = session.create();
+    session.sync();
+    let sent = with_gain(&session.bytes(id), gain);
+    let Bench { workspace, log, .. } = &mut session.bench;
+    workspace.replace_bytes(id, sent.clone(), Cause::User, log);
+    workspace.queue_write(id);
+    (session, id, sent)
+}
+
+#[test]
+fn a_write_of_unsaved_edits_that_lands_saves_them() {
+    let root = Temp::new();
+    let (mut session, id, sent) = queued_edit(&root, "40");
+
+    session.bench.workspace.landed(id, sent.clone());
+
+    session.sync();
+    assert!(
+        root.read("untitled.ne5p") == sent,
+        "the file holds the edits"
+    );
+    assert!(!session.bench.workspace.get(id).unwrap().is_unsaved());
+}
+
+#[test]
+fn a_write_landing_after_a_newer_save_leaves_the_file_as_saved() {
+    let root = Temp::new();
+    let (mut session, id, sent) = queued_edit(&root, "40");
+    let saved = with_gain(&sent, "96");
+    let Bench { workspace, log, .. } = &mut session.bench;
+    workspace.replace_bytes(id, saved.clone(), Cause::User, log);
+    workspace.mark_saved(id);
+    session.sync();
+
+    session.bench.workspace.landed(id, sent);
+
+    session.sync();
+    assert!(
+        root.read("untitled.ne5p") == saved,
+        "the file keeps the newer save"
+    );
+    assert!(!session.bench.workspace.get(id).unwrap().is_unsaved());
+}
+
+#[test]
+fn a_write_landing_after_a_newer_save_and_another_edit_leaves_the_file_as_saved() {
+    let root = Temp::new();
+    let (mut session, id, sent) = queued_edit(&root, "40");
+    let (saved, edited) = (with_gain(&sent, "96"), with_gain(&sent, "12"));
+    let Bench { workspace, log, .. } = &mut session.bench;
+    workspace.replace_bytes(id, saved.clone(), Cause::User, log);
+    workspace.mark_saved(id);
+    workspace.replace_bytes(id, edited.clone(), Cause::User, log);
+    session.sync();
+
+    session.bench.workspace.landed(id, sent);
+
+    session.sync();
+    assert!(
+        root.read("untitled.ne5p") == saved,
+        "the file keeps the newer save"
+    );
+    assert!(session.bytes(id) == edited, "the later edit is still held");
+    assert!(session.bench.workspace.get(id).unwrap().is_unsaved());
+}
+
+#[test]
+fn a_write_of_edits_reverted_since_it_was_queued_still_saves_what_it_sent() {
+    let root = Temp::new();
+    let (mut session, id, sent) = queued_edit(&root, "40");
+    let Bench { workspace, log, .. } = &mut session.bench;
+    workspace.revert(id, log);
+    assert!(!workspace.get(id).unwrap().is_unsaved());
+
+    session.bench.workspace.landed(id, sent.clone());
+
+    session.sync();
+    assert!(
+        root.read("untitled.ne5p") == sent,
+        "the file holds what was sent"
+    );
+    assert!(session.bench.workspace.get(id).unwrap().is_unsaved());
 }
 
 /// A browser cannot wait for its library's answers, so it lets a library go only once it
@@ -844,6 +953,38 @@ fn a_file_changed_outside_with_nothing_unsaved_is_shown_as_it_is_now() {
     assert!(session.bench.browser.asking().is_none(), "nothing to ask");
     assert_eq!(session.bytes(id), theirs);
     assert!(!session.bench.workspace.get(id).unwrap().is_unsaved());
+}
+
+#[test]
+fn a_send_held_for_a_look_that_cannot_read_a_changed_file_does_not_go() {
+    let root = Temp::new();
+    let mut session = Session::open(&root);
+    let id = session.create();
+    session.sync();
+    let theirs = with_gain(&session.bytes(id), "12");
+    fs::write(root.at("untitled.ne5p"), &theirs).unwrap();
+    session.store.fault(Fault::Next(Box::new(Fault::Unread)));
+
+    assert!(session.store.hold_send());
+    let mut released = false;
+    while session.store.scanning() {
+        let Bench {
+            workspace,
+            browser,
+            queue,
+            log,
+            ..
+        } = &mut session.bench;
+        released |= session
+            .store
+            .poll(workspace, browser, queue, &mut session.timeline, log);
+    }
+
+    assert!(!released && !session.store.holds_send());
+    assert_eq!(
+        session.said("“untitled.ne5p” could not be read again, so nothing was sent"),
+        1
+    );
 }
 
 /// Whether `io` puts a file at `at`: renames it into place, or, where the folder renames
@@ -2333,7 +2474,8 @@ fn search_kinds_and_counts_work_on_files_not_read_yet() {
             kind,
             ..Default::default()
         };
-        crate::library::rows(workspace, &device.state, queue, &browser.tags, &filter)
+        let sync = crate::bring::Rows::of(&device.state, workspace, queue);
+        crate::library::rows(workspace, &device.state, &browser.tags, &filter, &sync)
     };
     let names = |rows: &[crate::library::Row]| -> Vec<(String, u64)> {
         let mut named: Vec<(String, u64)> = rows
@@ -3550,6 +3692,73 @@ fn a_set_list_waits_for_unread_programs_and_names_two_that_claim_its_slot() {
     );
 }
 
+/// A bundle's program finds the piano and sample it plays by their names, so the bundle
+/// unpacks and exports again whole with nothing attached.
+#[test]
+fn an_unpacked_bundle_exports_again_with_what_its_program_plays() {
+    use crate::bundle::{lay_out, Laid};
+    use nord_format::components::library_id;
+
+    let (root, outside) = (Temp::new(), Temp::new());
+    let plays = [
+        ("piano_panel.id".into(), library_id("Tine").to_string()),
+        ("sample_panel.id".into(), library_id("Marimba").to_string()),
+    ];
+    let program = crate::fields::apply(&Fresh::Program.bytes().unwrap(), &plays)
+        .unwrap()
+        .1;
+    let (piano, sample) = (crate::testing::piano(1), crate::testing::sample_bytes());
+    let bundle = bundle_of(&[
+        ("Piano/Grand/Tine.npno", &piano),
+        ("Samp Lib/Samp Lib/Marimba.nsmp", &sample),
+        ("Program/Bank 1/Keys.ne5p", &program),
+    ]);
+    fs::write(outside.at("Keys.ne5pbundle"), &bundle).unwrap();
+    let mut session = Session::open(&root);
+    session.bench.act(vec![crate::browser::Act::Take {
+        from: outside.at("Keys.ne5pbundle"),
+        dir: LibPath::root(),
+        name: "Keys.ne5pbundle".into(),
+    }]);
+    let unbundled = loop {
+        session.bench.workspace.poll(&mut session.bench.log);
+        let unbundled = session.bench.workspace.take_unbundled();
+        if !unbundled.is_empty() {
+            break unbundled;
+        }
+        std::thread::yield_now();
+    };
+    let unpack = unbundled.into_iter().map(crate::browser::Act::Unpack);
+    session.bench.act(unpack.collect());
+    session.sync();
+
+    let keys = session.named("Keys.ne5p");
+    let export = loop {
+        let state = &session.bench.device.state;
+        match lay_out(&[keys], &session.bench.workspace, state) {
+            Ok(Laid::Ready(export)) => break export,
+            Ok(Laid::Read(ids)) => session.read(&ids),
+            Err(why) => panic!("no bundle: {why}"),
+        }
+    };
+    let paths: Vec<&str> = export
+        .plan
+        .members
+        .iter()
+        .map(|m| m.path.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "Piano/Grand/Tine.npno",
+            "Samp Lib/Samp Lib/Marimba.nsmp",
+            "Program/Bank 1/Keys.ne5p",
+        ]
+    );
+    assert_eq!(export.plan.unmet, []);
+    assert!(export.left_out.is_empty(), "{:?}", export.left_out);
+}
+
 /// An object the instrument was read into a file for lands at the top of the library
 /// under its slot's name, past one already there, and the file it was read into goes.
 #[test]
@@ -3568,6 +3777,7 @@ fn a_fetched_object_lands_under_its_slot_name_and_its_file_goes() {
             tag: "nsmp".into(),
             file: scratch.at("fetched-0-4.nsmp"),
             len: sample.len() as u64,
+            print: crate::workspace::print_of(&sample).unwrap(),
         })]);
     session.sync();
 
@@ -7835,20 +8045,23 @@ fn tagged_unseen(root: &Temp, local: &Temp) -> (Session, Session) {
     let mut there = Session::elsewhere(root, local);
     let grand = here.named("Grand.ne5p");
     here.tag(&[grand], "Live");
-    let writers = root.at(".drawbar/library/writers.2");
-    let ours = fs::read_dir(&writers)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let held = Temp::new();
-    let away = held.at("writer");
-    fs::rename(&ours, &away).unwrap();
     let grand = there.named("Grand.ne5p");
-    there.tag(&[grand], "Studio");
-    fs::rename(&away, &ours).unwrap();
+    unseen(root, || {
+        there.tag(&[grand], "Studio");
+    });
     (here, there)
+}
+
+/// Run `write` while the log of the one drawbar that has written to the library in
+/// `root` is out of the folder, as while a sync is paused.
+pub(super) fn unseen(root: &Temp, write: impl FnOnce()) {
+    let writers = root.at(".drawbar/library/writers.2");
+    let wrote = fs::read_dir(&writers).unwrap().next().unwrap();
+    let wrote = wrote.unwrap().path();
+    let held = Temp::new();
+    fs::rename(&wrote, held.at("writer")).unwrap();
+    write();
+    fs::rename(held.at("writer"), &wrote).unwrap();
 }
 
 /// Two drawbars that each tag a file nothing was said about, before either sees the
@@ -8250,6 +8463,12 @@ fn snapshot_not_brought(root: &Temp, held: &Temp) -> (std::path::PathBuf, std::p
     let grand = theirs.named("Grand.ne5p");
     theirs.tag(&[grand], "Monday");
     theirs.settle();
+    snapshot_moved_away(root, held)
+}
+
+/// Move the snapshot a closed session left in `root` to `held`, as a sync that has not
+/// brought it yet would leave it. Returns where it is and where it was moved.
+fn snapshot_moved_away(root: &Temp, held: &Temp) -> (std::path::PathBuf, std::path::PathBuf) {
     let writers = fs::read_dir(root.at(".drawbar/library/writers.2")).unwrap();
     let files = writers.flat_map(|writer| fs::read_dir(writer.unwrap().path()).unwrap());
     let snapshot = files
@@ -11571,6 +11790,378 @@ fn a_file_that_does_not_read_once_its_undo_never_landed_is_read_again_with_the_f
     assert_eq!(session.said("was not saved"), 0);
 }
 
+fn electro(serial: &str) -> Keyboard {
+    Keyboard {
+        model: "Nord Electro 5".into(),
+        serial: Some(serial.into()),
+    }
+}
+
+fn program_at(slot: u32) -> link::Held {
+    let base = Print { crc: 7, len: 121 };
+    link::Held::new(ObjectClass::Program, Location { bank: 0, slot }, "", base).unwrap()
+}
+
+impl Session {
+    fn links(&self, id: u64) -> Vec<Link> {
+        self.bench.workspace.get(id).expect("held").links.clone()
+    }
+
+    fn link(&mut self, id: u64, keyboard: &Keyboard, held: link::Held) {
+        self.bench.workspace.link(id, keyboard, held);
+        self.decided();
+    }
+
+    fn unlink(&mut self, id: u64, keyboard: &Keyboard, apart: bool) {
+        match apart {
+            true => self.bench.workspace.keep_off(id, keyboard),
+            false => self.bench.workspace.unlink(id, keyboard),
+        }
+        self.decided();
+    }
+}
+
+#[test]
+fn a_link_follows_its_file_through_a_rename_and_a_reopen() {
+    let root = Temp::new();
+    let mut session = Session::open(&root);
+    let id = session.create();
+    session.link(id, &electro("A1"), program_at(6));
+    let linked = session.links(id);
+    assert_eq!(linked.len(), 1);
+
+    let to = LibPath::root().join("Tine.ne5p");
+    session.bench.workspace.place(id, to);
+    session.sync();
+    assert_eq!(session.path(id).as_deref(), Some("Tine.ne5p"));
+    assert_eq!(session.links(id), linked);
+    session.close();
+
+    let again = Session::open(&root);
+    assert_eq!(again.links(again.named("Tine.ne5p")), linked);
+}
+
+#[test]
+fn linking_a_file_the_library_knows_nothing_of_adopts_it() {
+    let root = Temp::new();
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let mut session = Session::listed(&root);
+    let id = session.only();
+    assert!(matches!(session.store.key(id), Some(Key::File(_))));
+    session.link(id, &electro("A1"), program_at(6));
+    assert!(matches!(session.store.key(id), Some(Key::Entity(_))));
+    let linked = session.links(id);
+    session.close();
+
+    let again = Session::listed(&root);
+    assert_eq!(again.links(again.only()), linked);
+}
+
+#[test]
+fn unlinking_removes_the_link_and_unlinking_apart_keeps_the_file_off_its_keyboard() {
+    let root = Temp::new();
+    let (here, there) = (electro("A1"), electro("B2"));
+    let mut session = Session::open(&root);
+    let id = session.create();
+    session.link(id, &here, program_at(6));
+    session.link(id, &there, program_at(6));
+    session.unlink(id, &here, false);
+    session.unlink(id, &there, true);
+    session.close();
+
+    let again = Session::open(&root);
+    let entity = again.bench.workspace.get(again.only()).unwrap();
+    assert_eq!(
+        (entity.held_on(&here), entity.kept_off(&here)),
+        (None, false)
+    );
+    assert_eq!(
+        (entity.held_on(&there), entity.kept_off(&there)),
+        (None, true)
+    );
+}
+
+#[test]
+fn a_slot_a_second_file_is_linked_to_is_no_longer_the_first_files_after_a_reopen() {
+    let root = Temp::new();
+    let (here, there) = (electro("A1"), electro("B2"));
+    let mut session = Session::open(&root);
+    let first = session.create();
+    let second = session.create();
+    session.link(first, &here, program_at(6));
+    session.link(first, &there, program_at(6));
+    session.link(second, &here, program_at(6));
+    let names = [first, second].map(|id| session.bench.workspace.get(id).unwrap().name.clone());
+    session.close();
+
+    let again = Session::open(&root);
+    let [first, second] = names.map(|name| again.named(&name));
+    let first = again.bench.workspace.get(first).unwrap();
+    let second = again.bench.workspace.get(second).unwrap();
+    assert_eq!(first.held_on(&here), None);
+    assert_eq!(first.held_on(&there), Some(&program_at(6)));
+    assert_eq!(second.held_on(&here), Some(&program_at(6)));
+}
+
+#[test]
+fn another_drawbars_link_shows_once_its_change_is_read() {
+    let root = Temp::new();
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let mut first = Session::listed(&root);
+    let mut second = Session::listed(&root);
+    let theirs = second.only();
+    second.link(theirs, &electro("A1"), program_at(6));
+
+    let ours = first.only();
+    assert_eq!(first.links(ours), [], "not read yet");
+    first.refresh();
+    assert_eq!(first.links(ours), second.links(theirs));
+}
+
+#[test]
+fn a_link_made_here_outlasts_the_answers_that_come_before_it_is_kept() {
+    let root = Temp::new();
+    let mut session = Session::open(&root);
+    let id = session.create();
+    session
+        .bench
+        .workspace
+        .link(id, &electro("A1"), program_at(6));
+    let linked = session.links(id);
+    let Bench {
+        workspace, browser, ..
+    } = &mut session.bench;
+    session.store.sync(workspace, browser, Pass::Files);
+    while session.store.deciding() {
+        assert!(session.next(), "the library answered");
+        assert_eq!(session.links(id), linked, "while its file is written");
+    }
+    session.close();
+
+    let again = Session::open(&root);
+    assert_eq!(again.links(again.only()), linked);
+}
+
+#[test]
+fn a_file_sent_to_a_slot_is_linked_there_after_a_reopen() {
+    let root = Temp::new();
+    let mut session = Session::open(&root);
+    let id = session.create();
+    let class = ObjectClass::Program;
+    let at = Location::from_user(8, 1);
+    session.bench.device.pretend_attached();
+    let keyboard = session.bench.device.state.keyboard().cloned().unwrap();
+    let sent = session.bench.workspace.get(id).unwrap().bytes.to_vec();
+    session
+        .bench
+        .device
+        .pretend(crate::device::DeviceEvent::Sent {
+            id,
+            class,
+            at,
+            name: "Sent.ne5p".into(),
+            sent: crate::device::Payload::Bytes(sent),
+        });
+    let Bench {
+        log,
+        workspace,
+        tabs,
+        queue,
+        device,
+        ..
+    } = &mut session.bench;
+    device.poll(log, workspace, tabs, queue);
+    session.decided();
+    let name = session.bench.workspace.get(id).unwrap().name.clone();
+    session.close();
+
+    let again = Session::open(&root);
+    let entity = again.bench.workspace.get(again.named(&name)).unwrap();
+    let held = entity.held_on(&keyboard).expect("still linked");
+    assert_eq!(held.spot, Spot::at(at));
+}
+
+#[test]
+fn a_link_kept_on_one_keyboard_leaves_the_link_another_drawbar_kept_on_another() {
+    let root = Temp::new();
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let (here, there) = (electro("A1"), electro("B2"));
+    let mut first = Session::listed(&root);
+    let mut second = Session::listed(&root);
+    first.link(first.only(), &here, program_at(6));
+    second.link(second.only(), &there, program_at(7));
+    first.refresh();
+    let grand = first.bench.workspace.get(first.only()).unwrap();
+    assert_eq!(grand.held_on(&here), Some(&program_at(6)));
+    assert_eq!(grand.held_on(&there), Some(&program_at(7)));
+}
+
+/// How many entries this library's writers logged under `label`.
+fn logged(root: &Temp, label: &str) -> usize {
+    let entry = format!(r#""label":"{label}""#);
+    let writers = fs::read_dir(root.at(".drawbar/library/writers.2")).unwrap();
+    let segments = writers.flat_map(|writer| fs::read_dir(writer.unwrap().path()).unwrap());
+    let segments = segments.map(|segment| segment.unwrap().path());
+    let text = segments.filter_map(|segment| fs::read_to_string(segment).ok());
+    text.map(|text| text.lines().filter(|line| line.contains(&entry)).count())
+        .sum()
+}
+
+#[test]
+fn links_changed_in_one_pass_are_kept_as_one_change() {
+    let root = Temp::new();
+    for name in ["Grand.ne5p", "Tine.ne5p"] {
+        fs::write(root.at(name), Fresh::Program.bytes().unwrap()).unwrap();
+    }
+    let here = electro("A1");
+    let mut session = Session::listed(&root);
+    let (grand, tine) = (session.named("Grand.ne5p"), session.named("Tine.ne5p"));
+    session.bench.workspace.link(grand, &here, program_at(6));
+    session.link(tine, &here, program_at(7));
+    assert_eq!(logged(&root, "Link"), 1);
+    session.close();
+
+    let again = Session::listed(&root);
+    let held = |name| {
+        again
+            .bench
+            .workspace
+            .get(again.named(name))
+            .unwrap()
+            .held_on(&here)
+    };
+    assert_eq!(held("Grand.ne5p"), Some(&program_at(6)));
+    assert_eq!(held("Tine.ne5p"), Some(&program_at(7)));
+}
+
+#[test]
+fn undoing_the_tag_that_made_an_entity_of_a_linked_file_keeps_its_links() {
+    let root = Temp::new();
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let (here, there) = (electro("A1"), electro("B2"));
+    let mut session = Session::listed(&root);
+    let id = session.only();
+    session.tag(&[id], "Live");
+    session.link(id, &here, program_at(6));
+    session.unlink(id, &there, true);
+    let linked = session.links(id);
+    session.undo();
+    assert_eq!(session.worn(id), Vec::<String>::new());
+    assert_eq!(session.links(id), linked, "undone");
+    session.redo();
+    assert_eq!(session.worn(id), ["Live"]);
+    assert_eq!(session.links(id), linked, "redone");
+    session.close();
+
+    let again = Session::listed(&root);
+    assert_eq!(again.links(again.only()), linked);
+}
+
+#[test]
+fn a_link_made_where_the_library_cannot_keep_it_stays_for_the_session_and_is_said_once() {
+    let (root, _) = newer_drawbar_wrote();
+    for name in ["Grand.ne5p", "Tine.ne5p"] {
+        fs::write(root.at(name), Fresh::Program.bytes().unwrap()).unwrap();
+    }
+    let here = electro("A1");
+    let mut session = Session::listed(&root);
+    assert!(session.store.read_only().is_some());
+    let (grand, tine) = (session.named("Grand.ne5p"), session.named("Tine.ne5p"));
+    session.link(grand, &here, program_at(6));
+    session.link(tine, &here, program_at(7));
+    session.refresh();
+    let held = |id| {
+        session
+            .bench
+            .workspace
+            .get(id)
+            .unwrap()
+            .held_on(&here)
+            .cloned()
+    };
+    assert_eq!(held(grand), Some(program_at(6)));
+    assert_eq!(held(tine), Some(program_at(7)));
+    assert_eq!(
+        session.said("The links are kept only until drawbar closes"),
+        1
+    );
+}
+
+impl Session {
+    /// Drain what the instrument reported, as a frame does.
+    fn heard(&mut self) {
+        let Bench {
+            log,
+            workspace,
+            tabs,
+            queue,
+            device,
+            ..
+        } = &mut self.bench;
+        device.poll(log, workspace, tabs, queue);
+    }
+}
+
+#[test]
+fn bringing_in_a_slot_is_one_undo_and_once_undone_the_slot_is_newer_and_stays_there() {
+    let root = Temp::new();
+    let mut session = Session::open(&root);
+    let id = session.create();
+    session.sync();
+    let old = root.read("untitled.ne5p");
+    let new = with_gain(&old, "96");
+    let class = ObjectClass::Program;
+    let at = Location::from_user(1, 1);
+    let print = |bytes: &[u8]| crate::workspace::print_of(bytes).unwrap();
+    let device = &mut session.bench.device;
+    device.pretend_partitions(&crate::device::ELECTRO5);
+    device.pretend_geometry(class, &[("A", 1)]);
+    device.pretend_bodies(class, 1, &[Some(("untitled", print(&new).crc))]);
+    let keyboard = device.state.keyboard().cloned().unwrap();
+    let held = link::Held::new(class, at, "", print(&old)).unwrap();
+    session.link(id, &keyboard, held);
+    session.heard();
+    session.bench.sync();
+    session
+        .bench
+        .device
+        .pretend(crate::device::DeviceEvent::Got {
+            info: crate::device::reported(at, "untitled"),
+            origin: Origin::Device { class, at },
+            bytes: new.clone(),
+            why: crate::device::Purpose::Pull,
+        });
+    session.heard();
+    session.decided();
+    assert_eq!(root.read("untitled.ne5p"), new, "brought in");
+    let standing = |session: &Session| {
+        let entity = session.bench.workspace.get(id).unwrap();
+        crate::device::standing_of(&session.bench.device.state, entity).map(|it| it.standing)
+    };
+    assert_eq!(standing(&session), Some(crate::link::Standing::Same));
+
+    session.undo();
+    session.refocus();
+    session.read_all();
+    assert_eq!(root.read("untitled.ne5p"), old, "one step takes it back");
+    assert_eq!(session.only(), id);
+    assert_eq!(session.bytes(id), old);
+    let unsaved = session.bench.workspace.get(id).unwrap().is_unsaved();
+    assert!(!unsaved, "the document took its file back");
+    assert_eq!(standing(&session), Some(crate::link::Standing::Theirs));
+    session.heard();
+    let pulls = session.bench.device.queued().into_iter().filter(|cmd| {
+        matches!(
+            cmd,
+            crate::device::DeviceCmd::Get {
+                why: crate::device::Purpose::Pull,
+                ..
+            }
+        )
+    });
+    assert_eq!(pulls.count(), 1, "not brought in again");
+}
+
 /// Another program's write, made once the library has put a saved file in place and
 /// before the save is answered: the file, and the bytes written to it.
 static WRITTEN_AFTER_THE_PUT: std::sync::Mutex<Option<(std::path::PathBuf, Vec<u8>)>> =
@@ -11617,4 +12208,788 @@ fn a_file_another_program_writes_as_its_save_is_answered_is_seen_to_have_changed
         session.bytes(id) == theirs,
         "the document shows what its file holds"
     );
+}
+
+const fn print(crc: u32) -> Print {
+    Print { crc, len: 121 }
+}
+
+/// The link at `slot` once its file and slot agreed on each checksum of `crcs` in turn.
+fn synced(slot: u32, crcs: std::ops::RangeInclusive<u32>) -> link::Held {
+    crcs.fold(program_at(slot), |held, crc| {
+        held.agreed(Print { crc, len: 121 }, "")
+    })
+}
+
+/// Two drawbars on `root`, the second with its own state at `local`, that each linked
+/// Grand.ne5p before either saw the other's link, as while a sync is paused: here on
+/// `ours`, there on `theirs`.
+fn linked_unseen(root: &Temp, local: &Temp, ours: &Keyboard, theirs: &Keyboard) -> [Session; 2] {
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let mut here = Session::listed(root);
+    let mut there = Session::elsewhere(root, local);
+    let grand = here.named("Grand.ne5p");
+    here.link(grand, ours, program_at(6));
+    let grand = there.named("Grand.ne5p");
+    unseen(root, || there.link(grand, theirs, program_at(9)));
+    [here, there]
+}
+
+/// Two drawbars on `root` that both read Grand.ne5p linked to slot 6 on A1 and slot 9 on
+/// B2.
+fn linked_on_two(root: &Temp, local: &Temp) -> [Session; 2] {
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let mut here = Session::listed(root);
+    let grand = here.only();
+    here.link(grand, &electro("A1"), program_at(6));
+    here.link(grand, &electro("B2"), program_at(9));
+    let there = Session::elsewhere(root, local);
+    assert_eq!(there.links(there.only()), here.links(grand));
+    [here, there]
+}
+
+/// How many of `sessions` logged that they joined the entities two drawbars made of
+/// Grand.ne5p.
+fn joins_said(sessions: &[&Session]) -> usize {
+    let joined = "“Grand.ne5p”: joined the tags of entity";
+    sessions.iter().map(|session| session.said(joined)).sum()
+}
+
+fn held_on(session: &Session, keyboard: &str) -> Option<link::Held> {
+    let entity = session.bench.workspace.get(session.only()).unwrap();
+    entity.held_on(&electro(keyboard)).cloned()
+}
+
+#[test]
+fn a_file_two_drawbars_each_linked_unseen_keeps_both_links_once_they_are_joined() {
+    let (root, other) = (Temp::new(), Temp::new());
+    let [mut here, mut there] = linked_unseen(&root, &other, &electro("A1"), &electro("B2"));
+    here.refresh();
+    there.refresh();
+    assert_eq!(
+        joins_said(&[&here, &there]),
+        1,
+        "one drawbar joined the two"
+    );
+    for session in [&here, &there] {
+        assert_eq!(held_on(session, "A1"), Some(program_at(6)));
+        assert_eq!(held_on(session, "B2"), Some(program_at(9)));
+    }
+    here.close();
+    there.close();
+    let again = Session::listed(&root);
+    assert_eq!(held_on(&again, "A1"), Some(program_at(6)));
+    assert_eq!(held_on(&again, "B2"), Some(program_at(9)));
+}
+
+#[test]
+fn a_file_two_drawbars_each_linked_unseen_on_one_keyboard_shows_one_link_to_both() {
+    let (root, other) = (Temp::new(), Temp::new());
+    let [mut here, mut there] = linked_unseen(&root, &other, &electro("A1"), &electro("A1"));
+    here.refresh();
+    there.refresh();
+    here.refresh();
+    let shown = here.links(here.only());
+    let either = [program_at(6), program_at(9)].map(Some);
+    assert!(
+        matches!(&shown[..], [link] if either.contains(&link.held)),
+        "one of the two links: {shown:?}"
+    );
+    assert_eq!(there.links(there.only()), shown);
+    here.close();
+    there.close();
+    let again = Session::listed(&root);
+    assert_eq!(again.links(again.only()), shown);
+}
+
+#[test]
+fn a_sync_here_and_a_link_to_another_keyboard_there_unseen_both_stay() {
+    let (root, other) = (Temp::new(), Temp::new());
+    let [mut here, mut there] = linked_on_two(&root, &other);
+    let (ours, theirs) = (here.only(), there.only());
+    here.link(ours, &electro("A1"), synced(6, 1..=1));
+    there.link(theirs, &electro("C3"), program_at(3));
+    here.refresh();
+    there.refresh();
+    for session in [&here, &there] {
+        assert_eq!(held_on(session, "A1"), Some(synced(6, 1..=1)));
+        assert_eq!(held_on(session, "B2"), Some(program_at(9)));
+        assert_eq!(held_on(session, "C3"), Some(program_at(3)));
+    }
+    here.link(ours, &electro("A1"), synced(6, 1..=2));
+    there.refresh();
+    here.close();
+    for session in [&there, &Session::listed(&root)] {
+        assert_eq!(held_on(session, "A1"), Some(synced(6, 1..=2)));
+        assert_eq!(held_on(session, "B2"), Some(program_at(9)));
+        assert_eq!(held_on(session, "C3"), Some(program_at(3)));
+    }
+}
+
+#[test]
+fn two_drawbars_that_each_settle_links_left_apart_show_the_same_links() {
+    let (root, other) = (Temp::new(), Temp::new());
+    let [mut here, mut there] = linked_on_two(&root, &other);
+    let (ours, theirs) = (here.only(), there.only());
+    here.link(ours, &electro("A1"), synced(6, 1..=1));
+    there.link(theirs, &electro("B2"), synced(9, 1..=1));
+    here.refresh();
+    there.refresh();
+    here.link(ours, &electro("C3"), program_at(3));
+    there.link(theirs, &electro("D4"), program_at(4));
+    here.refresh();
+    there.refresh();
+    for session in [&here, &there] {
+        assert_eq!(held_on(session, "A1"), Some(synced(6, 1..=1)));
+        assert_eq!(held_on(session, "B2"), Some(synced(9, 1..=1)));
+        assert_eq!(held_on(session, "C3"), Some(program_at(3)));
+        assert_eq!(held_on(session, "D4"), Some(program_at(4)));
+    }
+}
+
+#[test]
+fn a_link_removed_here_stays_removed_when_another_drawbar_synced_another_keyboard_unseen() {
+    let (root, other) = (Temp::new(), Temp::new());
+    let [mut here, mut there] = linked_on_two(&root, &other);
+    let (ours, theirs) = (here.only(), there.only());
+    here.unlink(ours, &electro("A1"), false);
+    there.link(theirs, &electro("B2"), synced(9, 1..=1));
+    here.refresh();
+    there.refresh();
+    for session in [&here, &there] {
+        assert_eq!(held_on(session, "A1"), None);
+        assert_eq!(held_on(session, "B2"), Some(synced(9, 1..=1)));
+    }
+}
+
+#[test]
+fn a_file_kept_off_here_stays_off_when_another_drawbar_synced_another_keyboard_unseen() {
+    let (root, other) = (Temp::new(), Temp::new());
+    let [mut here, mut there] = linked_on_two(&root, &other);
+    let (ours, theirs) = (here.only(), there.only());
+    here.unlink(ours, &electro("A1"), true);
+    there.link(theirs, &electro("B2"), synced(9, 1..=1));
+    here.refresh();
+    there.refresh();
+    for session in [&here, &there] {
+        let entity = session.bench.workspace.get(session.only()).unwrap();
+        assert!(entity.kept_off(&electro("A1")), "{:?}", entity.links);
+        assert_eq!(held_on(session, "B2"), Some(synced(9, 1..=1)));
+    }
+}
+
+#[test]
+fn undoing_a_tag_after_another_drawbar_linked_the_file_keeps_the_link() {
+    let (root, other) = (Temp::new(), Temp::new());
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let mut here = Session::listed(&root);
+    let grand = here.only();
+    here.link(grand, &electro("A1"), program_at(6));
+    let mut there = Session::elsewhere(&root, &other);
+    here.tag(&[grand], "Live");
+    there.link(there.only(), &electro("B2"), program_at(9));
+    here.refresh();
+    here.undo();
+    assert_eq!(here.worn(grand), Vec::<String>::new());
+    assert_eq!(held_on(&here, "A1"), Some(program_at(6)));
+    assert_eq!(held_on(&here, "B2"), Some(program_at(9)));
+}
+
+/// How many writes the library's hidden folder holds under `links`, and under
+/// `links agreed`, once every drawbar has closed.
+fn stored_links(root: &Temp) -> (usize, usize) {
+    let mut held = (0, 0);
+    let mut dirs = vec![root.at(".drawbar")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
+            held.0 += text.matches(r#""key":"links""#).count();
+            held.1 += text.matches(r#""key":"links agreed""#).count();
+        }
+    }
+    held
+}
+
+#[test]
+fn a_file_synced_again_and_again_keeps_one_write_under_each_key_of_links() {
+    let root = Temp::new();
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let mut session = Session::listed(&root);
+    let grand = session.only();
+    for crc in 1..=20 {
+        session.link(grand, &electro("A1"), synced(6, 1..=crc));
+    }
+    session.close();
+    let again = Session::listed(&root);
+    let last = synced(6, 1..=20);
+    assert_eq!(held_on(&again, "A1"), Some(last), "the last agreement");
+    again.close();
+    assert_eq!(stored_links(&root), (1, 1), "members, agreed");
+}
+
+#[test]
+fn a_file_linked_to_another_slot_here_stays_there_when_another_drawbar_synced_another_keyboard_unseen(
+) {
+    let (root, other) = (Temp::new(), Temp::new());
+    let [mut here, mut there] = linked_on_two(&root, &other);
+    let (ours, theirs) = (here.only(), there.only());
+    let base = Print { crc: 50, len: 121 };
+    let moved = link::Held::new(
+        ObjectClass::Program,
+        Location { bank: 0, slot: 2 },
+        "",
+        base,
+    )
+    .unwrap();
+    here.link(ours, &electro("A1"), moved.clone());
+    there.link(theirs, &electro("B2"), synced(9, 1..=1));
+    here.refresh();
+    there.refresh();
+    for session in [&here, &there] {
+        assert_eq!(held_on(session, "A1"), Some(moved.clone()));
+        assert_eq!(held_on(session, "B2"), Some(synced(9, 1..=1)));
+    }
+}
+
+#[test]
+fn what_two_drawbars_each_agreed_on_unseen_outlasts_the_join_of_their_links() {
+    let (root, other) = (Temp::new(), Temp::new());
+    let [mut here, mut there] = linked_unseen(&root, &other, &electro("A1"), &electro("B2"));
+    let (ours, theirs) = (here.only(), there.only());
+    here.link(ours, &electro("A1"), synced(6, 1..=2));
+    let again = program_at(9).agreed(Print { crc: 3, len: 121 }, "");
+    there.link(theirs, &electro("B2"), again.clone());
+    here.refresh();
+    there.refresh();
+    assert_eq!(
+        joins_said(&[&here, &there]),
+        1,
+        "one drawbar joined the two"
+    );
+    here.refresh();
+    here.close();
+    there.close();
+    let after = Session::listed(&root);
+    assert_eq!(held_on(&after, "A1"), Some(synced(6, 1..=2)));
+    assert_eq!(held_on(&after, "B2"), Some(again));
+}
+
+#[test]
+fn two_drawbars_that_each_synced_one_slot_unseen_show_one_of_the_two_to_both() {
+    let (root, other) = (Temp::new(), Temp::new());
+    let [mut here, mut there] = linked_on_two(&root, &other);
+    let (ours, theirs) = (here.only(), there.only());
+    here.link(ours, &electro("A1"), program_at(6).agreed(print(1), ""));
+    there.link(theirs, &electro("A1"), program_at(6).agreed(print(2), ""));
+    here.refresh();
+    there.refresh();
+    let shown = held_on(&here, "A1");
+    let synced = [1, 2].map(|crc| Some(program_at(6).agreed(print(crc), "")));
+    assert!(synced.contains(&shown), "{shown:?}");
+    assert_eq!(held_on(&there, "A1"), shown);
+    assert_eq!(held_on(&there, "B2"), Some(program_at(9)));
+}
+
+#[test]
+fn undoing_the_tag_that_made_an_entity_of_a_synced_file_keeps_what_it_agreed_on() {
+    let root = Temp::new();
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let mut session = Session::listed(&root);
+    let id = session.only();
+    session.tag(&[id], "Live");
+    session.link(id, &electro("A1"), program_at(6));
+    session.link(id, &electro("A1"), synced(6, 1..=3));
+    session.undo();
+    assert_eq!(session.worn(id), Vec::<String>::new());
+    assert_eq!(held_on(&session, "A1"), Some(synced(6, 1..=3)));
+    session.close();
+    assert_eq!(
+        held_on(&Session::listed(&root), "A1"),
+        Some(synced(6, 1..=3))
+    );
+}
+
+/// A link that agreed again, then was unlinked or kept off, and made again at the same
+/// slot with another base, while the other drawbar synced another keyboard unseen and
+/// so stored the file's links again.
+#[test]
+fn a_file_linked_again_at_one_slot_is_not_read_by_what_it_agreed_on_before_it_was_unlinked() {
+    for apart in [false, true] {
+        let (root, other) = (Temp::new(), Temp::new());
+        let [mut here, mut there] = linked_on_two(&root, &other);
+        let (ours, theirs) = (here.only(), there.only());
+        here.link(ours, &electro("A1"), synced(6, 1..=2));
+        there.refresh();
+        here.unlink(ours, &electro("A1"), apart);
+        let again = Location { bank: 0, slot: 6 };
+        let again = link::Held::new(ObjectClass::Program, again, "", print(50)).unwrap();
+        here.link(ours, &electro("A1"), again.clone());
+        there.link(theirs, &electro("B2"), synced(9, 1..=1));
+        here.refresh();
+        there.refresh();
+        for session in [&here, &there] {
+            assert_eq!(held_on(session, "A1"), Some(again.clone()), "{apart}");
+            assert_eq!(held_on(session, "B2"), Some(synced(9, 1..=1)));
+        }
+        here.close();
+        there.close();
+        let after = Session::listed(&root);
+        assert_eq!(held_on(&after, "A1"), Some(again), "{apart}");
+        assert_eq!(held_on(&after, "B2"), Some(synced(9, 1..=1)));
+    }
+}
+
+#[test]
+fn a_file_moved_to_another_slot_here_is_not_read_by_what_its_old_slot_agreed_on_elsewhere() {
+    let (root, other) = (Temp::new(), Temp::new());
+    let [mut here, mut there] = linked_on_two(&root, &other);
+    let (ours, theirs) = (here.only(), there.only());
+    there.link(theirs, &electro("A1"), synced(6, 1..=2));
+    here.link(ours, &electro("A1"), program_at(2));
+    here.refresh();
+    there.refresh();
+    for session in [&here, &there] {
+        assert_eq!(held_on(session, "A1"), Some(program_at(2)));
+        assert_eq!(held_on(session, "B2"), Some(program_at(9)));
+    }
+}
+
+/// Each step of a link's life, taken by a drawbar that then closes, and how many writes
+/// the library holds after it under `links` and under `links agreed`.
+#[test]
+fn a_link_made_and_the_first_keep_off_each_add_a_member_and_a_sync_or_an_unlink_adds_none() {
+    let root = Temp::new();
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let a1 = electro("A1");
+    let step = |change: &dyn Fn(&mut Session, u64)| {
+        let mut session = Session::listed(&root);
+        let grand = session.only();
+        change(&mut session, grand);
+        session.close();
+        stored_links(&root)
+    };
+    let held = [
+        step(&|session, id| session.link(id, &a1, program_at(6))),
+        step(&|session, id| session.link(id, &a1, synced(6, 1..=1))),
+        step(&|session, id| session.link(id, &a1, synced(6, 1..=9))),
+        step(&|session, id| session.unlink(id, &a1, false)),
+        step(&|session, id| session.link(id, &a1, program_at(6))),
+        step(&|session, id| session.link(id, &a1, program_at(2))),
+        step(&|session, id| session.link(id, &a1, program_at(6))),
+        step(&|session, id| session.unlink(id, &a1, true)),
+        step(&|session, id| session.link(id, &a1, program_at(6))),
+        step(&|session, id| session.unlink(id, &a1, false)),
+        step(&|session, id| session.link(id, &a1, synced(6, 1..=1))),
+        step(&|session, id| session.unlink(id, &a1, true)),
+        step(&|session, id| session.link(id, &a1, program_at(6))),
+    ];
+    let members = [1, 1, 1, 1, 2, 3, 4, 5, 6, 6, 7, 7, 8];
+    let agreed = [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
+    assert_eq!(held.map(|(members, _)| members), members);
+    assert_eq!(held.map(|(_, agreed)| agreed), agreed);
+}
+
+/// Two drawbars that take turns syncing one file, each reading the other's turn first,
+/// hold as many writes after twenty turns as after ten.
+#[test]
+fn two_drawbars_syncing_one_file_in_turn_add_no_write_as_they_go_on() {
+    let held_after = |turns: u32| {
+        let (root, other) = (Temp::new(), Temp::new());
+        let [mut here, mut there] = linked_on_two(&root, &other);
+        for turn in 1..=turns {
+            let session = match turn % 2 {
+                0 => &mut here,
+                _ => &mut there,
+            };
+            session.refresh();
+            let id = session.only();
+            session.link(id, &electro("A1"), synced(6, 1..=turn));
+        }
+        here.refresh();
+        let last = held_on(&here, "A1").expect("linked");
+        assert_eq!(last.base.crc, turns, "the last turn");
+        here.close();
+        there.close();
+        stored_links(&root)
+    };
+    let ten = held_after(10);
+    assert!(ten.0 > 0 && ten.1 > 0, "counted: {ten:?}");
+    assert_eq!(ten, held_after(20));
+}
+
+/// A piano is linked by the name the keyboard keeps it under, here on a keyboard that
+/// reports no serial. A Sync that sends it under that name adds no member; one that sends
+/// it under another name is a link to another slot.
+#[test]
+fn a_piano_synced_under_its_name_keeps_its_member_and_under_another_name_gains_one() {
+    let root = Temp::new();
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let keyboard = Keyboard {
+        model: "Nord Electro 5".into(),
+        serial: None,
+    };
+    let piano = |name: &str, crc| {
+        let at = Location { bank: 0, slot: 0 };
+        link::Held::new(ObjectClass::Piano, at, name, print(crc)).unwrap()
+    };
+    let mut session = Session::listed(&root);
+    let id = session.only();
+    session.link(id, &keyboard, piano("Grand", 1));
+    session.link(id, &keyboard, piano("Grand", 1).agreed(print(2), "Grand"));
+    session.close();
+    assert_eq!(stored_links(&root), (1, 1), "members, agreed");
+
+    let mut session = Session::listed(&root);
+    let id = session.only();
+    let linked = session.bench.workspace.get(id).unwrap().held_on(&keyboard);
+    assert_eq!(linked, Some(&piano("Grand", 1).agreed(print(2), "Grand")));
+    session.link(id, &keyboard, piano("Grand Lid", 2));
+    session.close();
+    assert_eq!(stored_links(&root).0, 2, "members");
+}
+
+/// A program slot renamed on the keyboard changes only the name its link records: the
+/// member stays, and the name goes with what the two agreed on.
+#[test]
+fn a_slot_renamed_on_the_keyboard_keeps_its_member() {
+    let root = Temp::new();
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let at = Location { bank: 0, slot: 6 };
+    let named = |name: &str| link::Held::new(ObjectClass::Program, at, name, print(7)).unwrap();
+    let mut session = Session::listed(&root);
+    let id = session.only();
+    session.link(id, &electro("A1"), named("Lead"));
+    session.link(id, &electro("A1"), named("Lead").agreed(print(7), "Solo"));
+    session.close();
+    let again = Session::listed(&root);
+    assert_eq!(held_on(&again, "A1"), Some(named("Solo")));
+    again.close();
+    assert_eq!(stored_links(&root), (1, 1), "members, agreed");
+}
+
+/// The link `made` once its file and slot agreed on each checksum of `crcs` in turn.
+fn agreed_on(made: link::Held, crcs: &[u32]) -> link::Held {
+    let agreed = |held: link::Held, crc: &u32| held.agreed(print(*crc), "");
+    crcs.iter().fold(made, agreed)
+}
+
+/// How many times a link is stored before another drawbar reads it, in the tests of a
+/// later agreement meeting a copy of an earlier one. The later one is stored once more:
+/// after 1 its entry's text sorts after the copy's, and after 9 before it.
+const STORED: [u32; 2] = [1, 9];
+
+/// Both drawbars read A1 as agreed on `seen`, which this one stored `stored` times, an
+/// odd number, turning it back to the link as it was made between. This one then syncs
+/// it on through `since` while the other, not having read that, syncs B2 and so stores
+/// the file's links with its copy of the older agreement. The sessions, and A1 as synced
+/// here.
+fn synced_past_a_copy(
+    [root, other]: [&Temp; 2],
+    seen: &[u32],
+    since: &[u32],
+    stored: u32,
+) -> ([Session; 2], link::Held) {
+    let [mut here, mut there] = linked_on_two(root, other);
+    let (ours, theirs) = (here.only(), there.only());
+    let before = agreed_on(program_at(6), seen);
+    for turn in 1..=stored {
+        let held = match turn % 2 {
+            1 => before.clone(),
+            _ => program_at(6),
+        };
+        here.link(ours, &electro("A1"), held);
+    }
+    there.refresh();
+    let after = agreed_on(before, since);
+    here.link(ours, &electro("A1"), after.clone());
+    there.link(theirs, &electro("B2"), synced(9, 1..=1));
+    here.refresh();
+    there.refresh();
+    ([here, there], after)
+}
+
+/// A Sync of a link that another drawbar logged after a part of its history the folder
+/// does not hold yet cannot be taken, so it is not kept apart, and is merged once that
+/// part arrives.
+#[test]
+fn a_sync_of_a_link_after_history_a_sync_has_not_brought_is_not_listed() {
+    let root = Temp::new();
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let mut ours = Session::listed(&root);
+    let grand = ours.only();
+    ours.link(grand, &electro("A1"), program_at(6));
+    let other = Temp::new();
+    let mut theirs = Session::elsewhere(&root, &other);
+    let id = theirs.only();
+    theirs.tag(&[id], "Sunday");
+    theirs.close();
+    let mut theirs = Session::elsewhere(&root, &other);
+    let id = theirs.only();
+    theirs.link(id, &electro("A1"), synced(6, 1..=1));
+    theirs.settle();
+    let held = Temp::new();
+    let (snapshot, away) = snapshot_moved_away(&root, &held);
+
+    ours.refresh();
+    assert_eq!(ours.bench.browser.folders.kept(), Vec::new());
+    assert_eq!(held_on(&ours, "A1"), Some(program_at(6)));
+
+    fs::rename(&away, &snapshot).unwrap();
+    ours.settle();
+    assert_eq!(held_on(&ours, "A1"), Some(synced(6, 1..=1)));
+}
+
+/// A forked writer's branch holds a tag and a Sync of a link, and the library has synced
+/// that link on since. The branch lists the Sync as a change that cannot be taken, so it
+/// stays to be dismissed. Taking the branch takes its tag and leaves the link as the
+/// library has it.
+#[test]
+fn taking_changes_kept_apart_leaves_what_a_link_agreed_on_since() {
+    let root = Temp::new();
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let mut first = Session::open(&root);
+    let grand = first.only();
+    first.link(grand, &electro("A1"), program_at(6));
+    first.close();
+    let copy = Temp::new();
+    copy_tree(&root.local(), &copy.0);
+    let mut here = Session::open(&root);
+    let mut there = Session::open_at(&root, &copy.0);
+    let (ours, theirs) = (here.only(), there.only());
+    here.link(ours, &electro("A1"), synced(6, 1..=1));
+    here.tag(&[ours], "Here");
+    there.tag(&[theirs], "There");
+    here.settle();
+    there.settle();
+    assert_eq!(held_on(&here, "A1"), Some(program_at(6)), "kept apart");
+    let later = synced(6, 1..=2);
+    here.link(ours, &electro("A1"), later.clone());
+
+    let kept = here.kept("gains the tag “Here”");
+    let mut rows = kept.rows.iter();
+    let agreed = rows.find(|row| row.said.contains("links agreed"));
+    assert!(!agreed.expect("listed").takes, "{:?}", kept.rows);
+    here.take_kept(kept.run, Vec::new());
+    assert_eq!(here.said("did not change as asked"), 0);
+    assert_eq!(here.worn(ours), ["Here"]);
+    assert_eq!(held_on(&here, "A1"), Some(later));
+    here.dismiss_kept(kept.run);
+    let left = here.bench.browser.folders.kept().iter();
+    assert_eq!(left.filter(|left| left.run == kept.run).count(), 0);
+}
+
+/// A forked writer's branch made an entity of a file, tagged it, and synced a link of
+/// it. A take that names only the Sync, which cannot be taken, takes nothing: the entity
+/// is not made without its tag.
+#[test]
+fn a_take_that_names_only_what_a_link_agreed_on_takes_nothing() {
+    let root = Temp::new();
+    for name in ["Grand.ne5p", "Reed.ne5p"] {
+        fs::write(root.at(name), Fresh::Program.bytes().unwrap()).unwrap();
+    }
+    let mut first = Session::open(&root);
+    first.tag(&[first.named("Grand.ne5p")], "New");
+    first.close();
+    let copy = Temp::new();
+    copy_tree(&root.local(), &copy.0);
+    let mut here = Session::open(&root);
+    let mut there = Session::open_at(&root, &copy.0);
+    let reed = here.named("Reed.ne5p");
+    here.tag(&[reed], "Here");
+    here.link(reed, &electro("A1"), program_at(6));
+    here.link(reed, &electro("A1"), synced(6, 1..=1));
+    there.tag(&[there.named("Grand.ne5p")], "There");
+    here.settle();
+    there.settle();
+
+    let kept = here.kept("links agreed");
+    let mut rows = kept.rows.iter();
+    let agreed = rows.find(|row| row.said.contains("links agreed"));
+    here.take_kept(kept.run, vec![agreed.expect("listed").key.clone()]);
+    assert_eq!(here.kept("links agreed").rows, kept.rows);
+}
+
+/// A drawbar's own data is copied, and both copies sync a link the library held as
+/// synced. The first closes before the second writes, so what it agreed on replaced an
+/// agreement the library no longer holds: the library reads the link as made, and only
+/// taking that change settles it. Taken after a Sync made since, it leaves that Sync, and
+/// the cards can then be dismissed.
+#[test]
+fn a_link_agreement_only_a_take_settles_is_settled_as_the_library_holds_it() {
+    let root = Temp::new();
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let mut first = Session::open(&root);
+    let grand = first.only();
+    first.link(grand, &electro("A1"), program_at(6));
+    first.link(grand, &electro("A1"), synced(6, 1..=1));
+    first.close();
+    let copy = Temp::new();
+    copy_tree(&root.local(), &copy.0);
+    let mut here = Session::open(&root);
+    let mut there = Session::open_at(&root, &copy.0);
+    let (ours, theirs) = (here.only(), there.only());
+    here.link(ours, &electro("A1"), synced(6, 1..=2));
+    here.link(ours, &electro("A1"), synced(6, 1..=3));
+    here.close();
+    there.link(theirs, &electro("A1"), synced(6, 1..=4));
+    there.close();
+
+    let mut here = Session::open(&root);
+    here.settle();
+    assert_eq!(held_on(&here, "A1"), Some(program_at(6)), "as made");
+    let since = program_at(6).agreed(print(9), "");
+    here.link(here.only(), &electro("A1"), since.clone());
+    let kept = here.bench.browser.folders.kept().to_vec();
+    let forgotten = |kept: &crate::folders::Kept| kept.rows.iter().any(|row| row.forgotten);
+    let card = kept.iter().find(|kept| forgotten(kept)).expect("one");
+    assert!(card.rows[0].takes, "{:?}", card.rows);
+    here.take_kept(card.run, vec![card.rows[0].key.clone()]);
+    assert_eq!(here.said("did not change as asked"), 0);
+    assert_eq!(held_on(&here, "A1"), Some(since));
+    for kept in here.bench.browser.folders.kept().to_vec() {
+        assert!(!forgotten(&kept), "{:?}", kept.rows);
+        here.dismiss_kept(kept.run);
+    }
+    assert_eq!(here.bench.browser.folders.kept(), []);
+}
+
+/// A slot synced to another version, back, and to the other again: the last agreement
+/// and the one before each know the other's base. The copy another drawbar's write
+/// carries does not stand for the later one, so the slot going back reads as older.
+#[test]
+fn a_sync_outranks_the_copy_of_the_agreement_it_grew_from_though_each_knows_the_other() {
+    for stored in STORED {
+        let (root, other) = (Temp::new(), Temp::new());
+        let ([here, there], after) = synced_past_a_copy([&root, &other], &[1, 7], &[1], stored);
+        for session in [&here, &there] {
+            let held = held_on(session, "A1").expect("linked");
+            assert_eq!(held, after, "{stored}");
+            let back = There::Holds {
+                crc: Some(7),
+                len: 121,
+            };
+            assert_eq!(standing(&held, Some(print(1)), back), Standing::Ahead);
+        }
+    }
+}
+
+/// Nine agreements on, the last no longer knows the base of the one another drawbar's
+/// write carries a copy of, and that copy orders greater.
+#[test]
+fn a_sync_outranks_the_copy_of_an_agreement_its_history_has_forgotten() {
+    for stored in STORED {
+        let (root, other) = (Temp::new(), Temp::new());
+        let since: Vec<u32> = (2..=10).collect();
+        let ([mut here, mut there], after) =
+            synced_past_a_copy([&root, &other], &[200], &since, stored);
+        assert!(!after.knew(200), "forgotten");
+        for session in [&here, &there] {
+            assert_eq!(held_on(session, "A1"), Some(after.clone()), "{stored}");
+        }
+        let theirs = there.only();
+        there.link(theirs, &electro("C3"), program_at(3));
+        here.refresh();
+        here.close();
+        there.close();
+        let again = Session::listed(&root);
+        assert_eq!(held_on(&again, "A1"), Some(after), "{stored}");
+        assert_eq!(held_on(&again, "C3"), Some(program_at(3)));
+    }
+}
+
+/// Neither drawbar sees the other: one syncs the link as it was, the other unlinks it and
+/// links the same slot again at another base.
+#[test]
+fn a_link_made_again_here_is_not_read_by_a_sync_of_the_one_it_replaced_elsewhere() {
+    let (root, other) = (Temp::new(), Temp::new());
+    let [mut here, mut there] = linked_on_two(&root, &other);
+    let (ours, theirs) = (here.only(), there.only());
+    there.link(theirs, &electro("A1"), synced(6, 1..=1));
+    here.unlink(ours, &electro("A1"), false);
+    let again = Location { bank: 0, slot: 6 };
+    let again = link::Held::new(ObjectClass::Program, again, "", print(50)).unwrap();
+    here.link(ours, &electro("A1"), again.clone());
+    here.refresh();
+    there.refresh();
+    for session in [&here, &there] {
+        assert_eq!(held_on(session, "A1"), Some(again.clone()));
+    }
+}
+
+/// A link synced three times, unlinked or kept off, made again at the same slot and base
+/// and synced once, while the other drawbar, which read only the three, syncs another
+/// keyboard and so stores what it read again.
+#[test]
+fn a_link_made_again_as_it_was_first_made_is_not_read_by_what_the_one_before_it_agreed_on() {
+    for apart in [false, true] {
+        let (root, other) = (Temp::new(), Temp::new());
+        let [mut here, mut there] = linked_on_two(&root, &other);
+        let (ours, theirs) = (here.only(), there.only());
+        for crc in 1..=3 {
+            here.link(ours, &electro("A1"), synced(6, 1..=crc));
+        }
+        there.refresh();
+        here.unlink(ours, &electro("A1"), apart);
+        here.link(ours, &electro("A1"), program_at(6));
+        let again = program_at(6).agreed(print(50), "");
+        here.link(ours, &electro("A1"), again.clone());
+        there.link(theirs, &electro("B2"), synced(9, 1..=1));
+        assert_eq!(held_on(&there, "A1"), Some(synced(6, 1..=3)), "apart");
+        here.refresh();
+        there.refresh();
+        for session in [&here, &there] {
+            assert_eq!(held_on(session, "A1"), Some(again.clone()), "{apart}");
+            assert_eq!(held_on(session, "B2"), Some(synced(9, 1..=1)));
+        }
+        here.close();
+        there.close();
+        let after = Session::listed(&root);
+        assert_eq!(held_on(&after, "A1"), Some(again), "{apart}");
+    }
+}
+
+/// One drawbar unlinks a file while the other, not seeing that, syncs it. Once each has
+/// read the other, the file is linked again to the same slot at the same base.
+#[test]
+fn a_link_made_again_after_a_sync_of_the_unlinked_one_elsewhere_reads_as_it_is_made() {
+    let (root, other) = (Temp::new(), Temp::new());
+    let [mut here, mut there] = linked_on_two(&root, &other);
+    let (ours, theirs) = (here.only(), there.only());
+    here.unlink(ours, &electro("A1"), false);
+    there.link(theirs, &electro("A1"), synced(6, 1..=1));
+    here.refresh();
+    there.refresh();
+    for session in [&here, &there] {
+        assert_eq!(held_on(session, "A1"), None, "unlinked");
+    }
+    here.link(ours, &electro("A1"), program_at(6));
+    there.refresh();
+    for session in [&here, &there] {
+        assert_eq!(held_on(session, "A1"), Some(program_at(6)));
+    }
+    here.close();
+    there.close();
+    assert_eq!(held_on(&Session::listed(&root), "A1"), Some(program_at(6)));
+}
+
+/// toshokan refuses the undo of the change that made an entity once another drawbar
+/// wrote to it, so an undo ends only an entity that holds this drawbar's writes alone.
+#[test]
+fn the_tag_that_made_an_entity_another_drawbar_linked_since_is_not_undone() {
+    let (root, other) = (Temp::new(), Temp::new());
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let mut here = Session::listed(&root);
+    let grand = here.only();
+    here.tag(&[grand], "Live");
+    let mut there = Session::elsewhere(&root, &other);
+    there.link(there.only(), &electro("B2"), program_at(9));
+    here.refresh();
+    here.undo();
+    assert_eq!(here.worn(grand), ["Live"], "not undone");
+    assert_eq!(held_on(&here, "B2"), Some(program_at(9)));
 }
