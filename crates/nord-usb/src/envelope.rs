@@ -71,9 +71,9 @@ pub fn rescue_name_for(info: &ProgramInfo) -> String {
     )
 }
 
-/// The longest occupant's name, in bytes, a rescue's file name carries. It
-/// leaves room under the 255 bytes of a file name for the rest of it, a number that makes
-/// it free, and [`PARTIAL`].
+/// The longest occupant's name, in bytes, a rescue's file name carries. It leaves room
+/// under the 255 bytes of a file name for the rest of it and the longest name a caller
+/// derives from it, as `nord`'s `.link-100.partial` probe.
 const LONGEST_NAME: usize = 160;
 
 /// What a rescue's file name says.
@@ -87,8 +87,9 @@ pub struct Rescued {
 
 impl Rescued {
     /// What `file_name` says, where it is a whole rescue's ([`is_rescue`]) as
-    /// [`rescue_name_for`] names one. Whatever follows the location or the parenthesized
-    /// name, such as a number that made the name free, is ignored.
+    /// [`rescue_name_for`] names one. The location ends the name or is followed by `.`, a
+    /// space or `-`. Whatever follows it or the parenthesized name, such as a number that
+    /// made the name free, is ignored.
     pub fn parse(file_name: &str) -> Option<Rescued> {
         if !is_rescue(file_name) {
             return None;
@@ -99,6 +100,11 @@ impl Rescued {
             .find(|c: char| !c.is_ascii_digit())
             .unwrap_or(rest.len());
         let (slot, rest) = rest.split_at(digits);
+        if !bank.bytes().all(|b| b.is_ascii_digit())
+            || !(rest.is_empty() || rest.starts_with(['.', ' ', '-']))
+        {
+            return None;
+        }
         let (bank, slot): (u32, u32) = (bank.parse().ok()?, slot.parse().ok()?);
         if bank == 0 || slot == 0 {
             return None;
@@ -598,8 +604,14 @@ mod tests {
         assert_eq!(file, "nord-rescued-1-1.ne5p");
         let fits = "a".repeat(LONGEST_NAME);
         let file = rescue_name_for(&occupant(at, "ne5p", &fits));
-        assert!(file.len() + "-100".len() + PARTIAL.len() <= 255, "{file}");
-        assert_eq!(Rescued::parse(&file).map(|r| r.name), Some(fits));
+        assert_eq!(Rescued::parse(&file).map(|r| r.name), Some(fits.clone()));
+        let farthest = Location {
+            bank: u32::MAX,
+            slot: u32::MAX,
+        };
+        let file = rescue_name_for(&occupant(farthest, "ne5p", &fits));
+        let probe = format!("{file}.link-100{PARTIAL}");
+        assert!(probe.len() <= 255, "{probe}");
     }
 
     /// A copy numbered to make its name free, by `nord` or by a library, still says
@@ -625,6 +637,8 @@ mod tests {
         );
         assert_eq!(rescued("nord-rescued-0-4.npno"), None);
         assert_eq!(rescued("nord-rescued-notes.npno"), None);
+        assert_eq!(rescued("nord-rescued-+1-4 (Grand).ne5p"), None);
+        assert_eq!(rescued("nord-rescued-1-4foo.ne5p"), None);
         assert_eq!(rescued("Grand.npno"), None);
     }
 
