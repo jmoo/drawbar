@@ -19,7 +19,8 @@ Sound Manager. [Check support for your keyboard](../getting-started/support.md#u
 If your instrument doesn't appear, check [browser USB support](../getting-started/support.md#usb)
 or [USB permissions on Linux](../getting-started/install.md#connecting-on-linux).
 
-![drawbar's whole window with an instrument attached. On the left, This computer holds the demo sounds, and the instrument's Pianos folder is open below it. In the center, the demo piano drawbar-tine is open on its Key map, Trim to fit, Playback, Velocity layers and Roots. On the right, the inspector shows Selection, Tags and Room.](../assets/screenshot.png)
+![drawbar's whole window with an instrument attached. On the left, This computer holds the Demo sounds folder with drawbar-tine selected, and the instrument's Pianos folder is open below it. In the center, the demo piano drawbar-tine is open on its Key map, Trim to fit, Playback, Velocity layers and Roots. On the right, the inspector shows Selection, Tags, Played by and Room.](../assets/screenshot-light.png#gh-light-mode-only)
+![drawbar's whole window with an instrument attached. On the left, This computer holds the Demo sounds folder with drawbar-tine selected, and the instrument's Pianos folder is open below it. In the center, the demo piano drawbar-tine is open on its Key map, Trim to fit, Playback, Velocity layers and Roots. On the right, the inspector shows Selection, Tags, Played by and Room.](../assets/screenshot.png#gh-dark-mode-only)
 
 ## Folders and slots
 
@@ -52,10 +53,11 @@ to a slot.
 <details>
 <summary>Names of samples and pianos</summary>
 
-A file's name, without its extension, becomes the slot name. The instrument
-keeps one sample or piano of each name in a folder, so if the name is already
-in use, the file goes on Sync to replace that slot. Rename your file first
-to keep both.
+A file's name, without its extension, becomes the slot name. A recovery copy
+with a name in parentheses, such as `nord-rescued-1-4 (Grand).npno`, gives the
+slot that name. The instrument keeps one sample or piano of each name in a
+folder, so if the name is already in use, the file goes on Sync to replace that
+slot. Rename your file first to keep both.
 
 Samples and pianos cannot be renamed or duplicated on the instrument. Copy one
 to this computer, rename the copy and send it.

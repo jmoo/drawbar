@@ -32,7 +32,9 @@ nord program put louder.ne5p 7:4
 
 Read the destination and the name of the current occupant when prompted. Press
 Enter to cancel or type `y` to continue. The slot takes its new name from the
-file. Use `--yes` to answer in advance when scripting a write.
+file. A recovery copy with a name in parentheses, such as
+`nord-rescued-7-50 (Grand).ne5p`, gives the slot that name. Use `--yes` to
+answer in advance when scripting a write.
 
 ## Organize slots
 
@@ -53,15 +55,16 @@ sounds. For a song and all its dependencies, [read a bundle](files.md#bundles).
 
 Before replacing an occupied program, song, sample or piano, `nord` checks the
 input and saves the old sound to the working directory. To choose a different
-recovery folder, use `--rescue-dir DIR` or set `NORD_RESCUE_DIR`. If it can't
-save the recovery copy, it leaves the slot alone.
+recovery folder, use `--rescue-dir DIR` or set `NORD_RESCUE_DIR`. The folder
+must allow hard links. If `nord` can't save the recovery copy, it leaves the
+slot alone.
 
 If the write fails, `nord` tries to restore the old sound. After a successful
 write or restore, it removes the recovery file. If both fail, or the command
-was interrupted, look for a file such as `nord-rescued-7-50.ne5p`. Use it
-with `nord program put` to restore the sound to the intended slot. A
-`.partial` file means the recovery copy was unfinished and the slot hadn't
-yet been changed. Live slots and settings are written in place.
+was interrupted, look for a file such as `nord-rescued-7-50 (Grand).ne5p`. Use
+it with `nord program put` to restore the sound to the intended slot. A
+`.partial` file means the recovery copy was unfinished and the slot hadn't yet
+been changed. You can delete it. Live slots and settings are written in place.
 
-If the next command says the instrument answered out of step after an interrupted
-session, run `nord device recover` and try again.
+If the next command says the instrument answered out of step or refused the
+request after an interrupted session, run `nord device recover` and try again.
