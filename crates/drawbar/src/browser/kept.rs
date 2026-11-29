@@ -14,14 +14,10 @@ const WIDTH: f32 = 560.0;
 /// The most changes a card lists. Take all takes the rest too.
 const ROWS: usize = 100;
 
-/// What a card offers, by its kind: whether each change can be taken, and whether the
-/// whole run can be taken and dismissed.
-pub(crate) fn offers(kind: KeptKind) -> (bool, bool) {
-    match kind {
-        KeptKind::Run => (true, true),
-        KeptKind::Unplaced => (true, true),
-        KeptKind::Gap => (true, false),
-    }
+/// What a card offers: whether each change can be taken, and whether the whole run can
+/// be dismissed.
+pub(crate) fn offers(kept: &Kept) -> (bool, bool) {
+    (true, kept.dismissible)
 }
 
 impl Browser {
@@ -98,7 +94,7 @@ fn card(
     dismiss: &mut Option<toshokan::log::Run>,
     done: &mut bool,
 ) {
-    let (each, whole) = offers(kept.kind);
+    let (each, whole) = offers(kept);
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.add(egui::Label::new(egui::RichText::new(&kept.title).strong()).wrap());
@@ -169,13 +165,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_run_or_unplaced_lines_are_taken_or_dismissed_and_a_gap_only_taken() {
-        assert_eq!(offers(KeptKind::Run), (true, true));
-        assert_eq!(offers(KeptKind::Unplaced), (true, true));
-        assert_eq!(offers(KeptKind::Gap), (true, false));
-    }
-
-    #[test]
     fn a_card_with_more_changes_than_it_lists_counts_the_rest_and_offers_take_all() {
         let row = |n: usize| crate::folders::KeptRow {
             key: (
@@ -202,6 +191,7 @@ mod tests {
             },
             title: "A branch".into(),
             rows: (0..ROWS + 2).map(row).collect(),
+            dismissible: true,
         };
         let ctx = crate::testing::context();
         let input = crate::testing::screen(egui::vec2(800.0, 4000.0), Vec::new());

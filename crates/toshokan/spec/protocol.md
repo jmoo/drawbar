@@ -223,10 +223,11 @@ Readers that see the same files name each run alike (see
 An intent takes changes from an item with ops that name its run in `take`, and
 dismisses a run or unplaced lines with a `dismiss` op; a gap cannot be
 dismissed. A run is shown until it is dismissed, with no change once it would
-change nothing; a gap only while it would change something, and unplaced lines
-while they would and no dismissal names them exactly. Nothing about a gap
-expires: when it fills, its entries are merged, and a change the user took from
-it writes the same value, so the field shows one value. An unplaced line's write
+change nothing; a gap only while it would change something and a take of it
+can land, and unplaced lines while they would and no dismissal names them
+exactly. Nothing about a gap expires: when it fills, its entries are merged, and
+a change the user took from it writes the same value, so the field shows one
+value. An unplaced line's write
 to a field its writer's merged history writes at the line's number or above
 changes nothing: that history already decided the field.
 
@@ -243,16 +244,31 @@ for a write above the fork point, no higher than the fork point could be: where
 several tips part inside a segment, just below the lowest head. When it did and
 no merged write of that writer on that field is numbered below it, the write is
 a **forgotten basis**: its run shows that field whatever the merged state shows,
-and a dismissal does not hide it. Only an intent that takes a run of that writer
-on that field settles it; a write that merely names the run's write, by a writer
-that had not seen the fork, does not.
+while a take of it can land, and a dismissal does not hide it. Only an intent
+that takes a run of that writer on that field settles it; a write that merely
+names the run's write, by a writer that had not seen the fork, does not.
+
+A change only a take settles, a gap's or a forgotten basis, is shown only while a
+take of it can land: the merged state shows its entity or the same item brings
+the entity back, the reader's schema declares its key with its kind, and, of a
+file, the last scan found that file at its path, by its identity or, where it
+read none, its length and time, bound to no other entity. An item's change that
+brings an entity back is shown only while the item still shows its change to
+that entity's file, if it has one. Each is shown again once that holds again. An
+item left with nothing to show and no entry to dismiss is not shown. The file
+condition reads the reader's last scan, not only its files: readers that see the
+same files can differ until each has scanned, and a reader just opened shows no
+such file change before its first scan.
 
 ### What a reader holds
 
-A reader derives what it shows from the files it sees and nothing else: every
-open reads every file of every writer's directory, so readers that see the same
-files show the same. While an instance runs, its reader keeps what it read of
-each file, to read again only the files that changed. What only a file the
+A reader derives what it shows from the files it sees and nothing else, but for
+the changes of items only a take settles, the changes that bring their entities
+back, and those that depend on them, which also read its schema and last scan
+(see [Runs](#runs)): every open reads every file of every writer's directory,
+so readers that see the same files show the same. While an instance runs, its
+reader keeps what it read of each file, to read again only the files that
+changed. What only a file the
 folder no longer holds gave is gone at the next read: while a sync client
 delivers a compaction's deletions before its snapshot, until the snapshot
 arrives, and at once after a restore of the folder from an older copy, with no
@@ -404,23 +420,35 @@ fails before its own intent is tried.
 Otherwise a commit whose entries are durable succeeds, whatever fails after
 them, and says which parts of the instance's own state lag it: `head.json` not
 written, which the next commit, refresh or close writes again; or the scan after
-it failed, which the next refresh repeats. Settling one
-of this writer's own effects and settling another writer's effect commit in the
-same way.
+it failed, which the next refresh repeats. Settling one of this writer's own
+effects and settling another writer's effect commit in the same way.
+
+A commit reports the fact its intent logs, in the `file`, `pin` or `path` op
+its file effects produce, of each file they end with at a path: the path,
+identity, length and modification time, read once the steps are carried out and
+before the entry is appended. A file adopted as it is, which no step moves, is
+among them; a file the effects remove is not. Settling another writer's effect
+reports its file ops the same way. Settling this writer's own unfinished
+effects before a commit reports nothing, and the commit's report covers only
+its own intent.
 
 An intent may also adopt a library file no entity is bound to: a precondition on
 its identity, no step, and a `pin` op giving the entity the file as it is.
 
 An intent may join one entity into another, as the app does for each entity a
-scan reports joined. It logs an `add` to the other of each member of each set
-the one holds and the other does not, a `write` to the other of each register
+scan reports joined. Under every key the one holds, declared by the joining
+writer's schema or not, it logs an `add` to the other of each member of each set
+the one holds and the other does not, and a `write` to the other of each register
 the one holds a value of and the other holds none of, the one's shown value
-where its writes conflict, and then the one's `delete`. A register both hold a
-value of keeps the other's. Two writers joining the same entity converge: an
-add of a member already held and a second delete of one entity change nothing
-shown. The delete observes only the writes its writer saw, so a change to the
-joined entity another writer made without seeing the join is a deletion
-conflict. An intent that only joins entities is final (see Undo and redo).
+where its writes conflict. It then logs the one's `delete`, whose `into` names
+the other (see Relations). A register both hold a value of keeps the other's. Two
+writers joining the same entity converge: an add of a member already held and a
+second delete of one entity change nothing shown. An intent joins an entity
+once, neither deletes nor joins an entity it joins or joins into, and brings
+back none it joins; one that does is refused. The delete observes only the
+writes its writer saw, so a change to the joined entity another writer made
+without seeing the join is a deletion conflict. An intent that only joins
+entities is final (see Undo and redo).
 
 An intent may save, rename or trash a library file no entity is bound to, by its
 path, without making it an entity: a file nothing is said about stays without
@@ -447,6 +475,49 @@ the move. The move back logs a `tree` op, so a redo
 moves the tree again.
 A `path` op changes no fact; undo reads it to rename the file back,
 bring its displaced bytes back from the trash, or trash the file it made.
+
+## Relations
+
+A relation is a register or a set whose values each name an entity, the value's
+**target**, by its id. How a value names its target is the app's, as the value
+is. Nothing about a relation is logged but its values: what an id names now,
+and which entities name it, every reader derives from the merged state and the
+binding.
+
+A `delete` that a join logs says in `into` which entity it joined its own into.
+It is the existence write any delete is: a `create` that replaces it, or a later
+`delete`, ends what it says with it. Another delete names no entity, but the one
+an undo or a redo logs (see Undo and redo) and the one that takes a forked
+writer's join.
+
+An id **resolves** to an entity a reader shows, or to none:
+
+1. The id of an entity shown resolves to that entity.
+2. The id of an entity not shown resolves as the id its join names: the `into`
+   of its live deletes that have one, and of several the latest, by clock, then
+   writer, then entry. It resolves to none where no live delete of it has an
+   `into`, and where following them comes back to an id already passed.
+3. Where the binding joins the entity of step 1 or 2 into another (see
+   Binding), the id resolves to that other.
+
+So a value written before its target was joined, or by a writer that had not
+seen the join, names the entity that has the file, and no join rewrites a value.
+An id that resolves to none is kept as written: its target was deleted, or the
+entries that create it have not arrived. Undoing the delete, or the entries
+arriving, resolves it again. An entity deleted and brought back resolves to
+itself, and to none once it is deleted again by other than a join. Deleting the
+entity an id resolves to leaves it resolving to none, unless that delete is a
+join's. A joined entity that a deletion conflict shows again resolves as any
+entity shown does until the conflict is settled, as joining it again does. Where
+two writers join one entity into different ones, the later join alone is
+followed, so undo, which logs one delete, can put back what was shown.
+
+The entities that name an entity are those whose value's target is its id, or
+resolves to what its id resolves to. Readers that hold the same merged state and
+bind the same files resolve every id alike.
+
+A join by a build that writes no `into` leaves the id it deleted resolving to
+none.
 
 ## File effects and pending records
 
@@ -705,15 +776,20 @@ it ends when the instance closes. Each intent is kept with what it replaced, as
 the merged state showed it when it committed, and with where the binding found
 each file it changed or whose entity it deleted, so a file moved outside the app
 that no commit had pinned yet goes back where it was moved to. An intent that only
-dismisses runs or joins entities, or settles another writer's record, is final: it
-is not kept and leaves redo as it was, so an undo after it reverses the intent
-before it. Undo takes what a join or a settlement wrote for another writer's.
+dismisses runs or joins entities, or settles another writer's record, is final, as
+is one its writer commits as final: it is not kept and leaves redo as it was, so an
+undo after it reverses the intent before it. Undo takes what a final intent wrote
+for another writer's.
 
 - A register write is reversed by writing back the latest value it replaced,
   another writer's included; a clear where there was none.
 - An add is reversed by a remove, a remove by an add.
 - A create is reversed by a delete, and a delete by a create replacing it, with
-  the register values, members and file the delete ended.
+  the register values, members and file the delete ended. The delete names the
+  `into` that Relations follows among the deletes the create replaced, so
+  undoing the return of a joined entity, or redoing a join, joins it again. A
+  delete is not reversed while a surviving delete of its entity says otherwise:
+  another `into`, or none where it named one.
 - A `file` op is reversed by putting back what it changed: the displaced bytes
   from the trash, under a precondition on what the path holds now; the old name;
   or the trash, for a file the intent added. A save over a file that was gone
@@ -728,8 +804,8 @@ except that a directory it removed is made again before anything else, and one i
 made is removed after everything else: the log keeps tree moves, then directories,
 then files, whatever order the intent made them in.
 
-An undo or redo is refused, naming the writer and entry, where another writer
-changed the same thing since: a register no longer holds only what the intent
+An undo or redo is refused, naming the writer and entry, where a write made since
+changed the same thing: a register no longer holds only what the intent
 left, another writer added or removed the same value, a delete of the entity is
 live, or another writer wrote to an entity being uncreated. A file register holds
 what the intent left while every live write of it names the same path and
@@ -956,6 +1032,8 @@ system.
 - A reader finds every fork point from the files, whichever branch's files it
   sees first, but for a fork inside a segment.
 - A run stays shown until it is dismissed or its files go.
+- Every item shown can be settled: a change only a take settles is shown only
+  while that take can land, and anything else goes by dismissing its run.
 - A step by one branch of a forked writer changes no merged value, except on a
   field shown as a forgotten basis.
 - A replaced value or removed member never comes back without a conflict, also

@@ -14,6 +14,9 @@ nix build .#docs                  # this guide
 `nix run .#drawbar-web` serves on <http://127.0.0.1:8080/>. Set `DRAWBAR_PORT`
 for another port. `scripts/site.bash` assembles the tree drawbar.app deploys: the
 layout of `nix build .#site`, with the app taken from the latest `drawbar-v*` tag.
+The site's `download/<name>` pages redirect to the release files
+`scripts/assets.tsv` lists, at the latest `drawbar-v*` and `nord-cli-v*` versions;
+`nix build .#site` uses this checkout's versions instead.
 
 ## Checks
 
@@ -53,10 +56,11 @@ the house rules.
 | Job | Runs |
 |---|---|
 | `check` | `nix flake check` |
-| `native` | `nix build .#nord.tests .#nord.packages` on Linux and macOS, and `scripts/test.bash` on Windows; on Linux and macOS also the files releases attach |
+| `native` | `nix build .#nord.tests .#nord.packages` on Linux and macOS, and `scripts/test.bash` on Windows; on macOS also the disk image releases attach |
+| `downloads` | The files releases attach from Linux |
 | `web` | `nix build .#site .#nord.browser-tests`: the production browser bundle, this guide and the browser suites |
 | `corpus` | `nix build .#nord.all-corpus`, on `master` and in-repository pull requests |
-| `build` | Passes when `native`, `web` and `corpus` pass, or `corpus` is skipped |
+| `build` | Passes when `native`, `downloads`, `web` and `corpus` pass, or `corpus` is skipped |
 
 On `master`, `release` publishes the crates and creates their GitHub releases,
 `assets` attaches the files in `scripts/assets.tsv` to them, signing and notarizing

@@ -125,8 +125,6 @@ pub struct Shell {
     /// The activity popover over the status line, and whether it shows only problems.
     pub log_open: bool,
     pub log_problems: bool,
-    /// The send queue's review, over the whole window.
-    pub review_open: bool,
     /// Where the status line was last drawn: a click there toggles the popover, so the
     /// popover does not count it as a click outside itself.
     pub status_rect: egui::Rect,
@@ -159,7 +157,6 @@ impl Default for Shell {
             filter: Filter::default(),
             log_open: false,
             log_problems: false,
-            review_open: false,
             status_rect: egui::Rect::NOTHING,
             zoom_open: false,
             zoom_chip: egui::Rect::NOTHING,
@@ -551,6 +548,38 @@ impl DrawbarApp {
         }
     }
 
+    /// The window's frame alone, where the shell has no room: the edges that resize the
+    /// window, a bar that moves it, and its buttons. A browser tab has none.
+    pub(crate) fn frame_alone(&self, ctx: &egui::Context) {
+        if !self.platform.windowed() {
+            return;
+        }
+        if self.chrome.undecorated() {
+            crate::platform::edges(ctx);
+        }
+        bar_panel(self.platform, ctx)
+            .frame(egui::Frame::new().fill(ctx.style().visuals.panel_fill))
+            .show(ctx, |ui| {
+                self.moves_the_window(ui);
+                if let Frame::HeaderBar(layout) = &self.chrome {
+                    let mut left = bar_end(ui, egui::Layout::left_to_right(egui::Align::Center));
+                    round_left(&mut left, &layout.left);
+                }
+                let mut right = bar_end(ui, egui::Layout::right_to_left(egui::Align::Center));
+                self.right_frame(&mut right);
+            });
+    }
+
+    /// Let the bar's empty parts move the window, as a title bar does. Called first, so
+    /// every control drawn after it takes the pointer over it.
+    fn moves_the_window(&self, ui: &egui::Ui) {
+        let bar = ui.max_rect();
+        let empty = ui.interact(bar, ui.id().with("bar"), egui::Sense::click_and_drag());
+        if self.platform.windowed() {
+            crate::platform::title_bar(ui.ctx(), &empty);
+        }
+    }
+
     /// The top bar, as this platform arranges it.
     pub(crate) fn top_bar(
         &mut self,
@@ -558,32 +587,17 @@ impl DrawbarApp {
         frame: &mut eframe::Frame,
         acts: &mut Vec<Act>,
     ) {
-        egui::TopBottomPanel::top("topbar")
-            .resizable(false)
-            .exact_height(bar_height(self.platform, ctx.zoom_factor()))
-            .show_separator_line(false)
+        bar_panel(self.platform, ctx)
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
                 let bar = ui.max_rect();
-                // First, so every control drawn after it takes the pointer over it.
-                let empty = ui.interact(bar, ui.id().with("bar"), egui::Sense::click_and_drag());
-                if self.platform.windowed() {
-                    crate::platform::title_bar(ui.ctx(), &empty);
-                }
+                self.moves_the_window(ui);
                 self.focus_search(ui.ctx());
 
-                let mut left = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(bar)
-                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                );
+                let mut left = bar_end(ui, egui::Layout::left_to_right(egui::Align::Center));
                 left.spacing_mut().item_spacing.x = 4.0;
                 self.left_edge(&mut left, frame, acts);
-                let mut right = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(bar)
-                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
-                );
+                let mut right = bar_end(ui, egui::Layout::right_to_left(egui::Align::Center));
                 right.spacing_mut().item_spacing.x = 6.0;
                 self.right_edge(&mut right, frame, acts);
 
@@ -611,13 +625,7 @@ impl DrawbarApp {
                 self.menu_bar(ui, frame, acts);
             }
             (Frame::HeaderBar(layout), Platform::Linux) if !layout.left.is_empty() => {
-                ui.add_space(BAR_PAD);
-                let left = ui.cursor().left();
-                let width = crate::platform::round_width(&layout.left);
-                let middle = ui.max_rect().center().y;
-                let buttons = layout.left.clone();
-                crate::platform::round_buttons(ui, &buttons, left, middle);
-                ui.add_space(width + 8.0);
+                round_left(ui, &layout.left);
             }
             (_, Platform::Linux) => ui.add_space(BAR_PAD),
             (_, Platform::Web) => {
@@ -668,10 +676,8 @@ impl DrawbarApp {
         }
     }
 
-    /// The bar's right end, laid out from the edge inward: what the platform puts at the
-    /// edge, the menu where the menus are one button, the theme, the instrument, the MIDI
-    /// controllers, and Send.
-    fn right_edge(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame, acts: &mut Vec<Act>) {
+    /// What the window's frame puts at the bar's right edge.
+    fn right_frame(&self, ui: &mut egui::Ui) {
         match &self.chrome {
             Frame::Captions => {
                 let left = crate::platform::captions(ui, ui.max_rect());
@@ -682,12 +688,18 @@ impl DrawbarApp {
                 let width = crate::platform::round_width(&layout.right);
                 let left = ui.cursor().right() - width;
                 let middle = ui.max_rect().center().y;
-                let buttons = layout.right.clone();
-                crate::platform::round_buttons(ui, &buttons, left, middle);
+                crate::platform::round_buttons(ui, &layout.right, left, middle);
                 ui.add_space(width + 8.0);
             }
             Frame::System | Frame::HeaderBar(_) => ui.add_space(BAR_PAD),
         }
+    }
+
+    /// The bar's right end, laid out from the edge inward: what the platform puts at the
+    /// edge, the menu where the menus are one button, the theme, the instrument, the MIDI
+    /// controllers, and Send.
+    fn right_edge(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame, acts: &mut Vec<Act>) {
+        self.right_frame(ui);
         if self.platform.one_menu() {
             self.menu_button(ui, frame, acts);
         }
@@ -695,7 +707,7 @@ impl DrawbarApp {
         self.theme_button(ui, frame);
         self.instrument_pill(ui, frame, narrow, acts);
         self.midi_chip(ui, narrow);
-        self.send_button(ui, narrow, acts);
+        self.sync_button(ui, narrow, acts);
     }
 
     /// The theme, as one glyph that cycles auto → light → dark.
@@ -825,19 +837,22 @@ impl DrawbarApp {
         .on_hover_text(detail);
     }
 
-    /// Send, which opens the review of what is waiting, with a warn dot while something
-    /// waiting cannot go as it is. Before it, the offer to queue saved changes a send
-    /// would otherwise skip. Neither is drawn without an instrument.
-    fn send_button(&self, ui: &mut egui::Ui, narrow: bool, acts: &mut Vec<Act>) {
+    /// Sync, which reads the keyboard and opens the sheet, counting the rows the sheet
+    /// would list, with a warn dot while something waiting cannot go as it is. Not drawn
+    /// without an instrument.
+    fn sync_button(&mut self, ui: &mut egui::Ui, narrow: bool, acts: &mut Vec<Act>) {
         if !self.attached() {
             return;
         }
         let visuals = ui.visuals().clone();
         let lit = accent(&visuals);
-        let waiting = self.queue.len();
-        let label = match waiting {
-            0 => "Send".to_string(),
-            n => format!("Send {n}"),
+        let synced = self
+            .library
+            .synced(&self.workspace, &self.device, &self.queue);
+        let rows = synced.list.len();
+        let label = match rows {
+            0 => "Sync".to_string(),
+            n => format!("Sync {n}"),
         };
         let troubled = self
             .queue
@@ -845,41 +860,32 @@ impl DrawbarApp {
             .iter()
             .any(|held| held.failure.is_some());
         let mac = crate::platform::mac_keyboard(ui.ctx());
-        let keys = key_text(Command::ReviewQueue, self.platform, mac).unwrap_or_default();
-        let send = Pill {
-            glyph: Glyph::Upload,
+        let keys = key_text(Command::Sync, self.platform, mac).unwrap_or_default();
+        let (fill, border) = match rows {
+            0 => (visuals.widgets.inactive.weak_bg_fill, None),
+            _ => (
+                tint(lit, 0.16),
+                Some(egui::Stroke::new(1.0_f32, tint(lit, 0.55))),
+            ),
+        };
+        let sync = Pill {
+            glyph: Glyph::RefreshCw,
             mark: lit,
-            label: (!narrow || waiting > 0).then_some(label.as_str()),
+            label: (!narrow || rows > 0).then_some(label.as_str()),
             ink: visuals.widgets.active.fg_stroke.color,
-            fill: tint(lit, 0.16),
-            border: Some(egui::Stroke::new(1.0_f32, tint(lit, 0.55))),
+            fill,
+            border,
             dashed: false,
             lamp: troubled.then(|| warn(&visuals)),
             radius: 8.0,
         }
         .show(ui)
-        .on_hover_text(format!("Review the send queue  {keys}"));
-        if send.clicked() {
-            acts.push(Act::ReviewQueue);
-        }
-        let offer = crate::queue::offer(&self.workspace, &self.device.state, &self.queue);
-        if let Some((label, hint)) = offer {
-            let queue = Pill {
-                glyph: Glyph::Plus,
-                mark: visuals.widgets.inactive.fg_stroke.color,
-                label: Some(&label),
-                ink: visuals.widgets.inactive.fg_stroke.color,
-                fill: visuals.widgets.inactive.weak_bg_fill,
-                border: None,
-                dashed: false,
-                lamp: None,
-                radius: 8.0,
-            }
-            .show(ui)
-            .on_hover_text(hint);
-            if queue.clicked() {
-                acts.push(Act::QueueChanged);
-            }
+        .on_hover_text(match troubled {
+            true => format!("Sync with the keyboard  {keys}\nA sound placed on a slot cannot go."),
+            false => format!("Sync with the keyboard  {keys}"),
+        });
+        if sync.clicked() {
+            acts.push(Act::Sync(None));
         }
     }
 
@@ -1526,6 +1532,32 @@ fn zoom_id(part: &str) -> egui::Id {
     egui::Id::new(("zoom", part))
 }
 
+/// The top bar's panel, at this platform's height.
+fn bar_panel(platform: Platform, ctx: &egui::Context) -> egui::TopBottomPanel {
+    egui::TopBottomPanel::top("topbar")
+        .resizable(false)
+        .exact_height(bar_height(platform, ctx.zoom_factor()))
+        .show_separator_line(false)
+}
+
+/// One end of the bar, laid out from its edge inward.
+fn bar_end(ui: &mut egui::Ui, layout: egui::Layout) -> egui::Ui {
+    ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(ui.max_rect())
+            .layout(layout),
+    )
+}
+
+/// A header bar's window buttons at the bar's left end.
+fn round_left(ui: &mut egui::Ui, buttons: &[crate::platform::Button]) {
+    ui.add_space(BAR_PAD);
+    let left = ui.cursor().left();
+    let middle = ui.max_rect().center().y;
+    crate::platform::round_buttons(ui, buttons, left, middle);
+    ui.add_space(crate::platform::round_width(buttons) + 8.0);
+}
+
 /// The top bar's height in points at `zoom`.
 ///
 /// ⚠️ The Mac's bar shares the traffic lights' center line, and the system draws them the
@@ -2030,6 +2062,117 @@ mod tests {
         assert_eq!(app.zoom.percent(), 125);
     }
 
+    /// What a window too small asks of the system over `frames`, each a frame's events,
+    /// after one frame that lays it out.
+    fn asked_while_too_small(
+        platform: Platform,
+        chrome: Frame,
+        frames: Vec<Vec<egui::Event>>,
+    ) -> Vec<egui::ViewportCommand> {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx, None);
+        app.platform = platform;
+        app.chrome = chrome;
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut asked = Vec::new();
+        for events in std::iter::once(Vec::new()).chain(frames) {
+            let output = testing::run(&ctx, testing::screen(TOO_SMALL_WINDOW, events), |ctx| {
+                app.update(ctx, &mut frame)
+            });
+            assert!(testing::words(&output).iter().any(|word| word == TOO_SMALL));
+            let root = &output.viewport_output[&egui::ViewportId::ROOT];
+            asked.extend(root.commands.iter().cloned());
+        }
+        asked
+    }
+
+    const TOO_SMALL_WINDOW: egui::Vec2 = egui::vec2(LEAST.x - 1.0, LEAST.y);
+
+    /// A press on the bar's empty middle, then the pointer carried off it.
+    fn bar_dragged() -> Vec<Vec<egui::Event>> {
+        let at = egui::pos2(TOO_SMALL_WINDOW.x / 2.0, 20.0);
+        vec![
+            vec![egui::Event::PointerMoved(at), testing::button(at, true)],
+            vec![egui::Event::PointerMoved(at + egui::vec2(40.0, 0.0))],
+        ]
+    }
+
+    /// A press on the window's left edge.
+    fn edge_pressed() -> Vec<Vec<egui::Event>> {
+        let at = egui::pos2(2.0, TOO_SMALL_WINDOW.y / 2.0);
+        vec![vec![
+            egui::Event::PointerMoved(at),
+            testing::button(at, true),
+        ]]
+    }
+
+    /// ⚠️ Where drawbar draws the window's frame, the notice must leave it working: a
+    /// window too small has no other edge to widen it by, bar to move it by, or button to
+    /// close it.
+    #[test]
+    fn a_window_too_small_can_still_be_resized_moved_and_closed() {
+        use crate::platform::{Button, Layout};
+        let header_bar = Frame::HeaderBar(Layout {
+            left: vec![Button::Close],
+            right: vec![Button::Maximize],
+        });
+        let far = TOO_SMALL_WINDOW.x - BAR_PAD - crate::platform::ROUND / 2.0;
+        let near = BAR_PAD + crate::platform::ROUND / 2.0;
+        let caption = crate::platform::CAPTION;
+        for (platform, chrome, close, maximize) in [
+            (
+                Platform::Windows,
+                Frame::Captions,
+                egui::pos2(TOO_SMALL_WINDOW.x - 0.5 * caption, 20.0),
+                egui::pos2(TOO_SMALL_WINDOW.x - 1.5 * caption, 20.0),
+            ),
+            (
+                Platform::Linux,
+                header_bar,
+                egui::pos2(near, Platform::Linux.top_bar() / 2.0),
+                egui::pos2(far, Platform::Linux.top_bar() / 2.0),
+            ),
+        ] {
+            let asked = |frames| asked_while_too_small(platform, chrome.clone(), frames);
+            assert_eq!(
+                asked(edge_pressed()),
+                [egui::ViewportCommand::BeginResize(
+                    egui::ResizeDirection::West
+                )],
+                "{platform:?}: its edge resizes it"
+            );
+            assert_eq!(
+                asked(bar_dragged()),
+                [egui::ViewportCommand::StartDrag],
+                "{platform:?}: its bar moves it"
+            );
+            assert_eq!(
+                asked(vec![testing::click(close)]),
+                [egui::ViewportCommand::Close],
+                "{platform:?}: its close button"
+            );
+            assert_eq!(
+                asked(vec![testing::click(maximize)]),
+                [egui::ViewportCommand::Maximized(true)],
+                "{platform:?}: its maximize button"
+            );
+        }
+    }
+
+    /// The system resizes and closes a window whose frame it draws, and the bar moves it.
+    /// A browser tab is not a window to move.
+    #[test]
+    fn a_window_too_small_is_moved_by_its_bar_where_the_system_draws_its_frame() {
+        for (platform, moved) in [
+            (Platform::Mac, vec![egui::ViewportCommand::StartDrag]),
+            (Platform::Web, Vec::new()),
+        ] {
+            let asked = |frames| asked_while_too_small(platform, Frame::System, frames);
+            assert_eq!(asked(bar_dragged()), moved, "{platform:?}");
+            assert_eq!(asked(edge_pressed()), [], "{platform:?}: the edge");
+        }
+    }
+
     #[test]
     fn a_zoom_item_is_disabled_where_it_would_change_nothing() {
         let ctx = egui::Context::default();
@@ -2056,12 +2199,12 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = app(&ctx, None);
         attach(&mut app);
-        app.shell.review_open = true;
+        crate::bring::open(&mut app.device, None);
         let _ = settled(&ctx, &mut app, SCREEN);
-        assert!(crate::menu::covered(&ctx), "the review is a modal");
+        assert!(crate::menu::covered(&ctx), "the sheet is a modal");
 
         let _ = frame_of(&ctx, &mut app, SCREEN, vec![zoom_key(egui::Key::Plus)]);
-        assert!(app.shell.review_open, "the review stays up");
+        assert!(app.device.asks.sheet.is_some(), "the sheet stays up");
         assert_eq!(app.zoom.percent(), 110);
     }
 
@@ -2422,7 +2565,7 @@ mod tests {
                     content: crate::workspace::Content::Unread {
                         len: 1,
                         failed: None,
-                        slot_crc: None,
+                        slot: None,
                     },
                     unsaved: None,
                 };
@@ -2510,10 +2653,9 @@ mod tests {
         assert_eq!(crushed.end - crushed.start, SEARCH_LEAST);
     }
 
-    /// The offer to queue what a send would skip counts the changed set, and is not drawn
-    /// when nothing has changed.
+    /// The toolbar's Sync counts the rows its sheet would list.
     #[test]
-    fn the_queue_button_offers_what_a_send_would_skip() {
+    fn the_sync_button_counts_the_rows_the_sheet_would_list() {
         use nord_usb::Location;
 
         let class = ObjectClass::Program;
@@ -2537,32 +2679,22 @@ mod tests {
         let held = app.workspace.get(id).unwrap().saved.crc32().unwrap();
         app.device
             .pretend_bodies(class, 7, &[Some(("Africa Split", held))]);
-        app.device.relink(&mut app.workspace);
-        assert!(
-            !settled(&ctx, &mut app, SCREEN).wrote("Queue 1"),
-            "the slot holds what this is saved as"
-        );
+        let print = app.workspace.get(id).unwrap().saved_print().unwrap();
+        crate::device::link_copy(&app.device.state, &mut app.workspace, id, class, at, print);
+        let rows = |app: &DrawbarApp| {
+            crate::bring::rows(&app.device.state, &app.workspace, &app.queue).len()
+        };
+        assert_eq!(rows(&app), 0, "the slot holds what this is saved as");
+        let painted = settled(&ctx, &mut app, SCREEN);
+        assert!(!painted.wrote("Sync 1"));
 
-        // Saved on this computer and nowhere else: the slot holds the older body.
         let (_, edited) =
             crate::fields::apply(&bytes, &[("center_panel.gain".into(), "96".into())]).unwrap();
-        app.workspace.replace_bytes(id, edited, &mut app.log);
+        app.workspace
+            .replace_bytes(id, edited, crate::workspace::Cause::User, &mut app.log);
         app.workspace.mark_saved(id);
-        app.device.relink(&mut app.workspace);
-        assert!(
-            settled(&ctx, &mut app, SCREEN).wrote("Queue 1"),
-            "one to offer"
-        );
-
-        crate::queue::queue_changed(
-            &app.workspace,
-            &mut app.device,
-            &mut app.queue,
-            &mut app.log,
-        );
-        let painted = settled(&ctx, &mut app, SCREEN);
-        assert!(!painted.wrote("Queue 1"), "nothing is left to offer");
-        assert!(painted.wrote("Send 1"), "and the change is waiting");
+        assert_eq!(rows(&app), 1);
+        assert!(settled(&ctx, &mut app, SCREEN).wrote("Sync 1"));
     }
 
     /// ⚠️ With nothing attached there is nothing to send to and no room to report. Every
@@ -2570,7 +2702,7 @@ mod tests {
     /// connect one instead. The selection's card stays either way.
     #[test]
     fn no_instrument_means_no_instrument_controls() {
-        const ONLY_WITH_ONE: [&str; 3] = ["Send", "Room", "Info"];
+        const ONLY_WITH_ONE: [&str; 3] = ["Sync", "Room", "Info"];
 
         let ctx = egui::Context::default();
         let mut app = app(&ctx, None);
@@ -2632,11 +2764,50 @@ mod tests {
         assert_eq!(app.tabs.showing(), Spot::Document(id));
     }
 
+    /// ⚠️ A kept asset's name is its file's: a name the box gave the asset alone would be
+    /// gone when the library is next opened.
+    #[test]
+    fn typing_in_an_open_files_name_box_renames_its_file() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx, None);
+        let id = app
+            .workspace
+            .create(crate::workspace::Fresh::Program, &mut app.log)
+            .unwrap();
+        crate::folders::place_new(&mut app.workspace, &app.browser.folders);
+        app.tabs.open(id);
+        let _ = drawn(&ctx, &mut app);
+        let shown = drawn(&ctx, &mut app);
+        // The tab's title is the same word, above the document.
+        let name_box = shown
+            .words
+            .iter()
+            .filter(|word| word.text == "untitled" && shown.center.contains_rect(word.rect))
+            .map(|word| word.rect)
+            .max_by(|a, b| a.top().total_cmp(&b.top()))
+            .expect("the name box");
+
+        let start = egui::pos2(name_box.left() + 1.0, name_box.center().y);
+        for events in [
+            testing::click(start),
+            vec![egui::Event::Text("X".into())],
+            vec![testing::key(egui::Key::Enter)],
+        ] {
+            let _ = frame_of(&ctx, &mut app, SCREEN, events);
+        }
+
+        let path = app.workspace.get(id).and_then(|entity| entity.path.clone());
+        assert_eq!(
+            path,
+            Some(crate::store::LibPath::root().join("Xuntitled.ne5p"))
+        );
+    }
+
     /// ⚠️ egui matches a shortcut's modifiers logically, so an extra Shift is ignored and
-    /// an unconsumed ⇧⌘S goes on to match ⌘S. Asking to review the send queue would then
+    /// an unconsumed ⇧⌘S goes on to match ⌘S. Asking to Sync would then
     /// mark the open document saved and lose its revert.
     #[test]
-    fn the_send_queue_shortcut_never_falls_through_to_save() {
+    fn the_sync_shortcut_never_falls_through_to_save() {
         let ctx = egui::Context::default();
         let mut app = app(&ctx, None);
         let id = app
@@ -2646,20 +2817,24 @@ mod tests {
         let bytes = app.workspace.get(id).unwrap().bytes.to_vec();
         let (_, edited) =
             crate::fields::apply(&bytes, &[("center_panel.gain".into(), "96".into())]).unwrap();
-        app.workspace.replace_bytes(id, edited, &mut app.log);
+        app.workspace
+            .replace_bytes(id, edited, crate::workspace::Cause::User, &mut app.log);
         app.tabs.open(id);
         assert!(app.workspace.get(id).unwrap().is_unsaved());
 
-        let review = || {
+        let sync = || {
             pressed(
                 egui::Key::S,
                 egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
             )
         };
         let _ = drawn(&ctx, &mut app);
-        let _ = frame_of(&ctx, &mut app, SCREEN, vec![review()]);
+        let _ = frame_of(&ctx, &mut app, SCREEN, vec![sync()]);
         assert!(!app.attached(), "nothing was attached");
-        assert!(!app.shell.review_open, "there is no queue to review");
+        assert!(
+            !app.device.asks.sheet.is_some(),
+            "there is no keyboard to sync with"
+        );
         assert!(
             app.workspace.get(id).unwrap().is_unsaved(),
             "and no save either"
@@ -2667,16 +2842,45 @@ mod tests {
 
         attach(&mut app);
         let _ = drawn(&ctx, &mut app);
-        let _ = frame_of(&ctx, &mut app, SCREEN, vec![review()]);
-        assert!(app.shell.review_open);
+        let _ = frame_of(&ctx, &mut app, SCREEN, vec![sync()]);
+        assert!(app.device.asks.sheet.is_some());
         assert!(
             app.workspace.get(id).unwrap().is_unsaved(),
-            "reviewing the queue is not saving"
+            "opening the sheet is not saving"
         );
     }
 
-    /// A key acts on nothing a modal covers: ⌘S behind the send queue's review leaves the
-    /// open document's revert point where it was, and saves again once the review closes.
+    #[test]
+    fn a_pressed_sync_that_nothing_holds_takes_choices_again() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx, None);
+        attach(&mut app);
+        let id = app
+            .workspace
+            .create(crate::workspace::Fresh::Program, &mut app.log)
+            .unwrap();
+        let (class, at) = (ObjectClass::Program, nord_usb::Location::from_user(1, 1));
+        let waiting = (
+            &app.workspace,
+            &mut app.device,
+            &mut app.queue,
+            &mut app.log,
+        );
+        crate::queue::enqueue(waiting.0, waiting.1, waiting.2, waiting.3, id, class, at);
+        crate::bring::open(&mut app.device, None);
+        let _ = settled(&ctx, &mut app, SCREEN);
+        let sync = crate::bring::Rows::of(&app.device.state, &app.workspace, &app.queue);
+        crate::bring::accept(&mut app.device, &sync, &app.workspace);
+        let pressed = |app: &DrawbarApp| app.device.asks.sheet.as_ref().map(|it| it.pressed());
+        assert_eq!(pressed(&app), Some(Some(1)));
+
+        let painted = settled(&ctx, &mut app, SCREEN);
+        assert_eq!(pressed(&app), Some(None), "the sheet stays up");
+        assert!(painted.words.iter().any(|word| word.text == "Sync 1"));
+    }
+
+    /// A key acts on nothing a modal covers: ⌘S behind the Sync sheet leaves the
+    /// open document's revert point where it was, and saves again once the sheet closes.
     #[test]
     fn a_shortcut_behind_a_modal_does_nothing() {
         let ctx = egui::Context::default();
@@ -2689,20 +2893,33 @@ mod tests {
         let bytes = app.workspace.get(id).unwrap().bytes.clone();
         let (_, edited) =
             crate::fields::apply(&bytes, &[("center_panel.gain".into(), "96".into())]).unwrap();
-        app.workspace.replace_bytes(id, edited, &mut app.log);
+        app.workspace
+            .replace_bytes(id, edited, crate::workspace::Cause::User, &mut app.log);
         app.tabs.open(id);
         let save = || pressed(egui::Key::S, egui::Modifiers::COMMAND);
+        let other = app
+            .workspace
+            .create(crate::workspace::Fresh::Program, &mut app.log)
+            .unwrap();
+        let (class, at) = (ObjectClass::Program, nord_usb::Location::from_user(1, 1));
+        let waiting = (
+            &app.workspace,
+            &mut app.device,
+            &mut app.queue,
+            &mut app.log,
+        );
+        crate::queue::enqueue(waiting.0, waiting.1, waiting.2, waiting.3, other, class, at);
 
-        app.shell.review_open = true;
+        crate::bring::open(&mut app.device, None);
         let _ = settled(&ctx, &mut app, SCREEN);
         let _ = frame_of(&ctx, &mut app, SCREEN, vec![save()]);
-        assert!(app.shell.review_open, "the review stays up");
+        assert!(app.device.asks.sheet.is_some(), "the sheet stays up");
         assert!(
             app.workspace.get(id).unwrap().is_unsaved(),
             "and the document behind it is not saved"
         );
 
-        app.shell.review_open = false;
+        app.device.asks.sheet = None;
         let _ = settled(&ctx, &mut app, SCREEN);
         let _ = frame_of(&ctx, &mut app, SCREEN, vec![save()]);
         assert!(
@@ -2830,7 +3047,7 @@ mod tests {
             let _ = frame_from(&ctx, app, input);
             settled(&ctx, app, LARGE)
         };
-        let queue = crate::browser::Bulk::Queue.label();
+        let more = "…";
 
         let morph = in_inspector(&painted, "Morph").expect("the Morph card");
         let selection = in_inspector(&painted, "Selection").expect("the Selection card");
@@ -2842,7 +3059,7 @@ mod tests {
             in_inspector(&painted, "Tags").is_some(),
             "the Tags card's header"
         );
-        for body in [queue, "Add tag"] {
+        for body in [more, "Add tag"] {
             assert!(
                 in_inspector(&painted, body).is_none(),
                 "{body} is folded away"
@@ -2851,12 +3068,12 @@ mod tests {
 
         let picked = press(&mut app, own.center());
         assert!(
-            in_inspector(&picked, "Morph").is_some() && in_inspector(&picked, queue).is_none(),
+            in_inspector(&picked, "Morph").is_some() && in_inspector(&picked, more).is_none(),
             "a click on its own row in the browser leaves it followed"
         );
 
         let opened = press(&mut app, selection.center());
-        assert!(in_inspector(&opened, queue).is_some(), "a click unfolds it");
+        assert!(in_inspector(&opened, more).is_some(), "a click unfolds it");
 
         let browsing = press(&mut app, upright.center());
         assert!(
@@ -3117,9 +3334,10 @@ mod tests {
             let _ = frame_of(&ctx, app, LARGE, testing::click(at.center()));
         };
 
-        click(&mut app, crate::browser::Bulk::Queue.label());
+        click(&mut app, "Send to…");
         assert!(app.queue.holds(split), "the document is queued");
         assert!(!app.queue.holds(grand), "the library's selection is not");
+        app.device.asks.sheet = None;
 
         click(&mut app, "Sunday");
         assert_eq!(
@@ -3169,7 +3387,7 @@ mod tests {
         assert!(app.shell.log_open && app.shell.log_problems);
     }
 
-    /// Escape closes the review or the activity log and leaves the selection as it was;
+    /// Escape closes the Sync sheet or the activity log and leaves the selection as it was;
     /// with neither open, it lets go of the selection.
     #[test]
     fn escape_closes_an_overlay_without_letting_go_of_the_selection() {
@@ -3184,10 +3402,10 @@ mod tests {
         let picked = |app: &DrawbarApp| app.browser.picked().items().count();
         let _ = settled(&ctx, &mut app, SCREEN);
         app.browser.check(crate::browser::Item::Local(id));
-        app.shell.review_open = true;
+        crate::bring::open(&mut app.device, None);
         let _ = settled(&ctx, &mut app, SCREEN);
         let _ = frame_of(&ctx, &mut app, SCREEN, vec![escape()]);
-        assert!(!app.shell.review_open, "Escape closes the review");
+        assert!(app.device.asks.sheet.is_none(), "Escape closes the sheet");
         assert_eq!(picked(&app), 1, "and keeps the selection");
 
         app.shell.log_open = true;
@@ -3476,6 +3694,9 @@ mod tests {
         run(testing::click(
             testing::where_(&seen, "Africa Split").center(),
         ));
+        let seen = run(Vec::new());
+        run(testing::click(testing::where_(&seen, "…").center()));
+        run(Vec::new());
         let seen = run(Vec::new());
         run(testing::click(testing::where_(&seen, "Delete…").center()));
         // A sheet is laid out unseen on its first frame.

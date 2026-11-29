@@ -213,6 +213,8 @@ pub struct Kept {
     pub run: toshokan::log::Run,
     pub title: String,
     pub rows: Vec<KeptRow>,
+    /// Whether a dismissal would name anything not yet dismissed.
+    pub dismissible: bool,
 }
 
 /// One change of a [`Kept`].
@@ -882,7 +884,12 @@ mod tests {
         assert_eq!(folders.censuses.get(), 1);
 
         let log = &mut log;
-        workspace.replace_bytes(id, Fresh::Live.bytes().unwrap(), log);
+        workspace.replace_bytes(
+            id,
+            Fresh::Live.bytes().unwrap(),
+            crate::workspace::Cause::User,
+            log,
+        );
         folders.count(None, &workspace);
         assert_eq!(folders.censuses.get(), 1, "an edit moves nothing");
 

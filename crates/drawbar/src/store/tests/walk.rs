@@ -123,7 +123,7 @@ fn two_drawbars_on_one_folder_offer_each_undo_by_name_through_a_seeded_walk() {
 
 #[test]
 fn drawbars_on_synced_copies_offer_each_undo_by_name_while_sync_settles() {
-    let (_, reached) = walks(&SYNCED, &[2, 3], &[14]);
+    let (_, reached) = walks(&SYNCED, &[2, 3], &[23]);
     reaches(&reached, &HELD_ON_ONE_FOLDER);
     reaches(&reached, &HELD_IN_SYNC);
 }
@@ -2291,8 +2291,8 @@ impl Walk {
         }
         let session = &mut self.drawbars[who];
         let label = match redo {
-            false => session.store.undo_label(),
-            true => session.store.redo_label(),
+            false => session.undo_label(),
+            true => session.redo_label(),
         };
         let Some(label) = label else {
             return;
@@ -2496,8 +2496,8 @@ impl Walk {
             let (offered, when) = [("Undo", "before"), ("Redo", "after")][usize::from(redo)];
             let session = &mut self.drawbars[who];
             let label = match redo {
-                false => session.store.undo_label(),
-                true => session.store.redo_label(),
+                false => session.undo_label(),
+                true => session.redo_label(),
             };
             self.reach(Check::OffersUndoAndRedo);
             let Some(label) = label else {
@@ -2822,7 +2822,7 @@ impl Walk {
         if known && self.changed[who] > 0 {
             self.reach(Check::UndoEndsWithHistory);
         }
-        let offered = self.drawbars[who].store.undo_label();
+        let offered = self.drawbars[who].undo_label();
         if let Some(label) = offered.filter(|_| known) {
             let what = format!("{} offers {label} after every step was undone", name(who));
             self.fail(
@@ -3169,7 +3169,7 @@ impl Walk {
                 let writes = missing(session, id);
                 let Bench { workspace, log, .. } = &mut session.bench;
                 let saved = workspace.get(id)?.saved.bytes().to_vec();
-                workspace.replace_bytes(id, edited.clone(), log);
+                workspace.replace_bytes(id, edited.clone(), Cause::User, log);
                 if saves {
                     perform(session, vec![Act::SaveDoc(id)]);
                 }
@@ -3459,8 +3459,8 @@ impl Walk {
         }
         let session = &mut self.drawbars[who];
         let offered = match redo {
-            false => session.store.undo_label(),
-            true => session.store.redo_label(),
+            false => session.undo_label(),
+            true => session.redo_label(),
         };
         if knows {
             self.reach(Check::UndoReachesEveryStep);
@@ -3624,6 +3624,7 @@ impl Session {
         let backend = Backend::start_with(&bench.ctx, root, local, ambient);
         let mut session = Session {
             store: Store::start(backend),
+            timeline: Timeline::default(),
             bench,
         };
         session.opened();
@@ -3701,10 +3702,7 @@ impl Session {
 
     /// Undo, or redo, and wait until it is committed.
     fn take_back(&mut self, redo: bool) {
-        match redo {
-            false => self.store.undo(),
-            true => self.store.redo(),
-        }
+        self.press(redo);
         self.committed();
     }
 

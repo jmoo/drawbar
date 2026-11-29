@@ -30,6 +30,7 @@ use crate::browser::Act;
 use crate::device::DeviceState;
 use crate::icon::{icon, painted, Glyph};
 use crate::led;
+use crate::log::Log;
 use crate::midi;
 use crate::ondisk::{self, OnDisk};
 use crate::panel::cut;
@@ -37,7 +38,7 @@ use crate::rewrite::Rewrite;
 use crate::room;
 use crate::strings;
 use crate::work;
-use crate::workspace::{LocalEntity, Workspace};
+use crate::workspace::{Bytes, LocalEntity, Workspace};
 
 fn piano(entity: &Entity) -> Option<&npno::Piano> {
     match entity {
@@ -70,9 +71,14 @@ pub fn named(entity: &LocalEntity) -> Option<Result<Snapshot, String>> {
 
 /// Whether an asset is a piano library this document reads, decoded or resting in its
 /// file.
-fn is_piano(entity: &LocalEntity) -> bool {
+pub fn is_piano(entity: &LocalEntity) -> bool {
     entity.entity.as_deref().and_then(piano).is_some()
         || matches!(entity.indexed(), Some(ondisk::Index::Piano(_)))
+}
+
+/// Whether an asset is a piano library held whole, whose plan only this editor holds.
+pub fn held_whole(entity: &LocalEntity) -> bool {
+    entity.rests().is_none() && is_piano(entity)
 }
 
 fn read(piano: &npno::Piano) -> Result<Snapshot, String> {
@@ -83,30 +89,20 @@ fn read(piano: &npno::Piano) -> Result<Snapshot, String> {
 /// The stretch of keyboard the map draws: a full piano, A0 to C8.
 const SPAN: Span = Span { low: 21, high: 108 };
 
-/// What tells two baselines apart. A save changes it.
+/// What a plan edits.
 ///
 /// ⚠️ A baseline resting in its file is marked by the indexing of the file, which a rescan
 /// replaces whenever the file changed, and not by a checksum, which is known only once
 /// the file is checked: a mark that moved when the check answered would discard the plan.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Mark {
-    /// Bytes held whole: their length, and the checksum a slot holding them reports.
-    Held(u64, Option<u32>),
+    /// Against no baseline: the plan a working copy holds.
+    #[default]
+    Unmarked,
+    /// Bytes held whole, by the [`LocalEntity::stamp`] of the body the plan was begun on.
+    Held(u64),
     /// A file left on disk, by its [`crate::ondisk::OnDisk::serial`].
     Resting(u64),
-}
-
-impl Default for Mark {
-    fn default() -> Mark {
-        Mark::Held(0, None)
-    }
-}
-
-fn mark(entity: &LocalEntity) -> Mark {
-    match entity.saved.file() {
-        Some(file) => Mark::Resting(file.serial),
-        None => Mark::Held(entity.saved.bytes().len() as u64, entity.saved.crc32()),
-    }
 }
 
 /// Where a document's strokes are read from: bytes held whole, or a file left on disk and
@@ -121,14 +117,6 @@ impl<'a> Source<'a> {
     /// The bytes the asset holds now.
     fn of(entity: &'a LocalEntity) -> Source<'a> {
         Source::from(entity.rests().map(|file| &**file), &entity.bytes)
-    }
-
-    /// The bytes the asset was last saved as.
-    fn saved(entity: &'a LocalEntity) -> Source<'a> {
-        Source::from(
-            entity.saved.file().map(|file| &**file),
-            entity.saved.bytes(),
-        )
     }
 
     fn from(file: Option<&'a OnDisk>, bytes: &'a [u8]) -> Source<'a> {
@@ -310,6 +298,31 @@ impl Plan {
             }
     }
 
+    /// The edit alone, as the workspace holds it: an edit's working copy names its
+    /// baseline, so the plan in it names none.
+    pub fn unmarked(&self) -> Plan {
+        Plan {
+            against: Mark::default(),
+            ..self.clone()
+        }
+    }
+
+    /// About how many bytes it holds.
+    pub fn size(&self) -> usize {
+        fn entries<T>(len: usize) -> usize {
+            len * std::mem::size_of::<T>()
+        }
+        let names = [&self.name, &self.variant].into_iter().flatten();
+        std::mem::size_of::<Plan>()
+            + names.map(String::len).sum::<usize>()
+            + entries::<Bank>(self.banks.len())
+            + entries::<u8>(self.layers.len())
+            + entries::<((u8, u8), bool)>(self.roots.len())
+            + entries::<(u8, i8)>(self.fine_tune.len())
+            + entries::<((u8, u8, u8), i16)>(self.trims.len())
+            + entries::<(u8, Option<u8>)>(self.key_roots.len())
+    }
+
     /// Whether one root keeps one layer: its own exception, or what the switch says.
     fn keeps_layer(&self, root: u8, layer: u8) -> bool {
         match self.roots.get(&(root, layer)) {
@@ -436,16 +449,10 @@ pub fn planned<'a>(saved: &'a [u8], plan: &Plan) -> Result<npno::Library<'a>, St
     )
 }
 
-/// Whether the library the asset was last saved as takes `plan`, checked as [`planned`]
-/// checks it. No audio is read, so a library resting in its file is checked through its
-/// index alone.
-pub fn check(entity: &LocalEntity, plan: &Plan) -> Result<(), String> {
-    Source::saved(entity).with(|library| replanned(library.clone(), plan).map(|_| ()))?
-}
-
 /// The rewrite that saves `plan` into the library `index` read, laid out from the index,
 /// which reads no audio: `None` where it leaves the library as the index read it, as
-/// over a file that already holds the plan. The plan is checked as [`check`] checks it.
+/// over a file that already holds the plan. The plan is checked as [`State::check`]
+/// checks it.
 pub fn rewrite_over(index: &npno::Index, plan: &Plan) -> Result<Option<Rewrite>, String> {
     let library = replanned(index.library().clone(), plan)?;
     Ok((library != *index.library()).then_some(Rewrite::Piano(library)))
@@ -588,7 +595,7 @@ fn decay_rate(ladder: &[u32; npno::DECAYS]) -> Option<f32> {
         .then_some((below * npno::DECAY_PER_UNIT) as f32)
 }
 
-/// Everything the piano editor draws from, read once out of the saved baseline.
+/// Everything the piano editor draws from, read once out of the baseline the plan edits.
 ///
 /// ⚠️ Read from the baseline, not the working bytes: the plan drops strokes, and every
 /// row must still offer what turning its switch back on would restore.
@@ -626,9 +633,8 @@ struct Facts {
 }
 
 impl Facts {
-    /// The facts of what the asset was last saved as.
-    fn saved(entity: &LocalEntity) -> Result<Facts, String> {
-        match Source::saved(entity) {
+    fn from(source: Source<'_>) -> Result<Facts, String> {
+        match source {
             Source::Held(bytes) => Facts::of(bytes),
             Source::File(file, index) => {
                 let sizes: Vec<u64> = index
@@ -1242,7 +1248,18 @@ struct Laying {
     id: u64,
     /// What it is laying out, so an answer over a plan that has since moved is dropped.
     plan: Plan,
+    /// The body it is laid out over.
+    over: Bytes,
     job: work::Job<Result<Vec<u8>, String>>,
+}
+
+/// A plan laid out into a document's working bytes.
+struct Laid {
+    plan: Plan,
+    /// The body it was laid out over.
+    over: Bytes,
+    /// The [`LocalEntity::stamp`] of the body the lay-out made.
+    made: u64,
 }
 
 /// Where a document's plan stands between a switch being thrown and the bytes it makes.
@@ -1256,16 +1273,46 @@ enum Standing {
     Applying,
 }
 
+/// A plan against a baseline the document left, with the lay-out of it the working bytes
+/// held then.
+struct Folded {
+    plan: Plan,
+    laid: Option<Laid>,
+}
+
+impl Folded {
+    /// Whether the plan edits what `entity` holds again.
+    fn stands(&self, entity: &LocalEntity) -> bool {
+        edits(entity, Some(&self.plan), self.laid.as_ref()) == self.plan.against
+    }
+}
+
+/// What `plan` edits, with `laid` the lay-out of it the working bytes may hold; see
+/// [`State::baseline`].
+fn edits(entity: &LocalEntity, plan: Option<&Plan>, laid: Option<&Laid>) -> Mark {
+    if let Some(file) = entity.rests() {
+        return Mark::Resting(file.serial);
+    }
+    let Some(Mark::Held(begun)) = plan.map(|plan| plan.against) else {
+        return Mark::Held(entity.stamp);
+    };
+    let holds = match laid.filter(|laid| laid.made == entity.stamp) {
+        Some(laid) => entity.stamp != entity.saved.stamp() || plan != Some(&laid.plan),
+        None => begun == entity.stamp,
+    };
+    Mark::Held(if holds { begun } else { entity.stamp })
+}
+
 /// One act waiting on a document's apply.
 type Held = (u64, Act);
 
-/// What a finished apply left: the bytes it made of one document's plan, and the acts
-/// that have nothing left to wait for.
+/// What a finished apply left: whether one document's working bytes now hold its plan,
+/// and the acts that have nothing left to wait for.
 pub struct Applied {
     pub id: u64,
     /// `None` where the plan changed while the apply ran, so the bytes it made are of a
-    /// library nobody wants anymore.
-    pub made: Option<Result<Vec<u8>, String>>,
+    /// library nobody wants anymore, and were dropped.
+    pub made: Option<Result<(), String>>,
     pub acts: Vec<Act>,
 }
 
@@ -1276,9 +1323,12 @@ pub struct State {
     /// ⚠️ Not dropped when the tab changes. The plan is the only record of what the
     /// working bytes were trimmed from, so leaving the tab must not throw it away.
     plans: HashMap<u64, Plan>,
-    /// The plan each document's working bytes were laid out from. A plan they already
+    /// The plan each document's working bytes were last laid out from. A plan they still
     /// hold is not pending, and laying it again would copy the body for nothing.
-    laid: HashMap<u64, Plan>,
+    laid: HashMap<u64, Laid>,
+    /// The plan each document held against a baseline it has since left, taken up again
+    /// where that baseline comes back, as a refused save puts it back.
+    folded: HashMap<u64, Folded>,
     /// The apply in flight, and the acts held until it answers.
     job: Option<Laying>,
     held: Vec<Held>,
@@ -1312,7 +1362,8 @@ impl State {
             self.open = None;
             return Extras::default();
         }
-        let baseline = mark(entity);
+        self.follow(entity, held);
+        let baseline = self.baseline(entity);
         let moved = self
             .open
             .as_ref()
@@ -1321,33 +1372,89 @@ impl State {
             self.open = Some(Open {
                 id,
                 baseline,
-                facts: Facts::saved(entity),
+                facts: Facts::from(self.base(entity)),
             });
             self.view = View::default();
             // The figures go with the facts they were worked out from.
             self.summary = None;
         }
-        let plan = self.plans.entry(id).or_default();
-        // A save makes the drops permanent: the rows show the file as it now is, and
-        // there is nothing left to put back but a plan the workspace made again over it.
-        if plan.against != baseline {
-            *plan = Plan {
-                against: baseline,
-                ..held.cloned().unwrap_or_default()
-            };
-            self.laid.remove(&id);
-        }
+        let plan = &self.plans[&id];
         self.draft = plan.clone();
         self.audio.follow(id, entity.stamp);
         self.audio.replan(Source::of(entity), plan);
         self.free = room::free_bytes(ObjectClass::Piano, device);
         self.summarize();
-        let standing = self.standing(id);
+        let standing = self.standing(entity);
 
         let (Some(facts), Some(summary)) = (self.facts(), self.summary.as_ref()) else {
             return Extras::default();
         };
         extras(facts, summary.kept, self.free, standing)
+    }
+
+    /// Keep the plan of `entity` against what it edits. A save of a lay-out makes the drops
+    /// permanent: the rows show the body as it now is, and the plan is folded away, to be
+    /// taken up again where it edits what the document holds again, as after a refused
+    /// save. Otherwise the plan is `held`, the one the workspace holds of a library resting
+    /// in its file, or none.
+    pub fn follow(&mut self, entity: &LocalEntity, held: Option<&Plan>) {
+        let id = entity.id;
+        let back = self.returns(entity);
+        let baseline = self.baseline(entity);
+        let stands = self.plan(entity).is_some();
+        if stands && !back {
+            return;
+        }
+        let left = self.plans.remove(&id).map(|plan| Folded {
+            plan,
+            laid: self.laid.remove(&id),
+        });
+        let back = back.then(|| self.folded.remove(&id)).flatten();
+        if let Some(left) = left.filter(|left| !left.plan.is_empty()) {
+            self.folded.insert(id, left);
+        }
+        let plan = match back {
+            Some(Folded { plan, laid }) => {
+                self.laid.extend(laid.map(|laid| (id, laid)));
+                plan
+            }
+            None => Plan {
+                against: baseline,
+                ..held.cloned().unwrap_or_default()
+            },
+        };
+        self.plans.insert(id, plan);
+    }
+
+    /// Whether the plan folded away from `entity` edits what it holds again, where no
+    /// plan of its own does.
+    fn returns(&self, entity: &LocalEntity) -> bool {
+        self.plan(entity).is_none_or(Plan::is_empty)
+            && (self.folded.get(&entity.id)).is_some_and(|folded| folded.stands(entity))
+    }
+
+    /// The documents [`State::follow`] would change: each whose plan edits something else
+    /// than it holds, and each whose folded plan [`State::returns`]. One that is gone is
+    /// among them, for [`State::unplan`].
+    pub fn moved(&self, workspace: &Workspace) -> Vec<u64> {
+        let stale = |id: &u64| {
+            workspace
+                .get(*id)
+                .is_none_or(|entity| self.plan(entity).is_none() || self.returns(entity))
+        };
+        let mut ids: Vec<u64> = (self.plans.keys().chain(self.folded.keys()))
+            .copied()
+            .filter(stale)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    /// Whether an act waits for the plan of `id` to be laid out.
+    #[cfg(test)]
+    pub fn holds_for(&self, id: u64) -> bool {
+        self.held.iter().any(|(held, _)| *held == id)
     }
 
     /// Recompute the figures where the plan or the free space it must fit in has
@@ -1373,29 +1480,96 @@ impl State {
     }
 
     /// Where this document's plan stands.
-    fn standing(&self, id: u64) -> Standing {
+    fn standing(&self, entity: &LocalEntity) -> Standing {
         match &self.job {
-            Some(job) if job.id == id => Standing::Applying,
-            _ => match self.pending(id) {
+            Some(job) if job.id == entity.id => Standing::Applying,
+            _ => match self.pending(entity) {
                 true => Standing::Pending,
                 false => Standing::Laid,
             },
         }
     }
 
+    /// What this document's plan edits: the file the library rests in, or the body in
+    /// memory the plan was begun on. That body stays the plan's while the working bytes
+    /// are it or the plan's lay-out of it, until that lay-out is saved with the plan
+    /// unchanged since.
+    fn baseline(&self, entity: &LocalEntity) -> Mark {
+        edits(
+            entity,
+            self.plans.get(&entity.id),
+            self.laid.get(&entity.id),
+        )
+    }
+
+    /// This document's plan, while it edits what the document holds.
+    fn plan(&self, entity: &LocalEntity) -> Option<&Plan> {
+        self.plans
+            .get(&entity.id)
+            .filter(|plan| plan.against == self.baseline(entity))
+    }
+
+    /// The lay-out the working bytes hold, while they hold it.
+    fn laid(&self, entity: &LocalEntity) -> Option<&Laid> {
+        self.laid
+            .get(&entity.id)
+            .filter(|laid| laid.made == entity.stamp)
+    }
+
+    /// The body this document's plan edits: the working bytes, or what its lay-out was
+    /// laid over while they hold that lay-out.
+    fn body<'a>(&'a self, entity: &'a LocalEntity) -> &'a Bytes {
+        self.laid(entity).map_or(&entity.bytes, |laid| &laid.over)
+    }
+
+    /// The bytes this document's plan edits.
+    fn base<'a>(&'a self, entity: &'a LocalEntity) -> Source<'a> {
+        Source::from(entity.rests().map(|file| &**file), self.body(entity))
+    }
+
+    /// Whether the library this document's plan edits takes `plan`, checked as
+    /// [`planned`] checks it. No audio is read, so a library resting in its file is
+    /// checked through its index alone.
+    pub fn check(&self, entity: &LocalEntity, plan: &Plan) -> Result<(), String> {
+        self.base(entity)
+            .with(|library| replanned(library.clone(), plan).map(|_| ()))?
+    }
+
     /// Whether this document's plan has yet to reach its working bytes.
-    pub fn pending(&self, id: u64) -> bool {
-        let Some(plan) = self.plans.get(&id) else {
+    pub fn pending(&self, entity: &LocalEntity) -> bool {
+        let Some(plan) = self.plan(entity) else {
             return false;
         };
-        match self.laid.get(&id) {
-            Some(laid) => plan != laid,
+        match self.laid(entity) {
+            Some(laid) => *plan != laid.plan,
             None => !plan.is_empty(),
         }
     }
 
     fn facts(&self) -> Option<&Facts> {
         self.open.as_ref()?.facts.as_ref().ok()
+    }
+
+    /// Take `plan` up as the plan of `entity`, or none, as an undo or a revert leaves it.
+    /// An apply in flight for another plan is dropped when it answers, and so is every act
+    /// waiting for one that carries the document: it was asked of content the document no
+    /// longer holds. Any other act runs once nothing holds it.
+    pub fn adopt(&mut self, entity: &LocalEntity, plan: Option<&Plan>) {
+        let id = entity.id;
+        self.held.retain(|(_, act)| waits_on(act) != Some(id));
+        match plan.filter(|plan| !plan.is_empty()) {
+            Some(plan) => {
+                let against = edits(entity, None, None);
+                self.plans.insert(
+                    id,
+                    Plan {
+                        against,
+                        ..plan.clone()
+                    },
+                );
+            }
+            None => self.unplan(id),
+        }
     }
 
     /// Take one of the header's `path = value` sets into the plan.
@@ -1421,10 +1595,7 @@ impl State {
     /// ⚠️ Nothing for a plan against another baseline: a save discards that plan, and
     /// [`State::begin`] starts a new one.
     pub fn renaming(&self, entity: &LocalEntity) -> (Option<String>, Option<String>) {
-        let plan = self
-            .plans
-            .get(&entity.id)
-            .filter(|plan| plan.against == mark(entity));
+        let plan = self.plan(entity);
         (
             plan.and_then(|plan| plan.name.clone()),
             plan.and_then(|plan| plan.variant.clone()),
@@ -1440,11 +1611,37 @@ impl State {
         (*held != self.draft).then(|| self.draft.clone())
     }
 
-    /// Keep a plan the library accepted.
-    pub fn commit(&mut self, plan: Plan) {
-        if let Some(open) = &self.open {
-            self.plans.insert(open.id, plan);
-        }
+    /// Keep a plan the library accepted. An empty plan needs no lay-out: where one has
+    /// reached the working bytes, this returns the body the plan edits for them to hold
+    /// again.
+    #[must_use]
+    pub fn commit(&mut self, entity: &LocalEntity, plan: Plan) -> Option<Bytes> {
+        let id = self.open.as_ref()?.id;
+        let over = match plan.is_empty() {
+            true => self
+                .laid
+                .remove(&id)
+                .filter(|laid| laid.made == entity.stamp)
+                .map(|laid| laid.over),
+            false => None,
+        };
+        self.plans.insert(id, plan);
+        over
+    }
+
+    /// The plan the open library shows, as this frame's controls drafted it.
+    #[cfg(test)]
+    pub fn shown(&self) -> &Plan {
+        &self.draft
+    }
+
+    /// Leave `plan` as this frame's controls' draft of the open library's plan.
+    #[cfg(test)]
+    pub fn redraft(&mut self, plan: Plan) {
+        self.draft = Plan {
+            against: self.draft.against,
+            ..plan
+        };
     }
 
     /// Put back the plan in hand, because the library refused the drafted one.
@@ -1454,15 +1651,25 @@ impl State {
         }
     }
 
-    /// Forget this document's plan, and anything waiting on it.
+    /// Let go of the plans of a document that is gone. An act waiting on its lay-out is
+    /// freed as [`State::freed`] finds it gone.
+    pub fn unplan(&mut self, id: u64) {
+        self.plans.remove(&id);
+        self.laid.remove(&id);
+        self.folded.remove(&id);
+    }
+
+    /// Forget this document's plan, and every act waiting for its lay-out that carries
+    /// it. Any other act waiting for that lay-out runs once it answers.
     ///
     /// ⚠️ Only the document being drawn loses its draft and its facts: forgetting
     /// another document's plan must not close the open one.
     pub fn forget(&mut self, id: u64) {
-        self.plans.remove(&id);
-        self.laid.remove(&id);
-        self.held.retain(|(held, _)| *held != id);
-        if self.job.as_ref().is_some_and(|job| job.id == id) {
+        self.unplan(id);
+        self.held
+            .retain(|(held, act)| *held != id || waits_on(act) != Some(id));
+        let awaited = self.held.iter().any(|(held, _)| *held == id);
+        if !awaited && self.job.as_ref().is_some_and(|job| job.id == id) {
             self.job = None;
         }
         if self.open.as_ref().is_some_and(|open| open.id == id) {
@@ -1470,6 +1677,27 @@ impl State {
             self.summary = None;
             self.open = None;
         }
+    }
+
+    /// Let go of each body a lay-out kept once the working bytes no longer hold that
+    /// lay-out or its plan has ended, whether or not the document is drawn again, and of
+    /// each folded plan once no save that could be refused can bring it back.
+    pub fn let_go(&mut self, workspace: &Workspace) {
+        let spent: Vec<u64> = (self.laid.keys().copied())
+            .filter(|id| {
+                workspace
+                    .get(*id)
+                    .is_none_or(|entity| self.laid(entity).is_none() || self.plan(entity).is_none())
+            })
+            .collect();
+        for id in spent {
+            self.laid.remove(&id);
+        }
+        self.folded.retain(|id, folded| {
+            workspace
+                .get(*id)
+                .is_some_and(|entity| workspace.saves_asked(*id) || folded.stands(entity))
+        });
     }
 
     /// Nothing is open anymore: the selection, the open rows, the key table, and the
@@ -1494,10 +1722,9 @@ impl State {
     /// library asks before it lets one go.
     pub fn hold(&mut self, ctx: &egui::Context, act: Act, workspace: &Workspace) -> Option<Act> {
         let laid = |id: &u64| {
-            self.pending(*id)
-                && workspace
-                    .get(*id)
-                    .is_some_and(|entity| entity.saved.file().is_none())
+            workspace
+                .get(*id)
+                .is_some_and(|entity| entity.rests().is_none() && self.pending(entity))
         };
         let waits = match &act {
             // Every asset on this computer leaves with its library, so each plan over one
@@ -1521,50 +1748,64 @@ impl State {
 
     /// Lay one document's plan out, unless something else is already being laid.
     pub fn start(&mut self, ctx: &egui::Context, id: u64, workspace: &Workspace) {
-        if self.job.is_some() || !self.pending(id) {
+        let Some(entity) = workspace.get(id) else {
+            return;
+        };
+        if self.job.is_some() || entity.rests().is_some() || !self.pending(entity) {
             return;
         }
         let Some(plan) = self.plans.get(&id).cloned() else {
             return;
         };
-        let Some(entity) = workspace.get(id) else {
-            return;
-        };
-        if entity.saved.file().is_some() {
-            return;
-        }
-        let laying = plan.clone();
-        let held = entity.saved.bytes().clone();
+        let over = self.body(entity).clone();
+        let (laying, held) = (plan.clone(), over.clone());
         let job = work::run(ctx, move |progress| {
             let library = planned(&held, &laying)?;
             progress.say(format!("laying out {} strokes", library.strokes().len()));
             materialize(&library)
         });
-        self.job = Some(Laying { id, plan, job });
+        self.job = Some(Laying {
+            id,
+            plan,
+            over,
+            job,
+        });
     }
 
-    /// The apply that has answered, where one has.
+    /// The apply that has answered, where one has, with the bytes it made put under its
+    /// document.
     ///
-    /// ⚠️ An answer over a plan that has since changed, or over a document the workspace
-    /// no longer holds, is dropped, not written. Whatever waited on that document then
+    /// ⚠️ An answer over a plan or a body that has since changed, or over a document the
+    /// workspace no longer holds, is dropped, not written. Whatever waited on that document then
     /// waits on the apply of the plan in hand, unless nothing is left to wait for.
-    pub fn answered(&mut self, ctx: &egui::Context, workspace: &Workspace) -> Option<Applied> {
+    pub fn answered(
+        &mut self,
+        ctx: &egui::Context,
+        workspace: &mut Workspace,
+        log: &mut Log,
+    ) -> Option<Applied> {
         let answer = self.job.as_ref()?.job.poll();
-        self.finished(answer, ctx, workspace)
+        self.finished(answer, ctx, workspace, log)
     }
 
     /// [`Self::answered`], waiting for the apply in flight instead of polling it.
     #[cfg(test)]
-    pub fn awaited(&mut self, ctx: &egui::Context, workspace: &Workspace) -> Option<Applied> {
+    pub fn awaited(
+        &mut self,
+        ctx: &egui::Context,
+        workspace: &mut Workspace,
+        log: &mut Log,
+    ) -> Option<Applied> {
         let answer = self.job.as_ref()?.job.wait();
-        self.finished(answer, ctx, workspace)
+        self.finished(answer, ctx, workspace, log)
     }
 
     fn finished(
         &mut self,
         answer: work::Answer<Result<Vec<u8>, String>>,
         ctx: &egui::Context,
-        workspace: &Workspace,
+        workspace: &mut Workspace,
+        log: &mut Log,
     ) -> Option<Applied> {
         let made = match answer {
             work::Answer::Running => return None,
@@ -1573,21 +1814,30 @@ impl State {
                 Err("laying out the library stopped without an answer".to_string())
             }
         };
-        let laying = self.job.take()?;
-        let fresh =
-            workspace.get(laying.id).is_some() && self.plans.get(&laying.id) == Some(&laying.plan);
-        match (fresh, made.is_ok()) {
-            (true, true) => {
-                self.laid.insert(laying.id, laying.plan);
+        let Laying { id, plan, over, .. } = self.job.take()?;
+        let fresh = workspace.get(id).is_some_and(|entity| {
+            self.plan(entity) == Some(&plan) && self.body(entity).shares(&over)
+        });
+        let made = match (fresh, made) {
+            (true, Ok(bytes)) => {
+                workspace.lay_out(id, bytes, log);
+                if let Some(entity) = workspace.get(id) {
+                    let made = entity.stamp;
+                    self.laid.insert(id, Laid { plan, over, made });
+                }
+                Some(Ok(()))
             }
             // A refusal is the end of the wait: nothing can carry bytes the format
             // would not make, and asking again would only produce it a second time.
-            (true, false) => self.held.retain(|(id, _)| *id != laying.id),
-            (false, _) => {}
-        }
+            (true, Err(why)) => {
+                self.held.retain(|(held, _)| *held != id);
+                Some(Err(why))
+            }
+            (false, _) => None,
+        };
         let applied = Applied {
-            id: laying.id,
-            made: fresh.then_some(made),
+            id,
+            made,
             acts: self.freed(workspace),
         };
         self.next(ctx, workspace);
@@ -1599,7 +1849,7 @@ impl State {
     fn freed(&mut self, workspace: &Workspace) -> Vec<Act> {
         let (free, waiting): (Vec<Held>, Vec<Held>) = std::mem::take(&mut self.held)
             .into_iter()
-            .partition(|(id, _)| !self.pending(*id) || workspace.get(*id).is_none());
+            .partition(|(id, _)| !workspace.get(*id).is_some_and(|e| self.pending(e)));
         self.held = waiting;
         free.into_iter().map(|(_, act)| act).collect()
     }
@@ -1646,10 +1896,15 @@ fn renamed(typed: &str, stored: Option<&str>) -> Option<String> {
 }
 
 /// The document an act must wait for, where the act would carry that document's bytes
-/// out of this app.
+/// out of this app or copy them into a new file.
 pub(super) fn waits_on(act: &Act) -> Option<u64> {
     match act {
-        Act::SaveDoc(id) | Act::WriteBack(id) | Act::Export(id) | Act::Send { id, .. } => Some(*id),
+        Act::SaveDoc(id)
+        | Act::WriteBack(id)
+        | Act::Export(id)
+        | Act::Send { id, .. }
+        | Act::KeepBoth(id)
+        | Act::DuplicateLocal(id) => Some(*id),
         _ => None,
     }
 }
@@ -4699,7 +4954,15 @@ mod tests {
                 .take(&vec![(path.to_string(), value.to_string())])
                 .expect("the piano knows the field");
             if let Some(plan) = self.state.drafted() {
-                self.state.commit(plan);
+                self.commit(plan);
+            }
+        }
+
+        /// What [`super::super::Document::replan`] does with a plan the library takes.
+        fn commit(&mut self, plan: Plan) {
+            let entity = self.workspace.get(self.id).expect("it is open");
+            if let Some(body) = self.state.commit(entity, plan) {
+                self.workspace.lay_out(self.id, body, &mut self.log);
             }
         }
 
@@ -4711,7 +4974,7 @@ mod tests {
 
         fn awaited(&mut self) -> Applied {
             self.state
-                .awaited(&self.ctx, &self.workspace)
+                .awaited(&self.ctx, &mut self.workspace, &mut self.log)
                 .expect("an apply is in flight")
         }
 
@@ -4720,14 +4983,11 @@ mod tests {
         fn apply(&mut self) -> Applied {
             self.state.start(&self.ctx, self.id, &self.workspace);
             let applied = self.awaited();
-            let made = applied
+            applied
                 .made
-                .as_ref()
+                .clone()
                 .expect("the plan stood")
-                .as_ref()
-                .expect("the library lays out")
-                .clone();
-            self.workspace.replace_bytes(self.id, made, &mut self.log);
+                .expect("the library lays out");
             applied
         }
 
@@ -4750,8 +5010,11 @@ mod tests {
             // What [`Document::replan`] does with the plan a frame left behind: try it
             // over the baseline, and keep it where the library takes it.
             if let Some(plan) = self.state.drafted() {
-                match check(self.workspace.get(self.id).unwrap(), &plan) {
-                    Ok(()) => self.state.commit(plan),
+                match self
+                    .state
+                    .check(self.workspace.get(self.id).unwrap(), &plan)
+                {
+                    Ok(()) => self.commit(plan),
                     Err(_) => self.state.discard(),
                 }
             }
@@ -4986,7 +5249,9 @@ mod tests {
         editor.driven(Vec::new(), |plan| plan.switch_bank(Bank::Release, false));
         let held = editor.workspace.get(editor.id).unwrap();
         assert_eq!(held.bytes, saved, "no body was copied for a switch");
-        assert!(editor.state.pending(editor.id));
+        assert!(editor
+            .state
+            .pending(editor.workspace.get(editor.id).unwrap()));
 
         let said = editor
             .state
@@ -4998,7 +5263,9 @@ mod tests {
 
         // And throwing it back is no edit at all.
         editor.driven(Vec::new(), |plan| plan.switch_bank(Bank::Release, true));
-        assert!(!editor.state.pending(editor.id));
+        assert!(!editor
+            .state
+            .pending(editor.workspace.get(editor.id).unwrap()));
     }
 
     /// The name box holds what a save will write, so typing the stored name back into
@@ -5015,7 +5282,9 @@ mod tests {
             (Some("Wurly 200A".to_string()), None),
             "the box shows what a save would write",
         );
-        assert!(editor.state.pending(editor.id));
+        assert!(editor
+            .state
+            .pending(editor.workspace.get(editor.id).unwrap()));
 
         editor.typed("name", &stored);
         assert_eq!(editor.boxes(), (None, None), "the box is back on the bytes");
@@ -5025,7 +5294,9 @@ mod tests {
             editor.state.plans[&editor.id],
         );
         assert!(
-            !editor.state.pending(editor.id),
+            !editor
+                .state
+                .pending(editor.workspace.get(editor.id).unwrap()),
             "so nothing is left to apply"
         );
     }
@@ -5120,8 +5391,9 @@ mod tests {
 
         let applied = editor.awaited();
         assert_eq!(applied.id, editor.id);
+        assert_eq!(applied.made, Some(Ok(())), "the plan stood and laid out");
         assert_eq!(
-            applied.made.expect("the plan stood").expect("it lays out"),
+            editor.workspace.get(editor.id).unwrap().bytes,
             rebuild(&saved, &editor.state.plans[&editor.id]).unwrap(),
             "what the apply made is what a rebuild from the baseline makes",
         );
@@ -5130,7 +5402,9 @@ mod tests {
             "and the save is let go once the plan is laid out",
         );
         assert!(
-            !editor.state.pending(editor.id),
+            !editor
+                .state
+                .pending(editor.workspace.get(editor.id).unwrap()),
             "the bytes hold the plan now",
         );
     }
@@ -5207,11 +5481,9 @@ mod tests {
         assert!(dropped.acts.is_empty(), "so the save is still waiting");
 
         let applied = editor.awaited();
+        assert_eq!(applied.made, Some(Ok(())), "the second apply lays out");
         assert_eq!(
-            applied
-                .made
-                .expect("the plan stood")
-                .expect("the second apply lays out"),
+            editor.workspace.get(editor.id).unwrap().bytes,
             rebuild(&saved, &wanted).unwrap(),
             "the bytes are of the plan in hand, not the one the job started on",
         );
@@ -5231,7 +5503,12 @@ mod tests {
             .is_none());
 
         editor.driven(Vec::new(), |plan| plan.switch_bank(Bank::Release, true));
-        assert!(!editor.state.pending(editor.id), "the edit is undone");
+        assert!(
+            !editor
+                .state
+                .pending(editor.workspace.get(editor.id).unwrap()),
+            "the edit is undone"
+        );
 
         let applied = editor.awaited();
         assert!(applied.made.is_none(), "the bytes it made are discarded");
@@ -5300,7 +5577,12 @@ mod tests {
 
         editor.state.forget(editor.id);
         assert!(!editor.state.applying(), "nothing is still being laid out");
-        assert!(!editor.state.pending(editor.id), "no plan is left standing");
+        assert!(
+            !editor
+                .state
+                .pending(editor.workspace.get(editor.id).unwrap()),
+            "no plan is left standing"
+        );
         assert!(editor.state.held.is_empty(), "nor anything waiting on one");
     }
 
@@ -5346,6 +5628,24 @@ mod tests {
             "the plan starts again from what is now saved",
         );
         assert!(!editor.workspace.get(editor.id).unwrap().is_unsaved());
+    }
+
+    #[test]
+    fn a_saved_lay_out_lets_go_of_the_body_it_was_laid_over_while_another_tab_shows() {
+        let mut editor = Editor::new(facts().total * 2);
+        editor.driven(Vec::new(), |plan| plan.switch_bank(Bank::Release, false));
+        editor.apply();
+        editor.state.leave();
+
+        editor.state.let_go(&editor.workspace);
+        assert_eq!(
+            editor.state.laid.len(),
+            1,
+            "an unsaved lay-out can be taken back"
+        );
+        editor.workspace.mark_saved(editor.id);
+        editor.state.let_go(&editor.workspace);
+        assert_eq!(editor.state.laid.len(), 0, "a saved one cannot");
     }
 
     /// A library whose audio the codec can read: the same three roots of three attack

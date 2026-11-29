@@ -12,21 +12,22 @@ use std::sync::Arc;
 use toshokan::asynch::{Filling as Filled, Fs, Library, Source as Filler, Staging};
 use toshokan::error::{Refusal, Why};
 use toshokan::io::{Io, IoError, Kind, Lock, Range, Reply, Root};
-use toshokan::log::Settlement;
+use toshokan::log::{FileFact, Settlement};
 use toshokan::plan::FactChange;
 use toshokan::report::{
     Item, ItemChange, ItemKind, Joined, Mode, Refreshed, Rekey, ScanReport, Start, TrashItem, What,
 };
 use toshokan::{EntryHash, Env, Error, Expect, Nonce, RelPath, Set, View, WriterId};
 
-use super::keys::{self, Came, ORIGIN, TAGS, TAG_NAMES, TAKEN_IN};
-use super::shown::Change;
+use super::keys::{self, Came, AGREED, LINKS, ORIGIN, TAGS, TAG_NAMES, TAKEN_IN};
+use super::shown::{self, Change};
 use super::storage::{self, CHUNK};
 use super::unsaved::{self, Base, Of};
 use super::{
     Cmd, Event, Failure, Fingerprint, Found, Intent, Kept, KeptKey, Key, Leftover, LibPath, Opened,
-    Part, Source, Stat, Unwritable, Viewed, Waiting,
+    Part, Relink, Source, Stat, Unwritable, Viewed, Waiting,
 };
+use crate::link::Link;
 use crate::rewrite::{self, Pieces};
 
 /// The most entries a listing of the library's folders looks at: a guard against a
@@ -94,6 +95,8 @@ pub struct Keeper<F> {
     told_unread: BTreeSet<RelPath>,
     /// The lock this window holds while it has the library open.
     window: Option<RelPath>,
+    /// The marks of the links this session makes.
+    marks: keys::Marks,
 }
 
 impl<F: Fs> Keeper<F> {
@@ -117,6 +120,7 @@ impl<F: Fs> Keeper<F> {
             told_ambiguous: BTreeSet::new(),
             told_unread: BTreeSet::new(),
             window: None,
+            marks: keys::Marks::new(instance),
         }
     }
 
@@ -168,12 +172,12 @@ impl<F: Fs> Keeper<F> {
                 self.made(label, finished, committed, false, answer).await;
             }
             Cmd::Undo => {
-                let (undone, forgot) = self.undone(false).await;
+                let (undone, forgot) = self.undone(false, answer).await;
                 self.made("Undo".to_string(), finished, undone, forgot, answer)
                     .await;
             }
             Cmd::Redo => {
-                let (redone, forgot) = self.undone(true).await;
+                let (redone, forgot) = self.undone(true, answer).await;
                 self.made("Redo".to_string(), finished, redone, forgot, answer)
                     .await;
             }
@@ -634,17 +638,14 @@ impl<F: Fs> Keeper<F> {
             && library.finishing().is_empty()
             && !refreshed.scan.joined.is_empty();
         let joined = match joining {
-            true => Some(join(library, &refreshed.scan.joined).await),
+            true => Some(join(library, &refreshed.scan.joined, &mut refreshed.changes).await),
             false => None,
         };
         let view = library.view();
         let joined = match joined {
-            Some(Ok(committed)) => {
-                refreshed.changes.extend(committed.changes);
-                joined_files(&refreshed.scan.joined, &view)
-            }
-            Some(Err(e)) => {
-                answer_some(answer, self.unjoined(told(&e)));
+            Some(Ok(())) => joined_files(&refreshed.scan.joined, &view),
+            Some(Err(why)) => {
+                answer_some(answer, self.unjoined(why));
                 Vec::new()
             }
             None => Vec::new(),
@@ -661,33 +662,49 @@ impl<F: Fs> Keeper<F> {
     /// Undo, or redo where `again`, and the view after it, with the files no entity is
     /// bound to that it moved for the app to follow. One refused is let go of, which
     /// the second value says.
-    async fn undone(&mut self, again: bool) -> (Result<(Option<Made>, Viewed), String>, bool) {
+    async fn undone(
+        &mut self,
+        again: bool,
+        answer: &mut impl FnMut(Event),
+    ) -> (Result<(Option<Made>, Viewed), String>, bool) {
         let Some(library) = self.library.as_mut() else {
             return (Err("the library is not open".to_string()), false);
         };
+        let before = library.view();
         let committed = match again {
             true => library.redo().await,
             false => library.undo().await,
         };
-        let committed = match committed {
+        let mut committed = match committed {
             Ok(committed) => committed,
-            // A step another drawbar changed since, or whose trash item went, can
-            // never be taken back; any other refusal may pass once the files are
-            // looked at again.
-            Err(e @ Error::Refused(Refusal::ChangedSince { .. } | Refusal::Emptied)) => {
+            // Most refusals cannot pass, and one that could, as over a file a sync tool
+            // is replacing, costs its step. A read or write that failed may pass.
+            Err(e @ Error::Refused(_)) => {
+                let why = match e {
+                    Error::Refused(Refusal::ChangedSince { by, .. })
+                        if library.writer_id() != Some(by) =>
+                    {
+                        "another drawbar has changed it since".to_string()
+                    }
+                    e => told(&e),
+                };
                 match again {
                     true => library.forget_redo(),
                     false => library.forget_undo(),
                 }
-                return (Err(told(&e)), true);
+                return (Err(why), true);
             }
             Err(e) => return (Err(told(&e)), false),
         };
+        let mut changes = std::mem::take(&mut committed.changes);
+        if let Err(why) = relink(library, &before, &mut changes).await {
+            answer(Event::Unlinked(why));
+        }
         let viewed = Viewed {
             followed: Some(followed(&committed)),
             dirs: folders(library.fs()).await,
             left: shown_paths(&committed.left),
-            ..committed_view(library, &mut self.shown, committed.changes)
+            ..committed_view(library, &mut self.shown, changes)
         };
         (
             Ok((Some((committed.intent, committed.undoable)), viewed)),
@@ -736,13 +753,7 @@ impl<F: Fs> Keeper<F> {
         }
         let changes = match intent {
             Intent::Tag { files, name, make } => {
-                // ⚠️ A file another drawbar made an entity of since the last refresh would
-                // be adopted twice, as two entities the next scan joins. Reading what others
-                // wrote first leaves that only to one that adopts it in the moment between.
-                let mut changes = Vec::new();
-                if files.iter().any(|key| matches!(key, Key::File(_))) {
-                    changes = library.refresh().await.map_err(|e| told(&e))?.changes;
-                }
+                let mut changes = adopting(library, &files).await?;
                 let mut committed = facts(library, label, |built, view| {
                     let built = tag(built, view, &files, &name)?;
                     Ok(match make {
@@ -805,6 +816,35 @@ impl<F: Fs> Keeper<F> {
                 let forgot = facts(library, label, |built, _| Ok(built.delete(entity)));
                 Some(forgot.await?)
             }
+            Intent::Link { files } => {
+                let keys: Vec<Key> = files.iter().map(|relink| relink.file.clone()).collect();
+                let mut changes = adopting(library, &keys).await?;
+                let view = library.view();
+                let built = library.intent(label);
+                let (built, skipped) = link(built, &view, &files, &mut self.marks);
+                // ⚠️ An answer of success shows the app the stored links again, so what
+                // links unasked would ask for the same ones after every answer.
+                if built.is_none() && !skipped.is_empty() {
+                    return Err(skipped.join("; "));
+                }
+                skipped
+                    .into_iter()
+                    .for_each(|why| answer(Event::Unlinked(why)));
+                match built {
+                    Some(built) => {
+                        let mut committed = built.commit().await.map_err(|e| told(&e))?;
+                        changes.append(&mut committed.changes);
+                        Some(toshokan::Committed {
+                            changes,
+                            ..committed
+                        })
+                    }
+                    None => {
+                        looked.append(&mut changes);
+                        None
+                    }
+                }
+            }
             Intent::Take { run, changes } => {
                 let view = library.view();
                 let item = view.items().iter().find(|item| item.run == run);
@@ -847,17 +887,35 @@ impl<F: Fs> Keeper<F> {
 /// What another drawbar's history shows as the change that joins entities.
 const JOIN: &str = "Join tags of one file";
 
-/// Join each of `joined` into the entity its file is bound to, as one change: two
-/// drawbars each made an entity of the file before either saw the other's.
+/// Join each of `joined` into the entity its file is bound to. A join drops the
+/// registers of the entity joined away where the one that stays holds a value, so one
+/// change first gives the one that stays what both hold under [`AGREED`], and a second
+/// joins them. What each changed goes in `changes` as it is made.
 async fn join<F: Fs>(
     library: &mut Library<F>,
     joined: &[Joined],
-) -> Result<toshokan::Committed, Error> {
+    changes: &mut Vec<toshokan::report::Change>,
+) -> Result<(), String> {
+    let view = library.view();
+    let intos: BTreeSet<toshokan::EntityId> = joined.iter().map(|joined| joined.into).collect();
+    let mut gathered = Vec::new();
+    for into in intos {
+        let held = shown::agreed(&view, &shown::holders(&view, into));
+        gathered.extend(settle(&view, into, &held)?);
+    }
+    if !gathered.is_empty() {
+        let built = library.intent(JOIN);
+        let built = gathered.into_iter().fold(built, Built::change);
+        let mut stored = built.as_final().commit().await.map_err(|e| told(&e))?;
+        changes.append(&mut stored.changes);
+    }
     let intent = library.intent(JOIN);
     let built = joined.iter().fold(intent, |built, joined| {
         built.join(joined.entity, joined.into)
     });
-    built.commit().await
+    let mut committed = built.commit().await.map_err(|e| told(&e))?;
+    changes.append(&mut committed.changes);
+    Ok(())
 }
 
 /// Where the file of each entity `joined` into another is in `view`, with the entities.
@@ -987,8 +1045,70 @@ fn on_list<'l, F: Fs + 'l>(
     }
 }
 
-/// Put a tag on each file of `files`: on its entity, the one bound to its path in `view`
-/// where another writer made one since the app looked, or a new one that adopts it.
+/// What reading what others wrote changed, read first where an intent may adopt a file of
+/// `files`.
+///
+/// ⚠️ A file another drawbar made an entity of since the last refresh would be adopted
+/// twice, as two entities the next scan joins. Reading what others wrote first leaves that
+/// only to one that adopts it in the moment between.
+async fn adopting<F: Fs>(
+    library: &mut Library<F>,
+    files: &[Key],
+) -> Result<Vec<toshokan::report::Change>, String> {
+    if !files.iter().any(|key| matches!(key, Key::File(_))) {
+        return Ok(Vec::new());
+    }
+    Ok(library.refresh().await.map_err(|e| told(&e))?.changes)
+}
+
+/// The entity of the file `key` names: the one bound to its path in `view` where another
+/// writer made one since the app looked, or a new one that adopts it.
+fn entity_of<'l, F: Fs + 'l>(
+    built: Built<'l, F>,
+    view: &View,
+    key: &Key,
+) -> Result<(Built<'l, F>, toshokan::EntityId), String> {
+    Ok(made(built, holder(view, key)?))
+}
+
+/// What gives the file a [`Key`] names its entity.
+enum Holder {
+    Entity(toshokan::EntityId),
+    Adopt(RelPath, Expect),
+}
+
+/// What gives the file `key` names its entity in `view`, as [`entity_of`] finds it.
+/// Refused where its entity is gone.
+fn holder(view: &View, key: &Key) -> Result<Holder, String> {
+    let path = match key {
+        Key::Entity(entity) if view.entity(*entity).is_none() => return Err(GONE.to_string()),
+        Key::Entity(entity) => return Ok(Holder::Entity(*entity)),
+        Key::File(path) => path,
+    };
+    let at = relative(path).ok_or_else(|| no_path(path))?;
+    if let Some(entity) = view.at(&at).map(|entity| entity.id()) {
+        return Ok(Holder::Entity(entity));
+    }
+    let listed = view
+        .listed(&at)
+        .ok_or_else(|| format!("{path} is not listed"))?;
+    let expect = Expect::Listed {
+        len: listed.len,
+        modified: listed.modified,
+    };
+    Ok(Holder::Adopt(at, expect))
+}
+
+fn made<'l, F: Fs + 'l>(built: Built<'l, F>, holder: Holder) -> (Built<'l, F>, toshokan::EntityId) {
+    match holder {
+        Holder::Entity(entity) => (built, entity),
+        Holder::Adopt(at, expect) => built.create(|e| {
+            e.adopt(&at, expect);
+        }),
+    }
+}
+
+/// Put a tag on each file of `files`, on its entity ([`entity_of`]).
 fn tag<'l, F: Fs + 'l>(
     mut built: Built<'l, F>,
     view: &View,
@@ -996,32 +1116,235 @@ fn tag<'l, F: Fs + 'l>(
     name: &str,
 ) -> Result<Built<'l, F>, String> {
     for key in files {
-        let path = match key {
-            Key::Entity(entity) => {
-                built = built.add(*entity, TAGS, name.to_string());
-                continue;
-            }
-            Key::File(path) => path,
-        };
-        let at = relative(path).ok_or_else(|| no_path(path))?;
-        if let Some(entity) = view.at(&at).map(|entity| entity.id()) {
-            built = built.add(entity, TAGS, name.to_string());
-            continue;
-        }
-        let listed = view
-            .listed(&at)
-            .ok_or_else(|| format!("{path} is not listed"))?;
-        let expect = Expect::Listed {
-            len: listed.len,
-            modified: listed.modified,
-        };
-        let (next, _) = built.create(|e| {
-            e.adopt(&at, expect).add(TAGS, name.to_string());
-        });
-        built = next;
+        let (next, entity) = entity_of(built, view, key)?;
+        built = next.add(entity, TAGS, name.to_string());
     }
     Ok(built)
 }
+
+/// Give each file of `files` its link on each keyboard named, or none there, the last
+/// asked of a keyboard: `None` where there is nothing to write, and why for each file
+/// whose links cannot be written, which is left out.
+fn link<'l, F: Fs + 'l>(
+    mut built: Built<'l, F>,
+    view: &View,
+    files: &[Relink],
+    marks: &mut keys::Marks,
+) -> (Option<Built<'l, F>>, Vec<String>) {
+    let mut asked = BTreeMap::new();
+    let (mut writes, mut skipped) = (false, Vec::new());
+    for relink in files {
+        let holder = match holder(view, &relink.file) {
+            Ok(holder) => holder,
+            Err(why) => {
+                skipped.push(why);
+                continue;
+            }
+        };
+        let file = match &holder {
+            Holder::Entity(entity) => Ok(*entity),
+            Holder::Adopt(at, _) => Err(at.clone()),
+        };
+        let (_, asked) = asked.entry(file).or_insert((holder, BTreeMap::new()));
+        asked.extend(relink.on.clone());
+    }
+    for (holder, asked) in asked.into_values() {
+        // A file with no entity has no link to take away.
+        if matches!(holder, Holder::Adopt(..)) && asked.values().all(Option::is_none) {
+            continue;
+        }
+        let (next, entity) = made(built, holder);
+        built = next;
+        match changes(view, entity, asked, marks) {
+            Ok(changes) => {
+                writes |= !changes.is_empty();
+                built = changes.into_iter().fold(built, Built::change);
+            }
+            Err(why) => {
+                let goes = view.joined().iter().find(|joined| joined.entity == entity);
+                let bound = goes.map_or(entity, |joined| joined.into);
+                let at = view.entity(bound).and_then(|held| held.file());
+                let at = at.map_or(String::new(), |file| format!("“{}”: ", file.path));
+                skipped.push(format!("{at}{why}"));
+            }
+        }
+    }
+    (writes.then_some(built), skipped)
+}
+
+/// Why a file's links are left as they are: its entity is gone.
+const GONE: &str = "it is no longer in the library";
+
+/// Why: its entity waits to be joined with another that holds a member on a keyboard asked,
+/// or is the one of the two that goes.
+const UNJOINED: &str = "its tags are yet to be brought together";
+
+/// Why: this build cannot read what the member on a keyboard asked holds since a Sync.
+const NEWER: &str = "a newer drawbar wrote its link";
+
+/// The changes that leave `entity` with what `asked` of each keyboard, a link or `None`
+/// for no member: at most one member there, the one readers show where it [`takes`] the
+/// link. Refused for [`UNJOINED`], [`NEWER`] and [`keys::SPENT`].
+fn changes(
+    view: &View,
+    entity: toshokan::EntityId,
+    asked: BTreeMap<crate::link::Keyboard, Option<Link>>,
+    marks: &mut keys::Marks,
+) -> Result<Vec<FactChange>, String> {
+    let members =
+        |held: &toshokan::EntityId| keys::members(view.folded().members(*held, LINKS.name()));
+    let holders = shown::holders(view, entity);
+    let mut waits = holders[1..].iter().flat_map(members);
+    let goes = view.joined().iter().any(|joined| joined.entity == entity);
+    if goes || waits.any(|(_, member)| asked.contains_key(&member.keyboard)) {
+        return Err(UNJOINED.to_string());
+    }
+    let mut agreed = shown::agreed(view, &holders);
+    let (held, key) = (members(&entity), LINKS.name().to_owned());
+    let mut changes = Vec::new();
+    for (keyboard, link) in asked {
+        let on = held
+            .iter()
+            .filter(|(_, member)| member.keyboard == keyboard);
+        let on: Vec<_> = on.collect();
+        let stays = match (on.last(), &link) {
+            (Some((_, member)), _)
+                if member.mark.is_some() && agreed.link(member).held.is_none() =>
+            {
+                return Err(NEWER.to_string());
+            }
+            (Some((_, member)), Some(link)) => takes(&mut agreed, member, link)?,
+            _ => false,
+        };
+        let gone = match stays {
+            true => &on[..on.len() - 1],
+            false => &on[..],
+        };
+        changes.extend(gone.iter().map(|(raw, _)| FactChange::Remove {
+            entity,
+            key: key.clone(),
+            value: raw.clone(),
+        }));
+        if let (false, Some(link)) = (stays, link) {
+            let member = keys::Member {
+                mark: link.held.is_some().then(|| marks.next()),
+                keyboard: link.keyboard,
+                held: link.held,
+            };
+            let value = toshokan::Raw::of(&member).map_err(|e| e.to_string())?;
+            let key = key.clone();
+            changes.push(FactChange::Add { entity, key, value });
+        }
+    }
+    changes.extend(settle(view, entity, &agreed)?);
+    Ok(changes)
+}
+
+/// Whether `member` stands as `link`: as it does already, or, where it has a mark and is
+/// to the link's slot, by an entry `agreed` gains for it.
+fn takes(agreed: &mut keys::Agreed, member: &keys::Member, link: &Link) -> Result<bool, String> {
+    if agreed.link(member) == *link {
+        return Ok(true);
+    }
+    let slot = |held: &crate::link::Held| (held.class(), held.spot.clone());
+    match (&member.mark, &member.held, &link.held) {
+        (Some(mark), Some(made), Some(held)) if slot(made) == slot(held) => {
+            agreed.agree(mark, held).map(|()| true)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// The change that leaves `entity` holding `agreed` under [`AGREED`]: none where it
+/// holds that and no other value.
+fn settle(
+    view: &View,
+    entity: toshokan::EntityId,
+    agreed: &keys::Agreed,
+) -> Result<Option<FactChange>, String> {
+    let agreed = agreed.stored();
+    let value = toshokan::Raw::of(&agreed).map_err(|e| e.to_string())?;
+    let held = view.folded().register(entity, AGREED.name());
+    let settled = match &held[..] {
+        [] => agreed.is_empty(),
+        held => held.iter().all(|write| write.value == value),
+    };
+    let key = AGREED.name().to_owned();
+    Ok((!settled).then_some(FactChange::Set { entity, key, value }))
+}
+
+/// Give the links each entity of `before` held to a new entity of its file, where the
+/// change since ended the entity and left its file to none: an undo of the tag that made
+/// an entity of a file takes nothing a link keeps. What it held under [`AGREED`] goes as
+/// it is stored: an undo ends only an entity no other drawbar wrote to, which holds one
+/// value there. An entity the change kept is first given back what it took from under
+/// [`AGREED`], where it took any: an undo sets a register as it was, over what other
+/// drawbars stored since. Each is final, so redo stays as it was, and is tried whether
+/// or not the other is made. What was made goes in `changes`.
+async fn relink<F: Fs>(
+    library: &mut Library<F>,
+    before: &View,
+    changes: &mut Vec<toshokan::report::Change>,
+) -> Result<(), String> {
+    let view = library.view();
+    let mut taken = Vec::new();
+    let kept = before.with(AGREED).into_iter();
+    for entity in kept.filter(|entity| view.entity(*entity).is_some()) {
+        let [was, is] = [before, &view].map(|view| view.folded().register(entity, AGREED.name()));
+        if was != is {
+            let held = keys::Agreed::of(was.into_iter().chain(is).map(|write| write.value));
+            taken.extend(settle(&view, entity, &held)?);
+        }
+    }
+    let ended = before.with(LINKS).into_iter();
+    let ended = ended.filter(|entity| view.entity(*entity).is_none());
+    type Left = (RelPath, Expect, Vec<toshokan::Raw>, Option<toshokan::Raw>);
+    let left: Vec<Left> = ended
+        .filter_map(|entity| {
+            let held = before.entity(entity)?;
+            let path = held.file()?.path;
+            let listed = view.listed(&path).filter(|_| view.is_unbound(&path))?;
+            let expect = Expect::Listed {
+                len: listed.len,
+                modified: listed.modified,
+            };
+            let links = before.folded().members(entity, LINKS.name());
+            let agreed = before.folded().register(entity, AGREED.name()).pop();
+            let agreed = agreed.map(|write| write.value);
+            Some((path, expect, links, agreed))
+        })
+        .collect();
+    let mut failed = Vec::new();
+    if !taken.is_empty() {
+        let built = library.intent(RELINK);
+        let built = taken.into_iter().fold(built, Built::change);
+        let made = built.as_final().commit().await;
+        failed.extend(made.map(|made| changes.extend(made.changes)).err());
+    }
+    let adopts = !left.is_empty();
+    let built = library.intent(RELINK);
+    let built = left
+        .into_iter()
+        .fold(built, |built, (path, expect, links, agreed)| {
+            let (built, entity) = built.create(|e| {
+                e.adopt(&path, expect);
+            });
+            let links = links.into_iter();
+            let built = links.fold(built, |built, link| built.add_stored(entity, LINKS, link));
+            let key = AGREED.name().to_owned();
+            let agreed = agreed.map(|value| FactChange::Set { entity, key, value });
+            agreed.into_iter().fold(built, Built::change)
+        });
+    if adopts {
+        let made = built.as_final().commit().await;
+        failed.extend(made.map(|made| changes.extend(made.changes)).err());
+    }
+    let failed: Vec<String> = failed.iter().map(told).collect();
+    failed.is_empty().then_some(()).ok_or(failed.join("; "))
+}
+
+/// What the history and other writers call the change that keeps links an undo left.
+const RELINK: &str = "Link";
 
 /// Where a write goes, what it expects to find there, and where a new file came from.
 #[derive(Clone, Copy)]
@@ -1150,8 +1473,9 @@ impl Answering {
         })
     }
 
-    /// The event that says the part landed; none for one answered only on failure.
-    async fn landed<F: Fs>(self, fs: &F) -> Option<Event> {
+    /// The event that says the part landed, where the commit logged `files` as it left
+    /// them; none for one answered only on failure.
+    async fn landed<F: Fs>(self, fs: &F, files: &[FileFact]) -> Option<Event> {
         Some(match self {
             Answering::Saved {
                 id,
@@ -1160,13 +1484,19 @@ impl Answering {
                 crc,
                 identity,
             } => {
-                // The commit landed: a stat that fails now leaves what it wrote, with no
-                // time, which the next scan reads the identity again for.
-                let stat = stat_at(fs, &path).await;
-                let stat = stat.unwrap_or(Stat {
-                    len,
-                    modified: None,
-                });
+                let logged = relative(&path).and_then(|at| files.iter().find(|f| f.path == at));
+                // A save logged with other contents, or not logged, is known by no time,
+                // so the next look reads the file again.
+                let stat = match logged.filter(|file| Some(file.identity) == identity) {
+                    Some(file) => Stat {
+                        len: file.len,
+                        modified: file.modified,
+                    },
+                    None => Stat {
+                        len,
+                        modified: None,
+                    },
+                };
                 let result = Ok(Fingerprint {
                     crc: Some(crc),
                     identity,
@@ -1346,9 +1676,9 @@ impl Tried {
             ..
         } in owed
         {
-            let event = match changes.is_some() {
-                true => answering.landed(fs).await,
-                false => {
+            let event = match &changes {
+                Some(committed) => answering.landed(fs, &committed.files).await,
+                None => {
                     let filled = failed.and_then(|failed| failed.take()).map(fill_failure);
                     let failure = filled.or_else(|| why.clone());
                     answering.refused(failure.unwrap_or(Failure::Io("not made".to_string())))
@@ -1927,7 +2257,11 @@ struct Listed {
 /// item names. Moved there, it is listed only while it would change that entity, and
 /// making or placing the item's entity is not listed. A change to an entity nothing can
 /// make is not listed. A gap, which waits for the history it follows, lists its changes
-/// as they are.
+/// as they are, and so does a forgotten basis, which only a take of its run settles. A
+/// change under [`AGREED`] is listed as one that cannot be taken: taken, it would replace
+/// what every link of the file has agreed on since. A gap, which cannot be dismissed,
+/// does not list it. Where only a take settles it, it is listed as the change to what
+/// its entity holds there already.
 fn listed(item: &Item, view: &View) -> Vec<Listed> {
     let kept = view.items().iter().flat_map(|item| &item.changes);
     let files = kept.filter_map(|change| match &change.change {
@@ -1948,7 +2282,7 @@ fn listed(item: &Item, view: &View) -> Vec<Listed> {
             change: change.clone(),
             onto: false,
         };
-        if item.kind == ItemKind::Gap || view.entity(change.entity).is_some() {
+        if item.kind == ItemKind::Gap || change.forgotten || view.entity(change.entity).is_some() {
             return Some(own());
         }
         let Some(to) = onto.get(&change.entity) else {
@@ -1966,7 +2300,22 @@ fn listed(item: &Item, view: &View) -> Vec<Listed> {
         };
         Some(Listed { change, onto: true })
     });
-    listed.collect()
+    let agreed = What::Field(AGREED.name().to_owned());
+    let untaken = listed.map(|mut listed| {
+        let change = &mut listed.change;
+        if change.what == agreed {
+            let held = shown::agreed(view, &[change.entity]).stored();
+            let value = toshokan::Raw::of(&held).ok().filter(|_| change.forgotten);
+            let (entity, key) = (change.entity, AGREED.name().to_owned());
+            change.change = value.map(|value| FactChange::Set { entity, key, value });
+        }
+        listed
+    });
+    let waits = item.kind == ItemKind::Gap;
+    let settled = untaken.filter(|Listed { change, .. }| {
+        !(waits && change.what == agreed && change.change.is_none())
+    });
+    settled.collect()
 }
 
 /// `change` made to the same field of `to`; `None` where it makes, ends or places an
@@ -2036,17 +2385,19 @@ fn changes_nothing(change: &FactChange, view: &View) -> bool {
     }
 }
 
-/// The changes of `listed` that `named` names, or all it can take where it names none,
-/// each once, and whether each is made on the library's own record. A tag taken brings
-/// its entry in the library's list of tags where the run added it there too, and a
-/// change taken to an entity the run made brings its making and its file.
+/// The changes of `listed` that `named` names and can be taken, or all that can where it
+/// names none, each once, and whether each is made on the library's own record. A tag
+/// taken brings its entry in the library's list of tags where the run added it there
+/// too, and a change taken to an entity the run made brings its making and its file.
 fn taking(listed: &[Listed], named: &[KeptKey]) -> Vec<(FactChange, bool)> {
     let picked: Vec<&Listed> = listed
         .iter()
         .filter(|listed| {
             let change = &listed.change;
             let does = change.change.as_ref().map(super::KeptDo::of);
-            named.is_empty() || named.contains(&(change.entity, change.what.clone(), does))
+            let named =
+                named.is_empty() || named.contains(&(change.entity, change.what.clone(), does));
+            named && change.change.is_some()
         })
         .collect();
     let gained = |tag: &toshokan::Raw| {
@@ -2165,7 +2516,7 @@ fn refused(refusal: &Refusal) -> String {
     match refusal {
         Refusal::Changed(mismatch) => format!("“{}” is not as drawbar last saw it", mismatch.path),
         Refusal::Directory(path) => format!("“{path}” is a folder"),
-        Refusal::ChangedSince { .. } => "another drawbar has changed it since".to_string(),
+        Refusal::ChangedSince { .. } => "it has changed since".to_string(),
         Refusal::Nothing => "there is nothing to do".to_string(),
         Refusal::Emptied => "drawbar no longer keeps what undoing it needs".to_string(),
         Refusal::Unsupported(capability) => {
@@ -2191,7 +2542,7 @@ fn refused(refusal: &Refusal) -> String {
             };
             format!("the file at {path} cannot be taken: {why}")
         }
-        Refusal::Invalid(Invalid::NoEntity(_)) => "it is no longer in the library".to_string(),
+        Refusal::Invalid(Invalid::NoEntity(_)) => GONE.to_string(),
         Refusal::Invalid(Invalid::NoFile(_)) => "it has no file".to_string(),
         Refusal::Invalid(Invalid::Bound(path)) => format!("“{path}” is another asset's file"),
         Refusal::Invalid(Invalid::ReservedPath(path)) => format!("“{path}” is drawbar's own"),
@@ -2217,7 +2568,8 @@ fn kept<F: Fs>(library: &Library<F>) -> Vec<super::KeptApart> {
             .collect(),
         ..item.clone()
     });
-    let items = items.filter(|item| item.kind == ItemKind::Run || !item.changes.is_empty());
+    let dismissible = |item: &Item| item.kind == ItemKind::Run && item.entries > 0;
+    let items = items.filter(|item| dismissible(item) || !item.changes.is_empty());
     items.map(|item| super::KeptApart::of(&item)).collect()
 }
 
@@ -2427,6 +2779,1173 @@ mod tests {
         assert_eq!(answers.iter().filter(|event| refused(event)).count(), FILES);
         assert!((0..FILES).all(|n| root.at(&name(n)).exists()));
         assert_eq!(keeper.trash_now(), []);
+    }
+
+    /// A newer build's member, with a field this one does not read, and another member a
+    /// writer left beside it, both on one keyboard: a link there to another slot replaces
+    /// both as they are stored, and leaves another keyboard's alone.
+    #[test]
+    fn a_link_write_replaces_every_member_stored_for_its_keyboard_and_no_other() {
+        let root = Temp::new();
+        fs::write(root.at("Grand.ne5p"), b"grand").unwrap();
+        let mut keeper = keeper(&root).marking();
+        let newer = newer_build(&marked(&electro("A1", 1, 1), "a"));
+        let beside = marked(&electro("A1", 2, 2), "b");
+        let other = marked(&electro("B2", 4, 4), "c");
+        let grand = keeper.linked("Grand.ne5p", vec![newer, beside, other.clone()], None);
+        let moved = electro("A1", 3, 3);
+        keeper.relink(vec![Relink {
+            file: Key::Entity(grand),
+            on: vec![on(&moved)],
+        }]);
+        let mut kept = vec![marked(&moved, &mark(0)), other];
+        kept.sort();
+        assert_eq!(keeper.links_of(grand).0, kept);
+    }
+
+    /// A link to the slot its marked member is to leaves the member as it is stored, a
+    /// newer build's field and all, and goes under [`AGREED`], each time counted one
+    /// higher. A link to another slot is a new member. An entry stays whether a member
+    /// has its mark or not.
+    #[test]
+    fn a_link_to_the_slot_its_member_is_to_is_stored_as_agreed_and_the_member_stays() {
+        let root = Temp::new();
+        fs::write(root.at("Grand.ne5p"), b"grand").unwrap();
+        let mut keeper = keeper(&root).marking();
+        let made = electro("A1", 6, 1);
+        let member = newer_build(&marked(&made, "a"));
+        let orphan = since("z", 3, &electro("B2", 2, 5));
+        let agreed = Some(list(std::slice::from_ref(&orphan)));
+        let grand = keeper.linked("Grand.ne5p", vec![member.clone()], agreed);
+        let now = synced(&made, 2);
+        let agreed = |entry| toshokan::Field::Value(vec![entry, orphan.clone()]);
+        let stored = (vec![member.clone()], agreed(since("a", 1, &now)));
+        assert_eq!(keeper.sync(grand, &now), stored);
+        let back = (vec![member], agreed(since("a", 2, &made)));
+        assert_eq!(keeper.sync(grand, &made), back);
+        let moved = electro("A1", 3, 2);
+        let stored = (vec![marked(&moved, &mark(0))], back.1);
+        assert_eq!(keeper.sync(grand, &moved), stored);
+    }
+
+    /// A link of the Electro 5 `serial` to program slot `slot`, made at the checksum
+    /// `crc`.
+    fn electro(serial: &str, slot: u32, crc: u32) -> Link {
+        use crate::link::{Held, Keyboard, Print};
+
+        let at = nord_usb::Location { bank: 0, slot };
+        Link {
+            keyboard: Keyboard {
+                model: "Nord Electro 5".into(),
+                serial: Some(serial.into()),
+            },
+            held: Held::new(
+                nord_usb::ObjectClass::Program,
+                at,
+                "",
+                Print { crc, len: 121 },
+            ),
+        }
+    }
+
+    /// `link` once its file and slot agreed on the checksum `crc`.
+    fn synced(link: &Link, crc: u32) -> Link {
+        let print = crate::link::Print { crc, len: 121 };
+        Link {
+            held: link.held.as_ref().map(|held| held.agreed(print, "")),
+            ..link.clone()
+        }
+    }
+
+    /// The member made as `link` with no mark, as it is stored.
+    fn raw(link: &Link) -> toshokan::Raw {
+        toshokan::Raw::of(link).unwrap()
+    }
+
+    /// The member made as `link` with the mark `mark`, as it is stored.
+    fn marked(link: &Link, mark: &str) -> toshokan::Raw {
+        let link = serde_json::to_string(link).unwrap();
+        let (fields, _) = link.rsplit_once('}').unwrap();
+        toshokan::Raw::new(&format!(r#"{fields},"mark":"{mark}"}}"#)).unwrap()
+    }
+
+    /// `member` as a newer build stores it, with a field this one does not read.
+    fn newer_build(member: &toshokan::Raw) -> toshokan::Raw {
+        toshokan::Raw::new(&format!(r#"{{"seen":7,{}"#, &member.as_str()[1..])).unwrap()
+    }
+
+    /// The entry numbered `n` by which the member marked `of` holds what `link` does, as
+    /// it is stored.
+    fn since(of: &str, n: u32, link: &Link) -> toshokan::Raw {
+        let held = serde_json::to_string(&link.held).unwrap();
+        toshokan::Raw::new(&format!(r#"{{"of":"{of}","n":{n},"held":{held}}}"#)).unwrap()
+    }
+
+    /// `entries` as the value [`AGREED`] holds.
+    fn list(entries: &[toshokan::Raw]) -> toshokan::Raw {
+        toshokan::Raw::of(&entries).unwrap()
+    }
+
+    /// The mark a keeper [`Keeper::marking`] gives the link it makes after `given`
+    /// others.
+    fn mark(given: u32) -> String {
+        format!("{:032x}-{given}", 7)
+    }
+
+    impl Keeper {
+        /// This keeper, giving the marks [`mark`] says.
+        fn marking(mut self) -> Keeper {
+            self.marks = keys::Marks::new(7);
+            self
+        }
+    }
+
+    impl Keeper {
+        /// Make an entity of the file at `path` that holds `members` under [`LINKS`] and
+        /// `agreed` under [`AGREED`], each as given, in a change no undo takes back.
+        fn linked(
+            &mut self,
+            path: &str,
+            members: Vec<toshokan::Raw>,
+            agreed: Option<toshokan::Raw>,
+        ) -> toshokan::EntityId {
+            let expect = self.listed(path);
+            let at = RelPath::new(path).unwrap();
+            let library = self.library.as_mut().unwrap();
+            let (made, entity) = library.intent("Link").create(|e| {
+                e.adopt(&at, expect);
+            });
+            let made = members
+                .into_iter()
+                .fold(made, |made, member| made.add_stored(entity, LINKS, member));
+            let key = AGREED.name().to_owned();
+            let agreed = agreed.map(|value| FactChange::Set { entity, key, value });
+            let made = agreed.into_iter().fold(made, Built::change);
+            nord_usb::block_on(made.as_final().commit()).unwrap();
+            entity
+        }
+    }
+
+    #[test]
+    fn each_file_whose_link_cannot_be_written_is_said_and_the_others_are_written() {
+        let root = Temp::new();
+        fs::write(root.at("Grand.ne5p"), b"grand").unwrap();
+        let mut keeper = keeper(&root).marking();
+        let link = electro("A1", 1, 1);
+        let ask = |names: &[&str]| {
+            let files = names.iter().map(|name| Relink {
+                file: Key::File(path(name)),
+                on: vec![on(&link)],
+            });
+            files.collect::<Vec<_>>()
+        };
+        let unlisted = ["Gone.ne5p is not listed", "Lost.ne5p is not listed"];
+        let answers = keeper.relink(ask(&["Gone.ne5p", "Grand.ne5p", "Lost.ne5p"]));
+        let made = |event: &Event| matches!(event, Event::Committed { result: Ok(_), .. });
+        assert!(answers.iter().any(made), "{answers:?}");
+        assert_eq!(unlinked(answers), unlisted);
+        let grand = keeper.bound("Grand.ne5p");
+        assert_eq!(keeper.links_of(grand).0, [marked(&link, &mark(0))]);
+
+        let answers = keeper.relink(ask(&["Gone.ne5p", "Grand.ne5p", "Lost.ne5p"]));
+        let failed = |event: &Event| matches!(event, Event::Committed { result: Err(_), .. });
+        assert!(
+            matches!(&answers[..], [event] if failed(event)),
+            "with nothing to write, the change fails: {answers:?}"
+        );
+        assert_eq!(unlinked(answers), [unlisted.join("; ")]);
+    }
+
+    impl Keeper {
+        fn relink(&mut self, files: Vec<Relink>) -> Vec<Event> {
+            self.run_one(Cmd::Intent(Intent::Link { files }))
+        }
+
+        /// What `entity` holds under [`LINKS`], as it is stored, and under [`AGREED`].
+        fn links_of(
+            &self,
+            entity: toshokan::EntityId,
+        ) -> (Vec<toshokan::Raw>, toshokan::Field<Vec<toshokan::Raw>>) {
+            let view = self.library.as_ref().unwrap().view();
+            let members = view.folded().members(entity, LINKS.name());
+            let agreed = view.entity(entity).map(|e| e.get(AGREED));
+            (members, agreed.unwrap_or(toshokan::Field::Unset))
+        }
+    }
+
+    /// Why links could not be written, as `answers` say it: of each file left out of a
+    /// change, or of a change that failed.
+    fn unlinked(answers: Vec<Event>) -> Vec<String> {
+        let said = answers.into_iter().filter_map(|event| match event {
+            Event::Unlinked(why) => Some(why),
+            Event::Committed { result, .. } => result.err(),
+            _ => None,
+        });
+        said.collect()
+    }
+
+    fn on(link: &Link) -> (crate::link::Keyboard, Option<Link>) {
+        (link.keyboard.clone(), Some(link.clone()))
+    }
+
+    impl Keeper {
+        /// The links the app is shown for `entity`.
+        fn shown_links(&self, entity: toshokan::EntityId) -> Vec<Link> {
+            let view = self.library.as_ref().unwrap().view();
+            let shown = super::super::shown::Shown::of(&view);
+            shown.links.get(&entity).cloned().unwrap_or_default()
+        }
+
+        /// Ask for `link` on its keyboard for the file of `entity`, and what the file's
+        /// links are stored as after.
+        fn sync(
+            &mut self,
+            entity: toshokan::EntityId,
+            link: &Link,
+        ) -> (Vec<toshokan::Raw>, toshokan::Field<Vec<toshokan::Raw>>) {
+            self.relink(vec![Relink {
+                file: Key::Entity(entity),
+                on: vec![on(link)],
+            }]);
+            self.links_of(entity)
+        }
+    }
+
+    /// A second keeper of the library in `root`, with its own state in `local`, open.
+    fn elsewhere(root: &Temp, local: &Temp) -> Keeper {
+        let mut there = native::keeper(&root.0, &local.0, Arc::default(), Box::new(SystemClock));
+        there.run_one(Cmd::Open);
+        there.run_one(Cmd::Rescan);
+        there
+    }
+
+    /// Two drawbars each store a file's links without the other's write, which leaves
+    /// two values under [`AGREED`]. The next write of its links, by either, leaves one:
+    /// the entries both read by.
+    #[test]
+    fn the_next_link_write_after_values_were_left_apart_stores_what_both_read() {
+        for by_here in [true, false] {
+            let (root, other) = (Temp::new(), Temp::new());
+            fs::write(root.at("Grand.ne5p"), b"grand").unwrap();
+            let mut here = keeper(&root);
+            let (a1, b2) = (electro("A1", 6, 1), electro("B2", 9, 1));
+            let members = vec![marked(&a1, "a"), marked(&b2, "b")];
+            let grand = here.linked("Grand.ne5p", members, None);
+            let mut there = elsewhere(&root, &other);
+            let (a1_now, b2_now) = (synced(&a1, 2), synced(&b2, 2));
+            here.sync(grand, &a1_now);
+            there.sync(grand, &b2_now);
+            let read = |keeper: &mut Keeper| {
+                keeper.run_one(Cmd::Refresh);
+                (keeper.shown_links(grand), keeper.links_of(grand).1)
+            };
+            let (shown, stored) = read(&mut here);
+            assert_eq!(shown, [a1_now.clone(), b2_now.clone()]);
+            assert!(
+                matches!(stored, toshokan::Field::Conflict { .. }),
+                "{stored:?}"
+            );
+            assert_eq!(read(&mut there).0, shown);
+
+            let c3 = electro("C3", 3, 1);
+            match by_here {
+                true => here.sync(grand, &c3),
+                false => there.sync(grand, &c3),
+            };
+            let stored = vec![since("a", 1, &a1_now), since("b", 1, &b2_now)];
+            let stored = toshokan::Field::Value(stored);
+            let shown = vec![a1_now, b2_now, c3];
+            assert_eq!(read(&mut here), (shown.clone(), stored.clone()));
+            assert_eq!(read(&mut there), (shown, stored), "{by_here}");
+        }
+    }
+
+    /// A write of the file's links keeps for each mark the entry that counts highest, and
+    /// no more as a link of the file is synced on. A member this build cannot read stays
+    /// as it is stored.
+    #[test]
+    fn a_link_write_keeps_one_entry_for_each_mark_and_a_member_it_cannot_read() {
+        let root = Temp::new();
+        fs::write(root.at("Grand.ne5p"), b"grand").unwrap();
+        let mut keeper = keeper(&root).marking();
+        let unread = toshokan::Raw::new(r#"{"keyboard":"as a newer drawbar names one"}"#).unwrap();
+        let theirs = electro("A1", 6, 1);
+        let earlier = since("z", 1, &synced(&theirs, 2));
+        let last = since("z", 2, &synced(&theirs, 3));
+        let agreed = list(&[earlier, last.clone()]);
+        let grand = keeper.linked("Grand.ne5p", vec![unread.clone()], Some(agreed));
+        let b2 = electro("B2", 9, 1);
+        let mut members = vec![unread, marked(&b2, &mark(0))];
+        members.sort();
+        let agreed = toshokan::Field::Value(vec![last.clone()]);
+        assert_eq!(keeper.sync(grand, &b2), (members.clone(), agreed));
+        let mut now = b2;
+        for (n, crc) in [(1, 2), (2, 3), (3, 4)] {
+            now = synced(&now, crc);
+            let agreed = vec![since(&mark(0), n, &now), last.clone()];
+            let stored = (members.clone(), toshokan::Field::Value(agreed));
+            assert_eq!(keeper.sync(grand, &now), stored, "sync {n}");
+        }
+    }
+
+    /// By its path and by its entity.
+    #[test]
+    fn a_change_that_names_one_file_twice_stores_the_links_of_both() {
+        let root = Temp::new();
+        fs::write(root.at("Grand.ne5p"), b"grand").unwrap();
+        let mut keeper = keeper(&root);
+        let (a1, b2) = (electro("A1", 6, 1), electro("B2", 9, 1));
+        let members = vec![marked(&a1, "a"), marked(&b2, "b")];
+        let grand = keeper.linked("Grand.ne5p", members, None);
+        let (a1_now, b2_now) = (synced(&a1, 2), synced(&b2, 2));
+        keeper.relink(vec![
+            Relink {
+                file: Key::File(path("Grand.ne5p")),
+                on: vec![on(&a1_now)],
+            },
+            Relink {
+                file: Key::Entity(grand),
+                on: vec![on(&b2_now)],
+            },
+        ]);
+        let since = vec![since("a", 1, &a1_now), since("b", 1, &b2_now)];
+        assert_eq!(keeper.links_of(grand).1, toshokan::Field::Value(since));
+    }
+
+    /// Neither file has an entity. One is asked for a link on each of two keyboards, in two
+    /// parts, and gets one entity with both. The other is asked for a link and then for
+    /// none on that keyboard, and gets no entity.
+    #[test]
+    fn a_change_that_names_a_file_with_no_entity_twice_makes_one_entity_of_it_or_none() {
+        let root = Temp::new();
+        fs::write(root.at("Grand.ne5p"), b"grand").unwrap();
+        fs::write(root.at("Tine.ne5p"), b"tine").unwrap();
+        let mut keeper = keeper(&root).marking();
+        let (a1, b2) = (electro("A1", 6, 1), electro("B2", 9, 1));
+        let part = |name: &str, on| Relink {
+            file: Key::File(path(name)),
+            on: vec![on],
+        };
+        let answers = keeper.relink(vec![
+            part("Grand.ne5p", on(&a1)),
+            part("Grand.ne5p", on(&b2)),
+            part("Tine.ne5p", on(&a1)),
+            part("Tine.ne5p", (a1.keyboard.clone(), None)),
+        ]);
+        assert_eq!(unlinked(answers), [] as [String; 0]);
+        let mut members = vec![marked(&a1, &mark(0)), marked(&b2, &mark(1))];
+        members.sort();
+        assert_eq!(keeper.links_of(keeper.bound("Grand.ne5p")).0, members);
+        let view = keeper.library.as_ref().unwrap().view();
+        assert!(view.at(&RelPath::new("Tine.ne5p").unwrap()).is_none());
+    }
+
+    /// A link then no link, no link then a link, and a link to another slot then one to
+    /// the member's own.
+    #[test]
+    fn a_change_that_names_one_file_and_keyboard_twice_leaves_what_it_said_last() {
+        let a1 = electro("A1", 6, 1);
+        let now = synced(&a1, 2);
+        let twice = |first: Option<&Link>, last: Option<&Link>| {
+            let root = Temp::new();
+            fs::write(root.at("Grand.ne5p"), b"grand").unwrap();
+            let mut keeper = keeper(&root);
+            let grand = keeper.linked("Grand.ne5p", vec![marked(&a1, "a")], None);
+            let on = |link: Option<&Link>| vec![(a1.keyboard.clone(), link.cloned())];
+            keeper.relink(vec![
+                Relink {
+                    file: Key::File(path("Grand.ne5p")),
+                    on: on(first),
+                },
+                Relink {
+                    file: Key::Entity(grand),
+                    on: on(last),
+                },
+            ]);
+            keeper.links_of(grand)
+        };
+        let agreed = toshokan::Field::Value(vec![since("a", 1, &now)]);
+        let member = vec![marked(&a1, "a")];
+        assert_eq!(twice(Some(&now), None), (vec![], toshokan::Field::Unset));
+        assert_eq!(twice(None, Some(&now)), (member.clone(), agreed.clone()));
+        let moved = electro("A1", 2, 1);
+        assert_eq!(twice(Some(&moved), Some(&now)), (member, agreed));
+    }
+
+    /// The file holds a member this build cannot read. One drawbar unlinks it on a
+    /// keyboard while the other, not seeing that, syncs it there. Once each has read the
+    /// other, it is linked again to the same slot at the same base.
+    #[test]
+    fn a_link_made_again_beside_a_member_this_build_cannot_read_reads_as_it_is_made() {
+        let (root, other) = (Temp::new(), Temp::new());
+        fs::write(root.at("Grand.ne5p"), b"grand").unwrap();
+        let mut here = keeper(&root);
+        let unread = toshokan::Raw::new(r#"{"keyboard":"as a newer drawbar names one"}"#).unwrap();
+        let grand = here.linked("Grand.ne5p", vec![unread], None);
+        let a1 = electro("A1", 6, 7);
+        here.sync(grand, &a1);
+        let mut there = elsewhere(&root, &other);
+        here.relink(vec![Relink {
+            file: Key::Entity(grand),
+            on: vec![(a1.keyboard.clone(), None)],
+        }]);
+        there.sync(grand, &synced(&a1, 1));
+        here.run_one(Cmd::Refresh);
+        there.run_one(Cmd::Refresh);
+        for keeper in [&here, &there] {
+            assert_eq!(keeper.shown_links(grand), [], "unlinked");
+        }
+        here.sync(grand, &a1);
+        there.run_one(Cmd::Refresh);
+        for keeper in [&here, &there] {
+            assert_eq!(keeper.shown_links(grand), std::slice::from_ref(&a1));
+        }
+    }
+
+    /// The workspace asks for a file's link again whenever it changes, a change back
+    /// included, so the link asked for is often the one that stands: none for a file
+    /// with no entity, which is given none, a link as it was made, and as an entry has
+    /// it.
+    #[test]
+    fn a_link_asked_for_as_it_stands_logs_nothing_and_says_nothing() {
+        let root = Temp::new();
+        fs::write(root.at("Grand.ne5p"), b"grand").unwrap();
+        let mut keeper = keeper(&root);
+        let made = electro("A1", 6, 7);
+        let ask = |link: &Link| {
+            vec![Relink {
+                file: Key::File(path("Grand.ne5p")),
+                on: vec![on(link)],
+            }]
+        };
+        let logged = keeper.library.as_ref().unwrap().last_logged();
+        keeper.relink(vec![Relink {
+            file: Key::File(path("Grand.ne5p")),
+            on: vec![(made.keyboard.clone(), None)],
+        }]);
+        assert_eq!(keeper.library.as_ref().unwrap().last_logged(), logged);
+        for link in [&made, &synced(&made, 1)] {
+            keeper.relink(ask(link));
+            let logged = keeper.library.as_ref().unwrap().last_logged();
+            let answers = keeper.relink(ask(link));
+            let made = |event: &Event| matches!(event, Event::Committed { result: Ok(_), .. });
+            assert!(
+                matches!(&answers[..], [event] if made(event)),
+                "{answers:?}"
+            );
+            assert_eq!(keeper.library.as_ref().unwrap().last_logged(), logged);
+        }
+    }
+
+    /// Two drawbars left a keep-off and a link on one keyboard, and the link shows.
+    #[test]
+    fn a_keep_off_asked_for_beside_a_link_leaves_the_keep_off_as_the_only_member() {
+        let root = Temp::new();
+        fs::write(root.at("Grand.ne5p"), b"grand").unwrap();
+        let mut keeper = keeper(&root);
+        let a1 = electro("A1", 6, 1);
+        let off = Link {
+            held: None,
+            ..a1.clone()
+        };
+        let agreed = list(&[since("a", 1, &synced(&a1, 2))]);
+        let members = vec![raw(&off), marked(&a1, "a")];
+        let grand = keeper.linked("Grand.ne5p", members, Some(agreed));
+        assert_eq!(keeper.shown_links(grand), [synced(&a1, 2)]);
+        assert_eq!(keeper.sync(grand, &off).0, [raw(&off)]);
+        assert_eq!(keeper.shown_links(grand), [off]);
+    }
+
+    /// Two drawbars each left a member to one slot on one keyboard. Readers show the
+    /// greater as stored, so that one takes the Sync and the other goes.
+    #[test]
+    fn of_two_members_left_on_one_keyboard_a_sync_keeps_the_greater() {
+        let root = Temp::new();
+        fs::write(root.at("Grand.ne5p"), b"grand").unwrap();
+        let mut keeper = keeper(&root);
+        let a1 = electro("A1", 6, 1);
+        let members = vec![marked(&a1, "a"), marked(&a1, "b")];
+        let agreed = list(&[since("a", 3, &synced(&a1, 2))]);
+        let grand = keeper.linked("Grand.ne5p", members, Some(agreed));
+        assert_eq!(keeper.shown_links(grand), std::slice::from_ref(&a1));
+        let now = synced(&a1, 5);
+        assert_eq!(keeper.sync(grand, &now).0, [marked(&a1, "b")]);
+        assert_eq!(keeper.shown_links(grand), [now]);
+    }
+
+    /// The put-back: a member's entry has it at another version, and it is asked for as
+    /// it was made.
+    #[test]
+    fn a_link_asked_for_as_its_member_was_made_is_stored_where_an_entry_says_otherwise() {
+        let root = Temp::new();
+        fs::write(root.at("Grand.ne5p"), b"grand").unwrap();
+        let mut keeper = keeper(&root);
+        let made = electro("A1", 6, 7);
+        let agreed = list(&[since("a", 1, &synced(&made, 1))]);
+        let grand = keeper.linked("Grand.ne5p", vec![marked(&made, "a")], Some(agreed));
+        let stored = toshokan::Field::Value(vec![since("a", 2, &made)]);
+        assert_eq!(
+            keeper.sync(grand, &made),
+            (vec![marked(&made, "a")], stored)
+        );
+        assert_eq!(keeper.shown_links(grand), [made]);
+    }
+
+    /// An entry that counts as high as any can names the member of each of two files, as
+    /// only a damaged library or another program leaves: a Sync of each is refused and
+    /// said for each file by name, and their links stay as they are stored. Another file
+    /// in the same change is written; once it has nothing to write, the change fails.
+    #[test]
+    fn a_file_whose_link_can_count_no_higher_takes_no_sync_and_says_why() {
+        let root = Temp::new();
+        for name in ["Grand.ne5p", "Tine.ne5p", "Reed.ne5p"] {
+            fs::write(root.at(name), name).unwrap();
+        }
+        let mut keeper = keeper(&root).marking();
+        let a1 = electro("A1", 6, 1);
+        let last = since("a", u32::MAX, &synced(&a1, 2));
+        let spent = |keeper: &mut Keeper, name: &str| {
+            let agreed = list(std::slice::from_ref(&last));
+            keeper.linked(name, vec![marked(&a1, "a")], Some(agreed))
+        };
+        let (grand, tine) = (
+            spent(&mut keeper, "Grand.ne5p"),
+            spent(&mut keeper, "Tine.ne5p"),
+        );
+        let sync = |file: Key, link: Link| Relink {
+            file,
+            on: vec![on(&link)],
+        };
+        let now = synced(&synced(&a1, 2), 3);
+        let mut ask = || {
+            let answers = keeper.relink(vec![
+                sync(Key::Entity(grand), now.clone()),
+                sync(Key::Entity(tine), now.clone()),
+                sync(Key::File(path("Reed.ne5p")), electro("A1", 7, 1)),
+            ]);
+            unlinked(answers)
+        };
+        let said = ask();
+        for name in ["Grand.ne5p", "Tine.ne5p"] {
+            let names = |why: &&String| why.contains(name) && why.ends_with(keys::SPENT);
+            assert_eq!(said.iter().filter(names).count(), 1, "{name}: {said:?}");
+        }
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert_eq!(ask(), [said.join("; ")], "the change fails");
+        let stored = (vec![marked(&a1, "a")], toshokan::Field::Value(vec![last]));
+        assert_eq!(keeper.links_of(grand), stored);
+        let made = marked(&electro("A1", 7, 1), &mark(0));
+        assert_eq!(keeper.links_of(keeper.bound("Reed.ne5p")).0, [made]);
+        keeper.relink(vec![Relink {
+            file: Key::Entity(grand),
+            on: vec![(a1.keyboard.clone(), None)],
+        }]);
+        assert_eq!(keeper.links_of(grand).0, [], "an unlink is no Sync");
+    }
+
+    impl Keeper {
+        /// Store `value` under [`AGREED`] on `entity` as it is, in a change no undo takes
+        /// back.
+        fn agrees(&mut self, entity: toshokan::EntityId, value: toshokan::Raw) {
+            let key = AGREED.name().to_owned();
+            let library = self.library.as_mut().unwrap();
+            let stored = library.intent("Link");
+            let stored = stored.change(FactChange::Set { entity, key, value });
+            nord_usb::block_on(stored.as_final().commit()).unwrap();
+        }
+    }
+
+    /// A newer drawbar stores a value under [`AGREED`] that is no list, beside the list
+    /// another stored unseen. The list still reads, and the next Sync counts above it and
+    /// leaves one value. Alone, such a value holds no entry and the next write replaces
+    /// it.
+    #[test]
+    fn a_value_that_is_no_list_hides_no_list_stored_beside_it() {
+        let (root, other) = (Temp::new(), Temp::new());
+        fs::write(root.at("Grand.ne5p"), b"grand").unwrap();
+        let mut here = keeper(&root);
+        let a1 = electro("A1", 6, 1);
+        let grand = here.linked("Grand.ne5p", vec![marked(&a1, "a")], None);
+        let mut there = elsewhere(&root, &other);
+        let twice = synced(&synced(&a1, 2), 3);
+        here.sync(grand, &synced(&a1, 2));
+        here.sync(grand, &twice);
+        let no_list = toshokan::Raw::new(r#"{"as":"a newer drawbar stores it"}"#).unwrap();
+        there.agrees(grand, no_list.clone());
+        here.run_one(Cmd::Refresh);
+        assert_eq!(here.shown_links(grand), std::slice::from_ref(&twice));
+        let last = synced(&twice, 4);
+        let stored = toshokan::Field::Value(vec![since("a", 3, &last)]);
+        assert_eq!(here.sync(grand, &last).1, stored);
+
+        here.agrees(grand, no_list);
+        assert_eq!(here.shown_links(grand), std::slice::from_ref(&a1), "alone");
+        let again = synced(&a1, 5);
+        let stored = toshokan::Field::Value(vec![since("a", 1, &again)]);
+        assert_eq!(here.sync(grand, &again).1, stored);
+    }
+
+    /// Another drawbar forgot one of the two files a change links: that file is left out
+    /// and said, and the other is linked. A file with no entity that the change unlinks
+    /// is given none.
+    #[test]
+    fn a_file_another_drawbar_forgot_is_left_out_of_a_link_change_and_said() {
+        let (root, other) = (Temp::new(), Temp::new());
+        fs::write(root.at("Grand.ne5p"), b"grand").unwrap();
+        fs::write(root.at("Tine.ne5p"), b"tine").unwrap();
+        fs::write(root.at("Reed.ne5p"), b"reed").unwrap();
+        let mut here = keeper(&root).marking();
+        let grand = here.linked("Grand.ne5p", vec![], None);
+        let tine = here.linked("Tine.ne5p", vec![], None);
+        let mut there = elsewhere(&root, &other);
+        there.run_one(Cmd::Intent(Intent::Forget { entity: grand }));
+        here.run_one(Cmd::Refresh);
+        let link = electro("A1", 2, 1);
+        let answers = here.relink(vec![
+            Relink {
+                file: Key::Entity(grand),
+                on: vec![on(&electro("A1", 1, 1))],
+            },
+            Relink {
+                file: Key::Entity(tine),
+                on: vec![on(&link)],
+            },
+            Relink {
+                file: Key::File(path("Reed.ne5p")),
+                on: vec![(link.keyboard.clone(), None)],
+            },
+        ]);
+        assert_eq!(unlinked(answers), [GONE]);
+        assert_eq!(here.links_of(tine).0, [marked(&link, &mark(0))]);
+        let view = here.library.as_ref().unwrap().view();
+        assert!(view.at(&RelPath::new("Reed.ne5p").unwrap()).is_none());
+    }
+
+    /// The entry that stands for a file's member holds what this build cannot read, as
+    /// a newer drawbar's Sync leaves it. The file shows as kept off that
+    /// keyboard, so nothing links it there unasked, and an unlink, a Sync, a link to
+    /// another slot and a keep-off each fail, saying why, and leave what is stored. A
+    /// Sync on another keyboard is written and keeps the entry.
+    #[test]
+    fn a_link_a_newer_drawbar_wrote_takes_no_write_from_this_one() {
+        let (a1, b2) = (electro("A1", 6, 1), electro("B2", 9, 1));
+        let newer = r#"{"of":"a","n":4,"held":"as a newer drawbar holds one"}"#;
+        let newer = toshokan::Raw::new(newer).unwrap();
+        let root = Temp::new();
+        fs::write(root.at("Grand.ne5p"), b"grand").unwrap();
+        let mut keeper = keeper(&root);
+        let members = vec![marked(&a1, "a"), marked(&b2, "b")];
+        let agreed = Some(list(std::slice::from_ref(&newer)));
+        let grand = keeper.linked("Grand.ne5p", members, agreed);
+        let off = Link {
+            held: None,
+            ..a1.clone()
+        };
+        assert_eq!(keeper.shown_links(grand), [off.clone(), b2.clone()]);
+        let stored = keeper.links_of(grand);
+        let mut said = Vec::new();
+        for ask in [
+            None,
+            Some(synced(&a1, 2)),
+            Some(electro("A1", 3, 1)),
+            Some(off),
+        ] {
+            let answers = keeper.relink(vec![Relink {
+                file: Key::Entity(grand),
+                on: vec![(a1.keyboard.clone(), ask)],
+            }]);
+            said.extend(unlinked(answers));
+            assert_eq!(keeper.links_of(grand), stored);
+        }
+        assert_eq!(said.len(), 4, "{said:?}");
+        assert!(said.iter().all(|why| why.ends_with(NEWER)), "{said:?}");
+        let now = synced(&b2, 2);
+        let agreed = toshokan::Field::Value(vec![newer, since("b", 1, &now)]);
+        assert_eq!(keeper.sync(grand, &now), (stored.0, agreed));
+    }
+
+    /// One drawbar deletes a linked file while another, not having read that, syncs the
+    /// link on. The first reads the Sync, then undoes its delete: the Sync stands.
+    #[test]
+    fn an_undo_of_a_files_deletion_keeps_a_sync_made_meanwhile() {
+        let (root, other) = (Temp::new(), Temp::new());
+        fs::write(root.at("Grand.ne5p"), b"grand").unwrap();
+        let mut here = keeper(&root);
+        let a1 = electro("A1", 6, 1);
+        let once = synced(&a1, 2);
+        let agreed = list(&[since("a", 1, &once)]);
+        let grand = here.linked("Grand.ne5p", vec![marked(&a1, "a")], Some(agreed));
+        let mut there = elsewhere(&root, &other);
+        let files = vec![(path("Grand.ne5p"), here.listed("Grand.ne5p"))];
+        here.run_one(Cmd::Intent(Intent::Delete { files }));
+        let twice = synced(&once, 3);
+        there.sync(grand, &twice);
+        here.run_one(Cmd::Refresh);
+        here.run_one(Cmd::Undo);
+        there.run_one(Cmd::Refresh);
+        for keeper in [&here, &there] {
+            assert_eq!(keeper.shown_links(grand), std::slice::from_ref(&twice));
+        }
+    }
+
+    /// A file holds under [`AGREED`] a value a newer drawbar stored that is no list. An
+    /// undo and a redo of a tag on another file leave it as it is stored.
+    #[test]
+    fn an_undo_writes_under_agreed_only_where_it_changed_what_is_stored() {
+        let root = Temp::new();
+        for name in ["Grand.ne5p", "Reed.ne5p"] {
+            fs::write(root.at(name), b"grand").unwrap();
+        }
+        let mut keeper = keeper(&root);
+        let newer = toshokan::Raw::new(r#"{"as":"a newer drawbar stores it"}"#).unwrap();
+        let members = vec![marked(&electro("A1", 6, 1), "a")];
+        let grand = keeper.linked("Grand.ne5p", members, Some(newer.clone()));
+        keeper.run_one(Cmd::Intent(Intent::Tag {
+            files: vec![Key::File(path("Reed.ne5p"))],
+            name: "Sunday".into(),
+            make: true,
+        }));
+        for cmd in [Cmd::Undo, Cmd::Redo] {
+            keeper.run_one(cmd);
+            let view = keeper.library.as_ref().unwrap().view();
+            let stored = view.folded().register(grand, AGREED.name()).into_iter();
+            let stored: Vec<_> = stored.map(|write| write.value).collect();
+            assert_eq!(stored, std::slice::from_ref(&newer));
+        }
+    }
+
+    /// A keeper of the library in `root` whose next undo takes back one step that tagged
+    /// Reed.ne5p, which no entity was bound to, and deleted Grand.ne5p. Reed.ne5p was
+    /// linked since, and another drawbar that had not read the step synced Grand.ne5p on.
+    /// With it, what its storage refuses, the entity of Grand.ne5p, and the links of
+    /// Reed.ne5p and Grand.ne5p as the undo should leave them.
+    fn undoes_for_two(
+        root: &Temp,
+        other: &Temp,
+    ) -> (Keeper, Arc<Signs>, toshokan::EntityId, [Link; 2]) {
+        for name in ["Grand.ne5p", "Reed.ne5p"] {
+            fs::write(root.at(name), b"grand").unwrap();
+        }
+        let signs = Arc::<Signs>::default();
+        let clock = Box::new(SystemClock);
+        let mut here = native::keeper(&root.0, &root.local(), signs.clone(), clock).marking();
+        here.run_one(Cmd::Open);
+        here.run_one(Cmd::Rescan);
+        let a1 = electro("A1", 6, 1);
+        let once = synced(&a1, 2);
+        let agreed = list(&[since("a", 1, &once)]);
+        let grand = here.linked("Grand.ne5p", vec![marked(&a1, "a")], Some(agreed));
+        let mut there = elsewhere(root, other);
+        let reed = Key::File(path("Reed.ne5p"));
+        let tag = Intent::Tag {
+            files: vec![reed.clone()],
+            name: "Sunday".into(),
+            make: true,
+        };
+        let files = vec![(path("Grand.ne5p"), here.listed("Grand.ne5p"))];
+        let delete = Intent::Delete { files };
+        here.run_one(Cmd::Intent(Intent::Batch(vec![tag, delete])));
+        let linked = electro("A1", 7, 1);
+        here.relink(vec![Relink {
+            file: reed,
+            on: vec![on(&linked)],
+        }]);
+        let twice = synced(&once, 3);
+        there.sync(grand, &twice);
+        here.run_one(Cmd::Refresh);
+        (here, signs, grand, [linked, twice])
+    }
+
+    /// Reed.ne5p changes outside drawbar, so the undo cannot give its links to a new
+    /// entity. The Sync of Grand.ne5p stands.
+    #[test]
+    fn an_undo_keeps_a_sync_made_meanwhile_where_it_cannot_keep_another_files_links() {
+        let (root, other) = (Temp::new(), Temp::new());
+        let (mut here, _, grand, [_, twice]) = undoes_for_two(&root, &other);
+        fs::write(root.at("Reed.ne5p"), b"changed outside drawbar").unwrap();
+        let answers = here.run_one(Cmd::Undo);
+        assert_eq!(unlinked(answers).len(), 1, "of Reed.ne5p");
+        assert_eq!(here.shown_links(grand), [twice]);
+    }
+
+    /// The change that keeps the Sync of Grand.ne5p fails as its storage does. The links
+    /// of Reed.ne5p still go to a new entity of it.
+    #[test]
+    fn an_undo_keeps_a_files_links_where_it_cannot_keep_a_sync_of_another() {
+        use std::sync::atomic::AtomicUsize;
+
+        fn second_append(io: &toshokan::Io) -> bool {
+            static SEEN: AtomicUsize = AtomicUsize::new(0);
+            matches!(io, toshokan::Io::Append { .. }) && SEEN.fetch_add(1, Ordering::Relaxed) == 1
+        }
+
+        let (root, other) = (Temp::new(), Temp::new());
+        let (mut here, signs, grand, [linked, twice]) = undoes_for_two(&root, &other);
+        *signs.refuse.lock().unwrap() = Some(second_append);
+        let answers = here.run_one(Cmd::Undo);
+        assert_eq!(unlinked(answers).len(), 1, "of Grand.ne5p");
+        assert_ne!(here.shown_links(grand), [twice], "the change that failed");
+        let view = here.library.as_ref().unwrap().view();
+        let reed = view.at(&RelPath::new("Reed.ne5p").unwrap());
+        let reed = reed.map(|reed| here.shown_links(reed.id()));
+        assert_eq!(reed, Some(vec![linked]));
+    }
+
+    /// A member holds what this build cannot read, as a newer drawbar's link leaves it.
+    /// It is not shown, and a link made on its keyboard leaves it as it is stored.
+    #[test]
+    fn a_member_this_build_cannot_read_is_not_shown_and_stays_as_stored() {
+        let root = Temp::new();
+        fs::write(root.at("Grand.ne5p"), b"grand").unwrap();
+        let mut keeper = keeper(&root).marking();
+        let a1 = electro("A1", 6, 1);
+        let newer = marked(&a1, "a")
+            .as_str()
+            .replace(r#""class":4"#, r#""class":"new""#);
+        let newer = toshokan::Raw::new(&newer).unwrap();
+        let grand = keeper.linked("Grand.ne5p", vec![newer.clone()], None);
+        assert_eq!(keeper.shown_links(grand), []);
+        let mut stored = vec![newer, marked(&a1, &mark(0))];
+        stored.sort();
+        assert_eq!(keeper.sync(grand, &a1).0, stored);
+        assert_eq!(keeper.shown_links(grand), [a1]);
+    }
+
+    /// What an entity of a file holds under [`LINKS`] and under [`AGREED`], each as
+    /// stored.
+    type Held = (Vec<toshokan::Raw>, Option<toshokan::Raw>);
+
+    /// Two keepers of the library in `root` that each made an entity of Grand.ne5p
+    /// before either saw the other's, holding `ours` and `theirs`.
+    fn made_apart(root: &Temp, other: &Temp, ours: Held, theirs: Held) -> [Keeper; 2] {
+        fs::write(root.at("Grand.ne5p"), b"grand").unwrap();
+        let (mut here, mut there) = (keeper(root), elsewhere(root, other));
+        here.linked("Grand.ne5p", ours.0, ours.1);
+        there.linked("Grand.ne5p", theirs.0, theirs.1);
+        [here, there]
+    }
+
+    impl Keeper {
+        /// The entity the file at `path` is bound to.
+        fn bound(&self, path: &str) -> toshokan::EntityId {
+            let view = self.library.as_ref().unwrap().view();
+            view.at(&RelPath::new(path).unwrap()).unwrap().id()
+        }
+
+        /// How many joins wait.
+        fn joins_waiting(&self) -> usize {
+            self.library.as_ref().unwrap().view().joined().len()
+        }
+    }
+
+    /// Each of two drawbars made an entity of one file unseen. Each holds an entry this
+    /// build cannot read and one no member has the mark of.
+    #[test]
+    fn a_join_keeps_the_entries_of_both_entities() {
+        let (root, other) = (Temp::new(), Temp::new());
+        let (a1, b2) = (electro("A1", 6, 1), electro("B2", 9, 1));
+        let now = synced(&a1, 2);
+        let unknown = |n: u32| {
+            toshokan::Raw::new(&format!(r#"{{"from":"a newer drawbar","n":{n}}}"#)).unwrap()
+        };
+        let ours = [since("a", 1, &now), since("y", 4, &a1), unknown(1)];
+        let theirs = [since("z", 4, &b2), unknown(2)];
+        let mut agreed = [&ours[..], &theirs[..]].concat();
+        agreed.sort();
+        let ours = (vec![marked(&a1, "a")], Some(list(&ours)));
+        let theirs = (vec![marked(&b2, "b")], Some(list(&theirs)));
+        let [mut here, _there] = made_apart(&root, &other, ours, theirs);
+        here.run_one(Cmd::Refresh);
+        assert_eq!(here.joins_waiting(), 0, "joined");
+        let grand = here.bound("Grand.ne5p");
+        let mut members = vec![marked(&a1, "a"), marked(&b2, "b")];
+        members.sort();
+        let stored = (members, toshokan::Field::Value(agreed));
+        assert_eq!(here.links_of(grand), stored);
+        assert_eq!(here.shown_links(grand), [now, b2]);
+    }
+
+    /// A keeper of the library in `root` for which the join of the two entities of
+    /// Grand.ne5p waits, as its storage failed it: the one it made holds `ours` under
+    /// [`LINKS`], and the one another keeper made unseen holds `theirs`.
+    fn join_waits(root: &Temp, other: &Temp, [ours, theirs]: [toshokan::Raw; 2]) -> Keeper {
+        fn an_append(io: &toshokan::Io) -> bool {
+            matches!(io, toshokan::Io::Append { .. })
+        }
+
+        fs::write(root.at("Grand.ne5p"), b"grand").unwrap();
+        let signs = Arc::<Signs>::default();
+        let clock = Box::new(SystemClock);
+        let mut here = native::keeper(&root.0, &root.local(), signs.clone(), clock);
+        here.run_one(Cmd::Open);
+        here.run_one(Cmd::Rescan);
+        let mut there = elsewhere(root, other);
+        here.linked("Grand.ne5p", vec![ours], None);
+        there.linked("Grand.ne5p", vec![theirs], None);
+        *signs.refuse.lock().unwrap() = Some(an_append);
+        here.run_one(Cmd::Refresh);
+        assert_eq!(here.joins_waiting(), 1, "the join waits");
+        here
+    }
+
+    /// The two entities whose join waits each hold the same member, as an undo and a redo
+    /// of the tag that made the first leave them. A Sync of it fails, asked of the entity
+    /// that stays and of the one that goes.
+    #[test]
+    fn a_sync_of_a_member_both_entities_of_a_waiting_join_hold_fails() {
+        let (root, other) = (Temp::new(), Temp::new());
+        let a1 = electro("A1", 6, 1);
+        let mut here = join_waits(&root, &other, [marked(&a1, "a"), marked(&a1, "a")]);
+        let view = here.library.as_ref().unwrap().view();
+        let joined = view.joined()[0];
+        for entity in [joined.into, joined.entity] {
+            let stored = here.links_of(entity);
+            let said = unlinked(here.relink(vec![Relink {
+                file: Key::Entity(entity),
+                on: vec![on(&synced(&a1, 2))],
+            }]));
+            assert_eq!(said, [format!("“Grand.ne5p”: {UNJOINED}")]);
+            assert_eq!(here.links_of(entity), stored);
+        }
+    }
+
+    /// A join failed as its storage did, so the file is two entities' and each holds a
+    /// link the app shows. On the keyboard whose member is on the entity that waits, an
+    /// unlink, a Sync and a link to another slot each fail, saying why, and leave what is
+    /// stored and shown. On the other keyboard a Sync counts above an entry the entity
+    /// that waits holds for its member, and an unlink is made.
+    #[test]
+    fn a_link_write_on_a_keyboard_whose_member_waits_for_a_join_is_refused() {
+        let (root, other) = (Temp::new(), Temp::new());
+        let (a1, b2) = (electro("A1", 6, 1), electro("B2", 9, 1));
+        let mut here = join_waits(&root, &other, [marked(&a1, "a"), marked(&b2, "b")]);
+        let grand = here.bound("Grand.ne5p");
+        let shown = [a1.clone(), b2.clone()];
+        assert_eq!(here.shown_links(grand), shown);
+
+        let stored = here.links_of(grand);
+        let (stays, waits, mark) = match stored.0 == [marked(&a1, "a")] {
+            true => (a1, b2, "a"),
+            false => (b2, a1, "b"),
+        };
+        let moved = Link {
+            held: electro("", 3, 1).held,
+            ..waits.clone()
+        };
+        let mut said = Vec::new();
+        for ask in [None, Some(synced(&waits, 2)), Some(moved)] {
+            let answers = here.relink(vec![Relink {
+                file: Key::Entity(grand),
+                on: vec![(waits.keyboard.clone(), ask)],
+            }]);
+            said.extend(unlinked(answers));
+            assert_eq!(here.links_of(grand), stored);
+            assert_eq!(here.shown_links(grand), shown);
+        }
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert!(said.iter().all(|why| why.ends_with(UNJOINED)), "{said:?}");
+        let view = here.library.as_ref().unwrap().view();
+        let waiting = view.joined()[0].entity;
+        here.agrees(waiting, list(&[since(mark, 5, &synced(&stays, 2))]));
+        let now = synced(&synced(&stays, 2), 3);
+        let agreed = toshokan::Field::Value(vec![since(mark, 6, &now)]);
+        assert_eq!(here.sync(grand, &now).1, agreed);
+        here.relink(vec![Relink {
+            file: Key::Entity(grand),
+            on: vec![(stays.keyboard.clone(), None)],
+        }]);
+        assert_eq!(here.joins_waiting(), 1, "the join still waits");
+        assert_eq!(here.shown_links(grand), [waits]);
+    }
+
+    /// Each of two drawbars made an entity of one file unseen, and a third joined them.
+    /// Before either reads the join, one syncs the link on its own entity and the other
+    /// syncs or unlinks the link on its own. The join deleted one of those entities, and
+    /// toshokan lets go of what is written to it since: one of the two writes is lost,
+    /// and every drawbar reads the file's links alike.
+    #[test]
+    fn a_link_write_to_an_entity_joined_away_unseen_is_lost_and_the_links_read_alike() {
+        for unlinks in [false, true] {
+            let (root, other, third) = (Temp::new(), Temp::new(), Temp::new());
+            let (a1, b2) = (electro("A1", 6, 1), electro("B2", 9, 1));
+            let ours = (vec![marked(&a1, "a")], None);
+            let theirs = (vec![marked(&b2, "b")], None);
+            let [mut here, mut there] = made_apart(&root, &other, ours, theirs);
+            let mut joiner = elsewhere(&root, &third);
+            joiner.run_one(Cmd::Refresh);
+            assert_eq!(joiner.joins_waiting(), 0, "joined");
+            let now_a1 = synced(&a1, 2);
+            here.sync(here.bound("Grand.ne5p"), &now_a1);
+            let theirs = (!unlinks).then(|| synced(&b2, 2));
+            there.relink(vec![Relink {
+                file: Key::Entity(there.bound("Grand.ne5p")),
+                on: vec![(b2.keyboard.clone(), theirs.clone())],
+            }]);
+            let wrote = [
+                (&here, vec![now_a1.clone()]),
+                (&there, Vec::from_iter(theirs.clone())),
+            ];
+            for (keeper, own) in wrote {
+                assert_eq!(keeper.shown_links(keeper.bound("Grand.ne5p")), own);
+            }
+            let ours_lost = std::iter::once(a1).chain(theirs).collect::<Vec<_>>();
+            let kept_one = [vec![now_a1, b2], ours_lost];
+            let mut shown = BTreeSet::new();
+            for keeper in [&mut here, &mut there, &mut joiner] {
+                keeper.run_one(Cmd::Refresh);
+                let links = keeper.shown_links(keeper.bound("Grand.ne5p"));
+                assert!(kept_one.contains(&links), "{unlinks}: {links:?}");
+                shown.insert(links);
+            }
+            assert_eq!(shown.len(), 1, "alike: {shown:?}");
+        }
+    }
+
+    /// The first of a join's two changes gives the entity that stays the entries of the
+    /// other; the second, the join, fails as its storage does.
+    #[test]
+    fn a_join_whose_second_change_fails_reports_the_first_and_is_made_by_the_next_scan() {
+        use std::sync::atomic::AtomicUsize;
+        use toshokan::report::{By, What};
+
+        fn second_append(io: &toshokan::Io) -> bool {
+            static SEEN: AtomicUsize = AtomicUsize::new(0);
+            matches!(io, toshokan::Io::Append { .. }) && SEEN.fetch_add(1, Ordering::Relaxed) == 1
+        }
+
+        let (root, other) = (Temp::new(), Temp::new());
+        fs::write(root.at("Grand.ne5p"), b"grand").unwrap();
+        let signs = Arc::<Signs>::default();
+        let clock = Box::new(SystemClock);
+        let mut here = native::keeper(&root.0, &root.local(), signs.clone(), clock);
+        here.run_one(Cmd::Open);
+        here.run_one(Cmd::Rescan);
+        let mut there = elsewhere(&root, &other);
+        let (a1, b2) = (electro("A1", 6, 1), electro("B2", 9, 1));
+        let entries = [
+            since("a", 1, &synced(&a1, 2)),
+            since("b", 1, &synced(&b2, 2)),
+        ];
+        let ours = Some(list(&entries[..1]));
+        here.linked("Grand.ne5p", vec![marked(&a1, "a")], ours);
+        let theirs = Some(list(&entries[1..]));
+        there.linked("Grand.ne5p", vec![marked(&b2, "b")], theirs);
+
+        *signs.refuse.lock().unwrap() = Some(second_append);
+        let answers = here.run_one(Cmd::Refresh);
+        let unjoined = |event: &Event| matches!(event, Event::Unjoined(_));
+        assert!(answers.iter().any(unjoined), "{answers:?}");
+        assert_eq!(here.joins_waiting(), 1, "not joined");
+        let grand = here.bound("Grand.ne5p");
+        let agreed = toshokan::Field::Value(entries.to_vec());
+        assert_eq!(here.links_of(grand).1, agreed, "the first change");
+        let gave = |change: &toshokan::report::Change| {
+            let field = What::Field(AGREED.name().to_owned());
+            (change.entity, &change.what, &change.by) == (grand, &field, &By::This)
+        };
+        let reported = |event: &Event| matches!(event, Event::Scanned(Ok(viewed)) if viewed.changes.iter().any(gave));
+        assert!(answers.iter().any(reported), "{answers:?}");
+
+        here.run_one(Cmd::Refresh);
+        assert_eq!(here.joins_waiting(), 0, "joined");
+        let mut members = vec![marked(&a1, "a"), marked(&b2, "b")];
+        members.sort();
+        assert_eq!(here.links_of(here.bound("Grand.ne5p")), (members, agreed));
+    }
+
+    /// Run `apart` while what `keeper` logged is out of the library in `root`, as before
+    /// a sync of the folder brings it.
+    fn before_it_arrives<T>(root: &Temp, keeper: &Keeper, apart: impl FnOnce() -> T) -> T {
+        let library = keeper.library.as_ref().unwrap();
+        let writer = library.writer_id().expect("it has written").to_string();
+        let log = root.at(".drawbar/library/writers.2").join(writer);
+        let held = Temp::new();
+        fs::rename(&log, held.at("writer")).unwrap();
+        let done = apart();
+        fs::rename(held.at("writer"), &log).unwrap();
+        done
+    }
+
+    /// One drawbar links a file on two keyboards and another syncs the first twice. A
+    /// third reads the syncs before the link arrives and stores the file's links for
+    /// another keyboard; once the link arrives it syncs the first keyboard on. A fourth,
+    /// which read all but the third's writes, syncs the second keyboard.
+    #[test]
+    fn a_sync_stands_over_the_ones_before_it_though_they_arrived_before_their_link() {
+        let root = Temp::new();
+        let locals = [Temp::new(), Temp::new(), Temp::new()];
+        fs::write(root.at("Grand.ne5p"), b"grand").unwrap();
+        let mut made = keeper(&root);
+        let grand = made.linked("Grand.ne5p", vec![], None);
+        let mut linked = elsewhere(&root, &locals[0]).marking();
+        let (a1, c3) = (electro("A1", 6, 1), electro("C3", 3, 1));
+        linked.relink(vec![Relink {
+            file: Key::Entity(grand),
+            on: vec![on(&a1), on(&c3)],
+        }]);
+        made.run_one(Cmd::Refresh);
+        let twice = synced(&synced(&a1, 2), 3);
+        made.sync(grand, &synced(&a1, 2));
+        made.sync(grand, &twice);
+        let mut away = elsewhere(&root, &locals[1]);
+        assert_eq!(away.shown_links(grand), [twice.clone(), c3.clone()]);
+
+        let mut early = before_it_arrives(&root, &linked, || {
+            let mut early = elsewhere(&root, &locals[2]);
+            assert_eq!(early.shown_links(grand), [], "the link has not arrived");
+            let read = toshokan::Field::Value(vec![since(&mark(0), 2, &twice)]);
+            assert_eq!(early.links_of(grand).1, read, "its syncs have");
+            early.sync(grand, &electro("B2", 9, 1));
+            early
+        });
+        early.run_one(Cmd::Refresh);
+        let last = synced(&twice, 4);
+        early.sync(grand, &last);
+        away.sync(grand, &synced(&c3, 2));
+
+        for keeper in [&mut made, &mut linked, &mut away, &mut early] {
+            keeper.run_one(Cmd::Refresh);
+            let shown = keeper.shown_links(grand);
+            let on_a1 = shown.iter().find(|link| link.keyboard == a1.keyboard);
+            assert_eq!(on_a1, Some(&last), "the last sync");
+        }
+    }
+
+    /// Two drawbars each link a file to one slot before either sees the other's link,
+    /// and the first syncs it. A third, which read both links and not the sync, syncs
+    /// that keyboard and so keeps one member. The first then reads the second's link,
+    /// not the third's write, and syncs again.
+    #[test]
+    fn a_file_two_drawbars_linked_to_one_slot_unseen_stays_linked_whoever_settles_it() {
+        let root = Temp::new();
+        let locals = [Temp::new(), Temp::new()];
+        fs::write(root.at("Grand.ne5p"), b"grand").unwrap();
+        let mut first = keeper(&root).marking();
+        let grand = first.linked("Grand.ne5p", vec![], None);
+        let mut second = elsewhere(&root, &locals[0]);
+        second.marks = keys::Marks::new(9);
+        let a1 = electro("A1", 6, 1);
+        first.sync(grand, &a1);
+        second.sync(grand, &a1);
+        let mut third = elsewhere(&root, &locals[1]);
+        assert_eq!(third.links_of(grand).0.len(), 2, "a member of each");
+        first.sync(grand, &synced(&a1, 2));
+        third.sync(grand, &synced(&a1, 3));
+        before_it_arrives(&root, &third, || first.run_one(Cmd::Refresh));
+        first.sync(grand, &synced(&synced(&a1, 2), 4));
+
+        let synced_on = [synced(&a1, 3), synced(&synced(&a1, 2), 4)];
+        let mut shown = BTreeSet::new();
+        for keeper in [&mut first, &mut second, &mut third] {
+            keeper.run_one(Cmd::Refresh);
+            let links = keeper.shown_links(grand);
+            assert!(
+                matches!(&links[..], [link] if synced_on.contains(link)),
+                "linked, as one of the two syncs left it: {links:?}"
+            );
+            shown.insert(links);
+        }
+        assert_eq!(shown.len(), 1, "alike: {shown:?}");
     }
 
     /// A save to the path of a tagged file deleted outside drawbar writes that entity's
@@ -3342,35 +4861,78 @@ mod tests {
     }
 
     #[test]
-    fn a_landed_save_that_cannot_be_looked_at_after_is_saved_with_what_it_wrote() {
-        struct Unstated(toshokan::MemDisk);
-        impl Fs for Unstated {
-            fn capabilities(&self, root: Root) -> toshokan::io::Capabilities {
-                self.0.capabilities(root)
-            }
-
-            async fn perform(&self, io: toshokan::Io) -> toshokan::io::IoResult {
-                match io {
-                    toshokan::Io::Stat { .. } => Err(IoError::Denied),
-                    io => Fs::perform(&self.0, io).await,
-                }
-            }
-        }
-        let answering = Answering::Saved {
-            id: 1,
-            path: path("c3.ne5p"),
+    fn a_landed_save_takes_its_time_from_the_commit_only_where_it_logged_what_was_written() {
+        let at = path("c3.ne5p");
+        let (mine, theirs) = (keys::identity_of_bytes(&at, b"abc"), b"xyz");
+        let logged = |bytes: &[u8]| FileFact {
+            path: relative(&at).unwrap(),
+            identity: keys::identity_of_bytes(&at, bytes).unwrap(),
             len: 3,
-            crc: 7,
-            identity: None,
+            modified: Some(9),
         };
-        let landed = nord_usb::block_on(answering.landed(&Unstated(toshokan::MemDisk::new())));
-        let Some(Event::Saved {
-            result: Ok(print), ..
-        }) = landed
-        else {
-            panic!("{landed:?}")
+        let cases = [
+            ("logged as written", vec![logged(b"abc")], Some(9)),
+            ("logged with other contents", vec![logged(theirs)], None),
+            ("not logged", vec![], None),
+        ];
+        for (case, files, modified) in cases {
+            let answering = Answering::Saved {
+                id: 1,
+                path: at.clone(),
+                len: 3,
+                crc: 7,
+                identity: mine,
+            };
+            let landed = nord_usb::block_on(answering.landed(&toshokan::MemDisk::new(), &files));
+            let Some(Event::Saved {
+                result: Ok(print), ..
+            }) = landed
+            else {
+                panic!("{case}: {landed:?}")
+            };
+            let found = (print.len, print.modified, print.crc, print.identity);
+            assert_eq!(found, (3, modified, Some(7), mine), "{case}");
+        }
+    }
+
+    /// Otherwise the next look reads each saved file again.
+    #[test]
+    fn ordinary_saves_are_answered_with_the_length_and_time_a_listing_finds() {
+        let root = Temp::new();
+        fs::write(root.at("old.ne5p"), b"old").unwrap();
+        let mut keeper = keeper(&root);
+        let save = |id, at: &str, bytes: &[u8], expect| Intent::Save {
+            id,
+            path: path(at),
+            bytes: bytes.to_vec(),
+            expect,
+            came: None,
         };
-        assert_eq!((print.len, print.modified, print.crc), (3, None, Some(7)));
+        let decomposed = "Cafe\u{301}.ne5p";
+        let old = keeper.listed("old.ne5p");
+        let answers = keeper.run_one(Cmd::Intent(Intent::Batch(vec![
+            save(1, "new.ne5p", b"new", Expect::Absent),
+            save(2, "old.ne5p", b"over", old),
+            save(3, decomposed, b"cafe", Expect::Absent),
+            save(4, "Sub/deep.wav", b"wave", Expect::Absent),
+        ])));
+        keeper.run_one(Cmd::Rescan);
+
+        let saved = answers.iter().filter_map(|event| match event {
+            Event::Saved {
+                path,
+                result: Ok(print),
+                ..
+            } => Some((path.as_str(), print.stat())),
+            _ => None,
+        });
+        let saved: Vec<(&str, Stat)> = saved.collect();
+        let listed: Vec<(&str, Stat)> = ["new.ne5p", "old.ne5p", decomposed, "Sub/deep.wav"]
+            .into_iter()
+            .map(|at| (at, keeper.stat(at)))
+            .collect();
+        assert_eq!(saved, listed, "{answers:?}");
+        assert!(listed.iter().all(|(_, stat)| stat.modified.is_some()));
     }
 
     /// Storage that runs `meddle` once, right after the first read of `at` in the folder
