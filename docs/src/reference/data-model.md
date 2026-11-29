@@ -24,7 +24,7 @@ the bytes.
 | Tags, origins, links, each drawbar's log, staging and trash | `.drawbar/library/` in the library | `.drawbar/library/` in the library |
 | Unsaved edits, identities, rescued slot contents | `libraries/<hash>/` beside `app.ron` | `.drawbar/local/private/` or `.drawbar/local/picked-<id>/` of the private file system |
 | Theme, panels and other preferences | eframe's store: `app.ron` in drawbar's data folder | eframe's store, in local storage |
-| MIDI on or off, recent libraries | eframe's store | |
+| Recent libraries | eframe's store | |
 | Recent picked folders | | IndexedDB, as folder handles |
 
 On the desktop the default library is `library` in drawbar's data folder; the

@@ -3,10 +3,7 @@
 //!
 //! [`build`] takes a [`Donor`] and a set of [`Recording`]s (one per root note, [`Bank`]
 //! and velocity layer, with frames at [`codec::RATE`]) and returns a [`Library`] that
-//! the parent module's writer turns into a file. [`rebuild`] codes a library's own
-//! strokes again from the frames they decode to. A file this crate wrote comes back
-//! byte for byte; for any other file, [`Recoded`] reports how each stroke's blocks
-//! compare.
+//! the parent module's writer turns into a file.
 //!
 //! # Coding
 //!
@@ -20,8 +17,7 @@
 //! Every block but the first opens by restating the previous block's last
 //! [`codec::OVERLAP`] frames against the running history, so a block owns
 //! `F(w) − OVERLAP` frames and the stroke owns their sum. The last block is an
-//! ordinary full block whose trailing overlap sits past the stroke's end, which is why
-//! coding a stroke again needs [`codec::Audio::tail`].
+//! ordinary full block whose trailing overlap sits past the stroke's end.
 //!
 //! A stroke therefore holds whole blocks, and it holds every frame it was given. When
 //! the capped search lands exactly on the frame count, the stroke states that count.
@@ -46,7 +42,8 @@
 //! headers were chosen from a signal the file does not store. The attenuation is
 //! similar: the vendor's encoder recorded it as a statistic, not as a function of the
 //! stored frames, so a block coded again from its own audio can declare a neighboring
-//! value. [`codec`] never reads it. Inferred from specimens; not confirmed on hardware.
+//! value. The recurrence does not use it. Inferred from specimens; not confirmed on
+//! hardware.
 //!
 //! # What the audio does not say
 //!
@@ -570,33 +567,6 @@ pub fn layer_values(
         }
     }
     Ok(values)
-}
-
-/// A library rebuilt from its own audio, and how each stroke's blocks compare with
-/// the ones they were coded from.
-pub struct Rebuilt {
-    pub library: Library<'static>,
-    /// One entry per stroke, in directory order.
-    pub strokes: Vec<Recoded>,
-}
-
-/// How one stroke's blocks came back.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Recoded {
-    /// Blocks the coder wrote.
-    pub blocks: usize,
-    /// Blocks byte-identical to the ones read.
-    pub identical: usize,
-    /// Blocks identical apart from the attenuation byte, which the decode never reads.
-    pub restated: usize,
-}
-
-impl Recoded {
-    /// Blocks that came back with different residuals, a different width or order, or
-    /// no counterpart at all.
-    pub fn recoded(&self) -> usize {
-        self.blocks - self.identical - self.restated
-    }
 }
 
 /// Build a library from recordings, taking from `donor` every field the audio does
@@ -1202,59 +1172,6 @@ fn thresholds(order: &[&Recording], version: Version) -> Vec<u8> {
         .collect()
 }
 
-/// Code every stroke of `library` again from the frames it decodes to, each keeping
-/// its own record and its own place in the directory.
-///
-/// A stroke whose decode saturates is refused. Its frames would be the clamped ones,
-/// so the rebuilt stroke would hold audio the file does not, and a stream that
-/// saturates this predictor is one the codec does not describe.
-pub fn rebuild(library: &Library<'_>) -> Result<Rebuilt, Error> {
-    let block = library.block_bytes();
-    let mut strokes = Vec::new();
-    let mut report = Vec::new();
-    for stroke in library.strokes() {
-        let audio = codec::decode(stroke, library.channels())?;
-        if audio.clipped > 0 {
-            return Err(refuse(format!(
-                "{stroke:?}: {} sample(s) left int16 in the decode; coding a stroke this \
-                 codec does not describe would write the saturated frames as new audio",
-                audio.clipped
-            )));
-        }
-        let target = audio.frames();
-        let mut source = audio.lanes;
-        for (channel, tail) in source.iter_mut().zip(&audio.tail) {
-            channel.extend_from_slice(tail);
-        }
-        let seeds = stroke.seeds();
-        let coded = code(&source, &seeds, target)?;
-        report.push(compare(stroke.audio(), &coded.audio, block));
-        strokes.push(Stroke {
-            root: stroke.root,
-            record: record(
-                stroke.record(),
-                &coded,
-                stroke.bank_code(),
-                stroke.layer(),
-                &seeds,
-                stroke.id(),
-                marks_of(stroke.record()),
-            )?,
-            audio: Cow::Owned(coded.audio),
-            from: None,
-        });
-    }
-    Ok(Rebuilt {
-        library: Library {
-            header: library.header.clone(),
-            prefix: library.prefix.clone(),
-            channels: library.channels(),
-            strokes,
-        },
-        strokes: report,
-    })
-}
-
 /// What [`resample`] produced.
 pub struct Resampled {
     /// One vector per channel at [`codec::RATE`].
@@ -1829,30 +1746,6 @@ fn loop_marks(sustain: Option<Loop>, starts: &[usize], owned: usize) -> [u32; MA
     ]
 }
 
-/// The marks a record states, kept as they are when its stroke is coded again.
-fn marks_of(record: &[u8; RECORD]) -> [u32; MARKS] {
-    std::array::from_fn(|mark| be32(record, REC_MARKS + mark * 4))
-}
-
-/// How `coded` compares with the span it was coded from, block by block.
-fn compare(before: &[u8], coded: &[u8], block: usize) -> Recoded {
-    let mut out = Recoded {
-        blocks: coded.len() / block,
-        ..Recoded::default()
-    };
-    for (index, now) in coded.chunks_exact(block).enumerate() {
-        let Some(was) = before.get(index * block..(index + 1) * block) else {
-            continue;
-        };
-        if was == now {
-            out.identical += 1;
-        } else if was[1..] == now[1..] {
-            out.restated += 1;
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::synthetic::{take, Build};
@@ -1860,7 +1753,7 @@ mod tests {
     use crate::formats::npno::{be16, Piano, DECAYS};
 
     /// A one-stroke library to donate from: a prefix and one record holding a loop and a
-    /// full decay ladder, over a decodable block of silence. A new stroke inherits the
+    /// full decay ladder, over a coded block of silence. A new stroke inherits the
     /// ladder and none of the loop.
     fn template(channels: u16) -> Piano {
         let mut build = Build::new();
@@ -1920,11 +1813,24 @@ mod tests {
         Piano::read_from(&mut std::io::Cursor::new(bytes)).unwrap()
     }
 
-    /// A stroke holds whole blocks and every frame of its recording: what it states
-    /// past the recording is silence, and the recording itself comes back sample for
-    /// sample.
+    /// The frames the blocks of `stroke` own, read off their headers: every block owns
+    /// its frame count less the overlap it restates.
+    fn owned_by_headers(stroke: &Stroke<'_>, channels: u16) -> u32 {
+        let block = block_bytes(channels);
+        stroke
+            .audio()
+            .chunks_exact(block)
+            .map(|header| {
+                let width = header[1] & 0x1f;
+                (codec::block_frames(width, block, usize::from(channels)) - OVERLAP) as u32
+            })
+            .sum()
+    }
+
+    /// A stroke holds whole blocks and states every frame of its recording, with less
+    /// than one block past it.
     #[test]
-    fn a_built_library_decodes_back_to_the_frames_it_was_given() {
+    fn a_built_stroke_states_every_frame_and_less_than_a_block_more() {
         let source = tone(20_000, 220.0, 2);
         let piano = round_trip(2, &[one(60, Bank::Attack, 0, source.clone())]);
         let library = piano.library().unwrap();
@@ -1932,90 +1838,24 @@ mod tests {
         assert_eq!(library.channels(), 2);
 
         let stroke = &library.strokes()[0];
-        let audio = codec::decode(stroke, 2).unwrap();
-        assert_eq!(audio.clipped, 0);
         let longest = codec::block_frames(MIN_WIDTH, library.block_bytes(), 2) - OVERLAP;
-        let padding = audio
-            .frames()
+        let padding = (stroke.frames() as usize)
             .checked_sub(source[0].len())
             .unwrap_or_else(|| {
                 panic!(
                     "the stroke states {} frames of a {} frame recording",
-                    audio.frames(),
+                    stroke.frames(),
                     source[0].len()
                 )
             });
         assert!(
             padding < longest,
-            "the stroke states {padding} frames of silence, a whole block or more"
+            "the stroke states {padding} frames past the recording, a whole block or more"
         );
-        for (channel, given) in audio.lanes.iter().zip(&source) {
-            assert_eq!(&channel[..given.len()], &given[..]);
-            assert!(channel[given.len()..].iter().all(|&s| s == 0));
-        }
     }
 
-    /// A recording that ends between block lengths keeps every frame, even when all its
-    /// signal is in the frames a truncating coder would drop. The coder pads the last
-    /// block with silence, and a rebuild leaves the stroke alone.
-    #[test]
-    fn a_recording_that_does_not_fill_its_last_block_keeps_every_frame() {
-        let mut late = vec![vec![0i16; 892]; 2];
-        for (channel, lane) in late.iter_mut().enumerate() {
-            let signal = tone(64, 262.0, 2);
-            lane[892 - 64..].copy_from_slice(&signal[channel]);
-        }
-        let cases: [(&str, Vec<Vec<i16>>); 3] = [
-            ("a recording a block and a half long", tone(700, 262.0, 2)),
-            (
-                "a recording cut between block lengths",
-                tone(9_133, 440.0, 2),
-            ),
-            ("a recording whose signal is all at the end", late),
-        ];
-
-        for (what, source) in cases {
-            let frames = source[0].len();
-            let signal: i64 = source[0].iter().map(|&s| i64::from(s).abs()).sum();
-            assert!(signal > 0, "{what}: the case has no signal");
-            let piano = round_trip(2, &[one(60, Bank::Attack, 0, source.clone())]);
-            let library = piano.library().unwrap();
-            let audio = codec::decode(&library.strokes()[0], 2).unwrap();
-            assert!(
-                audio.frames() >= frames,
-                "{what}: the stroke states {} of {frames} frames",
-                audio.frames()
-            );
-            for (channel, given) in audio.lanes.iter().zip(&source) {
-                assert_eq!(
-                    &channel[..frames],
-                    &given[..],
-                    "{what}: frames came back changed"
-                );
-                assert!(
-                    channel[frames..].iter().all(|&s| s == 0),
-                    "{what}: the stroke states something other than silence past the recording"
-                );
-            }
-
-            let again = rebuild(&library).unwrap();
-            for recoded in &again.strokes {
-                assert_eq!(
-                    (recoded.identical, recoded.recoded()),
-                    (recoded.blocks, 0),
-                    "{what}: the rebuild laid the stroke out differently"
-                );
-            }
-            assert_eq!(
-                again.library.to_body().unwrap(),
-                piano.file.body.0,
-                "{what}: the rebuild is a different file"
-            );
-        }
-    }
-
-    /// Wherever a recording ends against the block grid, the stroke holds every frame and
-    /// coding it again gives the same file.
+    /// Wherever a recording ends against the block grid, the stroke states every frame,
+    /// and the frame count its record states is the one its blocks own.
     #[test]
     fn a_recording_of_any_length_codes_to_a_stroke_that_holds_it() {
         for frames in [
@@ -2023,57 +1863,22 @@ mod tests {
         ] {
             for channels in [1u16, 2] {
                 let source = tone(frames, 262.0, usize::from(channels));
-                let piano = round_trip(channels, &[one(60, Bank::Attack, 0, source.clone())]);
+                let piano = round_trip(channels, &[one(60, Bank::Attack, 0, source)]);
                 let library = piano.library().unwrap();
-                let audio = codec::decode(&library.strokes()[0], channels).unwrap();
+                let stroke = &library.strokes()[0];
                 let what = format!("{frames} frame(s) over {channels} channel(s)");
                 assert!(
-                    audio.frames() >= frames,
+                    stroke.frames() as usize >= frames,
                     "{what}: the stroke states {}",
-                    audio.frames()
+                    stroke.frames()
                 );
-                for (channel, given) in audio.lanes.iter().zip(&source) {
-                    assert_eq!(&channel[..frames], &given[..], "{what}: frames changed");
-                    assert!(
-                        channel[frames..].iter().all(|&s| s == 0),
-                        "{what}: not silent"
-                    );
-                }
                 assert_eq!(
-                    rebuild(&library).unwrap().library.to_body().unwrap(),
-                    piano.file.body.0,
-                    "{what}: the rebuild is a different file"
+                    stroke.frames(),
+                    owned_by_headers(stroke, channels),
+                    "{what}: the record and the blocks disagree"
                 );
             }
         }
-    }
-
-    /// A recode would write the clamped reconstruction, which is audio the source file
-    /// does not hold.
-    #[test]
-    fn a_stroke_whose_decode_saturates_is_not_coded_again() {
-        let donor = template(1);
-        let mut library = donor.library().unwrap();
-        let block = library.block_bytes();
-        let frames = codec::block_frames(MAX_WIDTH, block, 1);
-        // Order one integrates its residuals, so a block of one large value runs the
-        // reconstruction off the top of int16 within a few frames.
-        let mut audio = Vec::new();
-        pack(&mut audio, 1, MAX_WIDTH, 0, &vec![20_000i32; frames], block);
-        library.strokes[0].audio = Cow::Owned(audio);
-
-        let decoded = codec::decode(&library.strokes()[0], 1).unwrap();
-        assert!(decoded.clipped > 0, "the case does not saturate");
-
-        let error = match rebuild(&library) {
-            Err(error) => error.to_string(),
-            Ok(_) => panic!("expected a refusal"),
-        };
-        assert!(error.contains("left int16"), "{error}");
-        assert!(
-            error.contains("coding a stroke this codec does not describe"),
-            "the refusal does not give its reason: {error}"
-        );
     }
 
     #[test]
@@ -2143,9 +1948,9 @@ mod tests {
     }
 
     /// A layer value is a field of the record, not a position in the directory, so a
-    /// rebuild keeps each stroke's value.
+    /// written library keeps each stroke's value.
     #[test]
-    fn a_rebuild_keeps_the_layer_value_every_stroke_states() {
+    fn a_written_library_keeps_the_layer_value_every_stroke_states() {
         let short = tone(6_000, 300.0, 1);
         let piano = round_trip(
             1,
@@ -2156,8 +1961,7 @@ mod tests {
             ],
         );
         let library = piano.library().unwrap();
-        let again = rebuild(&library).unwrap();
-        let values: Vec<u8> = again.library.strokes().iter().map(|s| s.layer()).collect();
+        let values: Vec<u8> = library.strokes().iter().map(|s| s.layer()).collect();
         assert_eq!(values, [0, 6, 12]);
     }
 
@@ -2214,11 +2018,10 @@ mod tests {
             .collect()
     }
 
-    /// A looped stroke codes its recording up to the loop's last four frames and then
-    /// the loop again, ends with the block holding the loop's end, and states the loop
+    /// A looped stroke ends with the block holding the loop's end, and states the loop
     /// and the blocks around its start the way vendor strokes do.
     #[test]
-    fn a_looped_stroke_repeats_its_loop_and_marks_the_blocks_around_its_start() {
+    fn a_looped_stroke_ends_on_its_loop_and_marks_the_blocks_around_its_start() {
         for channels in [1u16, 2] {
             let mut source = tone(30_000, 220.0, usize::from(channels));
             for channel in &mut source {
@@ -2230,31 +2033,16 @@ mod tests {
             let piano = round_trip(channels, &[looped]);
             let library = piano.library().unwrap();
             let stroke = &library.strokes()[0];
-            let audio = codec::decode(stroke, channels).unwrap();
 
-            let (start, end) = (sustain.start() as usize, sustain.end() as usize);
+            let end = sustain.end();
             let starts = block_starts(stroke, channels);
-            let last = *starts.last().unwrap() as usize;
+            let last = *starts.last().unwrap();
             assert!(
-                (last..audio.frames()).contains(&end),
+                (last..stroke.frames()).contains(&end),
                 "the stroke ends with the block holding the loop's end {end}: blocks from \
                  {last} to {}",
-                audio.frames()
+                stroke.frames()
             );
-            for (lane, original) in audio.lanes.iter().zip(&source) {
-                assert_eq!(
-                    lane[..end - SEEDS],
-                    original[..end - SEEDS],
-                    "the recording up to the loop's last four frames"
-                );
-                let again: Vec<i16> = original[start..end]
-                    .iter()
-                    .cycle()
-                    .take(lane.len() - end)
-                    .copied()
-                    .collect();
-                assert_eq!(lane[end..], again[..], "the loop again past its end");
-            }
 
             let holding = starts.iter().rposition(|&s| s <= sustain.start()).unwrap();
             let marks: Vec<u32> = (0..MARKS)
@@ -2272,24 +2060,17 @@ mod tests {
     }
 
     /// The instrument keeps the predictor's history across the jump from a loop's end to
-    /// its start, so a loop ends on the history its start is decoded with: the frames
-    /// before it, or the record's seeds for a loop that starts at the beginning.
+    /// its start, so a looped source ends on the history its start is decoded with: the
+    /// frames before it, or the record's seeds for a loop that starts at the beginning.
     #[test]
     fn a_loop_ends_on_the_history_its_start_is_decoded_with() {
-        for (channels, start) in [(1u16, 9_000u32), (2, 9_000), (1, 0), (2, 2)] {
-            let mut looped = one(
-                55,
-                Bank::Attack,
-                0,
-                tone(20_000, 196.0, usize::from(channels)),
-            );
-            looped.sustain = Loop::new(start, 4_500);
-            let piano = round_trip(channels, &[looped]);
-            let library = piano.library().unwrap();
-            let stroke = &library.strokes()[0];
-            let audio = codec::decode(stroke, channels).unwrap();
+        for (channels, start) in [(1usize, 9_000u32), (2, 9_000), (1, 0), (2, 2)] {
+            let source = tone(20_000, 196.0, channels);
+            let seeds = seeds_for(&source);
+            let sustain = Loop::new(start, 4_500).unwrap();
+            let coded = looped(&source, &seeds, sustain);
             let (start, end) = (start as usize, start as usize + 4_500);
-            for (lane, seeds) in audio.lanes.iter().zip(stroke.seeds()) {
+            for (lane, seeds) in coded.iter().zip(seeds) {
                 let history: Vec<i16> = seeds.iter().chain(lane).copied().collect();
                 assert_eq!(
                     history[end..end + SEEDS],
@@ -2602,13 +2383,6 @@ mod tests {
                 "{stroke:?} never loops, so states no fade"
             );
         }
-
-        let again = rebuild(&built).unwrap();
-        assert_eq!(
-            again.library.to_body().unwrap(),
-            built.to_body().unwrap(),
-            "a rule-written library is not a fixed point of a recode"
-        );
     }
 
     /// A version 6 library built from rules states the stream, the container version and
@@ -3277,73 +3051,6 @@ mod tests {
         .expect_err("expected a refusal")
         .to_string();
         assert!(error.contains("decay coefficients"), "{error}");
-    }
-
-    /// A recording followed by digital silence, which is what a take trimmed to a
-    /// fixed length holds and what a release stroke is mostly made of.
-    fn trailing_silence(frames: usize, silence: usize, channels: usize) -> Vec<Vec<i16>> {
-        let mut source = tone(frames, 262.0, channels);
-        for channel in &mut source {
-            channel.resize(frames + silence, 0);
-        }
-        source
-    }
-
-    /// [`rebuild`] leaves a library this module wrote unchanged, every block and the
-    /// container around them. A stroke states only the frames its blocks own, so the
-    /// width search gets the same room the second time.
-    ///
-    /// The cases end the recording inside a single block, partway down a decay, after
-    /// it has reached digital silence, and at a loop's end.
-    #[test]
-    fn rebuilding_a_library_this_module_wrote_reproduces_every_block() {
-        let mut looped = one(55, Bank::Attack, 0, tone(20_000, 196.0, 2));
-        looped.sustain = Loop::new(9_000, 4_500);
-        let cases: [(&str, u16, Vec<Recording>); 5] = [
-            ("a looped stereo stroke", 2, vec![looped]),
-            (
-                "a source shorter than one block",
-                2,
-                vec![one(60, Bank::Attack, 0, tone(509, 262.0, 2))],
-            ),
-            (
-                "two stereo strokes cut mid-decay",
-                2,
-                vec![
-                    one(60, Bank::Attack, 0, tone(12_000, 262.0, 2)),
-                    one(72, Bank::Attack, 0, tone(9_000, 523.0, 2)),
-                ],
-            ),
-            (
-                "a mono stroke cut mid-decay",
-                1,
-                vec![one(48, Bank::Attack, 0, tone(9_133, 440.0, 1))],
-            ),
-            (
-                "a stroke that reaches silence before its source ends",
-                2,
-                vec![one(60, Bank::Attack, 0, trailing_silence(6_000, 5_000, 2))],
-            ),
-        ];
-
-        for (what, channels, recordings) in cases {
-            let piano = round_trip(channels, &recordings);
-            let library = piano.library().unwrap();
-            let again = rebuild(&library).unwrap();
-            assert_eq!(again.strokes.len(), recordings.len());
-            for (index, recoded) in again.strokes.iter().enumerate() {
-                assert_eq!(
-                    (recoded.identical, recoded.recoded()),
-                    (recoded.blocks, 0),
-                    "{what}: stroke {index} came back with different blocks"
-                );
-            }
-            assert_eq!(
-                again.library.to_body().unwrap(),
-                piano.file.body.0,
-                "{what}: the library came back a different file"
-            );
-        }
     }
 
     #[test]

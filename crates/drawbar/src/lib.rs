@@ -36,7 +36,6 @@ pub mod log;
 pub mod menu;
 #[cfg(target_os = "macos")]
 mod menubar;
-pub mod midi;
 pub mod named;
 pub mod net;
 pub mod newproject;

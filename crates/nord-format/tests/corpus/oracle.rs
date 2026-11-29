@@ -5,10 +5,10 @@
 
 use crate::lookup;
 use crate::samples::{self, related};
-use crate::sidecar::{Expectation, Impulses, Render, Sidecar};
+use crate::sidecar::{Expectation, Sidecar};
 use crate::Context;
 use nord_format::formats::ne5::{OrganModel, Preset};
-use nord_format::formats::{npno, nsmp};
+use nord_format::formats::nsmp;
 use nord_format::{Entity, Live, Program, Sample};
 use std::fs;
 use std::io::Cursor;
@@ -73,10 +73,7 @@ const CLAIMS: &[(&str, Claim)] = &[
     ("source", source),
     ("wide_renders", wide_renders),
     ("edited_from", edited_from),
-    ("audio_differs_from", audio_differs_from),
     ("render", render),
-    ("impulses", impulses),
-    ("recordings_from", recordings_from),
 ];
 
 fn same_body_as(s: &Specimen) -> Result<(), String> {
@@ -156,11 +153,7 @@ fn traits(s: &Specimen) -> Result<(), String> {
                 "builds_from_source" => builds_from_source,
                 "editor_render" => editor_render,
                 KEY_MAP_OUTSIDE_PARTNER_LAW => key_map_outside_partner_law,
-                "left_channel_only" => |s| one_channel(s, Channel::Left),
-                "right_channel_only" => |s| one_channel(s, Channel::Right),
-                "sine_at_root_key" => sine_at_root_key,
                 "stroke_ids_past_a_byte" => stroke_ids_past_a_byte,
-                "written_by_this_crate" => written_by_this_crate,
                 "zone_top_notes_derived" => |s| zone_top_notes(s, true),
                 "zone_top_notes_overridden" => |s| zone_top_notes(s, false),
                 other => return Some(format!("unknown trait {other:?}")),
@@ -301,111 +294,6 @@ fn stroke_ids_past_a_byte(s: &Specimen) -> Result<(), String> {
     Ok(())
 }
 
-/// The first stroke is a sine at the pitch of its zone's root key, within 10 cents.
-fn sine_at_root_key(s: &Specimen) -> Result<(), String> {
-    let sample = samples::sample(s.entity)?;
-    let zones = sample.zones().context("zones")?;
-    let zone = zones.first().ok_or("no zone")?;
-    let layout = sample.layout().context("layout")?;
-    let file_peak = sample.file_peak().context("file peak")?;
-    let audio = nsmp::codec::decode(zone.stream, zone.at, layout, file_peak).context("decode")?;
-    let want = 440.0 * 2f64.powf((f64::from(zone.root_key) - 69.0) / 12.0);
-    let window: Vec<f64> = audio
-        .samples
-        .iter()
-        .skip(audio.samples.len() / 4)
-        .take(2048)
-        .map(|&sample| f64::from(sample))
-        .collect();
-    let power = |hz: f64| {
-        let radians = std::f64::consts::TAU * hz / f64::from(nsmp::codec::FIELD_RATE);
-        let (mut real, mut imaginary) = (0.0, 0.0);
-        for (index, &sample) in window.iter().enumerate() {
-            real += sample * (radians * index as f64).cos();
-            imaginary -= sample * (radians * index as f64).sin();
-        }
-        real * real + imaginary * imaginary
-    };
-    let cent = 2f64.powf(1.0 / 1200.0);
-    let best = (-100..=100)
-        .map(|offset| want * cent.powi(offset))
-        .max_by(|a, b| power(*a).total_cmp(&power(*b)))
-        .unwrap();
-    let error = 1200.0 * (best / want).log2();
-    let in_tune = error.abs() < 10.0;
-    ensure!(in_tune, "{error:.1} cents from the root key");
-    Ok(())
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Channel {
-    Left,
-    Right,
-}
-
-/// The first stroke's two channels, deinterleaved.
-fn channels(sample: &Sample) -> Result<[Vec<i16>; 2], String> {
-    let (at, stroke) = *sample.stroke_streams().first().ok_or("no stroke")?;
-    let layout = sample.layout().context("layout")?;
-    let file_peak = sample.file_peak().context("file peak")?;
-    let audio = nsmp::codec::decode(stroke, at, layout, file_peak).context("decode")?;
-    ensure!(audio.channels == 2, "{} channels", audio.channels);
-    Ok([
-        audio.samples.iter().step_by(2).copied().collect(),
-        audio.samples[1..].iter().step_by(2).copied().collect(),
-    ])
-}
-
-/// The source was loud in one channel and silent in the other.
-fn one_channel(s: &Specimen, loud: Channel) -> Result<(), String> {
-    let [left, right] = channels(samples::sample(s.entity)?)?;
-    let peak = |v: &[i16]| v.iter().map(|s| i32::from(*s).abs()).max().unwrap_or(0);
-    let (on, off) = match loud {
-        Channel::Left => (peak(&left), peak(&right)),
-        Channel::Right => (peak(&right), peak(&left)),
-    };
-    ensure!(
-        on > 10_000 && off == 0,
-        "{loud:?} peak {on}, the other channel's {off}"
-    );
-    Ok(())
-}
-
-fn impulses(s: &Specimen) -> Result<(), String> {
-    let Some(Impulses {
-        left: want_left,
-        right: want_right,
-    }) = &s.sidecar.impulses
-    else {
-        return Ok(());
-    };
-    let [left, right] = channels(samples::sample(s.entity)?)?;
-    let hits = |v: &[i16]| -> Vec<usize> {
-        let mut out: Vec<usize> = Vec::new();
-        for (f, &s) in v.iter().enumerate() {
-            if i32::from(s).abs() > 4_000 && out.last().is_none_or(|&last| f - last > 8) {
-                out.push(f);
-            }
-        }
-        out.iter()
-            .map(|&f| {
-                f * usize::try_from(nsmp::codec::SOURCE_RATE).unwrap()
-                    / usize::try_from(nsmp::codec::FIELD_RATE).unwrap()
-            })
-            .collect()
-    };
-    for (channel, got, want) in [
-        ("left", hits(&left), want_left),
-        ("right", hits(&right), want_right),
-    ] {
-        ensure!(
-            got.len() == want.len() && got.iter().zip(want).all(|(g, w)| g.abs_diff(*w) <= 2),
-            "{channel} impulses at {got:?}, the sidecar says {want:?}"
-        );
-    }
-    Ok(())
-}
-
 /// The editor's loader replaces `samplib_attrs` with a preset chosen by the
 /// instrument's category, and the narrow encoder copies that preset's two velocity
 /// depths into the file. No project can set the depths directly, so the project a
@@ -433,14 +321,14 @@ fn source(s: &Specimen) -> Result<(), String> {
 }
 
 /// Building the source project reproduces the render's container header, section
-/// chain, `hdr`, `cat` and `map` payloads, and each zone's field count, and the built
-/// instrument walks and agrees with its own word directory.
+/// chain, and `hdr`, `cat` and `map` payloads, and each built stroke is its header
+/// plus whole packets.
 fn builds_from_source(s: &Specimen) -> Result<(), String> {
     let name = s.sidecar.source.as_ref().ok_or("no source")?;
     let twin = samples::narrow(s.entity)?;
     let (_, entity) = related(s.path, name)?;
     let project = samples::project(&entity)?;
-    let (plan, built) = samples::built_v2(project)?;
+    let (_, built) = samples::built_v2(project)?;
 
     let ours = built.to_bytes().context("write")?;
     ensure!(ours[..0x18] == s.bytes[..0x18], "container header");
@@ -465,32 +353,6 @@ fn builds_from_source(s: &Specimen) -> Result<(), String> {
         );
     }
 
-    let file_peak = nsmp::codec::file_peak(
-        twin.stroke_streams().iter().map(|s| s.1),
-        nsmp::codec::Layout::V2,
-    );
-    for (index, zone) in plan.zones.iter().enumerate() {
-        let (at, stream) = twin.zone_stream(index).context(format!("zone {index}"))?;
-        let editor = nsmp::codec::decode(stream, at, nsmp::codec::Layout::V2, file_peak)
-            .context(format!("zone {index}"))?;
-        let frames = zone.samples.len() / usize::from(zone.channels);
-        let channels = usize::from(zone.channels);
-        let layout = nsmp::codec::Layout::V2;
-        let plan = match zone.loops {
-            Some(points) => {
-                nsmp::encode::Plan::looped(layout, frames, channels, points, zone.secondary_start)
-            }
-            None => nsmp::encode::Plan::new(layout, frames, channels, zone.secondary_start),
-        }
-        .context(format!("zone {index} plan"))?;
-        ensure!(
-            plan.fields == editor.samples.len(),
-            "zone {index}: {} fields planned for {frames} frames, the editor wrote {}",
-            plan.fields,
-            editor.samples.len()
-        );
-    }
-
     let section_len = |tag| {
         nsmp::section::find(&built.body.sections, tag)
             .map(|s| s.payload.len())
@@ -501,75 +363,39 @@ fn builds_from_source(s: &Specimen) -> Result<(), String> {
         section_len(nsmp::section::CAT)?,
     );
     let layout = nsmp::codec::Layout::V2;
-    for (index, (at, stream)) in built.stroke_streams().iter().enumerate() {
+    for (index, (_, stream)) in built.stroke_streams().iter().enumerate() {
         let head = nsmp::stroke::header_len(layout, nsmp::Chain::Library2, index, cat_len, map_len);
         ensure!(
             (stream.len() - head).is_multiple_of(nsmp::stroke::packet_len(layout)),
             "built stroke {index}: {} bytes over a {head}-byte header",
             stream.len()
         );
-        let walk =
-            nsmp::codec::walk(stream, *at, layout).context(format!("built stroke {index}"))?;
-        let directory = nsmp::codec::Directory::read(stream)
-            .ok_or_else(|| format!("built stroke {index}: no directory"))?;
-        let resolve = |p| nsmp::codec::Directory::resolve(p, *at, layout);
-        ensure!(
-            resolve(directory.first_record) == walk.first_record
-                && resolve(directory.terminator) == walk.terminator
-                && walk
-                    .records
-                    .iter()
-                    .any(|r| r.at == resolve(directory.resync)),
-            "built stroke {index}: the directory disagrees with the walk"
-        );
     }
     Ok(())
 }
 
-/// Each wide render of the same source decodes, first stroke against first stroke,
-/// within one quantizer step of this narrow one.
-///
-/// Inferred from specimens; not confirmed on hardware.
+/// Each wide render of the same source is a wide instrument with this one's stroke
+/// count and root keys.
 fn wide_renders(s: &Specimen) -> Result<(), String> {
     if s.sidecar.wide_renders.is_empty() {
         return Ok(());
     }
-    let first = |sample: &Sample| -> Result<(nsmp::codec::Audio, i32, bool), String> {
-        let layout = sample.layout().context("layout")?;
-        let file_peak = sample.file_peak().context("file peak")?;
-        let (at, stroke) = *sample.stroke_streams().first().ok_or("no stroke")?;
-        let directory = nsmp::codec::Directory::read(stroke).ok_or("no directory")?;
-        Ok((
-            nsmp::codec::decode(stroke, at, layout, file_peak).context("decode")?,
-            nsmp::codec::shift_against(stroke, file_peak).ok_or("no shift")?,
-            directory.mark != directory.terminator,
-        ))
+    let roots = |sample: &Sample| -> Result<Vec<u8>, String> {
+        Ok(sample
+            .zones()
+            .context("zones")?
+            .iter()
+            .map(|zone| zone.root_key)
+            .collect())
     };
-    let (narrow, narrow_shift, marked) = first(samples::sample(s.entity)?)?;
+    let want = roots(samples::sample(s.entity)?)?;
     for name in &s.sidecar.wide_renders {
         let (_, entity) = related(s.path, name)?;
-        let (wide, wide_shift, _) = first(samples::sample(&entity)?).context(name)?;
-        // Each generation keeps a loop mark at least its own minimum distance past the
-        // resync point, so a loop that starts near the resync repeats more of itself
-        // at v2 than in the wide generations. Only that repeat differs: the shorter
-        // stream is a prefix of the longer one.
+        samples::wide(&entity).context(name)?;
+        let got = roots(samples::sample(&entity)?).context(name)?;
         ensure!(
-            marked || narrow.samples.len() == wide.samples.len(),
-            "{name}: lengths {} and {}, and nothing is marked",
-            narrow.samples.len(),
-            wide.samples.len()
-        );
-        let allowed = 4.max(1i32 << narrow_shift.max(wide_shift).clamp(0, 30));
-        let worst = narrow
-            .samples
-            .iter()
-            .zip(&wide.samples)
-            .map(|(&a, &b)| (i32::from(a) - i32::from(b)).abs())
-            .max()
-            .unwrap_or(0);
-        ensure!(
-            worst <= allowed,
-            "{name}: difference {worst}, limit {allowed}"
+            got == want,
+            "{name}: root keys {got:?}, this one's {want:?}"
         );
     }
     Ok(())
@@ -607,60 +433,13 @@ fn edited_from(s: &Specimen) -> Result<(), String> {
     Ok(())
 }
 
-fn audio_differs_from(s: &Specimen) -> Result<(), String> {
-    let Some(name) = &s.sidecar.audio_differs_from else {
-        return Ok(());
-    };
-    let (_, entity) = related(s.path, name)?;
-    ensure!(
-        samples::audio(samples::sample(s.entity)?)? != samples::audio(samples::sample(&entity)?)?,
-        "decodes to the same audio as {name}"
-    );
-    Ok(())
-}
-
-/// The first stroke's walked landmarks are the ones planned for its source, and a
-/// silent source rendered by this crate reproduces the file.
+/// This crate's render of the silent source reproduces the file, except at the
+/// offsets the sidecar names.
 fn render(s: &Specimen) -> Result<(), String> {
     let Some(render) = &s.sidecar.render else {
         return Ok(());
     };
     let sample = samples::sample(s.entity)?;
-    let layout = sample.layout().context("layout")?;
-    let (at, stroke) = *sample.stroke_streams().first().ok_or("no stroke")?;
-    let stream = nsmp::codec::walk(stroke, at, layout).context("walk")?;
-    ensure!(
-        stream.channels == usize::from(render.channels)
-            && stream.cell == Some(usize::from(render.channels) * layout.cell()),
-        "{} channels with cell {:?}",
-        stream.channels,
-        stream.cell
-    );
-    let plan = nsmp::encode::Plan::new(
-        layout,
-        render.frames,
-        usize::from(render.channels),
-        render.secondary_start,
-    )
-    .context("plan")?;
-    let walked = samples::landmarks(&stream)?;
-    ensure!(
-        walked == samples::planned(&plan),
-        "walked fields, warmup, resync field and resync length {walked:?}, planned {:?}",
-        samples::planned(&plan)
-    );
-    if render.silent {
-        silent_render(s, sample, layout, render)?;
-    }
-    Ok(())
-}
-
-fn silent_render(
-    s: &Specimen,
-    sample: &Sample,
-    layout: nsmp::codec::Layout,
-    render: &Render,
-) -> Result<(), String> {
     let root = sample
         .zones()
         .context("zones")?
@@ -672,7 +451,7 @@ fn silent_render(
         &nsmp::encode::Options::new(&sample.name().context("name")?)
             .root_key(root)
             .channels(render.channels)
-            .layout(layout)
+            .layout(sample.layout().context("layout")?)
             .secondary_start(render.secondary_start),
     )
     .context("encode")?
@@ -693,120 +472,7 @@ fn silent_render(
     Ok(())
 }
 
-/// A piano library whose every block this crate's coder wrote recodes byte for
-/// byte: each block is identical, including its declared attenuation, and the
-/// container is laid out the same way.
-fn written_by_this_crate(s: &Specimen) -> Result<(), String> {
-    let Entity::Piano(piano) = s.entity else {
-        return Err("not a piano library".into());
-    };
-    let library = piano.library().context("parse")?;
-    let again = npno::encode::rebuild(&library).context("recode")?;
-    for (stroke, recoded) in library.strokes().iter().zip(&again.strokes) {
-        ensure!(
-            recoded.identical == recoded.blocks,
-            "{stroke:?} came back with {} block(s) restated",
-            recoded.blocks - recoded.identical
-        );
-    }
-    let rebuilt = again
-        .library
-        .to_piano()
-        .and_then(|p| nord_format::to_bytes(&Entity::Piano(p)))
-        .context("write")?;
-    ensure!(
-        rebuilt == s.bytes,
-        "the recode differs at {}",
-        first_difference(&rebuilt, s.bytes)
-    );
-    Ok(())
-}
-
-/// A library built from rules alone, from the named library's decoded strokes,
-/// reproduces this file. A script outside this crate wrote it, so it is an
-/// independent oracle for the rules. The script wrote every note-off fade as 0 and
-/// the rules do not, so the build's fades are set to 0 before the comparison. The script
-/// wrote no decay ladder, which the rules state only for a kind like the clavinet, so the
-/// build is made as one and filed as a grand.
-///
-/// Confirmed on hardware.
-fn recordings_from(s: &Specimen) -> Result<(), String> {
-    let Some(name) = &s.sidecar.recordings_from else {
-        return Ok(());
-    };
-    let (_, entity) = related(s.path, name)?;
-    let Entity::Piano(source) = &entity else {
-        return Err(format!("{name} is not a piano library"));
-    };
-    let library = source.library().context(name)?;
-    let recordings: Vec<npno::encode::Recording> = library
-        .strokes()
-        .iter()
-        .map(|stroke| {
-            let audio =
-                npno::codec::decode(stroke, library.channels()).context(format!("{stroke:?}"))?;
-            ensure!(audio.clipped == 0, "{stroke:?} saturates the decode");
-            Ok(npno::encode::Recording {
-                root: stroke.root,
-                bank: stroke
-                    .bank()
-                    .ok_or_else(|| format!("{stroke:?} names no bank"))?,
-                layer: stroke.layer(),
-                channels: audio.lanes,
-                sustain: None,
-                under_attack: None,
-            })
-        })
-        .collect::<Result<_, String>>()?;
-    let (library_name, variant) = library.name();
-    let rules = npno::encode::Rules {
-        kind: npno::encode::Kind::Clavinet,
-        ..npno::encode::Rules::new(npno::Version::V5, npno::encode::Kind::Grand)
-    };
-    let mut built = npno::encode::build(
-        &npno::encode::Donor::Rules(rules),
-        &npno::encode::Options::new(&library_name).variant(&variant),
-        &recordings,
-    )
-    .context("build")?;
-    built.set_kind(npno::encode::Kind::Grand);
-    let theirs = npno::Library::borrow(s.bytes).context("parse")?;
-    ensure!(
-        theirs.strokes().len() == built.strokes().len(),
-        "the rule-written library has {} strokes, the file {}",
-        built.strokes().len(),
-        theirs.strokes().len()
-    );
-    for (index, stroke) in theirs.strokes().iter().enumerate() {
-        ensure!(
-            stroke.note_off_fade() == 0,
-            "{stroke:?} has a note-off fade of {}, not the script's 0",
-            stroke.note_off_fade()
-        );
-        built.set_note_off_fade(index, 0).context("fade")?;
-    }
-    // The script wrote no release level, so the file's releases never sounded on a 5.x
-    // key; the table is restated as the file holds it.
-    for key in 0..npno::NOTES as u8 {
-        let theirs = theirs.release_level(key).context("release level")?;
-        ensure!(
-            theirs == 0,
-            "key {key} holds release level {theirs}, not the script's 0"
-        );
-        built.set_release_level(key, 0).context("release level")?;
-    }
-    let bytes = built
-        .to_piano()
-        .and_then(|p| nord_format::to_bytes(&Entity::Piano(p)))
-        .context("write")?;
-    ensure!(
-        bytes == s.bytes,
-        "the rule-written library differs at {}",
-        first_difference(&bytes, s.bytes)
-    );
-    Ok(())
-}
-
+#[cfg(feature = "corpus")]
 pub fn first_difference(ours: &[u8], theirs: &[u8]) -> String {
     let at = ours
         .iter()

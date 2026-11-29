@@ -26,7 +26,7 @@ drawbar to see its panel controls.
 | See what's in a file, check it or unpack a bundle | [Inspect files and unpack bundles](files.md) |
 | List the editable settings and try an edit on a copy | [Edit a file or slot](editing.md) |
 | List the keyboard's banks, copy a program or send one back | [Work with an instrument](instrument.md) |
-| Extract a WAV, build a sample instrument or trim a piano | [Work with samples and pianos](libraries.md) |
+| Build a sample instrument or trim a piano | [Work with samples and pianos](libraries.md) |
 
 Add `--help` at the level you're using. For example, `nord piano --help`
 lists the piano commands, and `nord piano build --help` explains the inputs for

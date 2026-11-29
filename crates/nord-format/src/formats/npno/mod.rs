@@ -5,7 +5,7 @@
 //! each, and then the encoded audio those strokes own. [`Piano`] is the file, with the
 //! body kept as read and the checksum verified. [`Library`] is the parsed container,
 //! and its writer re-lays the directory and the audio from the strokes it holds.
-//! [`codec`] turns one stroke's audio back into samples.
+//! [`codec`] describes how one stroke's frames are coded into blocks.
 //!
 //! Offsets below are relative to the body's first byte. The stream's integers are
 //! big-endian, unlike the CBIN header's.
@@ -784,8 +784,7 @@ impl<'a> Stroke<'a> {
         self.record[REC_THRESHOLD]
     }
 
-    /// Frames the stroke owns, excluding the block overlap. [`codec::decode`] emits
-    /// this many.
+    /// Frames the stroke owns, excluding the block overlap.
     pub fn frames(&self) -> u32 {
         be32(&self.record, REC_FRAMES)
     }
@@ -829,18 +828,6 @@ impl<'a> Stroke<'a> {
     /// other meaning is unknown. Inferred from specimens; not confirmed on hardware.
     pub fn id(&self) -> u32 {
         be32(&self.record, REC_ID)
-    }
-
-    /// The predictor's four seed samples per channel, oldest first. A mono
-    /// stroke's second group is unused.
-    pub fn seeds(&self) -> [[i16; SEEDS]; 2] {
-        let mut out = [[0i16; SEEDS]; 2];
-        for (channel, group) in out.iter_mut().enumerate() {
-            for (i, slot) in group.iter_mut().enumerate() {
-                *slot = be16(&self.record, REC_SEEDS + (channel * SEEDS + i) * 2) as i16;
-            }
-        }
-        out
     }
 
     /// The encoded audio, `blocks × 1022 × channels` bytes.

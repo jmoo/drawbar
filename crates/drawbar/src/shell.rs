@@ -425,63 +425,6 @@ fn reading(unread: usize) -> Option<String> {
     Some(format!("Reading the library… {said}"))
 }
 
-/// The MIDI controllers' reading: a short label, its signal, and the details on hover.
-/// `None` while MIDI is off.
-///
-/// ⚠️ A failure is only named here. Its message comes from the browser or the driver,
-/// and it goes to the activity log.
-fn midi_reading(
-    state: &crate::midi::State,
-    visuals: &egui::Visuals,
-) -> Option<(String, egui::Color32, String)> {
-    use crate::midi::State;
-
-    match state {
-        State::Off => None,
-        State::Asking => Some((
-            "MIDI".to_string(),
-            warn(visuals),
-            "Asking this browser for access to MIDI controllers.".to_string(),
-        )),
-        State::Failed(_) => Some((
-            "MIDI failed".to_string(),
-            crate::app::bad(visuals),
-            "drawbar could not listen to MIDI controllers.".to_string(),
-        )),
-        State::On { ports, refused } => Some(listening(ports, refused, visuals)),
-    }
-}
-
-/// What listening has found: the ports open, and the ones that would not open.
-fn listening(
-    ports: &[String],
-    refused: &[String],
-    visuals: &egui::Visuals,
-) -> (String, egui::Color32, String) {
-    let label = match ports {
-        [] if refused.is_empty() => "No MIDI input".to_string(),
-        [] => "MIDI input busy".to_string(),
-        [one] => one.clone(),
-        many => format!("{} MIDI inputs", many.len()),
-    };
-    let lamp = match (ports.is_empty(), refused.is_empty()) {
-        (false, true) => good(visuals),
-        (true, _) | (false, false) => warn(visuals),
-    };
-    let heard = match ports.is_empty() {
-        true => "No MIDI input is open.".to_string(),
-        false => format!("Listening to {}.", ports.join(", ")),
-    };
-    let busy = match refused.is_empty() {
-        true => String::new(),
-        false => format!(
-            " Could not open {}; another program may be using it.",
-            refused.join(", ")
-        ),
-    };
-    (label, lamp, format!("{heard}{busy}"))
-}
-
 /// Where the search box sits across a bar of `width`, given the room its two sides take:
 /// centered on the bar while both sides fit beside it, and otherwise between them, never
 /// narrower than [`SEARCH_LEAST`].
@@ -696,8 +639,7 @@ impl DrawbarApp {
     }
 
     /// The bar's right end, laid out from the edge inward: what the platform puts at the
-    /// edge, the menu where the menus are one button, the theme, the instrument, the MIDI
-    /// controllers, and Send.
+    /// edge, the menu where the menus are one button, the theme, the instrument, and Send.
     fn right_edge(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame, acts: &mut Vec<Act>) {
         self.right_frame(ui);
         if self.platform.one_menu() {
@@ -706,7 +648,6 @@ impl DrawbarApp {
         let narrow = ui.ctx().screen_rect().width() < self.platform.narrow();
         self.theme_button(ui, frame);
         self.instrument_pill(ui, frame, narrow, acts);
-        self.midi_chip(ui, narrow);
         self.sync_button(ui, narrow, acts);
     }
 
@@ -809,32 +750,6 @@ impl DrawbarApp {
                 }
             }
         }
-    }
-
-    /// The MIDI controllers being listened to, with details on hover. Nothing while MIDI
-    /// is off.
-    fn midi_chip(&self, ui: &mut egui::Ui, narrow: bool) {
-        let visuals = ui.visuals().clone();
-        let Some((label, signal, detail)) = midi_reading(&self.midi.state(), &visuals) else {
-            return;
-        };
-        let mark = match signal == good(&visuals) {
-            true => visuals.widgets.inactive.fg_stroke.color,
-            false => signal,
-        };
-        Pill {
-            glyph: Glyph::Cable,
-            mark,
-            label: (!narrow).then_some(label.as_str()),
-            ink: visuals.widgets.inactive.fg_stroke.color,
-            fill: visuals.panel_fill,
-            border: None,
-            dashed: false,
-            lamp: None,
-            radius: CHIP / 2.0,
-        }
-        .show(ui)
-        .on_hover_text(detail);
     }
 
     /// Sync, which reads the keyboard and opens the sheet, counting the rows the sheet
@@ -2414,11 +2329,7 @@ mod tests {
         let _ = words_at(&ctx, &mut app, screen, testing::click(pill));
         let _ = settled(&ctx, &mut app, screen);
         let said = words_at(&ctx, &mut app, screen, Vec::new());
-        for item in [
-            "Disconnect",
-            "Read everything",
-            "Listen to MIDI controllers",
-        ] {
+        for item in ["Disconnect", "Read everything"] {
             assert!(
                 said.iter().any(|word| word.text == item),
                 "{item}: {said:?}"
@@ -3554,57 +3465,6 @@ mod tests {
         shell.restore(&store);
         assert!(!shell.inspector_open);
         assert!(shell.browser_open, "a field nobody wrote keeps its default");
-    }
-
-    #[test]
-    fn the_midi_chip_names_the_controllers_heard_and_the_ports_that_would_not_open() {
-        let visuals = egui::Visuals::dark();
-        let names = |names: &[&str]| {
-            names
-                .iter()
-                .map(|name| name.to_string())
-                .collect::<Vec<_>>()
-        };
-        assert!(
-            midi_reading(&crate::midi::State::Off, &visuals).is_none(),
-            "nothing while MIDI is off"
-        );
-
-        let (label, lamp, detail) = listening(&names(&["Launchkey"]), &[], &visuals);
-        assert_eq!(
-            (label.as_str(), detail.as_str()),
-            ("Launchkey", "Listening to Launchkey.")
-        );
-        assert_eq!(lamp, good(&visuals));
-
-        let (label, lamp, detail) = listening(
-            &names(&["Launchkey", "Pads"]),
-            &names(&["Keystation"]),
-            &visuals,
-        );
-        assert_eq!(label, "2 MIDI inputs");
-        assert_eq!(
-            detail,
-            "Listening to Launchkey, Pads. Could not open Keystation; another program may \
-             be using it."
-        );
-        assert_eq!(lamp, warn(&visuals));
-
-        let (label, lamp, _) = listening(&[], &[], &visuals);
-        assert_eq!(label, "No MIDI input");
-        assert_eq!(lamp, warn(&visuals));
-    }
-
-    #[test]
-    fn a_failure_to_listen_is_named_and_its_cause_left_to_the_log() {
-        let visuals = egui::Visuals::dark();
-        let raw = "TypeError: getObject(arg0).requestMIDIAccess is not a function";
-        let (label, lamp, detail) =
-            midi_reading(&crate::midi::State::Failed(raw.to_string()), &visuals)
-                .expect("a failure is shown");
-        assert_eq!(label, "MIDI failed");
-        assert_eq!(lamp, crate::app::bad(&visuals));
-        assert!(!detail.contains("TypeError"), "{detail}");
     }
 
     /// Tag ▸ New tag… in a row's menu asks to put a new tag on that row and opens the tag's

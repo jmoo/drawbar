@@ -2,10 +2,9 @@
 //! a plan over the bytes the asset was last saved as, and the working bytes are what that
 //! plan makes of them.
 //!
-//! ⚠️ An edit never makes those bytes, and nothing decodes to draw a frame. [`planned`]
-//! applies a plan over the borrowed baseline, the facts the sections read are read from
-//! it once, and a stroke's audio is decoded only when asked for. [`materialize`], the only
-//! whole-body copy, runs off the frame when the library is saved, sent, or exported.
+//! ⚠️ An edit never makes those bytes. [`planned`] applies a plan over the borrowed
+//! baseline, and the facts the sections read are read from it once. [`materialize`], the
+//! only whole-body copy, runs off the frame when the library is saved, sent, or exported.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::RangeInclusive;
@@ -21,17 +20,15 @@ use serde::{Deserialize, Serialize};
 
 use super::capability::{self, Fact, Offset, Stands, State as Cap};
 use super::controls::{self, Sets};
-use super::keys::{self, Audition, Scale, SizeCell, Span, Struck};
+use super::keys::{self, Scale, SizeCell, Span};
 use super::{sample, table};
 use super::{Click, Extras, Ink, Loud, SizeLine, StateLine, Tone};
 use crate::app;
-use crate::audio::Finger;
 use crate::browser::Act;
 use crate::device::DeviceState;
 use crate::icon::{icon, painted, Glyph};
 use crate::led;
 use crate::log::Log;
-use crate::midi;
 use crate::ondisk::{self, OnDisk};
 use crate::panel::cut;
 use crate::rewrite::Rewrite;
@@ -114,11 +111,6 @@ enum Source<'a> {
 }
 
 impl<'a> Source<'a> {
-    /// The bytes the asset holds now.
-    fn of(entity: &'a LocalEntity) -> Source<'a> {
-        Source::from(entity.rests().map(|file| &**file), &entity.bytes)
-    }
-
     fn from(file: Option<&'a OnDisk>, bytes: &'a [u8]) -> Source<'a> {
         match file.map(|file| (file, &file.index)) {
             Some((file, ondisk::Index::Piano(index))) => Source::File(file, index),
@@ -127,68 +119,11 @@ impl<'a> Source<'a> {
     }
 
     /// Run `f` over the stroke directory. Held bytes carry each stroke's audio; a file's
-    /// index carries none, and [`Source::decode`] reads it.
+    /// index carries none.
     fn with<T>(&self, f: impl FnOnce(&npno::Library<'_>) -> T) -> Result<T, String> {
         match self {
             Source::Held(bytes) => Ok(f(&npno::Library::borrow(bytes).map_err(|e| e.to_string())?)),
             Source::File(_, index) => Ok(f(index.library())),
-        }
-    }
-
-    /// Decode the `at`-th stroke of the directory, reading only its own range of a file.
-    fn decode(&self, at: usize) -> Result<Played, Unheard> {
-        let error = |e: nord_format::error::Error| Unheard::Refused(e.to_string());
-        let (audio, channels) = match self {
-            Source::Held(bytes) => {
-                let library = npno::Library::borrow(bytes).map_err(error)?;
-                let stroke = library.strokes().get(at).ok_or_else(Unheard::none)?;
-                (
-                    npno::codec::decode(stroke, library.channels()),
-                    library.channels(),
-                )
-            }
-            Source::File(file, index) => {
-                let range = index.audio_ranges().get(at).ok_or_else(Unheard::none)?;
-                let read = file.read(range.clone()).map_err(Unheard::of)?;
-                let stroke = index.stroke(at, &read).map_err(error)?;
-                let channels = index.library().channels();
-                (npno::codec::decode(&stroke, channels), channels)
-            }
-        };
-        audio.map_err(error).map(|audio| Played {
-            samples: audio.interleaved(),
-            channels,
-        })
-    }
-}
-
-/// Why a stroke gave no audio.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Unheard {
-    /// Its range is still being read from the file. A repaint follows once it lands, and
-    /// asking again then decodes it.
-    Reading,
-    Refused(String),
-}
-
-impl std::fmt::Display for Unheard {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Unheard::Reading => f.write_str("its audio is still being read from the file"),
-            Unheard::Refused(why) => f.write_str(why),
-        }
-    }
-}
-
-impl Unheard {
-    fn none() -> Unheard {
-        Unheard::Refused("no such stroke".to_string())
-    }
-
-    fn of(e: std::io::Error) -> Unheard {
-        match e.kind() {
-            std::io::ErrorKind::WouldBlock => Unheard::Reading,
-            _ => Unheard::Refused(e.to_string()),
         }
     }
 }
@@ -1001,239 +936,12 @@ fn default_range(facts: &Facts) -> RangeInclusive<u8> {
     (*MIDDLE.start()).max(low)..=(*MIDDLE.end()).min(high)
 }
 
-/// One stroke, decoded.
-struct Played {
-    /// Frames interleaved by channel at [`npno::codec::RATE`], which is what both the
-    /// speakers and a WAV take.
-    samples: Vec<i16>,
-    channels: u16,
-}
-
-/// The stroke a decode names: `(root, bank code, layer value)`.
-type Pick = (u8, u8, u8);
-
-/// How many decoded strokes are kept. A vendor stroke is seconds of audio, so the cache
-/// is small and the least recently heard one goes.
-const KEPT_STROKES: usize = 8;
-
-/// The strokes decoded for an open row or a struck key, most recently used first, and
-/// the waveform of each root an open row has shown.
-///
-/// ⚠️ Keyed by the asset's [`stamp`](LocalEntity::stamp) as well as its id, like the
-/// sample editor's cache: a trim re-lays the file, and audio decoded from the old bytes
-/// came from another library.
-#[derive(Default)]
-struct Cache {
-    of: Option<(u64, u64)>,
-    strokes: Vec<(Pick, Result<Played, String>)>,
-    /// One waveform per root, kept whether the decode answered or refused, so an open
-    /// row asks for it once. A picture is four kilobytes, so it outlives the strokes
-    /// themselves.
-    shapes: HashMap<u8, Drawn>,
-    /// The plan the waveforms were last checked against.
-    under: Plan,
-    /// The root an open row has already spent one frame showing as being read.
-    wanted: Option<u8>,
-}
-
-/// One root's waveform, and the stroke it is the picture of.
-struct Drawn {
-    /// `None` where the plan left the root no stroke to draw.
-    from: Option<Pick>,
-    shape: Result<Vec<(f32, f32)>, String>,
-}
-
-impl Cache {
-    fn follow(&mut self, id: u64, stamp: u64) {
-        if self.of != Some((id, stamp)) {
-            self.of = Some((id, stamp));
-            self.strokes.clear();
-            self.shapes.clear();
-            self.wanted = None;
-        }
-    }
-
-    /// Drop the waveform of each root whose loudest kept stroke a changed plan has
-    /// moved. A rename, a tune, or a trim leaves every waveform as it was.
-    fn replan(&mut self, source: Source<'_>, plan: &Plan) {
-        if self.under == *plan {
-            return;
-        }
-        self.under = plan.clone();
-        if self.shapes.is_empty() {
-            return;
-        }
-        let shapes = &mut self.shapes;
-        let read = source.with(|library| {
-            shapes.retain(|root, drawn| drawn.from == pick(library, plan, *root));
-        });
-        if read.is_err() {
-            self.shapes.retain(|_, drawn| drawn.from.is_none());
-        }
-    }
-
-    /// Whether the row asking for `root` has already been drawn showing that it is
-    /// reading. The decode blocks the frame it runs in, so the first frame that asks only
-    /// paints.
-    fn due(&mut self, root: u8) -> bool {
-        let due = self.wanted == Some(root);
-        self.wanted = Some(root);
-        due
-    }
-
-    /// The waveform of this root's loudest kept stroke, where one was asked for.
-    fn shape(&self, root: u8) -> Option<&Result<Vec<(f32, f32)>, String>> {
-        self.shapes.get(&root).map(|drawn| &drawn.shape)
-    }
-
-    /// The newest decode of this root, which is the one a decode of it just made or
-    /// reached for.
-    fn newest(&self, root: u8) -> Option<(Pick, &Played)> {
-        self.strokes
-            .iter()
-            .find(|(stroke, _)| stroke.0 == root)
-            .and_then(|(stroke, played)| Some((*stroke, played.as_ref().ok()?)))
-    }
-
-    /// Move one stroke to the front, where it is held.
-    fn touch(&mut self, stroke: Pick) -> Option<&Result<Played, String>> {
-        let at = self.strokes.iter().position(|(held, _)| *held == stroke)?;
-        let held = self.strokes.remove(at);
-        self.strokes.insert(0, held);
-        self.strokes.first().map(|(_, played)| played)
-    }
-
-    /// Decode one root's loudest kept attack stroke and draw its waveform, once. A
-    /// refusal is remembered like a success: asking again would only produce it a
-    /// second time. A stroke still being read from its file is not remembered.
-    fn decode(&mut self, source: Source<'_>, plan: &Plan, root: u8) -> Result<(), Unheard> {
-        self.wanted = None;
-        let answer = self.stroke(source, plan, root);
-        if answer == Err(Unheard::Reading) || self.shapes.contains_key(&root) {
-            return answer;
-        }
-        let shape = match (&answer, self.newest(root)) {
-            (Ok(()), Some((_, played))) => Ok(sample::envelope(
-                &played.samples,
-                played.channels,
-                sample::COLUMNS,
-            )),
-            (Ok(()), None) => Err("the stroke decoded into nothing".to_string()),
-            (Err(why), _) => Err(why.to_string()),
-        };
-        let from = source
-            .with(|library| pick(library, plan, root))
-            .ok()
-            .flatten();
-        self.shapes.insert(root, Drawn { from, shape });
-        answer
-    }
-
-    /// The decode itself: the audio the player takes and the WAV is written from.
-    ///
-    /// ⚠️ One stroke, whatever else the library holds: the audio of a whole root is more
-    /// than this app ever needs at once.
-    fn stroke(&mut self, source: Source<'_>, plan: &Plan, root: u8) -> Result<(), Unheard> {
-        let (at, key) = source
-            .with(|library| {
-                let at = loudest(library, plan, root)?;
-                Ok::<_, String>((at, picked(root, &library.strokes()[at])))
-            })
-            .and_then(|found| found)
-            .map_err(Unheard::Refused)?;
-        if let Some(held) = self.touch(key) {
-            return held
-                .as_ref()
-                .map(|_| ())
-                .map_err(|why| Unheard::Refused(why.clone()));
-        }
-        let made = match source.decode(at) {
-            Err(Unheard::Reading) => return Err(Unheard::Reading),
-            made => made.map_err(|why| why.to_string()),
-        };
-        let answer = made
-            .as_ref()
-            .map(|_| ())
-            .map_err(|why| Unheard::Refused(why.clone()));
-        self.strokes.insert(0, (key, made));
-        self.strokes.truncate(KEPT_STROKES);
-        answer
-    }
-}
-
-/// Where in the directory the root's loudest [`Bank::Attack`] stroke the plan keeps sits:
-/// the recording a key on it plays at the top of the velocity range, by
-/// [`Stroke::layer`](npno::Stroke::layer)'s law. Confirmed on hardware.
-fn loudest(library: &npno::Library<'_>, plan: &Plan, root: u8) -> Result<usize, String> {
-    library
-        .strokes()
-        .iter()
-        .enumerate()
-        .filter(|(_, stroke)| stroke.root == root && stroke.bank() == Some(Bank::Attack))
-        .filter(|(_, stroke)| plan.keeps_layer(root, stroke.layer()))
-        .min_by_key(|(_, stroke)| stroke.layer())
-        .map(|(at, _)| at)
-        .ok_or_else(|| {
-            format!(
-                "root {} has no attack stroke left to play",
-                note::name(root)
-            )
-        })
-}
-
-/// The stroke [`loudest`] names, where the plan leaves the root one.
-fn pick(library: &npno::Library<'_>, plan: &Plan, root: u8) -> Option<Pick> {
-    loudest(library, plan, root)
-        .ok()
-        .map(|at| picked(root, &library.strokes()[at]))
-}
-
-fn picked(root: u8, stroke: &npno::Stroke<'_>) -> Pick {
-    (root, Bank::Attack.code(), stroke.layer())
-}
-
-/// What a piano document's frame asked the app to do about one root's audio. Every
-/// variant needs the root decoded, which is all that `Show` asks for.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Ask {
-    /// Draw this root, because an open row is showing its waveform.
-    Show(u8),
-    /// Start this root, or stop it where it is sounding.
-    Play(u8),
-    /// Sound this root for a struck key, `semitones` from the root it was recorded at,
-    /// on `finger`'s voice.
-    Strike {
-        root: u8,
-        semitones: i16,
-        finger: Finger,
-    },
-    Save(u8),
-}
-
-impl Ask {
-    pub fn root(self) -> u8 {
-        match self {
-            Ask::Show(root) | Ask::Play(root) | Ask::Save(root) | Ask::Strike { root, .. } => root,
-        }
-    }
-}
-
-/// One root's decoded stroke, ready to play or to write.
-pub struct Sound<'a> {
-    pub samples: &'a [i16],
-    pub channels: u16,
-    pub rate: u32,
-    /// The WAV's file name, spelled as `nord piano decode` writes it.
-    pub name: String,
-}
-
-/// The row the map and the rows agree on, and what the keyboard is sounding. A tab
-/// switch resets all of it, but never the plan, which is the edit.
+/// The row the map and the rows agree on. A tab switch resets all of it, but never the
+/// plan, which is the edit.
 #[derive(Default)]
 struct View {
     rows: sample::Rows,
     key_table: bool,
-    audition: Option<Audition>,
 }
 
 /// The document being drawn: its baseline, and the facts read out of it.
@@ -1338,7 +1046,6 @@ pub struct State {
     /// What the sections read off that plan, recomputed when it changes.
     summary: Option<Summary>,
     view: View,
-    audio: Cache,
     /// What the attached instrument has free for pianos. It is read in `begin`, where
     /// the device is at hand, because the sections are drawn where it is not.
     free: Option<u64>,
@@ -1380,8 +1087,6 @@ impl State {
         }
         let plan = &self.plans[&id];
         self.draft = plan.clone();
-        self.audio.follow(id, entity.stamp);
-        self.audio.replan(Source::of(entity), plan);
         self.free = room::free_bytes(ObjectClass::Piano, device);
         self.summarize();
         let standing = self.standing(entity);
@@ -1700,8 +1405,7 @@ impl State {
         });
     }
 
-    /// Nothing is open anymore: the selection, the open rows, the key table, and the
-    /// audition go. The plans stay, and so does an apply in flight.
+    /// Nothing is open anymore: the selection, the open rows, and the key table go. The plans stay, and so does an apply in flight.
     pub fn leave(&mut self) {
         self.view = View::default();
         self.summary = None;
@@ -1860,32 +1564,6 @@ impl State {
             return;
         };
         self.start(ctx, *id, workspace);
-    }
-
-    /// Decode one root's loudest kept attack stroke, once, returning the codec's own
-    /// error where it fails.
-    pub fn decode(&mut self, entity: &LocalEntity, root: u8) -> Result<(), Unheard> {
-        let held = self.plans.get(&entity.id);
-        self.audio
-            .decode(Source::of(entity), held.unwrap_or(&Plan::default()), root)
-    }
-
-    /// Whether an open row asking for `root` has already spent a frame showing that it
-    /// is reading (see [`Cache::due`]).
-    pub fn due(&mut self, root: u8) -> bool {
-        self.audio.due(root)
-    }
-
-    /// What the newest decode of this root holds.
-    pub fn sound(&self, root: u8) -> Option<Sound<'_>> {
-        let facts = self.facts()?;
-        let ((root, bank, layer), played) = self.audio.newest(root)?;
-        Some(Sound {
-            samples: &played.samples,
-            channels: played.channels,
-            rate: npno::codec::RATE,
-            name: crate::workspace::stroke_wav_name(&facts.name, root, bank, layer),
-        })
     }
 }
 
@@ -2221,49 +1899,6 @@ fn mb(bytes: u64) -> f32 {
     bytes as f32 / (1024.0 * 1024.0)
 }
 
-/// What the keyboard last played, as the line under it reads: whether it sounded, and
-/// the sentence.
-///
-/// A strike sounds the loudest kept attack layer however hard the key was played, so
-/// the line names no velocity.
-fn status(facts: &Facts, plan: &Plan, key: u8) -> (bool, String) {
-    let silent = |why: &str| (false, format!("{} — {why}", note::name(key)));
-    let answers = plan
-        .answers(facts, key)
-        .filter(|index| plan.in_range(facts, *index))
-        .filter(|_| plan.range.as_ref().is_none_or(|range| range.contains(&key)));
-    let Some(index) = answers else {
-        return silent("no root answers this key; silence.");
-    };
-    let root = &facts.roots[index];
-    let mut attack: Vec<u8> = facts
-        .cells
-        .iter()
-        .filter(|cell| cell.root == index && cell.bank == Some(Bank::Attack))
-        .map(|cell| cell.layer)
-        .collect();
-    attack.sort_unstable();
-    let kept: Vec<u8> = attack
-        .iter()
-        .copied()
-        .filter(|layer| plan.keeps_layer(root.note, *layer))
-        .collect();
-    let said = format!(
-        "{} → root {} · {}",
-        note::name(key),
-        note::name(root.note),
-        keys::shifted(key, root.note),
-    );
-    match (attack.first(), kept.first()) {
-        (_, None) => silent("every layer of this root is dropped; silence."),
-        (Some(loudest), Some(playing)) if playing != loudest => (
-            true,
-            format!("{said} — the loudest layer is dropped, so the next kept layer plays"),
-        ),
-        _ => (true, said),
-    }
-}
-
 /// The damper limit over the keyboard: a marker at the boundary above the highest
 /// damped key, and the keys past it, which ring on at note-off, drawn dimmer. Nothing
 /// is drawn where every key is damped.
@@ -2314,11 +1949,8 @@ fn reroute(facts: &Facts, plan: &mut Plan, of_root: &[usize], was: &[(u8, u8)], 
 }
 
 impl State {
-    /// The key map, pinned above the body: one cell per root over a clickable keyboard,
-    /// and a line saying what the last key played.
-    ///
-    /// A key `played` on a controller is answered the same as a click on it.
-    pub fn map(&mut self, ui: &mut egui::Ui, played: &midi::Played) -> Vec<Ask> {
+    /// The key map, pinned above the body: one cell per root over the keyboard.
+    pub fn map(&mut self, ui: &mut egui::Ui) {
         self.summarize();
         let State {
             open,
@@ -2328,35 +1960,18 @@ impl State {
             ..
         } = self;
         let Some(open) = open else {
-            return Vec::new();
+            return;
         };
         let facts = match &open.facts {
             Ok(facts) => facts,
             Err(why) => {
                 ui.label(egui::RichText::new(why).color(app::bad(ui.visuals())));
-                return Vec::new();
+                return;
             }
         };
         let Some(summary) = summary else {
-            return Vec::new();
+            return;
         };
-        let now = ui.input(|input| input.time);
-        if view
-            .audition
-            .as_ref()
-            .is_some_and(|held| !held.live(now, &played.down))
-        {
-            view.audition = None;
-        }
-        let mut asks: Vec<Ask> = played
-            .struck
-            .iter()
-            .filter(|struck| SPAN.contains(struck.note))
-            .filter_map(|struck| {
-                let finger = Finger::Key(struck.note);
-                strike(facts, draft, view, *struck, finger, now)
-            })
-            .collect();
 
         let ink = match summary.silent.is_empty() {
             true => app::good(ui.visuals()),
@@ -2371,12 +1986,10 @@ impl State {
         controls::heading(
             ui,
             "Key map",
-            "click a key to hear which root answers it",
+            "drag a boundary to move keys to another root",
             Some((&reading, ink)),
         );
 
-        let last = view.audition.as_ref().map(|held| held.struck);
-        let answering = last.and_then(|struck| draft.answers(facts, struck.note));
         let of_root = &summary.of_root;
         let marks: Vec<keys::Mark> = facts
             .roots
@@ -2399,30 +2012,16 @@ impl State {
             .rows
             .selected
             .and_then(|root| of_root.iter().position(|held| *held == root));
-        let cell_lit = answering.and_then(|root| of_root.iter().position(|held| *held == root));
-        let acted = keys::size_cells(&mut inner, SPAN, &summary.cells, picked, cell_lit);
+        let acted = keys::size_cells(&mut inner, SPAN, &summary.cells, picked);
         let keyboard = egui::Rect::from_min_size(
             inner.next_widget_position(),
             egui::vec2(inner.available_width().max(1.0), keys::KEYBOARD_H),
         );
-        // The chip names no velocity, for the same reason the line under it names none.
-        let chip = last.map(|struck| (struck.note, note::name(struck.note)));
-        let clicked = keys::keyboard(
-            &mut inner,
-            SPAN,
-            &keys::lit(view.audition.as_ref(), &played.down),
-            chip.as_ref().map(|(note, said)| (*note, said.as_str())),
-            &marks,
-        );
+        keys::keyboard(&mut inner, SPAN, &marks);
         damper_mark(
             &inner,
             keyboard,
             draft.damper_top.unwrap_or(facts.damper_top),
-        );
-        let said = last.map(|struck| status(facts, draft, struck.note));
-        keys::line(
-            &mut inner,
-            said.as_ref().map(|(good, said)| (*good, said.as_str())),
         );
         let drawn = inner.min_rect();
         ui.advance_cursor_after_rect(drawn);
@@ -2443,38 +2042,7 @@ impl State {
             }
             None => {}
         }
-        if let Some(struck) = clicked {
-            asks.extend(strike(facts, draft, view, struck, Finger::Pointer, now));
-        }
-        if let Some(left) = view.audition.as_ref().and_then(|held| held.left(now)) {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_secs_f64(left));
-        }
-        asks
     }
-}
-
-/// Answer a struck key: describe it, and sound the root that answers it where one does.
-///
-/// Only a key that sounds makes an ask. A root with nothing left to play would only get
-/// the codec's refusal, and the line under the keyboard explains the silence.
-fn strike(
-    facts: &Facts,
-    plan: &Plan,
-    view: &mut View,
-    struck: Struck,
-    finger: Finger,
-    now: f64,
-) -> Option<Ask> {
-    view.audition = Some(Audition::new(struck, finger, now));
-    let (sounds, _) = status(facts, plan, struck.note);
-    let root = plan.answers(facts, struck.note).filter(|_| sounds)?;
-    let root = facts.roots[root].note;
-    Some(Ask::Strike {
-        root,
-        semitones: i16::from(struck.note) - i16::from(root),
-        finger,
-    })
 }
 
 /// What throwing one switch row of the trim section does. The range is a separate
@@ -3234,15 +2802,7 @@ fn trim_unit(version: npno::Version) -> String {
 
 /// One row per root: what it answers, which of its layers it keeps, what it costs, and
 /// the facts and actions under it when it is open.
-fn roots(
-    ui: &mut egui::Ui,
-    facts: &Facts,
-    plan: &mut Plan,
-    summary: &Summary,
-    view: &mut View,
-    audio: &Cache,
-    sounding: &[u8],
-) -> Option<Ask> {
+fn roots(ui: &mut egui::Ui, facts: &Facts, plan: &mut Plan, summary: &Summary, view: &mut View) {
     table::heads(
         ui,
         table::GRID,
@@ -3250,7 +2810,6 @@ fn roots(
         &[3],
     );
 
-    let mut ask = None;
     let mut clicked: Option<usize> = None;
     let mut excepted: Option<(u8, u8, bool)> = None;
     let mut dropped: Option<usize> = None;
@@ -3396,13 +2955,8 @@ fn roots(
             ui.scroll_to_rect(rect, Some(egui::Align::TOP));
         }
 
-        if open {
-            if let Some(asked) = open_row(ui, facts, plan, index, &line.runs, audio, sounding) {
-                match asked {
-                    Opened::Audio(asked) => ask = Some(asked),
-                    Opened::Drop => dropped = Some(index),
-                }
-            }
+        if open && open_row(ui, facts, plan, index, &line.runs) {
+            dropped = Some(index);
         }
     }
     view.rows.reveal = None;
@@ -3415,28 +2969,18 @@ fn roots(
     if let Some(index) = dropped {
         drop_root(facts, plan, index);
     }
-    ask
 }
 
-/// What an open root's row asked for.
-enum Opened {
-    Audio(Ask),
-    Drop,
-}
-
-/// The facts, the waveform and the actions under an open root: what the file says about
-/// it, what its loudest kept stroke looks like, and the three things that can be done to
-/// it.
+/// The facts and the stroke trims under an open root, and its Drop. Returns whether
+/// Drop was clicked.
 fn open_row(
     ui: &mut egui::Ui,
     facts: &Facts,
     plan: &mut Plan,
     index: usize,
     runs: &[(u8, u8)],
-    audio: &Cache,
-    sounding: &[u8],
-) -> Option<Opened> {
-    let mut asked = None;
+) -> bool {
+    let mut dropped = false;
     let root = &facts.roots[index];
     let (low, top) = (
         runs.first().map_or(root.note, |(low, _)| *low),
@@ -3544,52 +3088,10 @@ fn open_row(
             }
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
             ui.horizontal_wrapped(|ui| {
-                let playing = sounding.contains(&root.note);
-                let (glyph, label) = match playing {
-                    true => (Glyph::X, "Stop"),
-                    false => (Glyph::AudioLines, "Audition"),
-                };
-                if sample::action(ui, label, glyph, app::accent(ui.visuals())) {
-                    asked = Some(Opened::Audio(Ask::Play(root.note)));
-                }
-                if sample::action(ui, "Save WAV…", Glyph::Waves, app::caption(ui.visuals())) {
-                    asked = Some(Opened::Audio(Ask::Save(root.note)));
-                }
-                if sample::action(ui, "Drop this root", Glyph::X, app::warn(ui.visuals())) {
-                    asked = Some(Opened::Drop);
-                }
+                dropped = sample::action(ui, "Drop this root", Glyph::X, app::warn(ui.visuals()));
             });
-            let shown = wave(ui, audio, root.note, sounding.contains(&root.note));
-            asked = asked.take().or(shown.map(Opened::Audio));
         });
-    asked
-}
-
-/// The waveform of an open root's loudest kept stroke. An open row shows one, so opening
-/// it asks for the decode, and because the cache remembers a refusal it asks once per
-/// stroke.
-fn wave(ui: &mut egui::Ui, audio: &Cache, root: u8, playing: bool) -> Option<Ask> {
-    match audio.shape(root) {
-        Some(Ok(envelope)) => {
-            sample::waveform(ui, envelope, playing);
-            None
-        }
-        Some(Err(why)) => {
-            ui.label(
-                egui::RichText::new(format!("not decoded: {why}"))
-                    .size(NAME)
-                    .color(app::bad(ui.visuals())),
-            );
-            None
-        }
-        None => {
-            // The decode lands after this frame, and nothing else would request the frame
-            // that draws it.
-            ui.ctx().request_repaint();
-            sample::reading(ui, "reading the stroke…");
-            Some(Ask::Show(root))
-        }
-    }
+    dropped
 }
 
 /// The tune, in cents, that the lane draws at full deflection.
@@ -3678,9 +3180,11 @@ fn per_key(ui: &mut egui::Ui, facts: &Facts, plan: &mut Plan, view: &mut View) {
 impl State {
     /// The Basic face under the key map: what is kept, which layers, which roots, and
     /// the per-key tune.
-    pub fn ui(&mut self, ui: &mut egui::Ui, sounding: &[u8]) -> Option<Ask> {
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
         self.summarize();
-        let id = self.open.as_ref()?.id;
+        let Some(id) = self.open.as_ref().map(|open| open.id) else {
+            return;
+        };
         let saying =
             self.job
                 .as_ref()
@@ -3694,18 +3198,22 @@ impl State {
             draft,
             summary,
             view,
-            audio,
             free,
             ..
         } = self;
-        let facts = match &open.as_ref()?.facts {
+        let Some(open) = open.as_ref() else {
+            return;
+        };
+        let facts = match &open.facts {
             Ok(facts) => facts,
             Err(why) => {
                 ui.label(egui::RichText::new(why).color(app::bad(ui.visuals())));
-                return None;
+                return;
             }
         };
-        let summary = summary.as_ref()?;
+        let Some(summary) = summary.as_ref() else {
+            return;
+        };
         let free = *free;
 
         let kept = summary.kept;
@@ -3797,7 +3305,7 @@ impl State {
                 app::caption(ui.visuals()),
             )),
         );
-        let ask = roots(ui, facts, draft, summary, view, audio, sounding);
+        roots(ui, facts, draft, summary, view);
         ui.add_space(12.0);
 
         controls::heading(
@@ -3811,7 +3319,6 @@ impl State {
             column(ui, width - PAD * 2.0, |ui| per_key(ui, facts, draft, view));
         });
         ui.add_space(12.0);
-        ask
     }
 
     /// What the file says about itself, above the container record every document has.
@@ -3918,7 +3425,6 @@ const CAPABILITIES: Stands = [
         "File › New › Piano library (.npno)… builds one from WAVs; a template is optional",
     ),
     (Cap::Editable, "strokes are self-contained"),
-    (Cap::Editable, "one stroke at a time, on request"),
     (Cap::Editable, "banks, layers, range"),
     (Cap::Editable, "into the instrument's piano library"),
     (
@@ -4374,7 +3880,7 @@ mod tests {
     }
 
     /// Dragging the boundary between two roots moves the keys across it, and the map,
-    /// the coverage and what a struck key sounds all read the plan rather than the file.
+    /// the coverage and the root a key answers to all read the plan rather than the file.
     #[test]
     fn a_dragged_root_boundary_moves_the_keys_across_it() {
         let facts = facts();
@@ -4390,8 +3896,11 @@ mod tests {
         let now = keys::boundary(&was, SPAN, 0, keys::Edge::Top, 57);
         reroute(&facts, &mut moved, &[0, 1, 2], &was, &now);
         assert_eq!(spread(&moved), [(SPAN.low, 57), (58, 66), (67, SPAN.high)]);
-        assert!(
-            status(&facts, &moved, 56).1.contains("root C3"),
+        assert_eq!(
+            moved
+                .answers(&facts, 56)
+                .map(|index| facts.roots[index].note),
+            Some(48),
             "the keys moved with the boundary"
         );
         assert!(
@@ -4409,7 +3918,6 @@ mod tests {
         let now = keys::boundary(&was, SPAN, 2, keys::Edge::Top, 100);
         reroute(&facts, &mut cut, &[0, 1, 2], &was, &now);
         assert_eq!(Summary::of(&facts, &cut, None).silent, [(101, SPAN.high)]);
-        assert!(!status(&facts, &cut, 105).0);
     }
 
     /// A 6.x key sounds the softest layer whose threshold its velocity reaches, and
@@ -4752,41 +4260,6 @@ mod tests {
         assert!(said.contains("has not reported"), "{said}");
     }
 
-    /// What a struck key says: which root answered it, how far it was shifted, and why
-    /// it was silent where it was.
-    #[test]
-    fn a_struck_key_says_which_root_answered_it() {
-        let facts = facts();
-        let mut plan = plan();
-        let (good, said) = status(&facts, &plan, 61);
-        assert!(good);
-        assert_eq!(said, "C#4 → root C4 · shifted +1 st");
-
-        // With the loudest layer of that root dropped, the next kept one plays.
-        plan.roots.insert((60, LAYERS[0]), false);
-        let (good, said) = status(&facts, &plan, 60);
-        assert!(good, "{said}");
-        assert!(said.ends_with("the loudest layer is dropped, so the next kept layer plays"));
-
-        // With every layer of it dropped, nothing does.
-        for layer in LAYERS {
-            plan.roots.insert((60, layer), false);
-        }
-        let (good, said) = status(&facts, &plan, 60);
-        assert!(!good);
-        assert!(
-            said.contains("every layer of this root is dropped"),
-            "{said}"
-        );
-
-        // A key the trim has cut away answers nothing at all.
-        let mut cut = plan.clone();
-        cut.range = Some(21..=53);
-        let (good, said) = status(&facts, &cut, 72);
-        assert!(!good);
-        assert!(said.contains("no root answers this key"), "{said}");
-    }
-
     #[test]
     fn the_coverage_reading_counts_the_silent_stretches() {
         let facts = facts();
@@ -4822,7 +4295,6 @@ mod tests {
         for row in capability::rows(&CAPABILITIES).filter(|row| row.state == Cap::Editable) {
             let Some(edit) = plan_for(row.name) else {
                 match row.name {
-                    "decode / audition" => {}
                     "replace / add a stroke" => assert!(crate::newproject::Making::FROM_WAVS
                         .contains(&crate::newproject::Making::Piano)),
                     "write to the instrument" => {
@@ -4880,11 +4352,9 @@ mod tests {
         log: Log,
         state: State,
         id: u64,
-        /// What a MIDI controller plays in each frame from here on.
-        played: midi::Played,
     }
 
-    /// What one frame put on screen, and what it asked for.
+    /// What one frame put on screen.
     struct Painted {
         words: Vec<String>,
         /// Where each of `words` was painted.
@@ -4894,18 +4364,9 @@ mod tests {
         /// Every lamp, in the order they were drawn: the trim switches, then one per
         /// lane, then the ones on each root's row.
         lamps: Vec<egui::Rect>,
-        asked: Vec<Ask>,
     }
 
     impl Painted {
-        /// Where `word` was first painted.
-        fn at(&self, word: &str) -> egui::Rect {
-            let found = self.words.iter().position(|said| said == word);
-            let found =
-                found.unwrap_or_else(|| panic!("{word} was never painted: {:?}", self.words));
-            self.rects[found]
-        }
-
         fn said(&self, wanted: &str) -> bool {
             self.words.iter().any(|word| word.contains(wanted))
         }
@@ -4939,7 +4400,6 @@ mod tests {
                 log,
                 state: State::default(),
                 id,
-                played: midi::Played::default(),
             }
         }
 
@@ -4994,7 +4454,6 @@ mod tests {
         /// One frame, with `edit` throwing whatever switch a click on its lamp would.
         fn driven(&mut self, events: Vec<egui::Event>, edit: impl FnOnce(&mut Plan)) -> Painted {
             let input = testing::screen(egui::vec2(1100.0, 900.0), events);
-            let mut asked = Vec::new();
             let mut edit = Some(edit);
             let output = testing::run(&self.ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
@@ -5003,8 +4462,8 @@ mod tests {
                     if let Some(edit) = edit.take() {
                         edit(&mut self.state.draft);
                     }
-                    asked = self.state.map(ui, &self.played);
-                    asked.extend(self.state.ui(ui, &[]));
+                    self.state.map(ui);
+                    self.state.ui(ui);
                 });
             });
             // What [`Document::replan`] does with the plan a frame left behind: try it
@@ -5023,7 +4482,6 @@ mod tests {
                 rects: Vec::new(),
                 whites: Vec::new(),
                 lamps: Vec::new(),
-                asked,
             };
             for (shape, _) in testing::shapes(&output) {
                 match shape {
@@ -5078,86 +4536,8 @@ mod tests {
         assert_eq!(painted.whites.len(), 52, "a full piano's white keys");
     }
 
-    /// Clicking a key auditions it: the root that answers it is asked for, and the line
-    /// under the keyboard says what played.
-    #[test]
-    fn a_key_click_asks_for_the_root_that_answers_it_and_says_so() {
-        let mut editor = Editor::new(facts().total * 2);
-        let laid = editor.frame(Vec::new());
-        let at = laid.white(62);
-
-        let struck = editor.frame(testing::click(at));
-        assert_eq!(
-            struck.asked,
-            [Ask::Strike {
-                root: 60,
-                semitones: 2,
-                finger: Finger::Pointer,
-            }],
-            "root C4 answers D4, two semitones up"
-        );
-
-        let after = editor.frame(Vec::new());
-        assert!(
-            after.said("D4 → root C4 · shifted +2 st"),
-            "{:?}",
-            after.words
-        );
-    }
-
-    #[test]
-    fn a_played_chord_asks_for_the_roots_clicks_on_it_would() {
-        let mut editor = Editor::new(facts().total * 2);
-        editor.frame(Vec::new());
-
-        let struck = |note, velocity| Struck { note, velocity };
-        editor.played = midi::Played {
-            struck: vec![struck(60, 118), struck(62, 20)],
-            released: Vec::new(),
-            down: vec![60, 62],
-        };
-        let chord = editor.frame(Vec::new());
-        assert_eq!(
-            chord.asked,
-            [
-                Ask::Strike {
-                    root: 60,
-                    semitones: 0,
-                    finger: Finger::Key(60),
-                },
-                Ask::Strike {
-                    root: 60,
-                    semitones: 2,
-                    finger: Finger::Key(62),
-                },
-            ]
-        );
-
-        editor.played.struck.clear();
-        let held = editor.frame(Vec::new());
-        assert!(held.asked.is_empty(), "a held key strikes once");
-        assert!(
-            held.said("D4 → root C4 · shifted +2 st"),
-            "the line describes the last key struck: {:?}",
-            held.words
-        );
-        assert!(
-            !held.words.iter().any(|word| word.contains("vel")),
-            "a piano strike plays its loudest kept layer whatever the velocity: {:?}",
-            held.words
-        );
-
-        editor.played.down = vec![60];
-        let let_go = editor.frame(Vec::new());
-        assert!(
-            !let_go.said("D4 → root C4 · shifted +2 st"),
-            "a key let go is no longer described: {:?}",
-            let_go.words
-        );
-    }
-
-    /// Clicking a root's cell in the map opens that root's row, with its facts and
-    /// actions.
+    /// Clicking a root's cell in the map opens that root's row, with its facts and its
+    /// Drop.
     #[test]
     fn a_size_cell_click_opens_that_roots_row() {
         let mut editor = Editor::new(facts().total * 2);
@@ -5170,7 +4550,7 @@ mod tests {
         editor.frame(testing::click(at));
         let opened = editor.frame(Vec::new());
         assert!(opened.said("ANSWERS FROM"), "{:?}", opened.words);
-        assert!(opened.said("Audition") && opened.said("Drop this root"));
+        assert!(opened.said("Drop this root"));
         assert_eq!(
             editor.state.view.rows.selected,
             Some(2),
@@ -5648,139 +5028,27 @@ mod tests {
         assert_eq!(editor.state.laid.len(), 0, "a saved one cannot");
     }
 
-    /// A library whose audio the codec can read: the same three roots of three attack
-    /// layers, each a short tone.
-    ///
-    /// ⚠️ [`synthetic::Build`] fills its audio spans without coding them, and
-    /// [`npno::codec::decode`] refuses that, so a test about hearing a stroke has to
-    /// code its own.
-    fn coded() -> Vec<u8> {
-        use nord_format::formats::npno::encode::{self, Donor, Options, Recording, Rules};
-
-        let recordings: Vec<Recording> = ROOTS
-            .into_iter()
-            .flat_map(|root| {
-                LAYERS.into_iter().map(move |layer| Recording {
-                    root,
-                    bank: Bank::Attack,
-                    layer,
-                    channels: vec![(0..1024)
-                        .map(|frame| {
-                            let hz = f32::from(root) + f32::from(layer);
-                            ((frame as f32 / hz).sin() * 8_000.0) as i16
-                        })
-                        .collect()],
-                    sustain: None,
-                    under_attack: None,
-                })
-            })
-            .collect();
-        let library = encode::build(
-            &Donor::Rules(Rules::default()),
-            &Options::new("Test Piano"),
-            &recordings,
-        )
-        .expect("the encoder codes the takes");
-        materialize(&library).expect("it lays out")
-    }
-
-    /// Every decode is one stroke: the loudest attack layer of that root the plan keeps,
-    /// and the least recently heard goes once nine of them have been asked for.
-    #[test]
-    fn one_root_decodes_one_stroke_and_the_cache_keeps_the_last_eight() {
-        let ctx = egui::Context::default();
-        let mut workspace = Workspace::new(ctx.clone());
-        let mut log = Log::default();
-        let id = workspace.ingest(
-            "Test Piano.npno".into(),
-            Origin::File("Test Piano.npno".into()),
-            coded(),
-            &mut log,
-        );
-        let entity = workspace.get(id).expect("it is open");
-        let mut state = State::default();
-        state.begin(id, entity, &Device::new(ctx).state, None);
-
-        state.decode(entity, ROOTS[0]).expect("it decodes");
-        assert_eq!(
-            state.audio.strokes.len(),
-            1,
-            "one stroke, not one root's worth",
-        );
-        let loudest = state.audio.newest(ROOTS[0]).expect("it is held").0;
-        assert_eq!(loudest, (ROOTS[0], Bank::Attack.code(), LAYERS[0]));
-        assert_eq!(
-            state.sound(ROOTS[0]).expect("it is ready").name,
-            crate::workspace::stroke_wav_name(
-                "Test Piano",
-                ROOTS[0],
-                Bank::Attack.code(),
-                LAYERS[0]
-            ),
-        );
-
-        state.decode(entity, ROOTS[1]).expect("it decodes");
-        assert_eq!(
-            state.audio.newest(ROOTS[0]).map(|held| held.0),
-            Some(loudest),
-            "another root's decode left this one where it was",
-        );
-
-        // Nine strokes: every root's three attack layers, reached by dropping the
-        // louder ones on that root as it goes.
-        let mut plan = state.plans[&id].clone();
-        for root in ROOTS {
-            for layer in LAYERS {
-                state.plans.insert(id, plan.clone());
-                let asked = state.decode(entity, root);
-                assert!(asked.is_ok(), "{root} at layer {layer}: {asked:?}");
-                assert_eq!(
-                    state.audio.newest(root).expect("it is held").0,
-                    (root, Bank::Attack.code(), layer),
-                    "the loudest layer the plan keeps is what plays",
-                );
-                plan.roots.insert((root, layer), false);
-            }
-        }
-        assert_eq!(state.audio.strokes.len(), KEPT_STROKES);
-        assert!(
-            !state.audio.strokes.iter().any(|(held, _)| *held == loudest),
-            "the first stroke asked for is the first to go",
-        );
-    }
-
-    /// Auditioning a library resting in its file reads that one stroke's range and
-    /// nothing else, and hears what the whole file holds there. Drawing the document
-    /// reads no audio at all.
+    /// A library resting in its file reads its facts from the index, and drawing it reads
+    /// no audio.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn an_audition_of_a_resting_library_reads_exactly_its_strokes_range() {
+    fn a_resting_library_draws_from_its_index_and_reads_no_audio() {
         let dir = testing::Temp::new();
-        let saved = coded();
-        let file = testing::on_disk(&dir, "Test Piano.npno", &saved);
-        let ctx = egui::Context::default();
-        let mut workspace = Workspace::new(ctx.clone());
-        let id = testing::rest(&mut workspace, "Test Piano.npno", file.clone());
-        let entity = workspace.get(id).expect("it is open");
+        let file = testing::on_disk(&dir, "Test Piano.npno", &bytes());
+        let mut editor = Editor::new(facts().total * 2);
+        editor.id = testing::rest(&mut editor.workspace, "Test Piano.npno", file.clone());
+        let entity = editor.workspace.get(editor.id).expect("it is open");
         assert!(entity.bytes.is_empty(), "the library is not held");
 
-        let mut state = State::default();
-        state.begin(id, entity, &Device::new(ctx).state, None);
-        assert!(state.facts().is_some(), "the facts read from the index");
-        assert_eq!(file.take_reads(), [], "drawing it read no audio");
-
-        state.decode(entity, ROOTS[1]).expect("it decodes");
-        let ondisk::Index::Piano(index) = &file.index else {
-            panic!("a piano's index");
-        };
-        let at = loudest(index.library(), &Plan::default(), ROOTS[1]).expect("a stroke");
-        assert_eq!(file.take_reads(), [index.audio_ranges()[at].clone()]);
-        let whole = Source::Held(&saved).decode(at).expect("it decodes whole");
-        assert_eq!(
-            state.sound(ROOTS[1]).expect("it is ready").samples,
-            whole.samples,
-            "the range holds the stroke a whole read finds",
+        editor.frame(Vec::new());
+        editor.state.view.rows.pick(0, false);
+        let drawn = editor.frame(Vec::new());
+        assert!(
+            editor.state.facts().is_some(),
+            "the facts read from the index"
         );
+        assert!(drawn.said("ANSWERS FROM"), "{:?}", drawn.words);
+        assert_eq!(file.take_reads(), [], "drawing it read no audio");
     }
 
     /// A plan over a library resting in its file is checked through the index and never
@@ -5821,73 +5089,6 @@ mod tests {
         let reverted = editor.workspace.get(editor.id).expect("it is open");
         assert!(reverted.rests().is_some(), "it rests in its file still");
         assert!(reverted.bytes.is_empty() && !reverted.is_unsaved());
-    }
-
-    /// An open row draws the waveform of the root's loudest kept stroke and asks for
-    /// the decode itself, once. An edit that leaves the root that stroke keeps the
-    /// waveform; one that removes the stroke asks for the next.
-    #[test]
-    fn an_open_root_asks_for_its_waveform_once_and_again_when_its_stroke_changes() {
-        let mut editor = Editor::of(coded(), u64::from(u32::MAX));
-        editor.frame(Vec::new());
-        editor.state.view.rows.pick(0, false);
-        assert_eq!(
-            editor.frame(Vec::new()).asked,
-            [Ask::Show(ROOTS[0])],
-            "the open row asks for its own stroke",
-        );
-
-        let entity = editor.workspace.get(editor.id).expect("it is open");
-        editor.state.decode(entity, ROOTS[0]).expect("it decodes");
-        let drawn = editor
-            .state
-            .audio
-            .shape(ROOTS[0])
-            .expect("the decode drew it")
-            .as_ref()
-            .expect("the stroke decoded");
-        assert_eq!(drawn.len(), sample::COLUMNS);
-        assert!(
-            editor.frame(Vec::new()).asked.is_empty(),
-            "the waveform is drawn from the cache, not asked for again",
-        );
-
-        editor.driven(Vec::new(), |plan| {
-            plan.name = Some("Renamed".to_string());
-            plan.fine_tune.insert(ROOTS[0], 4);
-            plan.trims
-                .insert((ROOTS[0], Bank::Attack.code(), LAYERS[0]), 6);
-        });
-        let kept = editor.frame(Vec::new());
-        assert!(
-            kept.asked.is_empty() && !kept.said("reading the stroke…"),
-            "a rename, a retune and a trim leave the stroke it was drawn from: {:?}",
-            kept.asked,
-        );
-
-        editor.driven(Vec::new(), |plan| {
-            plan.roots.insert((ROOTS[0], LAYERS[0]), false);
-        });
-        assert_eq!(
-            editor.frame(Vec::new()).asked,
-            [Ask::Show(ROOTS[0])],
-            "the loudest layer it was drawn from is gone",
-        );
-    }
-
-    /// A click on an open row's action wins over the row's pending request for its
-    /// waveform.
-    #[test]
-    fn an_open_rows_action_goes_before_its_request_for_a_waveform() {
-        let mut editor = Editor::of(coded(), u64::from(u32::MAX));
-        editor.frame(Vec::new());
-        editor.state.view.rows.pick(0, false);
-        let waiting = editor.frame(Vec::new());
-        assert!(waiting.said("reading the stroke…"), "{:?}", waiting.words);
-        assert_eq!(waiting.asked, [Ask::Show(ROOTS[0])]);
-
-        let clicked = editor.frame(testing::click(waiting.at("Audition").center()));
-        assert_eq!(clicked.asked, [Ask::Play(ROOTS[0])]);
     }
 
     /// Checking a plan and laying it out are the same edit: the body the borrowed

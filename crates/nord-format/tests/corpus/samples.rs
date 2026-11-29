@@ -57,48 +57,20 @@ pub fn project(entity: &Entity) -> Result<&nsmpproj::Project, String> {
     }
 }
 
-/// The four counts a walked stream states about its own shape: the fields it
-/// covers, the 1:1 fields it opens with, the field its second 1:1 run starts at,
-/// and how many fields that run covers.
-pub fn landmarks(stream: &nsmp::codec::Stream) -> Result<[usize; 4], String> {
-    let warmup = stream
-        .records
-        .iter()
-        .take_while(|record| record.one_to_one)
-        .map(|record| record.values.len())
-        .sum::<usize>();
-    let resync_at = stream
-        .records
-        .iter()
-        .skip_while(|record| record.one_to_one)
-        .find(|record| record.one_to_one)
-        .ok_or("the stream does not return to 1:1 records after its lattice content")?
-        .first_field;
-    let resync = stream
-        .records
-        .iter()
-        .filter(|record| record.one_to_one && record.first_field >= resync_at)
-        .map(|record| record.values.len())
-        .sum::<usize>();
-    Ok([stream.fields, warmup, resync_at, resync])
-}
-
-pub fn planned(plan: &nsmp::encode::Plan) -> [usize; 4] {
-    [plan.fields, plan.warmup, plan.resync_at, plan.resync]
-}
-
-/// Every stroke's decoded fields, in file order.
-pub fn audio(sample: &Sample) -> Result<Vec<Vec<i16>>, String> {
-    let layout = sample.layout().context("layout")?;
-    let file_peak = sample.file_peak().context("file peak")?;
+/// Every stroke's stream past its header: the encoded audio, which no edit of a zone
+/// or name may move.
+#[cfg(feature = "corpus")]
+pub fn stroke_bodies(sample: &Sample) -> Result<Vec<Vec<u8>>, String> {
+    let header = sample.layout().context("layout")?.header_len();
     sample
         .stroke_streams()
         .into_iter()
         .enumerate()
-        .map(|(index, (at, stream))| {
-            nsmp::codec::decode(stream, at, layout, file_peak)
-                .map(|audio| audio.samples)
-                .context(format!("stroke {index}"))
+        .map(|(index, (_, stream))| {
+            stream
+                .get(header..)
+                .map(<[u8]>::to_vec)
+                .ok_or_else(|| format!("stroke {index} is shorter than its header"))
         })
         .collect()
 }

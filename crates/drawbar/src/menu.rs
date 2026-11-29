@@ -66,7 +66,6 @@ pub enum Command {
     ReadAgain,
     Sync,
     Unqueue,
-    Listen,
     Guide,
     WhatsNew,
     Welcome,
@@ -158,7 +157,6 @@ pub fn label(command: Command) -> String {
         Command::ReadAgain => "Read again",
         Command::Sync => "Sync…",
         Command::Unqueue => "Leave out of Sync",
-        Command::Listen => "Listen to MIDI controllers",
         Command::Guide => "User guide",
         Command::WhatsNew => "What's new",
         Command::Welcome => "Welcome",
@@ -324,8 +322,6 @@ fn instrument_entries() -> Vec<Entry> {
         Rule,
         Do(C::Sync),
         Do(C::Unqueue),
-        Rule,
-        Do(C::Listen),
     ]
 }
 
@@ -664,14 +660,6 @@ impl DrawbarApp {
                 relabeled(format!("Read {} again", folder(class)))
             }
             Command::Unqueue => (attached && !self.queued_picks().is_empty()).then_some(plain)?,
-            Command::Listen => {
-                let supported = crate::midi::supported();
-                Offer {
-                    enabled: supported,
-                    hint: (!supported).then_some(crate::midi::UNSUPPORTED),
-                    ..check(self.midi.on())
-                }
-            }
         })
     }
 
@@ -758,9 +746,6 @@ impl DrawbarApp {
 
     /// Do what `command` names, now, except Undo and Redo, which wait for the frame's
     /// edits to be recorded.
-    ///
-    /// ⚠️ Listening to MIDI starts here, inside the click: a browser tab may ask for MIDI
-    /// access only while the click's user activation is live.
     pub(crate) fn run(
         &mut self,
         ctx: &egui::Context,
@@ -826,10 +811,6 @@ impl DrawbarApp {
             Command::ReadAgain => acts.extend(self.open_class().map(Act::ReadAgain)),
             Command::Sync => acts.push(Act::Sync(None)),
             Command::Unqueue => acts.extend(self.queued_picks().into_iter().map(Act::Unqueue)),
-            Command::Listen => match self.midi.on() {
-                true => self.midi.stop(),
-                false => self.midi.listen(ctx),
-            },
             Command::Guide => ctx.open_url(egui::OpenUrl::new_tab(crate::shell::GUIDE)),
             Command::WhatsNew => self.whats_new(ctx),
             Command::Welcome => self.splash.open_welcome(),

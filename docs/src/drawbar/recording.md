@@ -101,9 +101,8 @@ takes it back. These buttons change only the view.
 3. Choose **Build piano library…** at the top. It uses the current marks,
    unsaved edits included. Check the name and category, then choose
    **Create**.
-4. The piano opens in a new tab. Play a few notes on its key map, and listen
-   to the change between neighboring notes. To fix a cut or loop, adjust the
-   mark in the WAV tab and build again.
+4. The piano opens in a new tab. To fix a cut or loop after you have played
+   it on the keyboard, adjust the mark in the WAV tab and build again.
 5. In the WAV tab, choose **Save** to keep the marks and the cleaning choice
    for next time.
 6. [Trim or send the piano](pianos.md#trim-to-fit).

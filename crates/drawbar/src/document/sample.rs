@@ -2,16 +2,12 @@
 //! place without touching a stroke: the name, each zone's root key and boundaries, and
 //! the v2 keyboard map's per-key gain and detune. The project editor shares the key map,
 //! the zone rows, and the cells of an open row.
-//!
-//! ⚠️ Nothing here decodes to draw a frame. A zone's audio is decoded when a row that
-//! shows it is opened, and kept in a [`Cache`] while its stroke is unchanged.
 
 use std::io::Cursor;
 
 use eframe::egui;
 use nord_format::cbin::Cbin;
 use nord_format::error::Error;
-use nord_format::formats::nsmp::codec::{self, Audio};
 use nord_format::formats::nsmp::{
     self, keymap, zone, Chain, Fields, KeyTable, Level, NarrowFields, Outline, Sty, StyV2,
     WideFields, ZoneV3,
@@ -25,9 +21,7 @@ use super::header::{Body, Cell};
 use super::keys;
 use super::table::{self, GRID, INDENT, NAME_TEXT, PAD};
 use crate::app;
-use crate::audio::Finger;
 use crate::icon::{icon, Glyph};
-use crate::midi::Played;
 use crate::ondisk::{self, OnDisk};
 use crate::panel::cut;
 use crate::rewrite::Rewrite;
@@ -837,232 +831,7 @@ fn bottom(zones: &[Zone], index: usize) -> Option<u8> {
     })
 }
 
-/// What the sample view asked the document to do about one zone's audio.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Ask {
-    /// Decode this zone, because an open row is drawing its waveform.
-    Decode(usize),
-    /// Start it, or stop it where it is sounding.
-    Play(usize),
-    Save(usize),
-    /// Sound this zone at the pitch a struck key asks of it, on `finger`'s voice.
-    Strike {
-        zone: usize,
-        semitones: i16,
-        finger: Finger,
-    },
-}
-
-/// Decoded zone audio, kept only while the strokes it came from are the current ones.
-///
-/// ⚠️ Keyed by the asset's [`stamp`](crate::workspace::LocalEntity::stamp) as well as
-/// its id: bytes replaced from elsewhere may hold other strokes, and audio decoded from
-/// the old bytes belongs to another instrument. The editor's own sets keep the cache:
-/// see [`Cache::carry`].
-#[derive(Default)]
-pub struct Cache {
-    of: Option<(u64, u64)>,
-    /// Most recently decoded or heard first, at most [`KEPT_ZONES`].
-    zones: Vec<Held>,
-    /// The zone an open row has already spent one frame showing as being read.
-    wanted: Option<usize>,
-}
-
-struct Held {
-    zone: usize,
-    /// The stroke's offset in the body and its length, which an in-place set could
-    /// move.
-    placed: Option<(usize, usize)>,
-    decoded: Result<Decoded, String>,
-}
-
-/// How many zones' audio are kept. A library zone is seconds of PCM, and browsing the
-/// bands opens one after another.
-const KEPT_ZONES: usize = 8;
-
-/// One zone's audio, and the envelope drawn from it.
-pub struct Decoded {
-    pub audio: Audio,
-    /// Min and max per column, in `-1.0..=1.0`. Drawn once and stretched to whatever
-    /// width the panel has, because rebuilding it on a window drag is another pass over
-    /// every sample.
-    pub envelope: Vec<(f32, f32)>,
-}
-
-/// Columns an envelope is reduced to. Wide enough that a wide panel has no gaps in it,
-/// small enough that the whole thing is a few kilobytes whatever the zone holds.
-pub(super) const COLUMNS: usize = 512;
-
-impl Cache {
-    /// Drop everything decoded from bytes that are no longer what `id` holds.
-    pub fn follow(&mut self, id: u64, stamp: u64) {
-        if self.of != Some((id, stamp)) {
-            self.of = Some((id, stamp));
-            self.zones.clear();
-            self.wanted = None;
-        }
-    }
-
-    /// Keep what was decoded across a set this editor made, from `from` to the bytes
-    /// `entity` now holds at `to`.
-    ///
-    /// ⚠️ Only for [`apply`]'s sets, which patch in place without touching a stroke. A
-    /// zone whose stroke the set moved is still dropped.
-    pub fn carry(&mut self, id: u64, (from, to): (u64, u64), entity: &Entity) {
-        if self.of != Some((id, from)) {
-            return;
-        }
-        self.of = Some((id, to));
-        self.zones
-            .retain(|held| held.placed == placed(entity, held.zone));
-    }
-
-    pub fn get(&self, zone: usize) -> Option<&Result<Decoded, String>> {
-        self.zones
-            .iter()
-            .find(|held| held.zone == zone)
-            .map(|held| &held.decoded)
-    }
-
-    /// Whether the row asking for `zone` has already been drawn showing that it is
-    /// reading. The decode blocks the frame it runs in, so the first frame that asks only
-    /// paints.
-    pub fn due(&mut self, zone: usize) -> bool {
-        let due = self.wanted == Some(zone);
-        self.wanted = Some(zone);
-        due
-    }
-
-    /// Decode one zone, once. A refusal is remembered like a success: the operator gets
-    /// the codec's own reason, and clicking again would only produce it a second time.
-    pub fn decode(&mut self, entity: &Entity, zone: usize) {
-        self.wanted = None;
-        let held = match self.zones.iter().position(|held| held.zone == zone) {
-            Some(at) => self.zones.remove(at),
-            None => Held {
-                zone,
-                placed: placed(entity, zone),
-                decoded: decode(entity, zone),
-            },
-        };
-        self.keep(held);
-    }
-
-    /// [`Cache::decode`] of a zone of an instrument resting in `file`, reading only the
-    /// range of the stroke that plays it. Returns whether the zone's answer is in, a
-    /// refusal included: `false` while that range is still being read, and the caller
-    /// asks again once it lands.
-    pub fn decode_resting(&mut self, file: &OnDisk, index: &nsmp::Index, zone: usize) -> bool {
-        if let Some(at) = self.zones.iter().position(|held| held.zone == zone) {
-            self.wanted = None;
-            let held = self.zones.remove(at);
-            self.keep(held);
-            return true;
-        }
-        let Some(span) = index.zones().get(zone) else {
-            return true;
-        };
-        let decoded = match file.read(span.stream.clone()) {
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return false,
-            Err(e) => Err(e.to_string()),
-            Ok(stream) => index
-                .zone(zone, &stream)
-                .map_err(|e| e.to_string())
-                .and_then(|audio| {
-                    codec::decode(audio.stream, audio.at, index.layout(), index.file_peak())
-                        .map_err(|e| e.to_string())
-                })
-                .map(|audio| Decoded {
-                    envelope: envelope(&audio.samples, audio.channels, COLUMNS),
-                    audio,
-                }),
-        };
-        self.wanted = None;
-        let placed = usize::try_from(span.stream.start).ok();
-        self.keep(Held {
-            zone,
-            placed: placed.map(|at| (at, (span.stream.end - span.stream.start) as usize)),
-            decoded,
-        });
-        true
-    }
-
-    fn keep(&mut self, held: Held) {
-        self.zones.insert(0, held);
-        self.zones.truncate(KEPT_ZONES);
-    }
-}
-
-/// Where a zone's stroke sits in the body, and its length.
-fn placed(entity: &Entity, index: usize) -> Option<(usize, usize)> {
-    let zones = sample(entity)?.zones().ok()?;
-    let zone = zones.get(index)?;
-    Some((zone.at, zone.stream.len()))
-}
-
-fn decode(entity: &Entity, index: usize) -> Result<Decoded, String> {
-    let sample = sample(entity).ok_or("this is not a sample instrument")?;
-    let layout = sample.layout().map_err(|e| e.to_string())?;
-    let file_peak = sample.file_peak().map_err(|e| e.to_string())?;
-    let zones = sample.zones().map_err(|e| e.to_string())?;
-    let zone = zones
-        .get(index)
-        .ok_or_else(|| format!("there is no zone {}", index + 1))?;
-    let audio =
-        codec::decode(zone.stream, zone.at, layout, file_peak).map_err(|e| e.to_string())?;
-    let envelope = envelope(&audio.samples, audio.channels, COLUMNS);
-    Ok(Decoded { audio, envelope })
-}
-
-/// The min and max of each of `columns` equal slices of the audio, scaled to
-/// `-1.0..=1.0`.
-///
-/// Sliced by frame, so a stereo zone draws one envelope over both channels. With more
-/// columns than frames, each column still takes at least one frame.
-pub fn envelope(samples: &[i16], channels: u16, columns: usize) -> Vec<(f32, f32)> {
-    channel_envelope(samples, channels, None, columns)
-}
-
-/// [`envelope`] of one channel, counted from 0, or of every channel for `None`.
-pub fn channel_envelope<S: crate::audio::Sample>(
-    samples: &[S],
-    channels: u16,
-    channel: Option<usize>,
-    columns: usize,
-) -> Vec<(f32, f32)> {
-    let channels = usize::from(channels).max(1);
-    let frames = samples.len() / channels;
-    if columns == 0 || frames == 0 {
-        return Vec::new();
-    }
-    let (skip, step) = match channel {
-        Some(channel) => (channel.min(channels - 1), channels),
-        None => (0, 1),
-    };
-    // ⚠️ In 64-bit: a long zone times the column count overflows a 32-bit `usize`, and
-    // wasm is a 32-bit target. Every result is at most `frames`, so the cast back is safe.
-    let edge = |column: usize| (column as u64 * frames as u64 / columns as u64) as usize;
-    (0..columns)
-        .map(|column| {
-            let from = edge(column);
-            let to = edge(column + 1).max(from + 1).min(frames);
-            let span = samples[from * channels..to * channels]
-                .iter()
-                .skip(skip)
-                .step_by(step);
-            let (low, high) = span.fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), s| {
-                (low.min(s.level()), high.max(s.level()))
-            });
-            match low <= high {
-                true => (low, high),
-                false => (0.0, 0.0),
-            }
-        })
-        .collect()
-}
-
-/// Which zone is open, what was last struck, and the map the paints are measured
-/// against. Nothing here is an edit: an edit goes to the working copy when it is made.
+/// Which zone is open, and the map the paints are measured against. Nothing here is an edit: an edit goes to the working copy when it is made.
 ///
 /// ⚠️ Reset when the document changes: a row index belongs to the instrument it was
 /// opened on.
@@ -1071,9 +840,6 @@ pub struct State {
     rows: Rows,
     /// Whether the 128-key table is unfolded.
     table: bool,
-    audition: Option<keys::Audition>,
-    /// What the struck key did, so the sentence outlives the click that made it.
-    answer: Option<Answer>,
     /// The saved bytes a paint mark is measured against.
     baseline: Option<Saved>,
 }
@@ -1089,17 +855,6 @@ struct Saved {
     of: (u64, Option<u64>, Option<u32>, usize),
     /// `None` is a body that carries no map.
     table: Option<KeyTable>,
-}
-
-/// What a struck key found.
-struct Answer {
-    /// The row of the zone that answered it, where one did.
-    zone: Option<usize>,
-    /// How far the key is from that zone's root, which is what resamples the stroke.
-    /// Zero where no zone answers.
-    semitones: i16,
-    words: String,
-    sounded: bool,
 }
 
 /// Which row of a list is selected, and whether its body is unfolded. Only the selected
@@ -1132,13 +887,6 @@ impl Rows {
     }
 }
 
-impl State {
-    /// The zone a live audition is sounding.
-    fn lit(&self) -> Option<usize> {
-        self.answer.as_ref().and_then(|answer| answer.zone)
-    }
-}
-
 /// The row the editor has selected, for a widget whose order differs from the row order.
 pub fn selected(state: &State) -> Option<usize> {
     state.rows.selected
@@ -1161,31 +909,6 @@ pub struct MapZone {
     pub top: u8,
     pub root: u8,
     pub name: String,
-    /// The velocity window it answers, where the format states one.
-    pub velocity: Option<(u8, u8)>,
-}
-
-/// Whether a struck key can be heard here.
-///
-/// A project's audio is not decoded: it must be built into an instrument first. The map
-/// says which zone answers the key and that nothing will sound.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Sounds {
-    Now,
-    NotUntilBuilt,
-}
-
-/// What the key map was asked for this frame.
-pub enum MapAct {
-    /// A handle moved: every band's `(low, top)` after the clamp, in the order given.
-    Bounds(Vec<(u8, u8)>),
-    /// A key was struck and a zone answers it, `semitones` from its root. `zone` is the
-    /// row it stands on (see [`MapZone::row`]). `finger` is as in [`Ask::Strike`].
-    Struck {
-        zone: usize,
-        semitones: i16,
-        finger: Finger,
-    },
 }
 
 /// The keyboard an instrument's zones are laid out over.
@@ -1202,41 +925,19 @@ fn span(zones: &[MapZone], default: keys::Span) -> keys::Span {
     })
 }
 
-/// The pinned key map: the zone bands, the keyboard under them, and what the last
-/// struck key did.
+/// The pinned key map: the zone bands and the keyboard under them.
 ///
 /// Both instrument kinds draw this map. `edges` is what the format lets a pointer move:
-/// [`keys::Edges::TopOnly`] where a zone's low is derived from the zone below. A key
-/// `played` on a controller is answered the same as a click on it, where the map has
-/// that key.
+/// [`keys::Edges::TopOnly`] where a zone's low is derived from the zone below. Returns
+/// every band's `(low, top)` after the clamp, in the order given, where a handle moved.
 pub fn key_map(
     ui: &mut egui::Ui,
     state: &mut State,
     zones: &[MapZone],
     default: keys::Span,
     edges: keys::Edges,
-    sounds: Sounds,
-    played: &Played,
-) -> Vec<MapAct> {
-    let now = ui.input(|input| input.time);
-    if state
-        .audition
-        .as_ref()
-        .is_some_and(|held| !held.live(now, &played.down))
-    {
-        state.audition = None;
-        state.answer = None;
-    }
+) -> Option<Vec<(u8, u8)>> {
     let span = span(zones, default);
-    let mut acts: Vec<MapAct> = played
-        .struck
-        .iter()
-        .filter(|struck| span.contains(struck.note))
-        .filter_map(|struck| {
-            let finger = Finger::Key(struck.note);
-            strike(state, zones, *struck, finger, sounds, now)
-        })
-        .collect();
     let bounds: Vec<(u8, u8)> = zones.iter().map(|zone| (zone.low, zone.top)).collect();
     let silent = keys::gaps(&bounds, span);
     let visuals = ui.visuals().clone();
@@ -1254,13 +955,10 @@ pub fn key_map(
         ui,
         "Key map",
         match edges {
-            keys::Edges::Fixed => "these zones cannot be written; click a key to hear one",
-            keys::Edges::TopOnly => {
-                "v2 derives each low from the zone below: drag a top, or click a key to hear it"
-            }
+            keys::Edges::Fixed => "these zones cannot be written",
+            keys::Edges::TopOnly => "v2 derives each low from the zone below: drag a top",
             keys::Edges::Both => {
-                "drag either edge; pull zones apart to leave keys silent, never to \
-                 overlap; click a key to hear it"
+                "drag either edge; pull zones apart to leave keys silent, never to overlap"
             }
         },
         Some((&reading, ink)),
@@ -1286,18 +984,14 @@ pub fn key_map(
     // are both translated (see `MapZone::row`).
     let band_of =
         |row: Option<usize>| row.and_then(|row| zones.iter().position(|zone| zone.row == row));
-    match keys::bands(
-        ui,
-        span,
-        &lane,
-        band_of(state.rows.selected),
-        band_of(state.lit()),
-        edges,
-    ) {
-        Some(keys::BandAct::Pick(band)) => state.rows.pick(zones[band].row, true),
-        Some(keys::BandAct::Drag { bounds }) => acts.push(MapAct::Bounds(bounds)),
-        None => {}
-    }
+    let dragged = match keys::bands(ui, span, &lane, band_of(state.rows.selected), edges) {
+        Some(keys::BandAct::Pick(band)) => {
+            state.rows.pick(zones[band].row, true);
+            None
+        }
+        Some(keys::BandAct::Drag { bounds }) => Some(bounds),
+        None => None,
+    };
 
     let marks: Vec<keys::Mark> = zones
         .iter()
@@ -1306,117 +1000,13 @@ pub fn key_map(
             label: Some(note::name(zone.root)),
         })
         .collect();
-    let chip = state.audition.as_ref().map(|held| {
-        let keys::Struck { note, velocity } = held.struck;
-        (note, format!("{} · vel {velocity}", note::name(note)))
-    });
-    let clicked = keys::keyboard(
-        ui,
-        span,
-        &keys::lit(state.audition.as_ref(), &played.down),
-        chip.as_ref().map(|(note, said)| (*note, said.as_str())),
-        &marks,
-    );
-    if let Some(struck) = clicked {
-        acts.extend(strike(state, zones, struck, Finger::Pointer, sounds, now));
-    }
-    if let Some(left) = state.audition.as_ref().and_then(|held| held.left(now)) {
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_secs_f64(left));
-    }
-    ui.horizontal(|ui| {
-        ui.add_space(PAD);
-        let said = state.answer.as_ref();
-        keys::line(
-            ui,
-            said.map(|answer| (answer.sounded, answer.words.as_str())),
-        );
-    });
+    keys::keyboard(ui, span, &marks);
     ui.add_space(8.0);
-    acts
-}
-
-/// Answer a struck key: describe it, and sound the zone that answers it where one does.
-fn strike(
-    state: &mut State,
-    zones: &[MapZone],
-    struck: keys::Struck,
-    finger: Finger,
-    sounds: Sounds,
-    now: f64,
-) -> Option<MapAct> {
-    state.audition = Some(keys::Audition::new(struck, finger, now));
-    let answer = answered(zones, struck, sounds);
-    let act = match (answer.sounded, answer.zone) {
-        (true, Some(zone)) => Some(MapAct::Struck {
-            zone,
-            semitones: answer.semitones,
-            finger,
-        }),
-        (false, _) | (true, None) => None,
-    };
-    state.answer = Some(answer);
-    act
-}
-
-/// What a struck key does, and the sentence that says so.
-///
-/// The zone that answers is the one whose keys and velocity window both hold the
-/// strike. A key outside every zone is silent, and so is one whose zones all answer at
-/// other velocities.
-fn answered(zones: &[MapZone], struck: keys::Struck, sounds: Sounds) -> Answer {
-    let keys::Struck { note, velocity } = struck;
-    let covering = || {
-        zones
-            .iter()
-            .filter(|zone| note >= zone.low && note <= zone.top)
-    };
-    let heard = covering().find(|zone| {
-        zone.velocity
-            .is_none_or(|(low, high)| (low..=high).contains(&velocity))
-    });
-    let Some(zone) = heard.or_else(|| covering().next()) else {
-        return Answer {
-            zone: None,
-            semitones: 0,
-            words: format!("{} — no zone answers this key; silence.", note::name(note)),
-            sounded: false,
-        };
-    };
-    let found = format!(
-        "{} at vel {velocity} → {} · root {} · {}",
-        note::name(note),
-        zone.name,
-        note::name(zone.root),
-        keys::shifted(note, zone.root)
-    );
-    let (words, sounded) = match (zone.velocity, sounds) {
-        (Some((low, high)), _) if !(low..=high).contains(&velocity) => (
-            format!("{found} — outside its velocity window {low}–{high}; silence"),
-            false,
-        ),
-        (_, Sounds::NotUntilBuilt) => (
-            format!("{found} — a project is built into an instrument before it plays"),
-            false,
-        ),
-        (_, Sounds::Now) => (found, true),
-    };
-    Answer {
-        zone: Some(zone.row),
-        semitones: i16::from(note) - i16::from(zone.root),
-        words,
-        sounded,
-    }
+    dragged
 }
 
 /// The map over a sample instrument. The sets are the bands a drag moved.
-pub fn map(
-    ui: &mut egui::Ui,
-    state: &mut State,
-    snapshot: &Snapshot,
-    sets: &mut Sets,
-    played: &Played,
-) -> Vec<Ask> {
+pub fn map(ui: &mut egui::Ui, state: &mut State, snapshot: &Snapshot, sets: &mut Sets) {
     let zones = map_zones(snapshot);
     let stated = snapshot.zones.iter().all(|zone| zone.low_note.is_some());
     let edges = match (snapshot.zones_editable, stated) {
@@ -1424,26 +1014,10 @@ pub fn map(
         (true, true) => keys::Edges::Both,
         (true, false) => keys::Edges::TopOnly,
     };
-    let mut asks = Vec::new();
-    for act in key_map(ui, state, &zones, NSMP_SPAN, edges, Sounds::Now, played) {
-        match act {
-            MapAct::Struck {
-                zone,
-                semitones,
-                finger,
-            } => asks.push(Ask::Strike {
-                zone,
-                semitones,
-                finger,
-            }),
-            MapAct::Bounds(bounds) => {
-                if snapshot.zones_editable {
-                    sets.extend(moved(&snapshot.zones, &bounds));
-                }
-            }
-        }
+    let dragged = key_map(ui, state, &zones, NSMP_SPAN, edges);
+    if let Some(bounds) = dragged.filter(|_| snapshot.zones_editable) {
+        sets.extend(moved(&snapshot.zones, &bounds));
     }
-    asks
 }
 
 /// What a moved band writes: the ends that changed, and only the ones the record
@@ -1477,7 +1051,6 @@ fn map_zones(snapshot: &Snapshot) -> Vec<MapZone> {
             top: zone.top_note,
             root: zone.root_key,
             name: format!("Zone {}", index + 1),
-            velocity: zone.velocity,
         })
         .collect()
 }
@@ -1522,7 +1095,6 @@ pub fn rows(
         &[SIZE_COLUMN],
     );
 
-    let lit = state.lit();
     for (index, spec) in specs.iter().enumerate() {
         let picked = state.rows.selected == Some(index);
         let (rect, response) = ui.allocate_exact_size(
@@ -1550,10 +1122,9 @@ pub fn rows(
             false => visuals.weak_text_color(),
         };
         let cells = table::columns(rect, GRID);
-        let dot = match (picked, lit == Some(index)) {
-            (_, true) => app::good(&visuals),
-            (true, false) => app::accent(&visuals),
-            (false, false) => app::caption(&visuals),
+        let dot = match picked {
+            true => app::accent(&visuals),
+            false => app::caption(&visuals),
         };
         painter.circle_filled(
             egui::pos2(cells[0].0 + MARK / 2.0, rect.center().y),
@@ -1756,23 +1327,10 @@ pub fn action_response(
     response
 }
 
-/// What the document knows about one zone's audio while it draws the zone.
-pub struct Sound<'a> {
-    pub decoded: Option<&'a Result<Decoded, String>>,
-    pub playing: bool,
-}
-
 /// The zones, the per-key map, and the preset the loader installs.
 ///
 /// The key map is pinned above this by the document; the name is the header's.
-pub fn ui(
-    ui: &mut egui::Ui,
-    state: &mut State,
-    snapshot: &Snapshot,
-    sounds: &[Sound],
-    sets: &mut Sets,
-) -> Option<Ask> {
-    let mut ask = None;
+pub fn ui(ui: &mut egui::Ui, state: &mut State, snapshot: &Snapshot, sets: &mut Sets) {
     if !snapshot.zones.is_empty() && !snapshot.zones_editable {
         ui.horizontal_wrapped(|ui| {
             ui.add_space(PAD);
@@ -1803,7 +1361,7 @@ pub fn ui(
         .map(|(index, zone)| RowSpec {
             name: format!("Zone {}", index + 1),
             answers: range(&snapshot.zones, index),
-            facts: facts_of(zone, sounds.get(index)),
+            facts: facts_of(zone),
             size: room::measure(zone.bytes as u64),
             hint: format!("root {}", note::name(zone.root_key)),
         })
@@ -1858,12 +1416,6 @@ pub fn ui(
                 );
             }
         });
-        ui.add_space(10.0);
-        if let Some(sound) = sounds.get(index) {
-            if let Some(asked) = zone_audio(ui, index, sound) {
-                ask = Some(asked);
-            }
-        }
     });
 
     if let Some(table) = &snapshot.key_table {
@@ -1886,7 +1438,6 @@ pub fn ui(
         });
         ui.add_space(8.0);
     }
-    ask
 }
 
 /// The key × velocity field, on the generations whose records state a window.
@@ -1993,22 +1544,14 @@ pub(super) fn velocity_field(
     }
 }
 
-/// The middle column of a zone's row: what the record states, and what a decode found.
-fn facts_of(zone: &Zone, sound: Option<&Sound>) -> String {
+/// The middle column of a zone's row: what the record states.
+fn facts_of(zone: &Zone) -> String {
     let mut parts = Vec::new();
     if let Some(gain) = zone.gain {
         parts.push(decibels(gain_db(gain, zone::GAIN_UNITY)));
     }
     if let Some((low, high)) = zone.velocity {
         parts.push(format!("vel {low}–{high}"));
-    }
-    if let Some(Ok(decoded)) = sound.and_then(|sound| sound.decoded) {
-        parts.push(format!("{:.3} s", decoded.audio.seconds()));
-        parts.push(match decoded.audio.channels {
-            1 => "mono".to_string(),
-            2 => "stereo".to_string(),
-            n => format!("{n} channels"),
-        });
     }
     parts.join(" · ")
 }
@@ -2019,58 +1562,6 @@ pub(super) fn decibels(db: f64) -> String {
         true => format!("{db:+.1} dB"),
         false => "silent".to_string(),
     }
-}
-
-/// The envelope of an open zone, and the actions over it.
-///
-/// An open row shows its waveform, so opening it asks for the decode. The [`Cache`]
-/// remembers a refusal like a success, which keeps that to one ask.
-fn zone_audio(ui: &mut egui::Ui, index: usize, sound: &Sound) -> Option<Ask> {
-    let mut ask = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-        match (sound.playing, sound.decoded) {
-            // ⚠️ Stopping cannot wait on a decode: an edit drops the audio of a zone
-            // that goes on sounding, and this is the only control that stops it.
-            (true, _) => {
-                if action(ui, "Stop", Glyph::X, app::accent(ui.visuals())) {
-                    ask = Some(Ask::Play(index));
-                }
-            }
-            (false, None) => {
-                ask = Some(Ask::Decode(index));
-                // The decode lands after this frame, and nothing else would request the
-                // frame that draws it.
-                ui.ctx().request_repaint();
-            }
-            (false, Some(Err(why))) => {
-                ui.label(
-                    egui::RichText::new(format!("not decoded: {why}"))
-                        .size(FACTS_TEXT)
-                        .color(crate::app::bad(ui.visuals())),
-                );
-            }
-            (false, Some(Ok(_))) => {
-                if action(ui, "Play", Glyph::AudioLines, app::accent(ui.visuals())) {
-                    ask = Some(Ask::Play(index));
-                }
-            }
-        }
-        if matches!(sound.decoded, Some(Ok(_)))
-            && action(ui, "Save WAV…", Glyph::Waves, app::caption(ui.visuals()))
-        {
-            ask = Some(Ask::Save(index));
-        }
-    });
-    if let Some(Ok(decoded)) = sound.decoded {
-        ui.add_space(8.0);
-        waveform(ui, &decoded.envelope, sound.playing);
-    }
-    if ask == Some(Ask::Decode(index)) {
-        ui.add_space(8.0);
-        reading(ui, "reading the zone…");
-    }
-    ask
 }
 
 const LANE_LABEL_W: f32 = 80.0;
@@ -2451,11 +1942,6 @@ pub fn metadata(ui: &mut egui::Ui, snapshot: &Snapshot) {
             value: format!("{} × {} B", snapshot.zones.len(), snapshot.record_len),
             note: "one record per zone, in the map section",
         },
-        Fact {
-            key: "Channels",
-            value: "per stroke".to_string(),
-            note: "shown on each zone once it is decoded",
-        },
     ];
     if !snapshot.sub_name.trim().is_empty() {
         rows.push(Fact {
@@ -2554,10 +2040,7 @@ pub fn capabilities(generation: &str) -> Stands {
             Cap::ReadOnly,
             "the sty preset the loader installs for this category",
         ),
-        (
-            Cap::ReadOnly,
-            "per stroke, and known once the zone is decoded",
-        ),
+        (Cap::ReadOnly, "per stroke, which is not read here"),
         by(
             (Cap::NeedsEncode, "encode a WAV; played on hardware"),
             (
@@ -2569,7 +2052,6 @@ pub fn capabilities(generation: &str) -> Stands {
             Cap::ReadOnly,
             "the zone table is read; nothing here removes a zone",
         ),
-        (Cap::Editable, "click a key, or a zone"),
         (
             Cap::ReadOnly,
             "each zone's bytes are read; nothing here drops one",
@@ -2618,73 +2100,6 @@ pub fn offsets(snapshot: &Snapshot) -> Vec<Offset> {
         note: "root, top note, stroke id, gain, relative strength",
     });
     rows
-}
-
-/// Height of the drawn envelope.
-const WAVE_HEIGHT: f32 = 44.0;
-
-/// Draw an envelope across whatever width is left.
-///
-/// Painted from the theme's colors so both themes stay legible: the trough is the
-/// panel's extreme fill, and the wave is the accent while it is sounding and the body
-/// text color when it is not.
-pub fn waveform(ui: &mut egui::Ui, envelope: &[(f32, f32)], playing: bool) {
-    let rect = wave_ground(ui);
-    let visuals = ui.visuals();
-    let painter = ui.painter();
-    let middle = rect.center().y;
-    if envelope.is_empty() {
-        return;
-    }
-    let ink = match playing {
-        true => crate::app::accent(visuals),
-        false => visuals.text_color(),
-    };
-    // The envelope has a fixed column count and the panel does not, so a column is as
-    // wide as its share of the rect, and never thinner than one pixel.
-    let column = (rect.width() / envelope.len() as f32).max(1.0);
-    let half = rect.height() / 2.0 - 1.0;
-    for (i, (low, high)) in envelope.iter().enumerate() {
-        let x = rect.left() + rect.width() * i as f32 / envelope.len() as f32;
-        let top = middle - high.clamp(-1.0, 1.0) * half;
-        let bottom = middle - low.clamp(-1.0, 1.0) * half;
-        painter.rect_filled(
-            egui::Rect::from_min_max(
-                egui::pos2(x, top),
-                egui::pos2(x + column, bottom.max(top + 1.0)),
-            ),
-            0.0,
-            ink,
-        );
-    }
-}
-
-/// The space a waveform takes, captioned with what is being read until the decode
-/// lands.
-pub fn reading(ui: &mut egui::Ui, caption: &str) {
-    let rect = wave_ground(ui);
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        caption,
-        egui::FontId::proportional(FACTS_TEXT),
-        app::caption(ui.visuals()),
-    );
-}
-
-/// The panel a waveform is drawn on, with its zero line.
-fn wave_ground(ui: &mut egui::Ui) -> egui::Rect {
-    let width = ui.available_width().max(64.0);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, WAVE_HEIGHT), egui::Sense::hover());
-    let visuals = ui.visuals();
-    ui.painter()
-        .rect_filled(rect, 2.0, visuals.extreme_bg_color);
-    ui.painter().hline(
-        rect.x_range(),
-        rect.center().y,
-        egui::Stroke::new(1.0_f32, crate::app::unlit(visuals)),
-    );
-    rect
 }
 
 /// A MIDI note as a name: `C4` is middle C. Typing a number works too.
@@ -2736,28 +2151,6 @@ mod tests {
         assert_eq!(range(&stated, 0), "C3 up to B4");
     }
 
-    #[test]
-    fn an_envelope_reduces_the_audio_to_one_pair_per_column() {
-        // Four frames of mono, two columns: each column covers two frames.
-        let mono = [i16::MAX, 0, -8192, 8192];
-        let pairs = envelope(&mono, 1, 2);
-        assert_eq!(pairs.len(), 2);
-        assert!((pairs[0].1 - 0.999_97).abs() < 1e-4, "{:?}", pairs[0]);
-        assert_eq!(pairs[0].0, 0.0);
-        assert_eq!(pairs[1], (-0.25, 0.25));
-
-        // Stereo: one envelope over both channels, not two half-width ones.
-        let stereo = [0, i16::MIN, 0, 0];
-        assert_eq!(envelope(&stereo, 2, 1), vec![(-1.0, 0.0)]);
-
-        // Fewer frames than columns: every column still gets a pair, and none is empty.
-        let short = [1000i16, -1000];
-        assert_eq!(envelope(&short, 1, 8).len(), 8);
-        // No columns or no frames give an empty envelope, with nothing divided by zero.
-        assert!(envelope(&mono, 1, 0).is_empty());
-        assert!(envelope(&[], 1, 4).is_empty());
-    }
-
     /// A wide-chain instrument reads its own name, sub-name and generation, and its
     /// zones are editable where the `map` layout does not name every key.
     #[test]
@@ -2804,7 +2197,7 @@ mod tests {
     /// One second of 44.1 kHz mono, and the one-zone v2 instrument the encoder makes
     /// of it. This is the only instrument this app can build from nothing.
     fn v2_bytes() -> Vec<u8> {
-        let samples: Vec<i16> = (0..codec::SOURCE_RATE as usize)
+        let samples: Vec<i16> = (0..nsmp::codec::SOURCE_RATE as usize)
             .map(|i| ((i as f64 / 40.0).sin() * 12_000.0) as i16)
             .collect();
         let options = nsmp::encode::Options::new("Marimba").root_key(60);
@@ -3005,12 +2398,11 @@ mod tests {
 
     /// The capability rows this editor may call editable, each with a path [`apply`]
     /// must accept, or `None` for an act.
-    const EDITS: [(&str, Option<&str>); 6] = [
+    const EDITS: [(&str, Option<&str>); 5] = [
         ("name", Some("name")),
         ("key zones: root / top / low", Some("zone1.top_note")),
         ("per-key table", Some("key60.gain")),
-        // Acts the Basic face performs, which write no field.
-        ("decode / audition", None),
+        // An act the Basic face performs, which writes no field.
         ("write to the instrument", None),
         // No generation calls this editable; the check below keeps it read-only.
         ("velocity layers", None),
@@ -3113,81 +2505,6 @@ mod tests {
         assert_eq!((state.rows.selected, state.rows.open), (Some(1), true));
     }
 
-    /// What a struck key does: the zone that answers it, or why nothing does.
-    #[test]
-    fn a_struck_key_says_which_zone_answers_it() {
-        let zones = [
-            MapZone {
-                row: 0,
-                low: 61,
-                top: 96,
-                root: 72,
-                name: "Zone 1".into(),
-                velocity: None,
-            },
-            MapZone {
-                row: 1,
-                low: 24,
-                top: 40,
-                root: 48,
-                name: "Zone 2".into(),
-                velocity: Some((1, 64)),
-            },
-        ];
-
-        let heard = answered(&zones, clicked(84), Sounds::Now);
-        assert_eq!(heard.zone, Some(0));
-        assert!(heard.sounded);
-        assert_eq!(
-            heard.words,
-            "C6 at vel 90 → Zone 1 · root C5 · shifted +12 st"
-        );
-
-        let silent = answered(&zones, clicked(50), Sounds::Now);
-        assert_eq!(silent.zone, None);
-        assert!(!silent.sounded);
-        assert_eq!(silent.words, "D3 — no zone answers this key; silence.");
-
-        // Inside the zone but outside the window it answers at.
-        let quiet = answered(&zones, clicked(24), Sounds::Now);
-        assert_eq!(quiet.zone, Some(1));
-        assert!(!quiet.sounded);
-        assert!(
-            quiet
-                .words
-                .ends_with("outside its velocity window 1–64; silence"),
-            "{}",
-            quiet.words
-        );
-    }
-
-    #[test]
-    fn a_key_split_by_velocity_is_answered_by_the_zone_whose_window_holds_it() {
-        let layer = |row: usize, velocity: (u8, u8)| MapZone {
-            row,
-            low: 48,
-            top: 72,
-            root: 60,
-            name: format!("Zone {}", row + 1),
-            velocity: Some(velocity),
-        };
-        let zones = [layer(0, (1, 64)), layer(1, (65, 127))];
-        let at = |velocity| answered(&zones, keys::Struck { note: 60, velocity }, Sounds::Now);
-        assert_eq!((at(40).zone, at(40).sounded), (Some(0), true));
-        assert_eq!((at(100).zone, at(100).sounded), (Some(1), true));
-
-        let gap = [layer(0, (1, 64)), layer(1, (80, 127))];
-        let quiet = answered(
-            &gap,
-            keys::Struck {
-                note: 60,
-                velocity: 70,
-            },
-            Sounds::Now,
-        );
-        assert_eq!((quiet.zone, quiet.sounded), (Some(0), false));
-    }
-
     /// The map shows every zone, including one that reaches past its default six
     /// octaves. A band off the end of the span would be drawn over the wrong key.
     #[test]
@@ -3198,7 +2515,6 @@ mod tests {
             top: 84,
             root: 60,
             name: "Zone 1".into(),
-            velocity: None,
         }];
         assert_eq!(span(&inside, NSMP_SPAN), NSMP_SPAN);
 
@@ -3208,37 +2524,25 @@ mod tests {
             top: 108,
             root: 60,
             name: "Zone 1".into(),
-            velocity: None,
         }];
         assert_eq!(span(&past, NSMP_SPAN), keys::Span { low: 17, high: 108 });
     }
 
-    /// `note` as a click on the keyboard strikes it.
-    fn clicked(note: u8) -> keys::Struck {
-        keys::Struck {
-            note,
-            velocity: keys::AUDITION_VELOCITY,
-        }
-    }
-
-    /// One frame of the pinned map over `snapshot`: what it painted, what it wrote, and
-    /// what it asked for. `played` is what a controller played that frame.
+    /// One frame of the pinned map over `snapshot`: what it painted, and what it wrote.
     fn mapped(
         ctx: &egui::Context,
         state: &mut State,
         snapshot: &Snapshot,
         events: Vec<egui::Event>,
-        played: &Played,
-    ) -> (Vec<Word>, Sets, Vec<Ask>) {
+    ) -> (Vec<Word>, Sets) {
         let mut sets = Sets::new();
-        let mut ask = Vec::new();
         let input = testing::screen(egui::vec2(900.0, 400.0), events);
         let output = testing::run(ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                ask = map(ui, state, snapshot, &mut sets, played);
+                map(ui, state, snapshot, &mut sets);
             });
         });
-        (testing::painted(&output), sets, ask)
+        (testing::painted(&output), sets)
     }
 
     /// The lowest place a word was painted. The keyboard's octave labels sit at the
@@ -3259,14 +2563,13 @@ mod tests {
         snapshot(&entity).unwrap().unwrap()
     }
 
-    /// One frame of the body over `snapshot`, with nothing decoded: what it painted,
-    /// and what it wrote.
+    /// One frame of the body over `snapshot`: what it painted, and what it wrote.
     fn bodied(ctx: &egui::Context, state: &mut State, snapshot: &Snapshot) -> (Vec<String>, Sets) {
         let mut sets = Sets::new();
         let input = testing::screen(egui::vec2(900.0, 900.0), Vec::new());
         let output = testing::run(ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |page| {
-                ui(page, state, snapshot, &[], &mut sets);
+                ui(page, state, snapshot, &mut sets);
             });
         });
         (testing::words(&output), sets)
@@ -3300,47 +2603,6 @@ mod tests {
         assert!(sets.is_empty());
     }
 
-    /// One frame of the actions of an open zone: what they painted and where, and what
-    /// a click asked the document for.
-    fn actions(
-        ctx: &egui::Context,
-        sound: &Sound,
-        events: Vec<egui::Event>,
-    ) -> (Vec<Word>, Option<Ask>) {
-        let mut ask = None;
-        let input = testing::screen(egui::vec2(400.0, 200.0), events);
-        let output = testing::run(ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ask = zone_audio(ui, 0, sound);
-            });
-        });
-        (testing::painted(&output), ask)
-    }
-
-    /// An edit drops the decoded audio while the zone goes on sounding, so Stop must
-    /// show with nothing decoded.
-    #[test]
-    fn a_sounding_zone_is_stopped_from_the_row_with_nothing_decoded() {
-        let ctx = context();
-        let sounding = Sound {
-            decoded: None,
-            playing: true,
-        };
-        let (said, ask) = actions(&ctx, &sounding, Vec::new());
-        assert!(ask.is_none(), "nothing was clicked");
-        let stop = testing::where_(&said, "Stop");
-        let (_, ask) = actions(&ctx, &sounding, testing::click(stop.center()));
-        assert_eq!(ask, Some(Ask::Play(0)));
-
-        // Silent and undecoded, an open row asks for the decode itself.
-        let quiet = Sound {
-            decoded: None,
-            playing: false,
-        };
-        let (_, ask) = actions(&ctx, &quiet, Vec::new());
-        assert_eq!(ask, Some(Ask::Decode(0)));
-    }
-
     /// Saving moves the baseline without giving the asset new bytes, and an edit that
     /// is now saved stops reading as painted.
     #[test]
@@ -3367,191 +2629,23 @@ mod tests {
         );
     }
 
-    /// Clicking a key a zone answers sounds it and says so; clicking one past every
-    /// zone says why nothing came out. Neither is an edit.
+    /// The map's heading counts the keys no zone answers.
     #[test]
-    fn a_click_on_the_keyboard_sounds_the_zone_that_answers_it() {
+    fn the_key_map_counts_the_keys_no_zone_answers() {
         let ctx = context();
         let snapshot = v2_snapshot();
-        assert_eq!(snapshot.zones.len(), 1);
         assert_eq!(
             (snapshot.zones[0].root_key, snapshot.zones[0].top_note),
             (60, 84),
             "the encoder's own one-zone instrument"
         );
-
-        let mut state = State::default();
-        let (said, sets, ask) = mapped(&ctx, &mut state, &snapshot, Vec::new(), &Played::default());
-        assert!(ask.is_empty(), "nothing sounds unasked");
+        let (said, sets) = mapped(&ctx, &mut State::default(), &snapshot, Vec::new());
         assert!(sets.is_empty());
         assert!(
             said.iter()
                 .any(|word| word.text == "1 silent range · C1–C7"),
             "the keys above the zone answer nothing: {said:?}"
         );
-
-        let middle_c = lowest(&said, "C4").center();
-        let (said, sets, ask) = mapped(
-            &ctx,
-            &mut state,
-            &snapshot,
-            testing::click(middle_c),
-            &Played::default(),
-        );
-        assert_eq!(
-            ask,
-            [Ask::Strike {
-                zone: 0,
-                semitones: 0,
-                finger: Finger::Pointer,
-            }]
-        );
-        assert!(sets.is_empty(), "a struck key is never an edit");
-        assert!(
-            said.iter()
-                .any(|word| word.text == "C4 at vel 90 → Zone 1 · root C4 · shifted +0 st"),
-            "{said:?}"
-        );
-
-        // A key past the zone's top: the sentence says silence, and nothing is asked.
-        let above = lowest(&said, "C7").center();
-        let (said, _, ask) = mapped(
-            &ctx,
-            &mut state,
-            &snapshot,
-            testing::click(above),
-            &Played::default(),
-        );
-        assert!(ask.is_empty());
-        assert!(
-            said.iter()
-                .any(|word| word.text == "C7 — no zone answers this key; silence."),
-            "{said:?}"
-        );
-    }
-
-    /// Where the words under the key map were painted, and where the first thing
-    /// under the map was: one frame of a narrow map over `zones`, with `events`.
-    fn under_map(
-        ctx: &egui::Context,
-        state: &mut State,
-        zones: &[MapZone],
-        events: Vec<egui::Event>,
-    ) -> (Vec<Word>, egui::Rect) {
-        let input = testing::screen(egui::vec2(360.0, 400.0), events);
-        let mut below = egui::Rect::NOTHING;
-        let output = testing::run(ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                key_map(
-                    ui,
-                    state,
-                    zones,
-                    NSMP_SPAN,
-                    keys::Edges::Fixed,
-                    Sounds::Now,
-                    &Played::default(),
-                );
-                below = ui.label("under the map").rect;
-            });
-        });
-        (testing::painted(&output), below)
-    }
-
-    #[test]
-    fn a_struck_key_moves_nothing_under_the_key_map() {
-        let ctx = context();
-        let zones = [MapZone {
-            row: 0,
-            low: NSMP_SPAN.low,
-            top: NSMP_SPAN.high,
-            root: 60,
-            name: "a zone whose name runs well past the width of the line under the map".into(),
-            velocity: None,
-        }];
-        let mut state = State::default();
-        let (said, quiet) = under_map(&ctx, &mut state, &zones, Vec::new());
-        let middle_c = lowest(&said, "C4").center();
-        under_map(&ctx, &mut state, &zones, testing::click(middle_c));
-        let (said, struck) = under_map(&ctx, &mut state, &zones, Vec::new());
-
-        let line = said
-            .iter()
-            .find(|word| word.text.starts_with("C4 at vel"))
-            .unwrap_or_else(|| panic!("the struck key is not described: {said:?}"));
-        assert!(
-            line.rect.height() <= keys::LINE_H && line.rect.right() <= 360.0,
-            "the sentence is cut to one row: {line:?}"
-        );
-        assert_eq!(struck, quiet, "what is under the map stays where it was");
-    }
-
-    #[test]
-    fn a_played_chord_strikes_the_zones_clicks_on_it_would() {
-        let ctx = context();
-        let snapshot = v2_snapshot();
-        let mut state = State::default();
-        let struck = |note, velocity| keys::Struck { note, velocity };
-        let mut played = Played {
-            struck: vec![struck(60, 23), struck(64, 30)],
-            released: Vec::new(),
-            down: vec![60, 64],
-        };
-
-        let (said, sets, ask) = mapped(&ctx, &mut state, &snapshot, Vec::new(), &played);
-        assert_eq!(
-            ask,
-            [
-                Ask::Strike {
-                    zone: 0,
-                    semitones: 0,
-                    finger: Finger::Key(60),
-                },
-                Ask::Strike {
-                    zone: 0,
-                    semitones: 4,
-                    finger: Finger::Key(64),
-                },
-            ]
-        );
-        assert!(sets.is_empty(), "a played key is never an edit");
-        assert!(
-            said.iter()
-                .any(|word| word.text == "E4 at vel 30 → Zone 1 · root C4 · shifted +4 st"),
-            "the line describes the last key struck: {said:?}"
-        );
-
-        played.struck.clear();
-        let (said, _, ask) = mapped(&ctx, &mut state, &snapshot, Vec::new(), &played);
-        assert!(ask.is_empty(), "a held key strikes once");
-        assert!(
-            said.iter().any(|word| word.text == "E4 · vel 30"),
-            "the lit key's chip names the velocity that chose the zone: {said:?}"
-        );
-
-        played.down = vec![60];
-        mapped(&ctx, &mut state, &snapshot, Vec::new(), &played);
-        assert!(
-            state.audition.is_none() && state.answer.is_none(),
-            "a key let go is no longer described"
-        );
-    }
-
-    #[test]
-    fn a_played_key_outside_the_map_strikes_nothing() {
-        let ctx = context();
-        let snapshot = v2_snapshot();
-        let mut state = State::default();
-        let played = Played {
-            struck: vec![keys::Struck {
-                note: NSMP_SPAN.high + 1,
-                velocity: 64,
-            }],
-            released: Vec::new(),
-            down: vec![NSMP_SPAN.high + 1],
-        };
-        let (_, _, ask) = mapped(&ctx, &mut state, &snapshot, Vec::new(), &played);
-        assert!(ask.is_empty());
-        assert!(state.audition.is_none(), "nothing on the map is described");
     }
 
     /// A moved band writes the ends the record states, and nothing that did not move.
@@ -3588,20 +2682,14 @@ mod tests {
         let ctx = context();
         let snapshot = v2_snapshot();
         let mut state = State::default();
-        let (said, _, _) = mapped(&ctx, &mut state, &snapshot, Vec::new(), &Played::default());
+        let (said, _) = mapped(&ctx, &mut state, &snapshot, Vec::new());
         assert_eq!(selected(&state), None);
 
         let band = lowest(&said, "C1–C6");
-        let (_, sets, ask) = mapped(
-            &ctx,
-            &mut state,
-            &snapshot,
-            testing::click(band.center()),
-            &Played::default(),
-        );
+        let (_, sets) = mapped(&ctx, &mut state, &snapshot, testing::click(band.center()));
         assert_eq!(selected(&state), Some(0));
         assert_eq!(state.rows.reveal, Some(0));
-        assert!(sets.is_empty() && ask.is_empty(), "a pick is not an edit");
+        assert!(sets.is_empty(), "a pick is not an edit");
     }
 
     /// A two-zone v3 body, hand-built to the layout `map` v14 stores: a per-key table

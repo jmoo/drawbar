@@ -391,7 +391,6 @@ impl Session {
                         queue,
                         sync: &sync,
                         tags: &browser.tags,
-                        played: &crate::midi::Played::default(),
                         builds,
                         folders: &browser.folders,
                     },

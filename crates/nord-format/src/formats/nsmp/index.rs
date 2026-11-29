@@ -4,7 +4,7 @@
 use super::codec::{self, Layout};
 use super::outline::Outline;
 use super::section::{self, Framed, Framing, Narrow, Wide};
-use super::{names_stroke, no_section, stroke, zone, Body, Chain, ZoneAudio, FORMAT};
+use super::{names_stroke, no_section, stroke, zone, Body, Chain, FORMAT};
 use crate::cbin::{self, Cbin, Edit, Header, Patch, Seal};
 use crate::error::{try_vec, Error, ParseError};
 use std::io::{Read, Seek};
@@ -15,14 +15,12 @@ use std::ops::Range;
 /// than a stroke, and the first bytes of each stroke.
 ///
 /// No stroke is read past its id and root key, so memory and I/O grow with the zone
-/// count, not with the instrument. A stroke can then be read by its range, positionally
-/// from a file or as a slice of a browser `File`, and paired with its zone by
-/// [`Index::zone`], ready for [`codec::decode`].
+/// count, not with the instrument.
 ///
 /// Zones pair with strokes as [`crate::Sample::zones`] pairs them, and the section chain
 /// is walked under the same rules, so an instrument whose zones one refuses the other
 /// refuses. A content version past the generations [`codec`] describes is refused too,
-/// since its streams could not be decoded.
+/// since its stream units are unknown.
 ///
 /// ⚠️ The container checksum covers every body byte and is not verified here.
 /// [`cbin::inspect`] verifies it in one streaming pass, and [`Patch::copy`] as it
@@ -30,14 +28,10 @@ use std::ops::Range;
 #[derive(Debug)]
 pub struct Index {
     header: Header,
-    layout: Layout,
     zones: Vec<ZoneSpan>,
-    /// Where the body starts in the stream the index was read from.
-    body_start: u64,
     outline: Outline,
     /// Where each section's payload starts in the stream, in file order.
     payloads: Vec<u64>,
-    file_peak: u32,
     seal: Seal,
 }
 
@@ -46,16 +40,15 @@ pub struct Index {
 pub struct ZoneSpan {
     pub root_key: u8,
     pub top_note: u8,
-    /// Lowest note, where the generation stores one. See [`ZoneAudio::low_note`].
+    /// Lowest note, where the generation stores one. See [`super::ZoneAudio::low_note`].
     pub low_note: Option<u8>,
     /// Where the stream sits in the stream the index was read from.
     pub stream: Range<u64>,
 }
 
 impl Index {
-    /// The bytes read of each stroke, from its start: its u32 id and root key, and
-    /// through statistic B, which [`Self::file_peak`] needs from every stroke.
-    pub const STROKE_OPENING: usize = codec::PEAK_AT + 3;
+    /// The bytes read of each stroke, from its start: its u32 id and root key.
+    pub const STROKE_OPENING: usize = stroke::ROOT_KEY + 1;
 
     /// Read the index of the `nsmp` file that starts at the reader's position and runs
     /// to the end of the stream.
@@ -93,10 +86,7 @@ impl Index {
         };
         Ok(Index {
             header,
-            layout,
             zones,
-            body_start: body.start,
-            file_peak: sample.file_peak()?,
             outline: Outline::new(sample),
             payloads,
             seal,
@@ -105,17 +95,6 @@ impl Index {
 
     pub fn header(&self) -> &Header {
         &self.header
-    }
-
-    /// The generation's stream units, which [`codec::decode`] takes.
-    pub fn layout(&self) -> Layout {
-        self.layout
-    }
-
-    /// The [`codec::file_peak`] of every stroke, which [`codec::decode`] takes for each
-    /// zone's stream.
-    pub fn file_peak(&self) -> u32 {
-        self.file_peak
     }
 
     /// Every zone in stored order, the order [`crate::Sample::zones`] gives. Two zones
@@ -181,40 +160,6 @@ impl Index {
             }
         }
         Ok(edits)
-    }
-
-    /// The `index`-th zone, playing `stream`: the bytes read from its range, ready for
-    /// [`codec::decode`]. A stream of any other length is refused.
-    pub fn zone<'a>(&self, index: usize, stream: &'a [u8]) -> Result<ZoneAudio<'a>, Error> {
-        let count = self.zones.len();
-        let span = self
-            .zones
-            .get(index)
-            .ok_or_else(|| ParseError::OutOfBounds {
-                value: format!("zone {index}"),
-                bound: format!("the {count} zones the map holds"),
-            })?;
-        let len = span.stream.end - span.stream.start;
-        if u64::try_from(stream.len()) != Ok(len) {
-            return Err(ParseError::AssertFail(format!(
-                "zone {index}'s stream is {len} bytes, and {} were given",
-                stream.len()
-            ))
-            .into());
-        }
-        let at = span
-            .stream
-            .start
-            .checked_sub(self.body_start)
-            .and_then(|at| usize::try_from(at).ok())
-            .ok_or_else(|| overflow("a stroke's body offset"))?;
-        Ok(ZoneAudio {
-            root_key: span.root_key,
-            top_note: span.top_note,
-            low_note: span.low_note,
-            at,
-            stream,
-        })
     }
 }
 
@@ -300,7 +245,7 @@ fn walk<F: Framing>(
 fn opening(index: usize, len: usize) -> Result<usize, Error> {
     match len < Index::STROKE_OPENING {
         true => Err(ParseError::AssertFail(format!(
-            "stroke {index} is {len} bytes, too short for its id, root key and statistic B"
+            "stroke {index} is {len} bytes, too short for its id and root key"
         ))
         .into()),
         false => Ok(Index::STROKE_OPENING),
@@ -487,21 +432,18 @@ mod tests {
     }
 
     /// The bytes at each zone's range are the stream a whole read gives that zone, with
-    /// the same notes and body offset.
+    /// the same notes.
     fn agrees_with_a_whole_read(bytes: &[u8]) {
         let sample = sample(bytes).unwrap();
         let whole = sample.zones().unwrap();
         let index = index(bytes).unwrap();
-        assert_eq!(index.layout(), sample.layout().unwrap());
         assert_eq!(index.zones().len(), whole.len());
         for (i, (span, whole)) in index.zones().iter().zip(&whole).enumerate() {
             let stream = &bytes[span.stream.start as usize..span.stream.end as usize];
-            let audio = index.zone(i, stream).unwrap();
-            assert_eq!(audio.stream, whole.stream, "zone {i}'s stream");
-            assert_eq!(audio.at, whole.at, "zone {i}'s body offset");
-            assert_eq!(audio.root_key, whole.root_key, "zone {i}'s root key");
-            assert_eq!(audio.top_note, whole.top_note, "zone {i}'s top note");
-            assert_eq!(audio.low_note, whole.low_note, "zone {i}'s low note");
+            assert_eq!(stream, whole.stream, "zone {i}'s stream");
+            assert_eq!(span.root_key, whole.root_key, "zone {i}'s root key");
+            assert_eq!(span.top_note, whole.top_note, "zone {i}'s top note");
+            assert_eq!(span.low_note, whole.low_note, "zone {i}'s low note");
         }
     }
 
@@ -510,54 +452,6 @@ mod tests {
         for layout in [Layout::V2, Layout::V3, Layout::V4] {
             agrees_with_a_whole_read(&built(layout));
         }
-    }
-
-    #[test]
-    fn a_stream_read_by_its_range_decodes_as_the_whole_reads_does() {
-        for layout in [Layout::V2, Layout::V3, Layout::V4] {
-            let bytes = built(layout);
-            let whole = sample(&bytes).unwrap();
-            let index = index(&bytes).unwrap();
-            assert_eq!(index.file_peak(), whole.file_peak().unwrap(), "{layout:?}");
-            for (i, (span, zone)) in index.zones().iter().zip(whole.zones().unwrap()).enumerate() {
-                let stream = &bytes[span.stream.start as usize..span.stream.end as usize];
-                let audio = index.zone(i, stream).unwrap();
-                assert_eq!(
-                    codec::decode(audio.stream, audio.at, index.layout(), index.file_peak())
-                        .unwrap(),
-                    codec::decode(zone.stream, zone.at, layout, whole.file_peak().unwrap())
-                        .unwrap(),
-                    "{layout:?}, the zone up to {}",
-                    zone.top_note
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_stream_of_another_length_is_refused() {
-        let bytes = built(Layout::V3);
-        let index = index(&bytes).unwrap();
-        let span = &index.zones()[0];
-        let stream = &bytes[span.stream.start as usize..span.stream.end as usize];
-        let error = index.zone(0, &stream[1..]).err().unwrap().to_string();
-        let given = format!(
-            "is {} bytes, and {} were given",
-            stream.len(),
-            stream.len() - 1
-        );
-        assert!(error.contains(&given), "{error}");
-    }
-
-    #[test]
-    fn a_zone_past_the_last_is_refused() {
-        let index = index(&built(Layout::V3)).unwrap();
-        let count = index.zones().len();
-        let error = index.zone(count, &[]).err().unwrap().to_string();
-        assert!(
-            error.contains(&format!("the {count} zones the map holds")),
-            "{error}"
-        );
     }
 
     /// `bytes` with its body changed by `edit` and the type-1 checksum recomputed, so a

@@ -16,9 +16,8 @@ it uses. Use `--raw` for the full decoded values. If any input fails to parse,
 `inspect` exits with a nonzero status.
 
 `verify` checks a round trip in memory and reports the first differing byte
-if the check fails. Use `nord piano verify --deep grand.npno` or
-`nord sample verify --deep pad.nsmp` to check the encoded recordings too.
-The general `verify` command can't round-trip ZIP bundles or backups.
+if the check fails. The general `verify` command can't round-trip ZIP bundles
+or backups.
 
 ## Find the piano or sample a program needs
 

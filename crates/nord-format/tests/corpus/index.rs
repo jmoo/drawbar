@@ -270,17 +270,10 @@ fn streams_as_written(
 
 fn sample_index(bytes: &[u8], sample: &Sample) -> Result<(), String> {
     let mut reader = Recording::new(bytes);
-    let whole = sample
-        .layout()
-        .and_then(|layout| Ok((layout, sample.zones()?)));
-    let Some((index, (layout, zones))) = both(nsmp::Index::read_from(&mut reader), whole)? else {
+    let whole = sample.layout().and_then(|_| sample.zones());
+    let Some((index, zones)) = both(nsmp::Index::read_from(&mut reader), whole)? else {
         return Ok(());
     };
-    ensure!(
-        index.layout() == layout,
-        "the index reads {:?} streams and a whole read {layout:?}",
-        index.layout()
-    );
     ensure!(
         index.zones().len() == zones.len(),
         "the index holds {} zones and a whole read {}",
@@ -288,20 +281,17 @@ fn sample_index(bytes: &[u8], sample: &Sample) -> Result<(), String> {
         zones.len()
     );
     for (i, (span, zone)) in index.zones().iter().zip(&zones).enumerate() {
-        let audio = index
-            .zone(i, at(bytes, &span.stream)?)
-            .map_err(|e| format!("zone {i}: {e}"))?;
         ensure!(
-            audio.stream == zone.stream,
+            at(bytes, &span.stream)? == zone.stream,
             "zone {i}: the bytes at {:?} are not the stream a whole read gives it",
             span.stream
         );
-        let placed = (audio.at, audio.root_key, audio.low_note, audio.top_note);
-        let whole = (zone.at, zone.root_key, zone.low_note, zone.top_note);
+        let placed = (span.root_key, span.low_note, span.top_note);
+        let whole = (zone.root_key, zone.low_note, zone.top_note);
         ensure!(
             placed == whole,
-            "zone {i}: the index places it as {placed:?} and a whole read as {whole:?} \
-             (body offset, root key, low note, top note)"
+            "zone {i}: the index reads it as {placed:?} and a whole read as {whole:?} \
+             (root key, low note, top note)"
         );
         let opening = nsmp::Index::STROKE_OPENING as u64;
         reads_within(&reader.reads, &span.stream, opening).map_err(|e| format!("zone {i}: {e}"))?;

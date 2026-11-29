@@ -1,6 +1,6 @@
 //! Building a sample instrument from PCM.
 //!
-//! The inverse of [`codec`]. This emits what Nord Sample Editor writes
+//! It writes the stream [`codec`] describes. This emits what Nord Sample Editor writes
 //! for the same input, byte for byte, with one exception: the resampling
 //! [`kernel`] matches the instrument's to within a few `1e-8` per tap,
 //! and a handful of taps the editor evaluates a ulp off the closed form leave the
@@ -12,11 +12,11 @@
 //! [`Predictor::Plain`] stores every content field outright: the same audio in a file
 //! several times larger on smooth material, and not the editor's bytes.
 //!
-//! Under either predictor, a file from here decodes exactly through this crate's
-//! decoder and obeys every known structural law of the format.
+//! Under either predictor, a file from here obeys every known structural law of the
+//! format.
 //!
 //! For [`Layout::V2`], the Electro 5 loads and plays one under either predictor, at
-//! the pitch the decoder renders. Confirmed on hardware. The wide generations
+//! the pitch of its source. Confirmed on hardware. The wide generations
 //! reproduce the editor's renders, but the Electro 5 plays only v2. Their playback:
 //! Inferred from specimens; not confirmed on hardware.
 //!
@@ -347,8 +347,7 @@ pub enum Predictor {
     /// Store every content field outright at order zero.
     Plain,
     /// Choose the narrowest predictor per cell, the lowest order among equals, as the
-    /// editor does. Smaller than plain records, and exact through this crate's
-    /// decoder.
+    /// editor does. Smaller than plain records, and as exact.
     #[default]
     Minimizing,
 }
@@ -2347,7 +2346,7 @@ mod tests {
         }
     }
 
-    /// The file peak of a narrow file, which a decode of any of its strokes takes.
+    /// The file peak of a narrow file, which each of its strokes' shift reads against.
     fn peak_of(file: &Cbin<Sample>) -> u32 {
         codec::file_peak(file.stroke_streams().iter().map(|&(_, s)| s), Layout::V2)
     }
@@ -2401,6 +2400,50 @@ mod tests {
 
     fn encoded(source: &[i16], predictor: Predictor) -> Cbin<Sample> {
         narrow(instrument(source, &Options::new("Test").predictor(predictor)).unwrap())
+    }
+
+    /// The plan, the quantized fields and the records an encode of `source` under
+    /// `options` lays out, as [`encode_stroke`] lays them out.
+    fn laid_out(source: &[i16], options: &Options) -> (Plan, Quantized, Vec<Spec>) {
+        let channels = usize::from(options.channels);
+        let frames = source.len() / channels;
+        let secondary = default_secondary_start(frames, options.loops);
+        let plan = match options.loops {
+            Some(points) => Plan::looped(options.layout, frames, channels, points, secondary),
+            None => Plan::new(options.layout, frames, channels, secondary),
+        }
+        .unwrap();
+        let q = quantize(&kernel_source(source, channels, options.loops), &plan, None);
+        let (specs, _) = records(&q.values, &plan, options.predictor).unwrap();
+        (plan, q, specs)
+    }
+
+    /// The stream word at `index`, counting from the end of the stroke header.
+    fn word_at(stroke: &[u8], layout: Layout, index: usize) -> u32 {
+        stroke[layout.header_len() + index * layout.word()..][..layout.word()]
+            .iter()
+            .fold(0, |v, &b| (v << 8) | u32::from(b))
+    }
+
+    /// The stream words the directory's first record, resync, mark and terminator
+    /// pointers name.
+    fn pointers(stroke: &[u8], at: usize, layout: Layout) -> [usize; 4] {
+        let directory = codec::Directory::read(stroke).unwrap();
+        let words = (stroke.len() - layout.header_len()) / layout.word();
+        let resolve = |pointer| codec::Directory::resolve(pointer, at, layout);
+        [
+            resolve(directory.first_record),
+            resolve(directory.resync),
+            resolve(directory.mark),
+            codec::Directory::resolve_end(directory.terminator, at, layout, words),
+        ]
+    }
+
+    /// The record chain's words, from the first record through the terminator.
+    fn chain(stroke: &[u8], at: usize, layout: Layout) -> &[u8] {
+        let [first, _, _, terminator] = pointers(stroke, at, layout);
+        let word = layout.word();
+        &stroke[layout.header_len() + first * word..layout.header_len() + (terminator + 1) * word]
     }
 
     #[test]
@@ -2690,52 +2733,6 @@ mod tests {
     }
 
     #[test]
-    fn every_predictor_round_trips_through_the_decoder_exactly() {
-        let mut differenced = 0usize;
-        for predictor in [Predictor::Plain, Predictor::Minimizing] {
-            for source in [
-                sine(440.0, 12_000.0, 44_100),
-                sine(30.0, 32_000.0, 20_000),
-                vec![0i16; 8192],
-                vec![9000i16; 8192],
-            ] {
-                let file = encoded(&source, predictor);
-                let (at, stroke) = file.stroke_streams()[0];
-                let plan = plan(source.len(), 1).unwrap();
-                let q = quantize(&source, &plan, None);
-
-                let audio = codec::decode(stroke, at, codec::Layout::V2, peak_of(&file)).unwrap();
-                assert_eq!(audio.samples.len(), plan.fields);
-                if predictor == Predictor::Plain {
-                    assert_eq!(audio.differenced, 0);
-                } else {
-                    differenced += audio.differenced;
-                }
-                let gain = 1i32 << q.shift;
-                for (f, (&want, &got)) in q.values.iter().zip(&audio.samples).enumerate() {
-                    assert_eq!(i32::from(got), want * gain, "{predictor:?} field {f}");
-                }
-            }
-        }
-        assert!(differenced > 0, "minimizing never chose a predictor");
-    }
-
-    #[test]
-    fn a_sine_comes_back_a_sine() {
-        let source = sine(440.0, 20_000.0, 44_100);
-        let file = encoded(&source, Predictor::Plain);
-        let (at, stroke) = file.stroke_streams()[0];
-        let audio = codec::decode(stroke, at, codec::Layout::V2, peak_of(&file)).unwrap();
-        // Well inside the source, away from the ends the kernel rings at.
-        let window = &audio.samples[10_000..20_000];
-        let peak = window.iter().map(|&v| i32::from(v).abs()).max().unwrap();
-        assert!((19_000..=21_000).contains(&peak), "peak {peak}");
-        let zero_crossings = window.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count();
-        // 10000 fields at 35002 Hz is 0.2857 s, which holds 125.7 cycles of 440 Hz.
-        assert!((124..=127).contains(&zero_crossings), "{zero_crossings}");
-    }
-
-    #[test]
     fn a_records_fields_start_right_after_its_header() {
         // 30 fields of 13 bits is 390, leaving 18 spare bits in 18 words.
         let spec = Spec {
@@ -2753,26 +2750,21 @@ mod tests {
         let mut words = vec![0u8; spec.span(MONO) * 3];
         write_record(&mut words, 0, &spec, &values, MONO);
 
-        // The tail is the last `tail` bits of the segment, and nothing is in it.
-        let total = spec.span(MONO) * 24;
-        for bit in total - tail..total {
-            assert_eq!(
-                words[bit / 8] >> (7 - bit % 8) & 1,
-                0,
-                "bit {bit} is in the alignment tail and should be clear"
-            );
+        // Packed by hand: the header word, then each value's low 13 bits, most
+        // significant first, from the first bit after it. The tail stays clear.
+        let mut want = vec![0u8; words.len()];
+        want[..3].copy_from_slice(&[0xe0, 0x00, 30]);
+        let mut bit = 24;
+        for &v in &values {
+            for b in (0..13).rev() {
+                if (v as u32) >> b & 1 != 0 {
+                    want[bit / 8] |= 1 << (7 - bit % 8);
+                }
+                bit += 1;
+            }
         }
-        // And the reader agrees about where the values are.
-        let mut stroke = vec![0u8; HEADER_LEN];
-        stroke.extend_from_slice(&words);
-        stroke.extend_from_slice(&[0x80, 0x00, 0x18]);
-        let end = (HEADER_LEN / 3 + spec.span(MONO)) as u16;
-        for (i, p) in [HEADER_LEN as u16 / 3, 0, end, end].iter().enumerate() {
-            let at = codec::SEEK_AT + codec::SEEK_STRIDE * i;
-            stroke[at..at + 2].copy_from_slice(&p.to_be_bytes());
-        }
-        let walked = codec::walk(&stroke, 0, codec::Layout::V2).unwrap();
-        assert_eq!(walked.records[0].values, values);
+        assert_eq!(bit + tail, words.len() * 8);
+        assert_eq!(words, want);
     }
 
     #[test]
@@ -2794,19 +2786,25 @@ mod tests {
     }
 
     #[test]
-    fn the_directory_names_the_records_the_walk_finds() {
-        let file = encoded(&sine(300.0, 9000.0, 50_000), Predictor::Plain);
+    fn the_directory_names_the_resync_record_the_plan_places() {
+        let source = sine(300.0, 9000.0, 50_000);
+        let options = Options::new("Test").predictor(Predictor::Plain);
+        let file = narrow(instrument(&source, &options).unwrap());
         let (at, stroke) = file.stroke_streams()[0];
-        let stream = codec::walk(stroke, at, codec::Layout::V2).unwrap();
-        let directory = codec::Directory::read(stroke).unwrap();
+        let (plan, q, specs) = laid_out(&source, &options);
+        let (_, resync_record) = records(&q.values, &plan, Predictor::Plain).unwrap();
+        let resync = specs[resync_record];
+        assert!(resync.one_to_one);
+        assert_eq!(resync.first, plan.resync_at);
+
+        let [_, at_resync, _, terminator] = pointers(stroke, at, Layout::V2);
+        let head = codec::Head::from_word(word_at(stroke, Layout::V2, at_resync));
+        assert!(head.one_to_one);
+        assert_eq!(head.count, resync.count);
         assert_eq!(
-            codec::Directory::resolve(directory.terminator, at, codec::Layout::V2),
-            stream.terminator
+            word_at(stroke, Layout::V2, terminator),
+            codec::Head::terminator(CELL).to_word()
         );
-        let resync = codec::Directory::resolve(directory.resync, at, codec::Layout::V2);
-        let record = stream.records.iter().find(|r| r.at == resync).unwrap();
-        assert!(record.one_to_one);
-        assert_eq!(record.first_field, plan(50_000, 1).unwrap().resync_at);
     }
 
     #[test]
@@ -3219,8 +3217,8 @@ mod tests {
     #[test]
     fn every_zone_reads_back_paired_to_its_own_stroke() {
         let high = sine(880.0, 12_000.0, 12_000);
-        let mid = sine(440.0, 12_000.0, 9_000);
-        let low = sine(220.0, 12_000.0, 15_000);
+        let mid = sine(440.0, 6_000.0, 9_000);
+        let low = sine(220.0, 3_000.0, 15_000);
         let file = built(
             &[
                 zone(&high, 72, 96, 7),
@@ -3252,21 +3250,19 @@ mod tests {
             [72, 60, 48]
         );
 
-        for (index, source) in [&high, &mid, &low].iter().enumerate() {
-            let (at, stream) = read.zone_stream(index).unwrap();
-            let audio = codec::decode(stream, at, codec::Layout::V2, peak_of(&read)).unwrap();
-            let plan = plan(source.len(), 1).unwrap();
-            let q = quantize(source, &plan, None);
-            let gain = 1i32 << q.shift;
-            assert_eq!(audio.samples.len(), plan.fields, "zone {index}");
-            for (f, (&want, &got)) in q.values.iter().zip(&audio.samples).enumerate() {
-                assert_eq!(i32::from(got), want * gain, "zone {index} field {f}");
-            }
+        // Each source has its own statistic B, so a stream carrying it is that
+        // source's stroke.
+        let peaks = [&high, &mid, &low]
+            .map(|source| quantize(source, &plan(source.len(), 1).unwrap(), None).peak);
+        assert!(peaks[0] > peaks[1] && peaks[1] > peaks[2], "{peaks:?}");
+        for (index, want) in peaks.into_iter().enumerate() {
+            let (_, stream) = read.zone_stream(index).unwrap();
+            assert_eq!(codec::peak(stream, Layout::V2), Some(want), "zone {index}");
         }
     }
 
     #[test]
-    fn a_zone_decodes_the_same_alone_as_in_a_crowd() {
+    fn a_zone_codes_the_same_records_alone_as_in_a_crowd() {
         let source = sine(330.0, 18_000.0, 20_000);
         let alone = narrow(instrument(&source, &Options::new("One").root_key(60)).unwrap());
         let crowd = built(
@@ -3282,15 +3278,22 @@ mod tests {
 
         let one = alone.zone_stream(0).unwrap();
         let many = crowd.zone_stream(1).unwrap();
-        assert_ne!(one.1, many.1, "the streams differ; only the audio must not");
+        assert_ne!(
+            one.1, many.1,
+            "the streams differ; only the records must not"
+        );
         assert_eq!(
-            codec::decode(one.1, one.0, codec::Layout::V2, peak_of(&alone)).unwrap(),
-            codec::decode(many.1, many.0, codec::Layout::V2, peak_of(&crowd)).unwrap()
+            chain(one.1, one.0, Layout::V2),
+            chain(many.1, many.0, Layout::V2)
+        );
+        assert_eq!(
+            codec::peak(one.1, Layout::V2),
+            codec::peak(many.1, Layout::V2)
         );
     }
 
     #[test]
-    fn every_zone_of_a_multi_zone_file_decodes_at_its_source_level() {
+    fn every_zone_of_a_multi_zone_file_states_its_own_shift_against_the_file_peak() {
         let levels = [16_000.0, 4_000.0, 1_000.0];
         let sources = levels.map(|amplitude| sine(440.0, amplitude, 20_000));
         let zones = [
@@ -3301,15 +3304,16 @@ mod tests {
         for layout in [Layout::V2, Layout::V3, Layout::V4] {
             let file = multi_zone(made("Levels", Predictor::Minimizing, layout), &zones).unwrap();
             let file_peak = file.file_peak().unwrap();
-            for (zone, amplitude) in file.zones().unwrap().iter().zip(levels) {
-                let audio = codec::decode(zone.stream, zone.at, layout, file_peak).unwrap();
-                let peak = audio.samples[5_000..12_000]
-                    .iter()
-                    .map(|&v| f64::from(v).abs())
-                    .fold(0.0, f64::max);
-                assert!(
-                    (peak / amplitude - 1.0).abs() < 0.05,
-                    "{layout:?}: the zone encoded at {amplitude} decodes peaking at {peak}"
+            for (zone, source) in file.zones().unwrap().iter().zip(&sources) {
+                let frames = source.len();
+                let plan =
+                    Plan::new(layout, frames, 1, default_secondary_start(frames, None)).unwrap();
+                let shift = quantize(source, &plan, None).shift;
+                assert_eq!(
+                    codec::shift_against(zone.stream, file_peak),
+                    Some(shift),
+                    "{layout:?}: the zone up to {}",
+                    zone.top_note
                 );
             }
         }
@@ -3416,15 +3420,18 @@ mod tests {
             (4_096, 20_480),
             (65_536, 81_920),
         ] {
-            let file = instrument(
-                &source,
-                &Options::new("Looped").loops(Loop::new(start, end)),
-            )
-            .unwrap_or_else(|e| panic!("loop {start}..{end}: {e}"));
+            let options = Options::new("Looped").loops(Loop::new(start, end));
+            let file = instrument(&source, &options)
+                .unwrap_or_else(|e| panic!("loop {start}..{end}: {e}"));
             let (at, stroke) = file.stroke_streams()[0];
-            let walk = codec::walk(stroke, at, codec::Layout::V2).unwrap();
-            let mark = walk.records.iter().find(|r| r.mark).unwrap();
-            let frames = (walk.fields - mark.first_field) as f64 * f64::from(codec::SOURCE_RATE)
+            let [_, _, mark, _] = pointers(stroke, at, Layout::V2);
+            assert!(
+                codec::Head::from_word(word_at(stroke, Layout::V2, mark)).mark,
+                "loop {start}..{end}: the mark pointer names an unmarked record"
+            );
+            let (plan, _, specs) = laid_out(&source, &options);
+            let mark = specs.iter().find(|s| s.mark).unwrap();
+            let frames = (plan.fields - mark.first) as f64 * f64::from(codec::SOURCE_RATE)
                 / f64::from(codec::FIELD_RATE);
             assert!(
                 (frames - (end - start) as f64).abs() < 1.0,
@@ -3438,28 +3445,26 @@ mod tests {
         let source = sine(330.0, 14_000.0, 60_000);
         for (start, end) in [(8_192, 24_576), (20_000, 40_000), (4_096, 59_000)] {
             for predictor in [Predictor::Plain, Predictor::Minimizing] {
-                let file = instrument(
-                    &source,
-                    &Options::new("Looped")
-                        .predictor(predictor)
-                        .loops(Loop::new(start, end)),
-                )
-                .unwrap();
+                let options = Options::new("Looped")
+                    .predictor(predictor)
+                    .loops(Loop::new(start, end));
+                let file = instrument(&source, &options).unwrap();
                 let (at, stroke) = file.stroke_streams()[0];
-                let walk = codec::walk(stroke, at, codec::Layout::V2).unwrap();
+                let (_, _, specs) = laid_out(&source, &options);
+                let marked = specs.iter().filter(|s| s.mark).count();
+                assert_eq!(marked, 1, "{start}..{end} {predictor:?}");
                 let directory = codec::Directory::read(stroke).unwrap();
-                let marked: Vec<_> = walk.records.iter().filter(|r| r.mark).collect();
-                assert_eq!(marked.len(), 1, "{start}..{end} {predictor:?}");
-                assert_eq!(
-                    codec::Directory::resolve(directory.mark, at, codec::Layout::V2),
-                    marked[0].at
-                );
                 assert_ne!(directory.mark, directory.terminator);
+                let [_, _, mark, terminator] = pointers(stroke, at, Layout::V2);
+                assert!(
+                    codec::Head::from_word(word_at(stroke, Layout::V2, mark)).mark,
+                    "{start}..{end} {predictor:?}: the mark pointer names an unmarked record"
+                );
                 assert_eq!(
-                    (walk.terminator - marked[0].at) % PACKET_WORDS,
+                    (terminator - mark) % PACKET_WORDS,
                     0,
                     "{start}..{end} {predictor:?}: {} words",
-                    walk.terminator - marked[0].at
+                    terminator - mark
                 );
             }
         }
@@ -3467,15 +3472,14 @@ mod tests {
 
     #[test]
     fn an_unlooped_stroke_marks_nothing() {
-        let file = encoded(&sine(440.0, 9_000.0, 44_100), Predictor::Plain);
-        let (at, stroke) = file.stroke_streams()[0];
+        let source = sine(440.0, 9_000.0, 44_100);
+        let options = Options::new("Test").predictor(Predictor::Plain);
+        let file = instrument(&source, &options).unwrap();
+        let (_, stroke) = file.stroke_streams()[0];
         let directory = codec::Directory::read(stroke).unwrap();
         assert_eq!(directory.mark, directory.terminator);
-        assert!(codec::walk(stroke, at, codec::Layout::V2)
-            .unwrap()
-            .records
-            .iter()
-            .all(|r| !r.mark));
+        let (_, _, specs) = laid_out(&source, &options);
+        assert!(specs.iter().all(|s| !s.mark));
     }
 
     #[test]
@@ -3513,18 +3517,14 @@ mod tests {
             let options = Options::new("Seam")
                 .layout(layout)
                 .loops(Loop::new(start, frames));
-            let file = instrument(&source, &options).unwrap();
-            let (at, stroke) = file.stroke_streams()[0];
-            let walk = codec::walk(stroke, at, layout).unwrap();
-            let mark = walk.records.iter().find(|r| r.mark).unwrap().first_field;
-            let decoded = codec::decode(stroke, at, layout, file.file_peak().unwrap())
-                .unwrap()
-                .samples;
-            let end = decoded.len();
+            assert!(instrument(&source, &options).is_ok(), "{layout:?}");
+            let (plan, q, _) = laid_out(&source, &options);
+            let mark = plan.looped.unwrap().at;
+            let end = q.values.len();
             // Two passes of the loop, as the instrument plays them.
-            let played: Vec<i64> = decoded[mark..]
+            let played: Vec<i64> = q.values[mark..]
                 .iter()
-                .chain(&decoded[mark..])
+                .chain(&q.values[mark..])
                 .map(|&v| i64::from(v))
                 .collect();
             let bend = |i: usize| (played[i + 1] - 2 * played[i] + played[i - 1]).abs();
@@ -3620,9 +3620,7 @@ mod tests {
 
         assert!(looped.crossfade > fields_of(points.end - points.start).unwrap());
         assert!(looped.crossfade <= fields_of(points.start).unwrap());
-        let file = instrument(&source, &Options::new("Long fade").loops(points)).unwrap();
-        let (at, stroke) = file.stroke_streams()[0];
-        assert!(codec::decode(stroke, at, codec::Layout::V2, file.file_peak().unwrap()).is_ok());
+        assert!(instrument(&source, &Options::new("Long fade").loops(points)).is_ok());
     }
 
     #[test]
@@ -3647,33 +3645,6 @@ mod tests {
         );
         // Below the shortest stroke the editor encodes, whatever the loop says.
         assert!(looped(MIN_FRAMES - 1, 1, Loop::new(10, 60)).is_err());
-    }
-
-    #[test]
-    fn a_looped_stroke_round_trips_through_the_decoder_exactly() {
-        let source = sine(180.0, 16_000.0, 60_000);
-        for predictor in [Predictor::Plain, Predictor::Minimizing] {
-            for points in [
-                Loop::new(8_192, 40_960),
-                Loop::new(8_192, 40_960).crossfade(4_096.0),
-            ] {
-                let file = instrument(
-                    &source,
-                    &Options::new("Looped").predictor(predictor).loops(points),
-                )
-                .unwrap();
-                let (at, stroke) = file.stroke_streams()[0];
-                let plan = looped(source.len(), 1, points).unwrap();
-                let q = quantize(&source, &plan, None);
-                let audio = codec::decode(stroke, at, codec::Layout::V2, file.file_peak().unwrap())
-                    .unwrap();
-                assert_eq!(audio.samples.len(), plan.fields);
-                let gain = 1i32 << q.shift;
-                for (f, (&want, &got)) in q.values.iter().zip(&audio.samples).enumerate() {
-                    assert_eq!(i32::from(got), want * gain, "{predictor:?} field {f}");
-                }
-            }
-        }
     }
 
     /// Widening from the back would finish in fewer, wider records, which the editor
@@ -3831,14 +3802,13 @@ mod tests {
                         continue;
                     };
                     let (at, stroke) = file.stroke_streams()[0];
-                    let walk = codec::walk(stroke, at, codec::Layout::V2).unwrap();
-                    let mark = walk.records.iter().find(|r| r.mark).unwrap();
+                    let [_, _, mark, terminator] = pointers(stroke, at, Layout::V2);
                     assert_eq!(
-                        (walk.terminator - mark.at) % PACKET_WORDS,
+                        (terminator - mark) % PACKET_WORDS,
                         0,
                         "loop {start}..{} under {predictor:?} covers {} words",
                         start + length,
-                        walk.terminator - mark.at
+                        terminator - mark
                     );
                     placed += 1;
                 }
@@ -3885,7 +3855,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stereo_stroke_round_trips_through_the_decoder_exactly() {
+    fn a_stereo_stroke_ends_on_a_terminator_stating_two_cells() {
         for predictor in [Predictor::Plain, Predictor::Minimizing] {
             let source = stereo(220.0, 1.5, 14_000.0, 30_000);
             let file = instrument(
@@ -3894,51 +3864,10 @@ mod tests {
             )
             .unwrap();
             let (at, stroke) = file.stroke_streams()[0];
-
-            let stream = codec::walk(stroke, at, codec::Layout::V2).unwrap();
-            assert_eq!(stream.channels, 2, "{predictor:?}");
-            assert_eq!(stream.cell, Some(2 * CELL), "{predictor:?}");
-            assert_eq!(&stroke[stroke.len() - 3..], &[0x80, 0, 48]);
-
-            let plan = plan(30_000, 2).unwrap();
-            let q = quantize(&source, &plan, None);
-            let audio =
-                codec::decode(stroke, at, codec::Layout::V2, file.file_peak().unwrap()).unwrap();
-            assert_eq!(audio.channels, 2);
-            assert_eq!(audio.samples.len(), plan.fields);
-            let gain = 1i32 << q.shift;
-            for (f, (&want, &got)) in q.values.iter().zip(&audio.samples).enumerate() {
-                assert_eq!(i32::from(got), want * gain, "{predictor:?} field {f}");
-            }
-        }
-    }
-
-    #[test]
-    fn each_channel_predicts_against_its_own_history() {
-        let frames = 20_000;
-        let source: Vec<i16> = (0..frames)
-            .flat_map(|k| {
-                let up = (k as i32 % 2048) - 1024;
-                [up as i16, -(up as i16)]
-            })
-            .collect();
-        let file = instrument(
-            &source,
-            &Options::new("Ramps")
-                .channels(2)
-                .predictor(Predictor::Minimizing),
-        )
-        .unwrap();
-        let (at, stroke) = file.stroke_streams()[0];
-        let audio =
-            codec::decode(stroke, at, codec::Layout::V2, file.file_peak().unwrap()).unwrap();
-        assert!(audio.differenced > 0, "nothing chose a predictor");
-
-        let plan = plan(frames, 2).unwrap();
-        let q = quantize(&source, &plan, None);
-        let gain = 1i32 << q.shift;
-        for (f, (&want, &got)) in q.values.iter().zip(&audio.samples).enumerate() {
-            assert_eq!(i32::from(got), want * gain, "field {f}");
+            let [_, _, _, terminator] = pointers(stroke, at, Layout::V2);
+            let last = (stroke.len() - HEADER_LEN) / 3 - 1;
+            assert_eq!(terminator, last, "{predictor:?}");
+            assert_eq!(&stroke[stroke.len() - 3..], &[0x80, 0, 48], "{predictor:?}");
         }
     }
 
@@ -3949,39 +3878,34 @@ mod tests {
             .into_iter()
             .flat_map(|l| [l, 0])
             .collect();
-        let file = instrument(&source, &Options::new("Panned").channels(2)).unwrap();
-        let (at, stroke) = file.stroke_streams()[0];
-        let audio =
-            codec::decode(stroke, at, codec::Layout::V2, file.file_peak().unwrap()).unwrap();
-        assert!(audio.samples.iter().step_by(2).any(|&v| v.abs() > 10_000));
-        assert!(audio.samples[1..].iter().step_by(2).all(|&v| v == 0));
+        let q = quantize(&source, &plan(frames, 2).unwrap(), None);
+        assert!(q
+            .values
+            .iter()
+            .step_by(2)
+            .any(|&v| (v << q.shift).abs() > 10_000));
+        assert!(q.values[1..].iter().step_by(2).all(|&v| v == 0));
     }
 
     #[test]
     fn a_stereo_stroke_loops_the_way_a_mono_one_does() {
         let source = stereo(180.0, 1.25, 16_000.0, 60_000);
         let points = Loop::new(8_192, 40_960).crossfade(2_048.0);
-        let file = instrument(&source, &Options::new("Looped").channels(2).loops(points)).unwrap();
+        let options = Options::new("Looped").channels(2).loops(points);
+        let file = instrument(&source, &options).unwrap();
         let (at, stroke) = file.stroke_streams()[0];
-        let walk = codec::walk(stroke, at, codec::Layout::V2).unwrap();
-        assert_eq!(walk.channels, 2);
-        let mark = walk.records.iter().find(|r| r.mark).unwrap();
-        assert_eq!((walk.terminator - mark.at) % PACKET_WORDS, 0);
-        let frames = (walk.fields - mark.first_field) as f64 / 2.0 * f64::from(codec::SOURCE_RATE)
+        let [_, _, mark, terminator] = pointers(stroke, at, Layout::V2);
+        assert!(codec::Head::from_word(word_at(stroke, Layout::V2, mark)).mark);
+        assert_eq!((terminator - mark) % PACKET_WORDS, 0);
+
+        let (plan, _, specs) = laid_out(&source, &options);
+        let mark = specs.iter().find(|s| s.mark).unwrap();
+        let frames = (plan.fields - mark.first) as f64 / 2.0 * f64::from(codec::SOURCE_RATE)
             / f64::from(codec::FIELD_RATE);
         assert!(
             (frames - 32_768.0).abs() < 1.0,
             "loop came back {frames} frames"
         );
-
-        let plan = looped(60_000, 2, points).unwrap();
-        let q = quantize(&source, &plan, None);
-        let audio =
-            codec::decode(stroke, at, codec::Layout::V2, file.file_peak().unwrap()).unwrap();
-        let gain = 1i32 << q.shift;
-        for (f, (&want, &got)) in q.values.iter().zip(&audio.samples).enumerate() {
-            assert_eq!(i32::from(got), want * gain, "field {f}");
-        }
     }
 
     #[test]
@@ -3999,50 +3923,6 @@ mod tests {
         let short = vec![0i16; MIN_FRAMES];
         assert!(instrument(&short, &Options::new("x")).is_ok());
         assert!(instrument(&short, &Options::new("x").channels(2)).is_err());
-    }
-
-    /// Every generation, mono and stereo. v4 stereo is the case that packs each
-    /// channel's half into its own words.
-    #[test]
-    fn every_generation_round_trips_through_the_decoder_exactly() {
-        for layout in [Layout::V2, Layout::V3, Layout::V4] {
-            for channels in [1u16, 2] {
-                let frames = 30_000;
-                let source: Vec<i16> = match channels {
-                    1 => sine(220.0, 14_000.0, frames),
-                    _ => stereo(220.0, 1.5, 14_000.0, frames),
-                };
-                let file = instrument(
-                    &source,
-                    &Options::new("Round trip")
-                        .layout(layout)
-                        .channels(channels)
-                        .predictor(Predictor::Minimizing),
-                )
-                .unwrap();
-                let (at, stroke) = file.stroke_streams()[0];
-                let plan = Plan::new(
-                    layout,
-                    frames,
-                    usize::from(channels),
-                    default_secondary_start(frames, None),
-                )
-                .unwrap();
-                let q = quantize(&source, &plan, None);
-                let audio = codec::decode(stroke, at, layout, file.file_peak().unwrap())
-                    .unwrap_or_else(|e| panic!("{layout:?} {channels}ch: {e}"));
-                assert_eq!(audio.channels, channels, "{layout:?} {channels}ch");
-                assert_eq!(audio.samples.len(), plan.fields, "{layout:?} {channels}ch");
-                let gain = 1i32 << q.shift;
-                for (f, (&want, &got)) in q.values.iter().zip(&audio.samples).enumerate() {
-                    assert_eq!(
-                        i32::from(got),
-                        want * gain,
-                        "{layout:?} {channels}ch field {f}"
-                    );
-                }
-            }
-        }
     }
 
     #[test]
@@ -4408,19 +4288,13 @@ mod tests {
 
     #[test]
     fn silence_codes_at_the_draft_width_throughout() {
-        let file = encoded(&vec![0i16; 44_100], Predictor::Plain);
-        let (at, stroke) = file.stroke_streams()[0];
-        let stream = codec::walk(stroke, at, codec::Layout::V2).unwrap();
-        assert!(stream.records.iter().all(|r| r.width == MIN_WIDTH));
-        assert!(stream
-            .records
-            .iter()
-            .all(|r| r.values.iter().all(|&v| v == 0)));
+        let source = vec![0i16; 44_100];
+        let options = Options::new("Test").predictor(Predictor::Plain);
+        let file = instrument(&source, &options).unwrap();
+        let (_, stroke) = file.stroke_streams()[0];
+        let (_, q, specs) = laid_out(&source, &options);
+        assert!(specs.iter().all(|s| s.width == MIN_WIDTH));
+        assert!(q.values.iter().all(|&v| v == 0));
         assert_eq!(codec::peak(stroke, codec::Layout::V2), Some(0));
-        assert!(codec::decode(stroke, at, codec::Layout::V2, peak_of(&file))
-            .unwrap()
-            .samples
-            .iter()
-            .all(|&s| s == 0));
     }
 }

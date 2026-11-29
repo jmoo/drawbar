@@ -991,7 +991,7 @@ mod tests {
 
     /// A held middle C loops, and an E6 that dies within 20 dB of the floor long before its key-up fades
     /// instead: its attack ends where the fade reaches silence, the fade is a region of
-    /// its own, and the built stroke ends in the silence it loops on.
+    /// its own, and its stroke loops, built from a recording that ends in silence.
     #[test]
     fn a_held_note_loops_and_a_dying_one_fades() {
         let dir = crate::edit::tests::scratch("piano-prep-sustain");
@@ -1078,7 +1078,23 @@ mod tests {
             .iter()
             .find(|s| s.root == 88 && s.bank_code() == 0)
             .unwrap();
-        let lane = &codec::decode(stroke, library.channels()).unwrap().lanes[0];
+        assert!(stroke.sustain().is_some(), "loops");
+        let (audio, marks, settings) = crate::wav::take(&path).unwrap();
+        let inputs = [nord_format::take::build::Take::stated(
+            take, &audio, &marks, &settings,
+        )];
+        let prepared = nord_format::take::build::prepared(
+            &inputs,
+            nord_format::formats::npno::Version::V6,
+            true,
+        )
+        .unwrap();
+        let encoded = prepared
+            .iter()
+            .map(|p| p.recording().unwrap().0)
+            .find(|r| r.root == 88 && r.bank.code() == 0)
+            .unwrap();
+        let lane = &encoded.channels[0];
         assert!(
             lane[lane.len() - 2_000..].iter().all(|&v| v == 0),
             "ends silent"

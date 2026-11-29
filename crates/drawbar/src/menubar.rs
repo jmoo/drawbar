@@ -259,7 +259,6 @@ fn checkable(command: Command) -> bool {
             | Command::AllFiles
             | Command::Recent(_)
             | Command::Theme(_)
-            | Command::Listen
     )
 }
 

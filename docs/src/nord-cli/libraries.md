@@ -11,7 +11,7 @@ For a one-zone instrument from a recording of middle C:
 
 ```sh
 nord sample encode c4.wav --root-key C4 -o marimba.nsmp
-nord sample verify --deep marimba.nsmp
+nord sample verify marimba.nsmp
 ```
 
 For several zones, keep the mapping in a Sample Editor project so you can
@@ -27,10 +27,6 @@ The project finds relative WAV paths from its own folder. Both commands write
 v2 by default. For v3 or v4, specify `--generation 3` or `--generation 4`
 and acknowledge the playback status with `--unverified`. [Sample format support](../getting-started/support.md#files).
 
-To extract the audio from an existing instrument, run
-`nord sample decode marimba.nsmp -o zones/`. You get one WAV per decoded zone.
-Read the summary for zones the decoder couldn't read.
-
 ## Pianos
 
 Inspect a library first to find which roots, banks and layers it holds. A
@@ -38,7 +34,6 @@ Inspect a library first to find which roots, banks and layers it holds. A
 
 ```sh
 nord piano inspect grand.npno --keys
-nord piano decode grand.npno --key C4 --bank attack --layer 0 -o c4.wav
 ```
 
 To make a smaller library, drop release recordings or limit the number of
@@ -55,8 +50,8 @@ Use `nord piano edit` to rename, retune or remap. For example,
 `nord piano edit grand.npno --name "My Grand" --tune C4=-2c -o tuned.npno`
 lowers middle C by about two cents. For a remap such as `--map C8=C7`, choose
 a destination root that the library actually contains. These edits, trimming
-and splitting preserve the retained audio. Use `nord piano verify --deep` with
-the resulting filename to check every stroke.
+and splitting preserve the retained audio. Use `nord piano verify` with
+the resulting filename to check the file.
 
 ## Building a piano library
 
@@ -77,8 +72,7 @@ nord piano inspect marimba.npno --keys
 
 The new library uses format 6. Use `--format 5` for an instrument that needs
 the older format. To borrow the playback settings and format of an existing
-library, pass `--template grand.npno`. To re-encode a library's own strokes,
-use `nord piano rebuild grand.npno -o rebuilt.npno`.
+library, pass `--template grand.npno`.
 
 An attack WAV with a sample loop repeats while its key is held. The build uses
 audio through the loop end. For pads and organs, use `--kind hybrid --no-decay`
@@ -98,7 +92,7 @@ and use `tine-take.wav` in place of `take.wav`.
 ```sh
 nord piano prep take.wav -o regions.wav
 nord piano build regions.wav --kind wurlitzer --name Wurli -o wurli.npno
-nord piano verify --deep wurli.npno
+nord piano verify wurli.npno
 ```
 
 `prep` writes a WAV with marks for attacks, loops, fades and releases. Read

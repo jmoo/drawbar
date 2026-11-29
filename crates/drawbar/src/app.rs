@@ -11,7 +11,6 @@ use crate::document::{Document, Editors};
 use crate::keyboard::Keyboard;
 use crate::library::Library;
 use crate::log::Log;
-use crate::midi::{Midi, Played};
 use crate::platform::Platform;
 use crate::queue::Queue;
 use crate::shell::{pressed_inside, Dock, Shell};
@@ -174,8 +173,6 @@ pub struct DrawbarApp {
     pub(crate) zoom: Zoom,
     /// What the display and the window allowed the zoom to be, as of this frame.
     pub(crate) room: Room,
-    /// The MIDI controllers listened to, whichever tab is in front.
-    pub(crate) midi: Midi,
     pub(crate) splash: crate::splash::Splash,
     /// Whether the About box is showing. Not kept between sessions.
     pub(crate) about: bool,
@@ -310,7 +307,6 @@ impl DrawbarApp {
             theme,
             zoom,
             room: Room::of(&cc.egui_ctx),
-            midi: Midi::default(),
             splash: crate::splash::Splash::new(&cc.egui_ctx),
             about: false,
             report: None,
@@ -353,8 +349,6 @@ impl DrawbarApp {
             app.library.restore(storage);
             app.browser.folders.all_files =
                 storage.get_string(crate::folders::ALL_FILES_KEY).as_deref() == Some("true");
-            #[cfg(not(target_arch = "wasm32"))]
-            app.midi.restore(storage, &cc.egui_ctx);
         }
         match older {
             Found::Nothing => {}
@@ -1104,8 +1098,6 @@ impl eframe::App for DrawbarApp {
         // store.
         self.shell.keep(storage);
         self.library.keep(storage);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.midi.keep(storage);
     }
 
     /// eframe calls this once at exit, after `save`.
@@ -1220,10 +1212,6 @@ impl eframe::App for DrawbarApp {
         for id in kept {
             crate::device::link_kept(&self.device.state, &mut self.workspace, id);
         }
-        self.midi.report(&mut self.log);
-        // ⚠️ Drained every frame, whatever is in front, so keys played over the library
-        // or the keyboard are dropped instead of sounding when a document comes forward.
-        let played = self.midi.played(ctx.input(|input| input.time));
         arrived.extend(self.take_dropped_files(ctx));
         arrived.extend(self.take_picked());
         if self.device.take_failed() && self.workspace.give_up_bundle() {
@@ -1304,7 +1292,7 @@ impl eframe::App for DrawbarApp {
         self.status_line(ctx, &mut acts);
         self.browser_card(ctx, &mut acts);
         self.inspector_cards(ctx, &mut acts);
-        self.center(ctx, &played, &mut acts);
+        self.center(ctx, &mut acts);
         if self.shell.log_open {
             self.shell.log_open =
                 self.log
@@ -1381,9 +1369,7 @@ impl DrawbarApp {
 
     /// The row of tabs between the two panel toggles, and the front tab's view in the
     /// document card under it.
-    ///
-    /// Keys `played` on a MIDI controller reach only the key map of the front document.
-    fn center(&mut self, ctx: &egui::Context, played: &Played, acts: &mut Vec<browser::Act>) {
+    fn center(&mut self, ctx: &egui::Context, acts: &mut Vec<browser::Act>) {
         let gutter = crate::panel::GUTTER as i8;
         let margin = egui::Margin {
             left: gutter,
@@ -1433,7 +1419,7 @@ impl DrawbarApp {
                             &self.tabs,
                         ));
                     }
-                    Spot::Document(id) => self.open_document(ui_, id, played, acts),
+                    Spot::Document(id) => self.open_document(ui_, id, acts),
                 }
                 crate::shell::round_off(ui, rect);
             });
@@ -1469,13 +1455,7 @@ impl DrawbarApp {
 
     /// A document owns its own room: the header is full bleed and the body inside it
     /// keeps the margin.
-    fn open_document(
-        &mut self,
-        ui: &mut egui::Ui,
-        id: u64,
-        played: &Played,
-        acts: &mut Vec<browser::Act>,
-    ) {
+    fn open_document(&mut self, ui: &mut egui::Ui, id: u64, acts: &mut Vec<browser::Act>) {
         let sync = self
             .library
             .synced(&self.workspace, &self.device, &self.queue);
@@ -1483,7 +1463,6 @@ impl DrawbarApp {
             queue: &self.queue,
             sync: &sync,
             tags: self.browser.tags(),
-            played,
             builds: &self.builds,
             folders: &self.browser.folders,
         };
@@ -3587,9 +3566,7 @@ mod tests {
                 ..Default::default()
             };
             let output = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    app.open_document(ui, id, &Played::default(), &mut acts)
-                });
+                egui::CentralPanel::default().show(ctx, |ui| app.open_document(ui, id, &mut acts));
             });
             (output, acts)
         };
