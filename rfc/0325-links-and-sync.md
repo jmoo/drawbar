@@ -107,7 +107,10 @@ cannot disagree.
 
 ### The link
 
-The library stores `links`, a set per file with one member per keyboard:
+The library stores a file's links under two keys. `links` is a set: each member
+is a link on one keyboard as it was made, and for a link to a slot a mark no other link
+has. `links agreed` is one value per file: for each link whose file and slot have
+agreed again since, what it holds now.
 
 ```rust
 struct Keyboard { model: String, serial: Option<String> }
@@ -115,6 +118,8 @@ struct Link { keyboard: Keyboard, held: Option<Held> }
 struct Held { class, spot: Spot, name: String, base: Print, past: Vec<u32> }
 enum Spot { At { bank, slot }, Named(String) }
 struct Print { crc: u32, len: u32 }
+struct Member { ..Link, mark: Option<String> }    // a member of `links`
+struct Since { of: String, n: u32, held: Held }   // an entry of `links agreed`
 ```
 
 - **Keyboard.** One that reports no serial is every keyboard of its model. The
@@ -129,8 +134,40 @@ struct Print { crc: u32, len: u32 }
   history there is. Confirmed on hardware.
 - **Name.** The name an addressed slot had at the last agreement. It tells a changed
   sound from a different sound in the same slot.
-- **`held: None`** records an Unlink, so the automatic rules leave the file alone on
-  that keyboard.
+- **`held: None`** records an Unlink from the row menu, so the automatic rules leave
+  the file alone on that keyboard. An `Unlink` in the Sync sheet, and a slot another
+  file took, remove the member.
+
+A member of `links` is made when the file is linked to a slot or kept off a keyboard,
+and goes when it is linked to another slot there or unlinked. A Sync that keeps the slot replaces `links agreed`
+in place, so a file synced many times keeps one write there, and one under `links` for
+each link made. Where two computers each left a member on one keyboard, the greater by
+its stored text is the file's link, whatever entries each has read, and the next write
+for that keyboard removes the other.
+
+An entry of `links agreed` stands for the member whose mark is its `of`. A mark is the
+128 random bits a running drawbar drew when it started, with a count of the marks it
+gave before. A link made again is a new member with a new mark, at the same slot and
+contents or not, so no entry left by a link since unlinked names it. A member no entry
+names stands as it was made. A keep-off has no mark, and nothing stands for it.
+
+`n` is one more than the count of the entry that stood for the member where the write
+was made. Of the entries with one mark the highest count stands, and of equal counts,
+as where two computers each synced one slot without the other's write, the greater by
+its stored text. A write of a file's links stores the whole list: for each mark the
+entry that stands, among every value the computers left apart. So a write of a
+file's links only moves what is stored for a mark to a greater entry, a copy of an
+earlier agreement never outranks a later one, and every computer settles on the same
+entry. Kept apart lists a change to `links agreed` and takes none of it, and an undo or
+redo that sets it back is followed by a write, in a change of its own, of the greatest
+entries again. An entry is kept though no member has its mark, since the member may
+not have arrived yet, and the library does not say which members were removed: a file
+keeps one entry for each link it ever had that was synced. An entry whose `held` this
+drawbar cannot read still counts: the file shows as kept off that keyboard, and a
+change to its link there is refused. One whose mark or count it cannot read is kept as
+it is. A count cannot pass 4,294,967,295, and a Sync that would is refused. A value
+that is no list holds no entry, hides none of a list stored beside it, and is replaced
+by the next write, so a change to the shape of the whole value would take a new key.
 
 One file is linked to a slot. Two computers can each link a different file to one
 slot before their libraries merge. One pass then keeps the file that holds the slot's
@@ -239,6 +276,39 @@ bundle unpacked into the library exports again with what its programs play.
   overwrites the other computer's version.
 - A file edited back to bytes it held before reads as older than its slot, and Sync
   offers the slot's version. Turning the row to `↑` sends the file.
+- Where two computers each synced one slot before their libraries merged, one
+  agreement is dropped. The link stays, and the row can read as changed until the
+  next Sync.
+- A change made to a record another computer has already joined away is lost, whether a
+  Sync, an Unlink or a link to another slot: the file's link is as it was before. A
+  computer that has read both records and not yet joined them refuses a change to the
+  record that goes, and to a link that record holds. One computer is in that state
+  after Redo of the tag that first recorded a file, until it next reads the folder.
+- Undo of the tag that first recorded a file gives the file's links to a new record. A
+  link change another computer made to the old record, not having read the undo, stays
+  there and is lost. Redo brings the old record back with the links it had, so a link
+  another computer has since unlinked, kept off or moved can show again.
+- Undo of a file's deletion puts back one value of `links agreed`. Where two computers'
+  values still stood apart at the deletion, the entries of the other are lost. The write
+  that follows an undo can fail, and none follows an undo that was interrupted and
+  finished later: what the undo put back then stands, over a Sync another computer made
+  meanwhile.
+- A link change is stored as it was asked. One asked from a view older than an Unlink
+  and a new link to the same slot gives the new link the old one's history.
+- Kept apart lists what a link agreed on as a change that cannot be taken, so a Sync
+  made on a forked computer is not taken with its other changes, and the row can read
+  as changed until the next Sync. Where only a take settles such a change, as after one
+  copy of a copied drawbar closed before the other wrote, the library reads the link as
+  it was made, and taking the change leaves it so.
+- Linking a file to a slot another file holds unlinks the other in the same change.
+  Where the new link is refused, the unlink still lands: neither file holds the slot,
+  and one line says why.
+- `links` gains a member each time a file is linked to a slot: at its first link, at a
+  link to another slot, and at a link made again after an Unlink. It gains one more at
+  the file's first Unlink from the row menu on a keyboard. The library keeps a removed
+  member for good, and `links agreed` keeps the entry of each link that was synced. A
+  Sync that keeps the slot adds none. A piano or sample is linked by its name, so
+  sending one under a new name is a link to another slot.
 - A change made at the panel while drawbar is attached shows at the next Sync press,
   or as a refused write.
 - Every press reads every list. That is quick on an Electro 5 and unmeasured on
@@ -247,8 +317,12 @@ bundle unpacked into the library exports again with what its programs play.
   attach and as sends land, so Redo can end with no change of the user's. Nothing is
   shown; Redo is no longer offered.
 - drawbar 0.12.0 does not know links. Where it shares a library with a drawbar that
-  stores them, it refuses to undo deleting a linked file and reports a fault. Every
-  drawbar sharing a library has to be updated together.
+  stores them, it refuses to undo deleting a linked file and reports a fault, and a
+  join it makes of two records of one file drops the links of the record joined away.
+  Every drawbar sharing a library has to be updated together.
+- A member of `links` this drawbar cannot read is left as it is stored and not shown.
+  The file reads as not linked on that keyboard, and can be linked there again beside
+  it.
 - Plays rests on a hash confirmed on one model with ASCII names.
 
 ## Rationale and alternatives
@@ -263,6 +337,7 @@ bundle unpacked into the library exports again with what its programs play.
 | Keep every version's bytes, with Restore | The store's trash is trimmed, so it is not a history. A bounded version store is a design of its own |
 | Store what each program plays | The name hash derives it, and a stored relation could disagree with the names |
 | Bring pianos and samples in from the keyboard | Large reads of objects the panel cannot edit. Copy to this computer does it on request |
+| Rewrite the member of `links` on each Sync | A set keeps every member it ever held, so a file would keep one more write for good at each Sync |
 | Separate flows: a send review, a sheet on attach, and a pick for each conflict | This was built first. A send could be refused at write time, and the user then had to find the file, read its mark and pick, across three surfaces. One sheet with a direction per row replaced all three |
 
 **Why the sheet freezes a plan.** An earlier build recomputed the rows after the

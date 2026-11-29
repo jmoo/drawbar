@@ -9992,7 +9992,11 @@ fn a_file_two_drawbars_each_linked_unseen_on_one_keyboard_shows_one_link_to_both
     there.refresh();
     here.refresh();
     let shown = here.links(here.only());
-    assert_eq!(shown.len(), 1, "{shown:?}");
+    let either = [program_at(6), program_at(9)].map(Some);
+    assert!(
+        matches!(&shown[..], [link] if either.contains(&link.held)),
+        "one of the two links: {shown:?}"
+    );
     assert_eq!(there.links(there.only()), shown);
     here.close();
     there.close();
@@ -10091,6 +10095,43 @@ fn undoing_a_tag_after_another_drawbar_linked_the_file_keeps_the_link() {
     assert_eq!(here.worn(grand), Vec::<String>::new());
     assert_eq!(held_on(&here, "A1"), Some(program_at(6)));
     assert_eq!(held_on(&here, "B2"), Some(program_at(9)));
+}
+
+/// How many writes the library's hidden folder holds under `links`, and under
+/// `links agreed`, once every drawbar has closed.
+fn stored_links(root: &Temp) -> (usize, usize) {
+    let mut held = (0, 0);
+    let mut dirs = vec![root.at(".drawbar")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
+            held.0 += text.matches(r#""key":"links""#).count();
+            held.1 += text.matches(r#""key":"links agreed""#).count();
+        }
+    }
+    held
+}
+
+#[test]
+fn a_file_synced_again_and_again_keeps_one_write_under_each_key_of_links() {
+    let root = Temp::new();
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let mut session = Session::listed(&root);
+    let grand = session.only();
+    for crc in 1..=20 {
+        session.link(grand, &electro("A1"), synced(6, 1..=crc));
+    }
+    session.close();
+    let again = Session::listed(&root);
+    let last = synced(6, 1..=20);
+    assert_eq!(held_on(&again, "A1"), Some(last), "the last agreement");
+    again.close();
+    assert_eq!(stored_links(&root), (1, 1), "members, agreed");
 }
 
 #[test]
@@ -10205,25 +10246,166 @@ fn a_file_linked_again_at_one_slot_is_not_read_by_what_it_agreed_on_before_it_wa
     }
 }
 
+#[test]
+fn a_file_moved_to_another_slot_here_is_not_read_by_what_its_old_slot_agreed_on_elsewhere() {
+    let (root, other) = (Temp::new(), Temp::new());
+    let [mut here, mut there] = linked_on_two(&root, &other);
+    let (ours, theirs) = (here.only(), there.only());
+    there.link(theirs, &electro("A1"), synced(6, 1..=2));
+    here.link(ours, &electro("A1"), program_at(2));
+    here.refresh();
+    there.refresh();
+    for session in [&here, &there] {
+        assert_eq!(held_on(session, "A1"), Some(program_at(2)));
+        assert_eq!(held_on(session, "B2"), Some(program_at(9)));
+    }
+}
+
+/// Each step of a link's life, taken by a drawbar that then closes, and how many writes
+/// the library holds after it under `links` and under `links agreed`.
+#[test]
+fn a_link_made_and_the_first_keep_off_each_add_a_member_and_a_sync_or_an_unlink_adds_none() {
+    let root = Temp::new();
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let a1 = electro("A1");
+    let step = |change: &dyn Fn(&mut Session, u64)| {
+        let mut session = Session::listed(&root);
+        let grand = session.only();
+        change(&mut session, grand);
+        session.close();
+        stored_links(&root)
+    };
+    let held = [
+        step(&|session, id| session.link(id, &a1, program_at(6))),
+        step(&|session, id| session.link(id, &a1, synced(6, 1..=1))),
+        step(&|session, id| session.link(id, &a1, synced(6, 1..=9))),
+        step(&|session, id| session.unlink(id, &a1, false)),
+        step(&|session, id| session.link(id, &a1, program_at(6))),
+        step(&|session, id| session.link(id, &a1, program_at(2))),
+        step(&|session, id| session.link(id, &a1, program_at(6))),
+        step(&|session, id| session.unlink(id, &a1, true)),
+        step(&|session, id| session.link(id, &a1, program_at(6))),
+        step(&|session, id| session.unlink(id, &a1, false)),
+        step(&|session, id| session.link(id, &a1, synced(6, 1..=1))),
+        step(&|session, id| session.unlink(id, &a1, true)),
+        step(&|session, id| session.link(id, &a1, program_at(6))),
+    ];
+    let members = [1, 1, 1, 1, 2, 3, 4, 5, 6, 6, 7, 7, 8];
+    let agreed = [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
+    assert_eq!(held.map(|(members, _)| members), members);
+    assert_eq!(held.map(|(_, agreed)| agreed), agreed);
+}
+
+/// Two drawbars that take turns syncing one file, each reading the other's turn first,
+/// hold as many writes after twenty turns as after ten.
+#[test]
+fn two_drawbars_syncing_one_file_in_turn_add_no_write_as_they_go_on() {
+    let held_after = |turns: u32| {
+        let (root, other) = (Temp::new(), Temp::new());
+        let [mut here, mut there] = linked_on_two(&root, &other);
+        for turn in 1..=turns {
+            let session = match turn % 2 {
+                0 => &mut here,
+                _ => &mut there,
+            };
+            session.refresh();
+            let id = session.only();
+            session.link(id, &electro("A1"), synced(6, 1..=turn));
+        }
+        here.refresh();
+        let last = held_on(&here, "A1").expect("linked");
+        assert_eq!(last.base.crc, turns, "the last turn");
+        here.close();
+        there.close();
+        stored_links(&root)
+    };
+    let ten = held_after(10);
+    assert!(ten.0 > 0 && ten.1 > 0, "counted: {ten:?}");
+    assert_eq!(ten, held_after(20));
+}
+
+/// A piano is linked by the name the keyboard keeps it under, here on a keyboard that
+/// reports no serial. A Sync that sends it under that name adds no member; one that sends
+/// it under another name is a link to another slot.
+#[test]
+fn a_piano_synced_under_its_name_keeps_its_member_and_under_another_name_gains_one() {
+    let root = Temp::new();
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let keyboard = Keyboard {
+        model: "Nord Electro 5".into(),
+        serial: None,
+    };
+    let piano = |name: &str, crc| {
+        let at = Location { bank: 0, slot: 0 };
+        Held::new(ObjectClass::Piano, at, name, print(crc)).unwrap()
+    };
+    let mut session = Session::listed(&root);
+    let id = session.only();
+    session.link(id, &keyboard, piano("Grand", 1));
+    session.link(id, &keyboard, piano("Grand", 1).agreed(print(2), "Grand"));
+    session.close();
+    assert_eq!(stored_links(&root), (1, 1), "members, agreed");
+
+    let mut session = Session::listed(&root);
+    let id = session.only();
+    let linked = session.bench.workspace.get(id).unwrap().held_on(&keyboard);
+    assert_eq!(linked, Some(&piano("Grand", 1).agreed(print(2), "Grand")));
+    session.link(id, &keyboard, piano("Grand Lid", 2));
+    session.close();
+    assert_eq!(stored_links(&root).0, 2, "members");
+}
+
+/// A program slot renamed on the keyboard changes only the name its link records: the
+/// member stays, and the name goes with what the two agreed on.
+#[test]
+fn a_slot_renamed_on_the_keyboard_keeps_its_member() {
+    let root = Temp::new();
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let at = Location { bank: 0, slot: 6 };
+    let named = |name: &str| Held::new(ObjectClass::Program, at, name, print(7)).unwrap();
+    let mut session = Session::listed(&root);
+    let id = session.only();
+    session.link(id, &electro("A1"), named("Lead"));
+    session.link(id, &electro("A1"), named("Lead").agreed(print(7), "Solo"));
+    session.close();
+    let again = Session::listed(&root);
+    assert_eq!(held_on(&again, "A1"), Some(named("Solo")));
+    again.close();
+    assert_eq!(stored_links(&root), (1, 1), "members, agreed");
+}
+
 /// The link `made` once its file and slot agreed on each checksum of `crcs` in turn.
 fn agreed_on(made: Held, crcs: &[u32]) -> Held {
     let agreed = |held: Held, crc: &u32| held.agreed(print(*crc), "");
     crcs.iter().fold(made, agreed)
 }
 
-/// Both drawbars read A1 as agreed on `seen`. This one then syncs it on through `since`
-/// while the other, not having read that, syncs B2 and so stores the file's links with
-/// its copy of the older agreement. The sessions, and A1 as synced here.
+/// How many times a link is stored before another drawbar reads it, in the tests of a
+/// later agreement meeting a copy of an earlier one. The later one is stored once more:
+/// after 1 its entry's text sorts after the copy's, and after 9 before it.
+const STORED: [u32; 2] = [1, 9];
+
+/// Both drawbars read A1 as agreed on `seen`, which this one stored `stored` times, an
+/// odd number, turning it back to the link as it was made between. This one then syncs
+/// it on through `since` while the other, not having read that, syncs B2 and so stores
+/// the file's links with its copy of the older agreement. The sessions, and A1 as synced
+/// here.
 fn synced_past_a_copy(
-    root: &Temp,
-    other: &Temp,
+    [root, other]: [&Temp; 2],
     seen: &[u32],
     since: &[u32],
+    stored: u32,
 ) -> ([Session; 2], Held) {
     let [mut here, mut there] = linked_on_two(root, other);
     let (ours, theirs) = (here.only(), there.only());
     let before = agreed_on(program_at(6), seen);
-    here.link(ours, &electro("A1"), before.clone());
+    for turn in 1..=stored {
+        let held = match turn % 2 {
+            1 => before.clone(),
+            _ => program_at(6),
+        };
+        here.link(ours, &electro("A1"), held);
+    }
     there.refresh();
     let after = agreed_on(before, since);
     here.link(ours, &electro("A1"), after.clone());
@@ -10233,21 +10415,137 @@ fn synced_past_a_copy(
     ([here, there], after)
 }
 
+/// A forked writer's branch holds a tag and a Sync of a link, and the library has synced
+/// that link on since. The branch lists the Sync as a change that cannot be taken, so it
+/// stays to be dismissed. Taking the branch takes its tag and leaves the link as the
+/// library has it.
+#[test]
+fn taking_changes_kept_apart_leaves_what_a_link_agreed_on_since() {
+    let root = Temp::new();
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let mut first = Session::open(&root);
+    let grand = first.only();
+    first.link(grand, &electro("A1"), program_at(6));
+    first.close();
+    let copy = Temp::new();
+    copy_tree(&root.local(), &copy.0);
+    let mut here = Session::open(&root);
+    let mut there = Session::open_at(&root, &copy.0);
+    let (ours, theirs) = (here.only(), there.only());
+    here.link(ours, &electro("A1"), synced(6, 1..=1));
+    here.tag(&[ours], "Here");
+    there.tag(&[theirs], "There");
+    here.settle();
+    there.settle();
+    assert_eq!(held_on(&here, "A1"), Some(program_at(6)), "kept apart");
+    let later = synced(6, 1..=2);
+    here.link(ours, &electro("A1"), later.clone());
+
+    let kept = here.kept("gains the tag “Here”");
+    let mut rows = kept.rows.iter();
+    let agreed = rows.find(|row| row.said.contains("links agreed"));
+    assert!(!agreed.expect("listed").takes, "{:?}", kept.rows);
+    here.take_kept(kept.run, Vec::new());
+    assert_eq!(here.said("did not change as asked"), 0);
+    assert_eq!(here.worn(ours), ["Here"]);
+    assert_eq!(held_on(&here, "A1"), Some(later));
+    here.dismiss_kept(kept.run);
+    let left = here.bench.browser.folders.kept().iter();
+    assert_eq!(left.filter(|left| left.run == kept.run).count(), 0);
+}
+
+/// A forked writer's branch made an entity of a file, tagged it, and synced a link of
+/// it. A take that names only the Sync, which cannot be taken, takes nothing: the entity
+/// is not made without its tag.
+#[test]
+fn a_take_that_names_only_what_a_link_agreed_on_takes_nothing() {
+    let root = Temp::new();
+    for name in ["Grand.ne5p", "Reed.ne5p"] {
+        fs::write(root.at(name), Fresh::Program.bytes().unwrap()).unwrap();
+    }
+    let mut first = Session::open(&root);
+    first.tag(&[first.named("Grand.ne5p")], "New");
+    first.close();
+    let copy = Temp::new();
+    copy_tree(&root.local(), &copy.0);
+    let mut here = Session::open(&root);
+    let mut there = Session::open_at(&root, &copy.0);
+    let reed = here.named("Reed.ne5p");
+    here.tag(&[reed], "Here");
+    here.link(reed, &electro("A1"), program_at(6));
+    here.link(reed, &electro("A1"), synced(6, 1..=1));
+    there.tag(&[there.named("Grand.ne5p")], "There");
+    here.settle();
+    there.settle();
+
+    let kept = here.kept("links agreed");
+    let mut rows = kept.rows.iter();
+    let agreed = rows.find(|row| row.said.contains("links agreed"));
+    here.take_kept(kept.run, vec![agreed.expect("listed").key.clone()]);
+    assert_eq!(here.kept("links agreed").rows, kept.rows);
+}
+
+/// A drawbar's own data is copied, and both copies sync a link the library held as
+/// synced. The first closes before the second writes, so what it agreed on replaced an
+/// agreement the library no longer holds: the library reads the link as made, and only
+/// taking that change settles it. Taken after a Sync made since, it leaves that Sync, and
+/// the cards can then be dismissed.
+#[test]
+fn a_link_agreement_only_a_take_settles_is_settled_as_the_library_holds_it() {
+    let root = Temp::new();
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let mut first = Session::open(&root);
+    let grand = first.only();
+    first.link(grand, &electro("A1"), program_at(6));
+    first.link(grand, &electro("A1"), synced(6, 1..=1));
+    first.close();
+    let copy = Temp::new();
+    copy_tree(&root.local(), &copy.0);
+    let mut here = Session::open(&root);
+    let mut there = Session::open_at(&root, &copy.0);
+    let (ours, theirs) = (here.only(), there.only());
+    here.link(ours, &electro("A1"), synced(6, 1..=2));
+    here.link(ours, &electro("A1"), synced(6, 1..=3));
+    here.close();
+    there.link(theirs, &electro("A1"), synced(6, 1..=4));
+    there.close();
+
+    let mut here = Session::open(&root);
+    here.settle();
+    assert_eq!(held_on(&here, "A1"), Some(program_at(6)), "as made");
+    let since = program_at(6).agreed(print(9), "");
+    here.link(here.only(), &electro("A1"), since.clone());
+    let kept = here.bench.browser.folders.kept().to_vec();
+    let forgotten = |kept: &crate::folders::Kept| kept.rows.iter().any(|row| row.forgotten);
+    let card = kept.iter().find(|kept| forgotten(kept)).expect("one");
+    assert!(card.rows[0].takes, "{:?}", card.rows);
+    here.take_kept(card.run, vec![card.rows[0].key.clone()]);
+    assert_eq!(here.said("did not change as asked"), 0);
+    assert_eq!(held_on(&here, "A1"), Some(since));
+    for kept in here.bench.browser.folders.kept().to_vec() {
+        assert!(!forgotten(&kept), "{:?}", kept.rows);
+        here.dismiss_kept(kept.run);
+    }
+    assert_eq!(here.bench.browser.folders.kept(), []);
+}
+
 /// A slot synced to another version, back, and to the other again: the last agreement
 /// and the one before each know the other's base. The copy another drawbar's write
 /// carries does not stand for the later one, so the slot going back reads as older.
 #[test]
 fn a_sync_outranks_the_copy_of_the_agreement_it_grew_from_though_each_knows_the_other() {
-    let (root, other) = (Temp::new(), Temp::new());
-    let ([here, there], after) = synced_past_a_copy(&root, &other, &[1, 7], &[1]);
-    for session in [&here, &there] {
-        let held = held_on(session, "A1").expect("linked");
-        assert_eq!(held, after);
-        let back = There::Holds {
-            crc: Some(7),
-            len: 121,
-        };
-        assert_eq!(standing(&held, Some(print(1)), back), Standing::Ahead);
+    for stored in STORED {
+        let (root, other) = (Temp::new(), Temp::new());
+        let ([here, there], after) = synced_past_a_copy([&root, &other], &[1, 7], &[1], stored);
+        for session in [&here, &there] {
+            let held = held_on(session, "A1").expect("linked");
+            assert_eq!(held, after, "{stored}");
+            let back = There::Holds {
+                crc: Some(7),
+                len: 121,
+            };
+            assert_eq!(standing(&held, Some(print(1)), back), Standing::Ahead);
+        }
     }
 }
 
@@ -10255,21 +10553,24 @@ fn a_sync_outranks_the_copy_of_the_agreement_it_grew_from_though_each_knows_the_
 /// write carries a copy of, and that copy orders greater.
 #[test]
 fn a_sync_outranks_the_copy_of_an_agreement_its_history_has_forgotten() {
-    let (root, other) = (Temp::new(), Temp::new());
-    let since: Vec<u32> = (2..=10).collect();
-    let ([mut here, mut there], after) = synced_past_a_copy(&root, &other, &[200], &since);
-    assert!(!after.knew(200), "forgotten");
-    for session in [&here, &there] {
-        assert_eq!(held_on(session, "A1"), Some(after.clone()));
+    for stored in STORED {
+        let (root, other) = (Temp::new(), Temp::new());
+        let since: Vec<u32> = (2..=10).collect();
+        let ([mut here, mut there], after) =
+            synced_past_a_copy([&root, &other], &[200], &since, stored);
+        assert!(!after.knew(200), "forgotten");
+        for session in [&here, &there] {
+            assert_eq!(held_on(session, "A1"), Some(after.clone()), "{stored}");
+        }
+        let theirs = there.only();
+        there.link(theirs, &electro("C3"), program_at(3));
+        here.refresh();
+        here.close();
+        there.close();
+        let again = Session::listed(&root);
+        assert_eq!(held_on(&again, "A1"), Some(after), "{stored}");
+        assert_eq!(held_on(&again, "C3"), Some(program_at(3)));
     }
-    let theirs = there.only();
-    there.link(theirs, &electro("C3"), program_at(3));
-    here.refresh();
-    here.close();
-    there.close();
-    let again = Session::listed(&root);
-    assert_eq!(held_on(&again, "A1"), Some(after));
-    assert_eq!(held_on(&again, "C3"), Some(program_at(3)));
 }
 
 /// Neither drawbar sees the other: one syncs the link as it was, the other unlinks it and
@@ -10289,6 +10590,62 @@ fn a_link_made_again_here_is_not_read_by_a_sync_of_the_one_it_replaced_elsewhere
     for session in [&here, &there] {
         assert_eq!(held_on(session, "A1"), Some(again.clone()));
     }
+}
+
+/// A link synced three times, unlinked or kept off, made again at the same slot and base
+/// and synced once, while the other drawbar, which read only the three, syncs another
+/// keyboard and so stores what it read again.
+#[test]
+fn a_link_made_again_as_it_was_first_made_is_not_read_by_what_the_one_before_it_agreed_on() {
+    for apart in [false, true] {
+        let (root, other) = (Temp::new(), Temp::new());
+        let [mut here, mut there] = linked_on_two(&root, &other);
+        let (ours, theirs) = (here.only(), there.only());
+        for crc in 1..=3 {
+            here.link(ours, &electro("A1"), synced(6, 1..=crc));
+        }
+        there.refresh();
+        here.unlink(ours, &electro("A1"), apart);
+        here.link(ours, &electro("A1"), program_at(6));
+        let again = program_at(6).agreed(print(50), "");
+        here.link(ours, &electro("A1"), again.clone());
+        there.link(theirs, &electro("B2"), synced(9, 1..=1));
+        assert_eq!(held_on(&there, "A1"), Some(synced(6, 1..=3)), "apart");
+        here.refresh();
+        there.refresh();
+        for session in [&here, &there] {
+            assert_eq!(held_on(session, "A1"), Some(again.clone()), "{apart}");
+            assert_eq!(held_on(session, "B2"), Some(synced(9, 1..=1)));
+        }
+        here.close();
+        there.close();
+        let after = Session::listed(&root);
+        assert_eq!(held_on(&after, "A1"), Some(again), "{apart}");
+    }
+}
+
+/// One drawbar unlinks a file while the other, not seeing that, syncs it. Once each has
+/// read the other, the file is linked again to the same slot at the same base.
+#[test]
+fn a_link_made_again_after_a_sync_of_the_unlinked_one_elsewhere_reads_as_it_is_made() {
+    let (root, other) = (Temp::new(), Temp::new());
+    let [mut here, mut there] = linked_on_two(&root, &other);
+    let (ours, theirs) = (here.only(), there.only());
+    here.unlink(ours, &electro("A1"), false);
+    there.link(theirs, &electro("A1"), synced(6, 1..=1));
+    here.refresh();
+    there.refresh();
+    for session in [&here, &there] {
+        assert_eq!(held_on(session, "A1"), None, "unlinked");
+    }
+    here.link(ours, &electro("A1"), program_at(6));
+    there.refresh();
+    for session in [&here, &there] {
+        assert_eq!(held_on(session, "A1"), Some(program_at(6)));
+    }
+    here.close();
+    there.close();
+    assert_eq!(held_on(&Session::listed(&root), "A1"), Some(program_at(6)));
 }
 
 /// toshokan refuses the undo of the change that made an entity once another drawbar

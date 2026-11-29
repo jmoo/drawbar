@@ -1,23 +1,157 @@
 //! What drawbar keeps in a library's toshokan root: its keys, where the root is, and
 //! the identity toshokan binds files by.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use nord_usb::{Location, ObjectClass};
 use serde::{Deserialize, Serialize};
 use toshokan::env::{Blake3, Digest};
 use toshokan::io::Range;
-use toshokan::{Identify, Identity, Layout, Register, RelPath, Schema, Set};
+use toshokan::{Identify, Identity, Layout, Raw, Register, RelPath, Schema, Set};
 
 use super::LibPath;
-use crate::link::Link;
+use crate::link::{Held, Keyboard, Link};
 use crate::workspace::Origin;
 
 /// The tags on an asset, by name.
 pub const TAGS: Set<String> = Set::new("tags");
 
-/// The slot an asset is linked to on each keyboard. A file has at most one member per
-/// keyboard; of two that writers left apart, readers take the greatest, and the next write
-/// of the file's links keeps that one alone.
-pub const LINKS: Set<Link> = Set::new("links");
+/// The slot an asset is linked to on each keyboard: each member a link as it was made.
+/// What its file and slot agree on since is under [`AGREED`]. Of two members writers
+/// left on one keyboard, the greater as stored is the file's link ([`members`]).
+pub const LINKS: Set<Member> = Set::new("links");
+
+/// Which link a [`Member`] is: text no other link made has.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+pub struct Mark(String);
+
+/// The marks one running drawbar gives the links it makes: the 128 random bits it drew
+/// when it started, and how many marks it gave before.
+pub struct Marks {
+    instance: u128,
+    given: u64,
+}
+
+impl Marks {
+    pub fn new(instance: u128) -> Marks {
+        Marks { instance, given: 0 }
+    }
+
+    pub fn next(&mut self) -> Mark {
+        let mark = Mark(format!("{:032x}-{}", self.instance, self.given));
+        self.given += 1;
+        mark
+    }
+}
+
+/// A member of [`LINKS`]: a link as it was made.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+pub struct Member {
+    pub keyboard: Keyboard,
+    pub held: Option<Held>,
+    /// None on a keep-off, which nothing stands for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<Mark>,
+}
+
+/// The members of [`LINKS`] among `stored` that this build can read, each as stored and
+/// as read, in the order of their text: the last on a keyboard is the file's link there.
+pub fn members(stored: impl IntoIterator<Item = Raw>) -> Vec<(Raw, Member)> {
+    let stored: BTreeSet<Raw> = stored.into_iter().collect();
+    let read = stored.into_iter();
+    let read = read.filter_map(|raw| Some((raw.clone(), raw.decode().ok()?)));
+    read.collect()
+}
+
+/// What members of [`LINKS`] hold since their file and slot agreed again: a list of
+/// [`Since`], each kept as it is stored ([`Agreed`]).
+pub const AGREED: Register<Vec<Raw>> = Register::new("links agreed");
+
+/// One entry under [`AGREED`]: what the member marked `of` holds. It is read with
+/// `held` kept as stored, so one whose `held` this build cannot read still counts.
+#[derive(Serialize, Deserialize)]
+struct Since<H> {
+    of: Mark,
+    /// One more than the entry that stood for the member where this one was written.
+    n: u32,
+    held: H,
+}
+
+/// Why a file's links are left as they are where an entry's count is the highest there
+/// is, which only a damaged library or another program leaves.
+pub const SPENT: &str = "its link's count can go no higher";
+
+/// The entries a file holds under [`AGREED`], across the values writers left apart: for
+/// each mark the one that stands, which counts highest, or of those that count alike is
+/// the greater as stored. No entry is let go because no member has its mark: the member
+/// may not have arrived yet.
+#[derive(Default)]
+pub struct Agreed {
+    stands: BTreeMap<Mark, (u32, Raw)>,
+    /// The entries whose mark or count this build cannot read.
+    unread: BTreeSet<Raw>,
+}
+
+impl Agreed {
+    /// The entries of each of `values`, read on its own: one that is no list holds none.
+    pub fn of(values: impl IntoIterator<Item = Raw>) -> Agreed {
+        let mut agreed = Agreed::default();
+        let lists = values.into_iter();
+        let lists = lists.filter_map(|value| value.decode::<Vec<Raw>>().ok());
+        for entry in lists.flatten() {
+            match entry.decode::<Since<Raw>>() {
+                Ok(since) => agreed.take(since.of, (since.n, entry)),
+                Err(_) => {
+                    agreed.unread.insert(entry);
+                }
+            }
+        }
+        agreed
+    }
+
+    fn take(&mut self, of: Mark, entry: (u32, Raw)) {
+        let stands = self.stands.entry(of).or_insert_with(|| entry.clone());
+        if entry > *stands {
+            *stands = entry;
+        }
+    }
+
+    /// What to store: every entry that stands and every one this build cannot read,
+    /// ordered by their text, so every writer stores the same value.
+    pub fn stored(&self) -> Vec<Raw> {
+        let stands = self.stands.values().map(|(_, entry)| entry);
+        let stored: BTreeSet<&Raw> = stands.chain(&self.unread).collect();
+        stored.into_iter().cloned().collect()
+    }
+
+    /// Have the member marked `of` hold `held`, counted above the entry that stands
+    /// for it. Refused where none counts higher ([`SPENT`]).
+    pub fn agree(&mut self, of: &Mark, held: &Held) -> Result<(), String> {
+        let before = self.stands.get(of).map_or(0, |(n, _)| *n);
+        let n = before.checked_add(1).ok_or(SPENT)?;
+        let since = Since {
+            of: of.clone(),
+            n,
+            held,
+        };
+        let entry = Raw::of(&since).map_err(|e| e.to_string())?;
+        self.take(since.of, (n, entry));
+        Ok(())
+    }
+
+    /// The link `member` stands as: what the entry that stands for it holds, or as it
+    /// was made where none does. Where this build cannot read what that entry holds, the
+    /// file is kept off the keyboard, so nothing links it there unasked.
+    pub fn link(&self, member: &Member) -> Link {
+        let stands = member.mark.as_ref().and_then(|mark| self.stands.get(mark));
+        let held = match stands {
+            Some((_, entry)) => entry.decode::<Since<Held>>().ok().map(|since| since.held),
+            None => member.held.clone(),
+        };
+        let keyboard = member.keyboard.clone();
+        Link { keyboard, held }
+    }
+}
 
 /// Every tag made, by name, worn or not: the library's list of tags. Writers that make
 /// a list at once each keep one, and the tags are all their names together.
@@ -195,6 +329,7 @@ pub fn schema() -> Schema {
         ORIGIN.key(),
         TAKEN_IN.key(),
         LINKS.key(),
+        AGREED.key(),
     ])
     .expect("drawbar's keys are distinct")
 }
@@ -318,6 +453,249 @@ pub use desktop::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::link::Print;
+
+    const fn print(crc: u32) -> Print {
+        Print { crc, len: 121 }
+    }
+
+    fn electro(serial: &str) -> Keyboard {
+        Keyboard {
+            model: "Nord Electro 5".into(),
+            serial: Some(serial.into()),
+        }
+    }
+
+    /// What a link to program slot `slot` holds, made at the checksum `made` and agreed
+    /// since on each of `since` in turn.
+    fn held(slot: u32, made: u32, since: &[u32]) -> Held {
+        let at = nord_usb::Location { bank: 0, slot };
+        let held = Held::new(ObjectClass::Program, at, "", print(made)).unwrap();
+        let agreed = |held: Held, crc: &u32| held.agreed(print(*crc), "");
+        since.iter().fold(held, agreed)
+    }
+
+    fn link(serial: &str, held: Held) -> Link {
+        Link {
+            keyboard: electro(serial),
+            held: Some(held),
+        }
+    }
+
+    /// The member marked `mark` that was made holding `held` on the Electro 5 `serial`.
+    fn member(mark: &str, serial: &str, held: Held) -> Member {
+        Member {
+            keyboard: electro(serial),
+            held: Some(held),
+            mark: Some(Mark(mark.into())),
+        }
+    }
+
+    fn off(serial: &str) -> Member {
+        Member {
+            keyboard: electro(serial),
+            held: None,
+            mark: None,
+        }
+    }
+
+    /// The entry numbered `n` by which the member marked `of` holds `held`.
+    fn since(of: &str, n: u32, held: &Held) -> Raw {
+        let of = Mark(of.into());
+        Raw::of(&Since { of, n, held }).unwrap()
+    }
+
+    /// The entries one value under [`AGREED`] holds.
+    fn agreed(entries: &[Raw]) -> Agreed {
+        Agreed::of([Raw::of(&entries).unwrap()])
+    }
+
+    #[test]
+    fn a_member_and_an_entry_are_stored_as_the_library_keeps_them() {
+        let made = member("a", "A1", held(6, 7, &[]));
+        let slot = r#""class":4,"spot":{"at":{"bank":0,"slot":6}},"base""#;
+        let keyboard = r#"{"model":"Nord Electro 5","serial":"A1"}"#;
+        assert_eq!(
+            Raw::of(&made).unwrap().as_str(),
+            format!(
+                r#"{{"keyboard":{keyboard},"held":{{{slot}:{{"crc":7,"len":121}}}},"mark":"a"}}"#
+            )
+        );
+        assert_eq!(
+            Raw::of(&off("A1")).unwrap().as_str(),
+            format!(r#"{{"keyboard":{keyboard},"held":null}}"#)
+        );
+        let mut stored = Agreed::default();
+        stored.agree(&Mark("a".into()), &held(6, 7, &[1])).unwrap();
+        let [entry] = &stored.stored()[..] else {
+            panic!("one entry")
+        };
+        assert_eq!(
+            entry.as_str(),
+            format!(r#"{{"of":"a","n":1,"held":{{{slot}:{{"crc":1,"len":121}},"past":[7]}}}}"#)
+        );
+    }
+
+    #[test]
+    fn the_marks_one_drawbar_gives_differ_from_each_other_and_from_another_drawbars() {
+        let (mut here, mut there) = (Marks::new(1), Marks::new(2));
+        let made = [here.next(), here.next(), there.next(), there.next()];
+        let distinct: BTreeSet<&Mark> = made.iter().collect();
+        assert_eq!(distinct.len(), 4, "{made:?}");
+    }
+
+    #[test]
+    fn a_member_stands_as_the_entry_that_names_its_mark_and_as_it_was_made_where_none_does() {
+        let (made, now) = (held(6, 7, &[]), held(6, 7, &[1, 2]));
+        let other = held(9, 7, &[4, 5]);
+        let a = member("a", "A1", made.clone());
+        let b = member("b", "B2", other.clone());
+        let links = |read: Agreed| [read.link(&a), read.link(&b)];
+        let as_made = [link("A1", made.clone()), link("B2", other.clone())];
+        assert_eq!(links(agreed(&[])), as_made);
+        let entries = agreed(&[since("a", 1, &now)]);
+        assert_eq!(links(entries), [link("A1", now), link("B2", other)]);
+    }
+
+    /// An entry left by a link since unlinked says nothing of a link made again at its
+    /// slot, at the same base or another, or of a keep-off.
+    #[test]
+    fn an_entry_says_nothing_of_a_member_it_does_not_name() {
+        let stale = agreed(&[since("a", 2, &held(6, 7, &[1, 2]))]);
+        for again in [held(6, 7, &[]), held(6, 50, &[]), held(6, 1, &[])] {
+            let made = member("b", "A1", again.clone());
+            assert_eq!(stale.link(&made), link("A1", again));
+        }
+        let kept_off = Link {
+            keyboard: electro("A1"),
+            held: None,
+        };
+        assert_eq!(stale.link(&off("A1")), kept_off);
+    }
+
+    /// A write of a file's links carries every entry, so the copy of an earlier one can
+    /// meet a later one. The one that counts higher stands, whichever of the two helds
+    /// it is and wherever its text sorts.
+    #[test]
+    fn of_two_entries_for_one_member_the_one_that_counts_higher_stands() {
+        let made = member("a", "A1", held(6, 7, &[]));
+        let (x, y) = (held(6, 7, &[1, 7]), held(6, 7, &[1, 7, 1]));
+        let mut sorted_first = BTreeSet::new();
+        for (lower, higher) in [(2, 3), (9, 10)] {
+            for (stands, other) in [(&x, &y), (&y, &x)] {
+                let apart = [since("a", lower, other), since("a", higher, stands)];
+                let read = agreed(&apart);
+                assert_eq!(read.stored(), apart[1..], "{lower} and {higher}");
+                assert_eq!(read.link(&made), link("A1", stands.clone()));
+                sorted_first.insert(apart[1] < apart[0]);
+            }
+        }
+        assert_eq!(sorted_first.len(), 2, "the higher sorted first and last");
+    }
+
+    /// Three drawbars each stored an entry for one member without the others', so the
+    /// three count alike.
+    #[test]
+    fn of_entries_that_count_alike_the_greatest_as_stored_stands_in_whatever_order_they_are_read() {
+        let helds = [held(6, 7, &[2, 3]), held(6, 7, &[1, 2]), held(6, 7, &[9])];
+        let [a, b, c] = helds.map(|held| since("a", 4, &held));
+        let greatest = [&a, &b, &c].into_iter().max().unwrap().clone();
+        let orders = [[&a, &b, &c], [&a, &c, &b], [&b, &a, &c]];
+        let orders = orders
+            .into_iter()
+            .flat_map(|[x, y, z]| [[x, y, z], [z, y, x]]);
+        for order in orders {
+            let whole = agreed(&order.map(Raw::clone)).stored();
+            assert_eq!(whole, std::slice::from_ref(&greatest));
+            let apart = order.map(|entry| Raw::of(&[entry]).unwrap());
+            assert_eq!(Agreed::of(apart).stored(), whole, "as three values");
+        }
+    }
+
+    /// The entries a writer reads when it stores one more for the member marked `a`: a
+    /// copy of an earlier one, another member's that counts higher, and the one that
+    /// stands, whose `held` this build cannot read.
+    #[test]
+    fn an_entry_counts_one_above_the_highest_that_names_its_mark() {
+        let (a, now) = (Mark("a".into()), held(6, 7, &[1, 2, 3]));
+        let newer = Raw::new(r#"{"of":"a","n":40,"held":"as a newer drawbar holds one"}"#);
+        let other = since("b", 90, &held(9, 7, &[1]));
+        let mut read = agreed(&[
+            since("a", 5, &held(6, 7, &[1, 2])),
+            other.clone(),
+            newer.unwrap(),
+        ]);
+        read.agree(&a, &now).unwrap();
+        assert_eq!(read.stored(), [since("a", 41, &now), other]);
+    }
+
+    #[test]
+    fn an_entry_above_the_highest_count_there_is_is_refused() {
+        let (a, now) = (Mark("a".into()), held(6, 7, &[1]));
+        let last = since("a", u32::MAX, &held(6, 7, &[]));
+        let mut read = agreed(std::slice::from_ref(&last));
+        assert_eq!(read.agree(&a, &now), Err(SPENT.to_string()));
+        assert_eq!(read.stored(), [last], "as it was");
+        let mut below = agreed(&[since("a", u32::MAX - 1, &held(6, 7, &[]))]);
+        assert_eq!(below.agree(&a, &now), Ok(()));
+        assert_eq!(below.stored(), [since("a", u32::MAX, &now)]);
+    }
+
+    /// A mark's entry stays though no member has the mark, as before its link arrives.
+    /// One whose `held` this build cannot read stands, and its member is kept off its
+    /// keyboard; one whose mark or count it cannot read is kept as it is.
+    #[test]
+    fn every_marks_highest_entry_and_every_unread_one_stay_stored() {
+        let stands = since("a", 2, &held(6, 7, &[1, 2]));
+        let earlier = since("a", 1, &held(6, 7, &[1]));
+        let orphan = since("b", 1, &held(2, 7, &[1]));
+        let newer = r#"{"of":"c","n":7,"held":"as a newer drawbar holds one"}"#;
+        let newer = Raw::new(newer).unwrap();
+        let unknown = Raw::new(r#"{"from":"a newer drawbar"}"#).unwrap();
+        let all = [&stands, &earlier, &orphan, &newer, &unknown].map(Raw::clone);
+        let read = agreed(&all);
+        let mut kept = vec![stands, orphan, newer, unknown];
+        kept.sort();
+        assert_eq!(read.stored(), kept);
+        let made = member("c", "C3", held(3, 7, &[]));
+        let kept_off = Link {
+            keyboard: electro("C3"),
+            held: None,
+        };
+        assert_eq!(read.link(&made), kept_off);
+    }
+
+    #[test]
+    fn a_value_that_is_no_list_holds_no_entry_and_hides_none_of_a_list_beside_it() {
+        let other = Raw::new(r#"{"links":"in another shape"}"#).unwrap();
+        assert_eq!(Agreed::of([other.clone()]).stored(), []);
+        let entry = since("a", 5, &held(6, 7, &[1]));
+        let list = Raw::of(&[&entry]).unwrap();
+        assert_eq!(Agreed::of([other, list]).stored(), [entry]);
+    }
+
+    /// The last member on a keyboard, as stored, is its link. On A1 that is the one made
+    /// at checksum 9, though 10 is the greater number; on B2 the link, over the keep-off;
+    /// on C3, of two that read alike, the one a newer build stored with a field before
+    /// the others. A member this build cannot read is left out.
+    #[test]
+    fn the_members_of_a_file_are_read_in_the_order_of_their_stored_text() {
+        let raw = |member: &Member| Raw::of(member).unwrap();
+        let nine = member("a", "A1", held(6, 9, &[]));
+        let ten = member("a", "A1", held(6, 10, &[]));
+        let linked = member("b", "B2", held(6, 7, &[]));
+        let plain = member("c", "C3", held(6, 7, &[]));
+        let newer = format!(r#"{{"seen":7,{}"#, &raw(&plain).as_str()[1..]);
+        let newer = Raw::new(&newer).unwrap();
+        let unread = Raw::new(r#"{"keyboard":"as a newer drawbar names one"}"#).unwrap();
+        let stored = [&nine, &linked, &plain, &off("B2"), &ten].map(raw);
+        let read =
+            [&ten, &nine, &off("B2"), &linked, &plain].map(|member| (raw(member), member.clone()));
+        let read = read.into_iter().chain([(newer.clone(), plain.clone())]);
+        let stored = stored.into_iter().chain([newer.clone(), unread]);
+        assert_eq!(members(stored), Vec::from_iter(read));
+    }
 
     fn at(text: &str) -> RelPath {
         RelPath::new(text).unwrap()

@@ -8,9 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use toshokan::{EntityId, FileState, RelPath, View};
 
-use super::keys::{Came, LINKS, ORIGIN, TAGS, TAG_NAMES, TAKEN_IN};
+use super::keys::{self, Came, AGREED, LINKS, ORIGIN, TAGS, TAG_NAMES, TAKEN_IN};
 use super::{Key, LibPath, Stat};
-use crate::link::{Keyboard, Link};
+use crate::link::Link;
 
 #[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Shown {
@@ -189,17 +189,13 @@ impl Showing {
             return showing;
         }
         showing.came = toshokan::Field::shown(&shown.get(ORIGIN)).copied();
-        let joined = view.joined().iter().filter(|joined| joined.into == entity);
-        let joined: Vec<_> = joined
-            .filter_map(|joined| view.entity(joined.entity))
-            .collect();
-        let holders = || std::iter::once(&shown).chain(&joined);
+        let holders = holders(view, entity).into_iter();
         let (mut worn, mut unreadable) = (BTreeSet::new(), false);
-        for members in holders().map(|e| e.members(TAGS)) {
+        for members in holders.filter_map(|held| Some(view.entity(held)?.members(TAGS))) {
             unreadable |= !members.unreadable.is_empty();
             worn.extend(members.values);
         }
-        let links = one_per_keyboard(holders().flat_map(|e| e.members(LINKS).values));
+        let links = links(view, entity);
         showing.links = (!links.is_empty()).then_some(links);
         let tagged = !worn.is_empty() || unreadable;
         if !worn.is_empty() {
@@ -276,37 +272,42 @@ impl Change {
 /// The most keys a change names before it may be sent whole.
 const MOST_KEYS: usize = 1024;
 
+/// The entity a file is bound to, then each that a join will bring into it.
+pub(super) fn holders(view: &View, entity: EntityId) -> Vec<EntityId> {
+    let joined = view.joined().iter().filter(|joined| joined.into == entity);
+    let joined = joined.map(|joined| joined.entity);
+    std::iter::once(entity).chain(joined).collect()
+}
+
+/// What `holders` hold under [`AGREED`], whatever the values beside each other are.
+pub(super) fn agreed(view: &View, holders: &[EntityId]) -> keys::Agreed {
+    let held = holders.iter();
+    let held = held.flat_map(|held| view.folded().register(*held, AGREED.name()));
+    keys::Agreed::of(held.map(|write| write.value))
+}
+
+/// The links `view` shows for the file `entity` is bound to, one for each keyboard, in
+/// order: of the members that it and the entities a join will bring into it hold on a
+/// keyboard, the greatest as stored, as it stands in what they hold under [`AGREED`].
+pub(super) fn links(view: &View, entity: EntityId) -> Vec<Link> {
+    let holders = holders(view, entity);
+    let agreed = agreed(view, &holders);
+    let held = holders.iter();
+    let held = held.flat_map(|held| view.folded().members(*held, LINKS.name()));
+    let members = keys::members(held).into_iter();
+    let greatest: BTreeMap<_, _> = members
+        .map(|(_, member)| (member.keyboard.clone(), member))
+        .collect();
+    greatest
+        .values()
+        .map(|member| agreed.link(member))
+        .collect()
+}
+
 /// Every value of the set `key` on any entity.
 fn values(view: &View, key: toshokan::Set<String>) -> BTreeSet<String> {
     let listed = view.values(key).values.into_iter();
     listed.map(|(value, _)| value).collect()
-}
-
-/// One link per keyboard, in order: of those writers left apart, the latest
-/// ([`later`]).
-fn one_per_keyboard(links: impl Iterator<Item = Link>) -> Vec<Link> {
-    let sorted: BTreeSet<Link> = links.collect();
-    let mut by_keyboard: BTreeMap<Keyboard, Link> = BTreeMap::new();
-    for link in sorted {
-        match by_keyboard.get(&link.keyboard) {
-            Some(held) if later(held, &link) => {}
-            _ => {
-                by_keyboard.insert(link.keyboard.clone(), link);
-            }
-        }
-    }
-    by_keyboard.into_values().collect()
-}
-
-/// Whether `a` is the later of two links on one keyboard: a link over a keep-off, the
-/// one whose slot knew the other's base, or else the greater.
-fn later(a: &Link, b: &Link) -> bool {
-    match (&a.held, &b.held) {
-        (Some(a), Some(b)) if a.knew(b.base.crc) != b.knew(a.base.crc) => a.knew(b.base.crc),
-        (Some(_), None) => true,
-        (None, Some(_)) => false,
-        _ => a > b,
-    }
 }
 
 /// `path` as drawbar shows it: none with a name that starts with a dot.
@@ -325,37 +326,6 @@ mod tests {
 
     use super::*;
     use crate::store::keys;
-
-    /// Of two links two writers left on one keyboard, the one whose slot knew the other's
-    /// base is the later, whichever orders first, and any link is later than a keep-off.
-    #[test]
-    fn of_two_links_on_one_keyboard_the_later_shows() {
-        use crate::link::{Held, Print};
-        use nord_usb::ObjectClass;
-
-        let keyboard = Keyboard {
-            model: "Nord Electro 5".into(),
-            serial: None,
-        };
-        let at = |slot, base| {
-            let at = nord_usb::Location { bank: 0, slot };
-            Held::new(ObjectClass::Program, at, "", base)
-        };
-        let older = at(6, Print { crc: 9, len: 121 }).unwrap();
-        let newer = at(1, older.base)
-            .unwrap()
-            .agreed(Print { crc: 2, len: 121 }, "");
-        let link = |held: Option<&Held>| Link {
-            keyboard: keyboard.clone(),
-            held: held.cloned(),
-        };
-        let (older, newer, off) = (link(Some(&older)), link(Some(&newer)), link(None));
-        assert!(newer < older, "the order alone would show the older");
-        let shown = |links: [&Link; 2]| one_per_keyboard(links.into_iter().cloned());
-        assert_eq!(shown([&older, &newer]), std::slice::from_ref(&newer));
-        assert_eq!(shown([&newer, &older]), std::slice::from_ref(&newer));
-        assert_eq!(shown([&off, &older]), [older]);
-    }
 
     /// Until a change joins them, the file two drawbars each tagged before either saw the
     /// other's tag shows the tags of both, and the entity joined into its own shows nothing.
