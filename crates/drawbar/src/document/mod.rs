@@ -4837,6 +4837,42 @@ mod tests {
         assert_eq!(copies(&open), ["XTest Piano"]);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn removing_or_restoring_a_piano_leaves_a_library_switch_waiting_on_its_lay_out_to_run() {
+        use crate::browser::Act;
+
+        let switch = || Act::OpenLibrary("/elsewhere".into());
+        let lets_go = [
+            |id| Act::Remove(id),
+            |id| Act::Restore {
+                id,
+                bytes: piano_bytes(),
+            },
+        ];
+        for act in lets_go {
+            let mut open = Open::file("Test Piano.npno", piano_bytes());
+            rename_with_an_x(&mut open);
+            let Open {
+                ctx,
+                document,
+                workspace,
+                log,
+                id,
+                ..
+            } = &mut open;
+            let held = document.piano.hold(ctx, switch(), workspace);
+            assert_eq!(held, None, "the switch waits for the lay-out");
+
+            let mut ran = document.settle(ctx, vec![act(*id)], workspace, &[], log);
+            if let Some(applied) = document.piano.awaited(ctx, workspace, log) {
+                ran.extend(document.put_back(applied, workspace, log));
+            }
+            assert!(ran.contains(&switch()), "the switch runs: {ran:?}");
+            assert!(ran.contains(&act(*id)), "and so does the act: {ran:?}");
+        }
+    }
+
     /// The library folder a piano library held in memory is saved into, as the store
     /// writes it and finds it changed.
     #[cfg(not(target_arch = "wasm32"))]
