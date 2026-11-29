@@ -251,11 +251,11 @@ names the run's write, by a writer that had not seen the fork, does not.
 A change only a take settles, a gap's or a forgotten basis, is shown only while a
 take of it can land: the merged state shows its entity or the same item brings
 the entity back, the reader's schema declares its key with its kind, and, of a
-file, the last scan found that file at its path, bound to no other entity. An
-item's change that brings an entity back is shown only while the item still
-shows its change to that entity's file, if it has one. Each is shown again once
-that holds again. An item left with nothing to show and no entry to dismiss is
-not shown. The file condition reads the reader's last scan, not only its files:
+file, the last scan found that file at its path, by its identity or, where it
+read none, its length and time, bound to no other entity. An item's change that
+brings an entity back is shown only while the item still shows its change to
+that entity's file, if it has one. Each is shown again once that holds again. An
+item left with nothing to show and no entry to dismiss is not shown. The file condition reads the reader's last scan, not only its files:
 readers that see the same files can differ until each has scanned, and a reader
 just opened shows no such file change before its first scan.
 
@@ -292,9 +292,8 @@ sees, every fact is bound again:
 
 1. A scan lists every library file with its length and modification time. It
    reads an identity only where it decides a binding: for a file at the path of
-   a file fact of its length, or of a file fact of a change kept apart, which
-   gives no identity, and for a file of the length of a fact of an entity that
-   may have moved. Such an entity is one none of whose file facts'
+   a file fact of its length, and for a file of the length of a fact of an
+   entity that may have moved. Such an entity is one none of whose file facts'
    paths holds a file that no other entity's fact names too, paths compared
    under the volume's rules for case and Unicode normalization. It reads none
    when a fact, earlier scan or `identities.json` gives the identity for that

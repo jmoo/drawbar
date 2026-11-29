@@ -207,7 +207,7 @@ pub fn scan(
     let identify = Rc::clone(identify);
     list_all(layout)
         .and_then(move |mut scan| {
-            let unknown = resolve(&mut scan, &facts, &[], &previous, &ExactNames);
+            let unknown = resolve(&mut scan, &facts, &previous, &ExactNames);
             identified(scan, unknown, &identify)
         })
         .and_then(
@@ -416,14 +416,11 @@ fn under(path: &RelPath, paths: &BTreeSet<&str>) -> bool {
 /// Gives each file of `scan` without an identity the one known for its path,
 /// length and time: from `previous`, an earlier scan, else from the last of
 /// `facts` that names them. Returns the files left without one whose identities
-/// decide something, which must be read: one at the path of a fact of `facts`
-/// or of `kept`, the facts of changes kept apart, of its length, and one of the
-/// length of an entity that may have moved ([`Away`]). A kept fact gives no
-/// identity.
+/// decide something, which must be read: one at an entity's path of its length,
+/// and one of the length of an entity that may have moved ([`Away`]).
 pub(crate) fn resolve(
     scan: &mut Scan,
     facts: &Facts,
-    kept: &[FileFact],
     previous: &Scan,
     names: &dyn Names,
 ) -> Vec<(RelPath, u64)> {
@@ -451,10 +448,7 @@ pub(crate) fn resolve(
         file.identity = same.map(|(_, _, identity)| *identity);
         // A file of an entity's length at its path, at another time, is in sync
         // only where it holds its identity.
-        let kept_sized = kept
-            .iter()
-            .any(|fact| fact.path == *path && fact.len == file.len);
-        let sized = kept_sized || said.iter().any(|(len, ..)| *len == file.len);
+        let sized = said.iter().any(|(len, ..)| *len == file.len);
         if file.identity.is_none() && (sized || away.contains(&file.len)) {
             needed.push((path.clone(), file.len));
         }
@@ -1144,7 +1138,7 @@ mod tests {
                     }
                 }
             }
-            let unknown = resolve(&mut fresh, &facts, &[], &previous, &ExactNames);
+            let unknown = resolve(&mut fresh, &facts, &previous, &ExactNames);
             assert_eq!(
                 (fresh, unknown),
                 (expected, needed),
@@ -1437,59 +1431,12 @@ mod tests {
                 .map(|(at, len)| (path(at), listed(len)))
                 .collect(),
         };
-        let needed = resolve(&mut scan, &facts, &[], &Scan::default(), &Folding);
+        let needed = resolve(&mut scan, &facts, &Scan::default(), &Folding);
         assert_eq!(
             needed,
             [(path("x.wav"), 7), (path("y.wav"), 5)],
             "both entities name the one file under one key"
         );
-    }
-
-    /// A fact of a change kept apart names a file the scan has no identity for:
-    /// the file is read, and the identity a merged fact gives at the same path,
-    /// length and time is kept over the kept fact's.
-    #[test]
-    fn a_kept_fact_asks_for_a_read_and_gives_no_identity() {
-        let file = |identity: u128| FileFact {
-            path: path("a.wav"),
-            identity: Identity::from_u128(identity),
-            len: 5,
-            modified: Some(1),
-        };
-        let listed = || Scanned {
-            len: 5,
-            modified: Some(1),
-            identity: None,
-        };
-        let merged = Facts::from([(EntityId::from_u128(1), vec![written(file(1), 1)].into())]);
-        let mut scan = Scan {
-            files: [(path("a.wav"), listed())].into(),
-        };
-        let needed = resolve(
-            &mut scan,
-            &merged,
-            &[file(2)],
-            &Scan::default(),
-            &ExactNames,
-        );
-        assert_eq!(needed, [], "the merged fact gives the identity");
-        assert_eq!(
-            scan.files[&path("a.wav")].identity,
-            Some(Identity::from_u128(1))
-        );
-
-        let mut scan = Scan {
-            files: [(path("a.wav"), listed())].into(),
-        };
-        let needed = resolve(
-            &mut scan,
-            &Facts::new(),
-            &[file(2)],
-            &Scan::default(),
-            &ExactNames,
-        );
-        assert_eq!(needed, [(path("a.wav"), 5)], "a kept fact asks for a read");
-        assert_eq!(scan.files[&path("a.wav")].identity, None);
     }
 
     fn one(at: &str) -> Facts {

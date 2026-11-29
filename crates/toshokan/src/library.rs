@@ -1047,9 +1047,8 @@ impl Library {
     }
 
     /// Takes in what a read derived. The library paths the changed file facts
-    /// name, those where the entities they changed were bound, and those of
-    /// files of a kept fact's length the last scan read no identity of, are
-    /// unknown until a scan lists them.
+    /// name, and those where the entities they changed were bound, are unknown
+    /// until a scan lists them.
     fn absorb_read(&mut self, report: &ReadReport) {
         self.lag_read();
         if !report.anything_new() {
@@ -1058,12 +1057,6 @@ impl Library {
         }
         let moved = self.take_derived();
         self.unrelisted.extend(moved);
-        let unread = self.kept_files().into_iter().filter(|fact| {
-            let scanned = self.scan.files.get(&fact.path);
-            scanned.is_some_and(|file| file.identity.is_none() && file.len == fact.len)
-        });
-        let unread: Vec<RelPath> = unread.map(|fact| fact.path).collect();
-        self.unrelisted.extend(unread);
         self.follow(self.reader.readings().collect());
     }
 
@@ -1347,18 +1340,6 @@ impl Library {
             items,
         };
         self.view = View::new(parts);
-    }
-
-    /// The files the changes kept apart name, which a take binds only where a scan
-    /// read their identities.
-    fn kept_files(&self) -> Vec<FileFact> {
-        let items = self.reader.derived().items.values().flatten();
-        let values = items.flat_map(|item| item.change.values());
-        let files = values.filter_map(|(_, _, value)| match value {
-            contribution::Value::File { fact, .. } => fact.clone(),
-            _ => None,
-        });
-        files.collect()
     }
 
     /// `item` of `writer`, as the view shows it, with the files bound `at` each
@@ -2013,8 +1994,7 @@ fn walked<'a, L: BorrowMut<Library> + 'a>(library: L) -> Fallible<'a, L> {
     let known = library.borrow();
     let mut found = known.walking.as_ref().map(Walk::found).unwrap_or_default();
     let names = &*known.env.names;
-    let kept = known.kept_files();
-    let needed = binding::resolve(&mut found, &known.facts, &kept, &known.scan, names);
+    let needed = binding::resolve(&mut found, &known.facts, &known.scan, names);
     let identified = binding::identified(found, needed, &known.env.identify);
     identified.map_ok(move |read| (library, read)).and_then(
         move |(library, (scan, read, unreadable))| {
@@ -2104,9 +2084,7 @@ fn rebind_logged<'a>(
         let identified = match listed {
             Ok(mut scan) => {
                 let names = &*library.env.names;
-                let kept = library.kept_files();
-                let unknown =
-                    binding::resolve(&mut scan, &library.facts, &kept, &library.scan, names);
+                let unknown = binding::resolve(&mut scan, &library.facts, &library.scan, names);
                 binding::identified(scan, unknown, &library.env.identify)
             }
             Err(error) => Flow::Done(Err(error)),
