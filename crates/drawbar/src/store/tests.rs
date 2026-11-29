@@ -7288,6 +7288,63 @@ fn a_run_kept_apart_counts_its_changes_and_offers_dismissal_once_nothing_is_left
         .any(|kept| kept.run == left.run));
 }
 
+impl Session {
+    /// Take the tag `name` off the one asset the library lists, and wait until the
+    /// library has committed it.
+    fn untag_only(&mut self, name: &str) {
+        let tags = self.bench.browser.tags.all();
+        let tag = tags.iter().find(|tag| tag.name == name).expect(name).id;
+        let ids = vec![self.only()];
+        self.bench
+            .act(vec![crate::browser::Act::Untag { ids, tag }]);
+        self.decided();
+    }
+}
+
+/// A copied install's branch that compacted past the tag it took off shows that change
+/// whatever the library holds; once another drawbar deletes the asset, dismissing each
+/// card leaves Kept apart empty.
+#[test]
+fn changes_kept_apart_to_an_asset_deleted_since_go_once_dismissed() {
+    let root = Temp::new();
+    let mut first = Session::open(&root);
+    let id = first.create();
+    first.sync();
+    first.tag(&[id], "Live");
+    first.close();
+    let copy = Temp::new();
+    copy_tree(&root.local(), &copy.0);
+    let mut here = Session::open(&root);
+    let mut there = Session::open_at(&root, &copy.0);
+    here.untag_only("Live");
+    here.tag(&[here.only()], "Live");
+    here.untag_only("Live");
+    here.close();
+    there.untag_only("Live");
+    there.close();
+    let mut other = Session::elsewhere(&root, &Temp::new());
+    other
+        .bench
+        .act(vec![crate::browser::Act::Remove(other.only())]);
+    other.decided();
+    other.close();
+
+    let mut reader = Session::elsewhere(&root, &Temp::new());
+    let runs: Vec<toshokan::log::Run> = reader
+        .bench
+        .browser
+        .folders
+        .kept()
+        .iter()
+        .map(|kept| kept.run)
+        .collect();
+    assert!(!runs.is_empty(), "the branches are kept apart");
+    for run in runs {
+        reader.dismiss_kept(run);
+    }
+    assert_eq!(reader.bench.browser.folders.kept(), Vec::new());
+}
+
 /// A file a branch kept apart renamed is listed only while the asset's file is elsewhere,
 /// is taken as one change, and a take of it while the file is gone is refused, saying so
 /// in the user's words.
