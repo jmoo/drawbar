@@ -1,6 +1,6 @@
 [package]
 name = "drawbar-usb"
-description = "Talk to a Nord keyboard over USB from Rust, on the desktop and in the browser"
+description = "Talk to a keyboard instrument over USB from Rust, on the desktop and in the browser"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

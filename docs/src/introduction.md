@@ -1,6 +1,6 @@
 # drawbar
 
-drawbar manages the sounds on your Nord keyboard. Copy them to your computer,
+drawbar manages the sounds on your keyboard. Copy them to your computer,
 keep them organized and backed up, edit programs and set lists, and build new
 samples and pianos from your own recordings.
 

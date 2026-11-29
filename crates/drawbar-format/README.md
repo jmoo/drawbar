@@ -1,6 +1,6 @@
 # drawbar-format
 
-**Read and write Nord keyboard files from Rust, byte for byte.**
+**Read and write keyboard sound files from Rust, byte for byte.**
 
 - Programs, live slots, songs, settings, sample instruments, piano libraries
   and the bundles that carry them.

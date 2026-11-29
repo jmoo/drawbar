@@ -1,6 +1,6 @@
 # 🎚️ drawbar
 
-**Read, edit and move the sounds on your Nord keyboard.** In your browser, from
+**Read, edit and move the sounds on your keyboard.** In your browser, from
 your terminal, or from your own code.
 
 [**Open drawbar**](https://drawbar.app/) · [User guide](docs/src/introduction.md) · [What is supported](docs/src/getting-started/support.md)

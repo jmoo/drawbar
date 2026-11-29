@@ -1,5 +1,5 @@
 [book]
-description = "Learn to organize, edit, and transfer Nord sounds with drawbar and drawbar-cli."
+description = "Learn to organize, edit, and transfer your keyboard's sounds with drawbar and drawbar-cli."
 language = "en"
 src = "src"
 title = "drawbar"

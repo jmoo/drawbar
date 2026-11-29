@@ -1,6 +1,6 @@
 # drawbar-cli
 
-**Your Nord from the terminal.** `drawbar-cli` inspects, edits and moves the sounds in
+**Your keyboard from the terminal.** `drawbar-cli` inspects, edits and moves the sounds in
 Nord files and on a connected instrument, with output you can pipe and commands
 you can script.
 
