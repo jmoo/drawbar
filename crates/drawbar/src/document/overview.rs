@@ -19,6 +19,9 @@ pub use super::take::Hit;
 pub enum Pick {
     Hit(take::Hit),
     Place(u32),
+    /// Its first hit, or its last, as stepping into it from the WAV before or after.
+    First,
+    Last,
 }
 
 /// One WAV of a set as the overview draws it: its peaks, length and marks, read from it

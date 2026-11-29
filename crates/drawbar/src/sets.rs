@@ -240,6 +240,17 @@ impl Sets {
         clicked.or_else(|| gone.then(first).flatten())
     }
 
+    /// The WAV after `picked` in the overview of the set in `folder`, or before it where
+    /// not `forward`: none past either end.
+    pub fn beside(&self, folder: u64, picked: u64, forward: bool) -> Option<u64> {
+        let ids = self.open.get(&folder)?.overview.as_ref()?.ids();
+        let at = ids.iter().position(|id| *id == picked)?;
+        match forward {
+            true => ids.get(at + 1).copied(),
+            false => at.checked_sub(1).map(|before| ids[before]),
+        }
+    }
+
     /// Let go of the overviews of sets no tab is open on.
     pub fn keep(&mut self, open: impl Iterator<Item = u64>) {
         let open: Vec<u64> = open.collect();

@@ -1454,6 +1454,17 @@ impl DrawbarApp {
                         self.document.in_set = true;
                         self.open_document(ui_, picked, acts);
                         self.document.in_set = false;
+                        if let Some(forward) = self.document.take_step() {
+                            if let Some(wav) = self.sets.beside(folder, picked, forward) {
+                                let pick = match forward {
+                                    true => crate::document::overview::Pick::First,
+                                    false => crate::document::overview::Pick::Last,
+                                };
+                                self.tabs.open_set(folder, wav);
+                                self.document.pick(wav, pick);
+                                ui_.ctx().request_repaint();
+                            }
+                        }
                     }
                 }
                 crate::shell::round_off(ui, rect);

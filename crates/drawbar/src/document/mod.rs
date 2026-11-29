@@ -357,6 +357,11 @@ struct Saving {
 }
 
 impl Document {
+    /// Which way the open WAV of a set stepped past its first or last hit, once.
+    pub fn take_step(&mut self) -> Option<bool> {
+        self.open.as_mut()?.wav.as_mut()?.stepped.take()
+    }
+
     /// The hit the WAV `id` has picked, where it is the document open.
     pub fn hit_of(&self, id: u64) -> Option<overview::Hit> {
         let open = self.open.as_ref().filter(|open| open.id == id)?;

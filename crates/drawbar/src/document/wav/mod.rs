@@ -345,6 +345,9 @@ pub struct State {
     /// Whether it is shown under its set's overview, which stands in for its lane: only
     /// its picked hit's editor is drawn, and no gain.
     pub(crate) in_set: bool,
+    /// Which way ← or → stepped past the take's first or last hit, in a set: on to the
+    /// set's WAV before or after it.
+    pub(crate) stepped: Option<bool>,
     /// The total gain asked for against `original`, in dB to one decimal.
     pub gain: f64,
     /// The total gain the bytes hold against `original`.
@@ -609,6 +612,7 @@ impl State {
         };
         State {
             in_set: false,
+            stepped: None,
             gain: applied,
             applied,
             read_gain: applied,
@@ -939,9 +943,12 @@ impl State {
     /// Pick a hit, or a place to add one, as a click in the set's overview asks.
     pub(crate) fn pick(&mut self, pick: crate::document::overview::Pick) {
         use crate::document::overview::Pick;
+        let order = || self.read.marked.as_ref().ok().map(take::Marked::order);
         (self.view.picked, self.view.place) = match pick {
             Pick::Hit(hit) => (Some(hit), None),
             Pick::Place(frame) => (None, Some(frame)),
+            Pick::First => (order().and_then(|hits| hits.first().copied()), None),
+            Pick::Last => (order().and_then(|hits| hits.last().copied()), None),
         };
     }
 }
@@ -1193,12 +1200,17 @@ fn steps(ui: &mut egui::Ui, state: &mut State) {
         for (word, hint, forward) in [("→", AFTER, true), ("←", BEFORE, false)] {
             let next = state.view.beside(&state.read.order, forward);
             if ui
-                .add_enabled(next.is_some(), egui::Button::new(word).small())
+                .add_enabled(
+                    next.is_some() || state.in_set,
+                    egui::Button::new(word).small(),
+                )
                 .on_hover_text(hint)
                 .clicked()
             {
-                if let Some(hit) = next {
-                    state.view.pick(hit, marked, total, rate);
+                match next {
+                    Some(hit) => state.view.pick(hit, marked, total, rate),
+                    // Past the take's ends, a set steps on to its next WAV.
+                    None => state.stepped = Some(forward),
                 }
             }
         }
