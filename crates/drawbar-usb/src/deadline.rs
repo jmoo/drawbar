@@ -194,7 +194,7 @@ mod tests {
         assert_eq!(got, None);
     }
 
-    /// `nord --wait 18446744073709551615` reaches this, and it must not panic.
+    /// `drawbar-cli --wait 18446744073709551615` reaches this, and it must not panic.
     #[test]
     fn a_limit_too_large_to_represent_becomes_the_furthest_deadline() {
         let now = Instant::now();

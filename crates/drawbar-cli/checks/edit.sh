@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # End-to-end edit contracts against fresh defaults and an editor-produced fixture.
-# NORD_RUNNER prefixes invocations of a foreign binary.
+# DRAWBAR_RUNNER prefixes invocations of a foreign binary.
 set -euo pipefail
 
 [ $# -ge 1 ] || {
-  echo "usage: $0 path/to/nord" >&2
+  echo "usage: $0 path/to/drawbar-cli" >&2
   exit 2
 }
 bin=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -13,14 +13,14 @@ here=$(cd "$(dirname "$0")" && pwd)
 # build sets POC_PROJECT because the checkout is not beside the script there.
 : "${POC_PROJECT:=$here/../../drawbar-format/tests/fixtures/nsmpproj/one-zone.nsmpproj}"
 
-run() { ${NORD_RUNNER:-} "$bin" "$@"; }
+run() { ${DRAWBAR_RUNNER:-} "$bin" "$@"; }
 
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 cd "$scratch"
 
 echo
-echo "== nord program edit =="
+echo "== drawbar-cli program edit =="
 run program edit --set center_panel.gain=64 -o base.ne5p >/dev/null 2>err.txt || {
   echo "writing a default program failed:"
   cat err.txt
@@ -92,9 +92,9 @@ grep -q '^center_panel.transpose ' fields.txt || {
 echo "ok: edit moved only the bytes it named"
 
 echo
-echo "== nord edit: the file verb reaches the registry =="
+echo "== drawbar-cli edit: the file verb reaches the registry =="
 run edit base.ne5p --set center_panel.gain=100 -o viafile.ne5p >viafile.txt 2>err.txt || {
-  echo "nord edit failed on a program file:"
+  echo "drawbar-cli edit failed on a program file:"
   cat err.txt
   exit 1
 }
@@ -109,10 +109,10 @@ grep -q 'gain: *100' decoded.txt || {
   cat decoded.txt
   exit 1
 }
-echo "ok: nord edit drives the same registry the noun does"
+echo "ok: drawbar-cli edit drives the same registry the noun does"
 
 echo
-echo "== nord setlist edit =="
+echo "== drawbar-cli setlist edit =="
 run setlist edit --set slot1=2:5 --set slot4=8:50 -o set.ne5t >set.txt 2>err.txt || {
   echo "writing an edited default set list failed:"
   cat err.txt
@@ -144,7 +144,7 @@ grep -q '^slot1 ' fields.txt || {
 echo "ok: a set list's four slots edit and round-trip"
 
 echo
-echo "== nord live edit and nord settings edit =="
+echo "== drawbar-cli live edit and drawbar-cli settings edit =="
 # The live buffer is the program body under another tag, so the two nouns must
 # offer the same field list.
 run program edit --fields >program-fields.txt 2>err.txt
@@ -197,7 +197,7 @@ done
 echo "ok: live and settings share the program field list, edit and round-trip"
 
 echo
-echo "== nord edit: a Sample Editor project =="
+echo "== drawbar-cli edit: a Sample Editor project =="
 cp "$POC_PROJECT" proj.nsmpproj
 run verify proj.nsmpproj >verified.txt 2>err.txt || {
   echo "the project fixture did not round-trip:"

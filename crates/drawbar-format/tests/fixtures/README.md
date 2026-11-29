@@ -16,8 +16,8 @@ what was set.
   three zones, and three zones with the middle one retuned and its range moved.
   A sidecar pins each one.
 - `demo/`: instruments small enough for drawbar to ship as a demo: a looped pad
-  as v2 and v4 sample instruments from `nord sample encode`, and a three-root tine
-  piano library from `nord piano build`, all from synthesized WAVs.
+  as v2 and v4 sample instruments from `drawbar-cli sample encode`, and a three-root tine
+  piano library from `drawbar-cli piano build`, all from synthesized WAVs.
 - `nsmp/`: a mono triangle wave encoded by `nsmp::encode` as a v3 sample
   instrument (`.nsmp3`), the generation no other fixture covers.
 - `npno/`: the triangle wave as a piano library from `npno::encode::build`.

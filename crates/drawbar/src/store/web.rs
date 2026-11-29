@@ -663,7 +663,7 @@ async fn rescues(local: &RelPath) -> Vec<Rescue> {
     let mut found = Vec::new();
     for (name, handle) in entries(&dir).await.unwrap_or_default() {
         if handle.kind() != FileSystemHandleKind::File
-            || !name.starts_with(drawbar_usb::envelope::RESCUED)
+            || drawbar_usb::envelope::after_rescued(&name).is_none()
         {
             continue;
         }

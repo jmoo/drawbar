@@ -26,7 +26,7 @@
 - [Help](drawbar/help.md)
   - [Shortcuts](drawbar/shortcuts.md)
 
-# nord
+# drawbar-cli
 
 - [Overview](drawbar-cli/overview.md)
 - [Files](drawbar-cli/files.md)

@@ -1,6 +1,6 @@
 //! The human-readable summary of a decoded entity.
 //!
-//! Everything here is data, so it goes to stdout, and `nord inspect x.ne5p | grep
+//! Everything here is data, so it goes to stdout, and `drawbar-cli inspect x.ne5p | grep
 //! transpose` works.
 
 use drawbar_format::cbin::Cbin;
@@ -209,7 +209,7 @@ fn voices(ui: &Ui, p: &ne5::Program) {
             yn(sample.filter),
         ),
     ));
-    // The file stores only ids. `nord program deps` on a slot resolves them to names.
+    // The file stores only ids. `drawbar-cli program deps` on a slot resolves them to names.
     ui.out(field(
         ui,
         4,

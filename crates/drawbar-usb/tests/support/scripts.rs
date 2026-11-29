@@ -14,11 +14,11 @@ pub fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/scripts")
 }
 
-/// The private corpus checkout: `NORD_CORPUS_ROOT`.
+/// The private corpus checkout: `DRAWBAR_CORPUS_ROOT`.
 pub fn corpus() -> PathBuf {
-    std::env::var_os("NORD_CORPUS_ROOT")
+    std::env::var_os("DRAWBAR_CORPUS_ROOT")
         .map(PathBuf::from)
-        .expect("set NORD_CORPUS_ROOT to a nord-corpus checkout for --features corpus")
+        .expect("set DRAWBAR_CORPUS_ROOT to a nord-corpus checkout for --features corpus")
 }
 
 /// Every `*.script` under `root`, in a stable order.

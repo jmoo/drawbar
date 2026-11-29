@@ -9,8 +9,8 @@
 fn the_corpus_gate_off_means_the_recorded_exchanges_are_unverified() {
     #[cfg(not(feature = "corpus"))]
     assert!(
-        std::env::var_os("NORD_CORPUS_ROOT").is_none(),
-        "NORD_CORPUS_ROOT is set but --features corpus is off: no recorded exchange ran. \
+        std::env::var_os("DRAWBAR_CORPUS_ROOT").is_none(),
+        "DRAWBAR_CORPUS_ROOT is set but --features corpus is off: no recorded exchange ran. \
          The full command is\n    \
          cargo test --workspace --features drawbar-usb/corpus,drawbar-format/corpus"
     );

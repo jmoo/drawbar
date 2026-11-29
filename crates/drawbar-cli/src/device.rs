@@ -121,7 +121,7 @@ pub fn status(ui: &Ui, source: Source, json: bool) -> Result<(), String> {
     if report.is_empty() {
         return Err(
             "every object class refused: the instrument is not in a usable session \
-             state, and a power cycle clears it. `nord device info` shows what is \
+             state, and a power cycle clears it. `drawbar-cli device info` shows what is \
              attached."
                 .into(),
         );
@@ -152,13 +152,13 @@ fn inventory<T: Transport + Recorded>(
 /// closing exchanges. Status 0x1 names the recovery.
 ///
 /// After an interrupted write, `device status` failed with status 0x1, and
-/// `nord device recover` cleared it. Confirmed on hardware; which exchange was refused
+/// `drawbar-cli device recover` cleared it. Confirmed on hardware; which exchange was refused
 /// was not recorded.
 fn refused(e: drawbar_usb::Error) -> String {
     match e {
         drawbar_usb::Error::DeviceStatus(0x1) => format!(
             "the instrument refused the request, as it does while it still holds a \
-             session from an interrupted run; run `nord device recover`, then try again \
+             session from an interrupted run; run `drawbar-cli device recover`, then try again \
              ({e})"
         ),
         other => described(other),
@@ -280,7 +280,8 @@ fn print_table(ui: &Ui, report: &[Status]) {
     let mut footnotes: Vec<&str> = Vec::new();
     if report.iter().any(|s| s.class.is_library()) {
         footnotes.push("a block is the library partition's own allocation unit, and");
-        footnotes.push("`nord device geometry` reports its size; the slot classes count bytes");
+        footnotes
+            .push("`drawbar-cli device geometry` reports its size; the slot classes count bytes");
     }
     if any_dirty {
         footnotes.push("dirty blocks hold deleted content and are not free yet; a write that");
@@ -363,7 +364,7 @@ pub(crate) fn explain_walk(e: drawbar_usb::Error) -> String {
         drawbar_usb::Error::DeviceStatus(usb_op::ENUMERATION_DISABLED) => {
             "the instrument refused the enumeration request as malformed (status 0x11). \
              After any write since power-up, it refuses a cursor request without the \
-             direction word; nord sends the full form, so this should not happen. \
+             direction word; drawbar-cli sends the full form, so this should not happen. \
              Per-slot `info` still works"
                 .into()
         }
@@ -374,12 +375,12 @@ pub(crate) fn explain_walk(e: drawbar_usb::Error) -> String {
 /// A failure of an exchange with the instrument, in terms of what to do about it.
 ///
 /// A run interrupted mid-session leaves the instrument answering out of step until
-/// `nord device recover` releases the session. Confirmed on hardware.
+/// `drawbar-cli device recover` releases the session. Confirmed on hardware.
 pub(crate) fn described(e: drawbar_usb::Error) -> String {
     match e {
         drawbar_usb::Error::UnexpectedResponse { .. } => format!(
             "the instrument answered out of step, as it does while it still holds a \
-             session from an interrupted run; run `nord device recover`, then try again \
+             session from an interrupted run; run `drawbar-cli device recover`, then try again \
              ({e})"
         ),
         other => other.to_string(),
@@ -403,12 +404,12 @@ pub fn set_rescue_dir(dir: Option<PathBuf>) {
 }
 
 /// Where a write keeps the occupant it replaces: `--rescue-dir`, else the folder
-/// `NORD_RESCUE_DIR` names, else the working directory. Never the system's temporary
+/// `DRAWBAR_RESCUE_DIR` names, else the working directory. Never the system's temporary
 /// folder, which may be emptied under a slot's only copy.
 fn rescue_dir() -> PathBuf {
     rescue_dir_of(
         RESCUE_DIR.get().cloned().flatten(),
-        std::env::var_os("NORD_RESCUE_DIR"),
+        std::env::var_os("DRAWBAR_RESCUE_DIR"),
     )
 }
 
@@ -1172,7 +1173,7 @@ fn send_linking<T: Transport + Recorded>(
         // The backup is in hand and the write never happens: the state the restore path
         // exists for, reached without a real transport failure.
         Err(drawbar_usb::Error::Transport(
-            "NORD_FAIL_AFTER_DELETE was set, so the write was not attempted".into(),
+            "DRAWBAR_FAIL_AFTER_DELETE was set, so the write was not attempted".into(),
         ))
     } else {
         transact(
@@ -1412,7 +1413,7 @@ fn discard(ui: &Ui, backup: Option<&Backup>) {
 /// ⚠️ It leaves the slot deleted, so point it at a scratch slot with a copy on disk.
 #[cfg(feature = "fault-injection")]
 fn fail_after_delete() -> bool {
-    std::env::var_os("NORD_FAIL_AFTER_DELETE").is_some()
+    std::env::var_os("DRAWBAR_FAIL_AFTER_DELETE").is_some()
 }
 
 #[cfg(not(feature = "fault-injection"))]
@@ -1927,13 +1928,13 @@ pub fn geometry(ui: &Ui) -> Result<(), String> {
 ///
 /// Opens a transaction and drops it without the closing exchanges, leaving a half-open
 /// `HELLO`. The instrument then answers "empty" for every slot in every class, and
-/// reopening does not clear it. Nothing stored is harmed, but until `nord device
+/// reopening does not clear it. Nothing stored is harmed, but until `drawbar-cli device
 /// recover` clears it, every read returns a wrong answer with no error.
 #[cfg(feature = "wedge")]
 pub fn wedge(ui: &Ui, class: ObjectClass, yes: bool) -> Result<(), String> {
     if !yes {
         return Err("refusing to wedge the instrument without --yes; \
-             clear it afterward with `nord device recover`"
+             clear it afterward with `drawbar-cli device recover`"
             .into());
     }
     let mut device = open_usb()?;
@@ -1946,7 +1947,7 @@ pub fn wedge(ui: &Ui, class: ObjectClass, yes: bool) -> Result<(), String> {
 
     ui.note("session abandoned with no GOODBYE; the instrument is now wedged");
     ui.note("every slot will read as empty, with no error, until you run");
-    ui.note("`nord device recover`");
+    ui.note("`drawbar-cli device recover`");
     Ok(())
 }
 
@@ -2329,7 +2330,7 @@ mod tests {
         assert_eq!(
             said,
             "the instrument answered out of step, as it does while it still holds a \
-             session from an interrupted run; run `nord device recover`, then try again \
+             session from an interrupted run; run `drawbar-cli device recover`, then try again \
              (expected a response to command 0x1, got 0x7)"
         );
         assert_eq!(explain_walk(stale()), said);
@@ -2339,9 +2340,9 @@ mod tests {
         );
     }
 
-    /// What `nord` says when the instrument refuses a request with status 0x1.
+    /// What `drawbar-cli` says when the instrument refuses a request with status 0x1.
     const REFUSED: &str = "the instrument refused the request, as it does while it still \
-                           holds a session from an interrupted run; run `nord device \
+                           holds a session from an interrupted run; run `drawbar-cli device \
                            recover`, then try again (device reported status 0x1)";
 
     fn script(text: &str) -> Vec<drawbar_usb::transport::Step> {
@@ -2608,7 +2609,7 @@ mod tests {
         assert!(silent.contains("no product string"), "{silent}");
     }
 
-    /// The write path driven by the recorded `nord program put`, with one step made to
+    /// The write path driven by the recorded `drawbar-cli program put`, with one step made to
     /// fail.
     ///
     /// Between the backup read and the write, the slot is empty and this process holds
@@ -2628,7 +2629,7 @@ mod tests {
         pub(super) const AT: Location = Location { bank: 6, slot: 9 };
         const NAME: &str = "prog-8-14";
         /// The rescue of the recorded occupant, which is also called `prog-8-14`.
-        pub(super) const RESCUE: &str = "nord-rescued-7-10 (prog-8-14).ne5p";
+        pub(super) const RESCUE: &str = "drawbar-rescued-7-10 (prog-8-14).ne5p";
         pub(super) const STAMP: u32 = 0x6a89_f433;
 
         /// The recorded transactions a put runs through: geometry, check-address, info,
@@ -3113,7 +3114,7 @@ mod tests {
             assert!(!device.transport().sent().contains(&delete));
         }
 
-        /// `--rescue-dir` wins over `NORD_RESCUE_DIR`, which wins over the working
+        /// `--rescue-dir` wins over `DRAWBAR_RESCUE_DIR`, which wins over the working
         /// directory; an empty one names nothing.
         #[test]
         fn the_rescue_folder_is_the_flag_then_the_environment_then_the_working_directory() {
@@ -3365,9 +3366,9 @@ mod tests {
             let dir = crate::edit::tests::scratch("put-rescue-name");
             let file = envelope::wrap("ne5p", AT, 4, &body(10)).unwrap();
             for (rescue, slot) in [
-                ("nord-rescued-7-10 (Bass 2.0).ne5p", "Bass 2.0"),
-                ("nord-rescued-7-10 (Grand)-2.ne5p", "Grand"),
-                ("nord-rescued-7-10.ne5p", "nord-rescued-7-10"),
+                ("drawbar-rescued-7-10 (Bass 2.0).ne5p", "Bass 2.0"),
+                ("drawbar-rescued-7-10 (Grand)-2.ne5p", "Grand"),
+                ("drawbar-rescued-7-10.ne5p", "drawbar-rescued-7-10"),
                 ("Grand Piano.ne5p", "Grand Piano"),
             ] {
                 let path = dir.join(rescue);
@@ -3433,7 +3434,7 @@ mod tests {
             assert!(err.contains("restoring failed as well"), "{err}");
             assert!(err.contains("were saved to"), "{err}");
             assert!(exhausted);
-            let rescue = "nord-rescued-7-10 (Big).ne5p";
+            let rescue = "drawbar-rescued-7-10 (Big).ne5p";
             assert_eq!(rescued(&dir), [rescue]);
             let saved = std::fs::read(dir.join(rescue)).unwrap();
             assert!(
@@ -3482,12 +3483,12 @@ mod tests {
         #[test]
         fn a_backup_never_takes_an_earlier_rescues_name() {
             let dir = crate::edit::tests::scratch("put-kept-beside");
-            std::fs::write(dir.join("nord-rescued-7-10.ne5p"), b"earlier").unwrap();
-            let path = kept(&dir, "nord-rescued-7-10.ne5p", b"later");
-            assert_eq!(path, dir.join("nord-rescued-7-10-2.ne5p"));
+            std::fs::write(dir.join("drawbar-rescued-7-10.ne5p"), b"earlier").unwrap();
+            let path = kept(&dir, "drawbar-rescued-7-10.ne5p", b"later");
+            assert_eq!(path, dir.join("drawbar-rescued-7-10-2.ne5p"));
             assert_eq!(std::fs::read(&path).unwrap(), b"later");
             assert_eq!(
-                std::fs::read(dir.join("nord-rescued-7-10.ne5p")).unwrap(),
+                std::fs::read(dir.join("drawbar-rescued-7-10.ne5p")).unwrap(),
                 b"earlier"
             );
         }
@@ -3498,18 +3499,21 @@ mod tests {
         #[test]
         fn a_partial_backup_already_there_holds_back_no_rescue() {
             let dir = crate::edit::tests::scratch("put-kept-stale");
-            std::fs::write(dir.join("nord-rescued-7-10.ne5p.partial"), b"stale").unwrap();
-            let path = kept(&dir, "nord-rescued-7-10.ne5p", b"whole");
-            assert_eq!(path, dir.join("nord-rescued-7-10.ne5p"));
+            std::fs::write(dir.join("drawbar-rescued-7-10.ne5p.partial"), b"stale").unwrap();
+            let path = kept(&dir, "drawbar-rescued-7-10.ne5p", b"whole");
+            assert_eq!(path, dir.join("drawbar-rescued-7-10.ne5p"));
             assert_eq!(std::fs::read(&path).unwrap(), b"whole");
             let mut left = rescued(&dir);
             left.sort();
             assert_eq!(
                 left,
-                ["nord-rescued-7-10.ne5p", "nord-rescued-7-10.ne5p.partial"]
+                [
+                    "drawbar-rescued-7-10.ne5p",
+                    "drawbar-rescued-7-10.ne5p.partial"
+                ]
             );
             assert_eq!(
-                std::fs::read(dir.join("nord-rescued-7-10.ne5p.partial")).unwrap(),
+                std::fs::read(dir.join("drawbar-rescued-7-10.ne5p.partial")).unwrap(),
                 b"stale"
             );
         }
@@ -3521,7 +3525,7 @@ mod tests {
             use std::io::Write;
             for first_finishes in [true, false] {
                 let dir = crate::edit::tests::scratch("put-kept-twice");
-                let name = "nord-rescued-7-10.ne5p";
+                let name = "drawbar-rescued-7-10.ne5p";
                 let mut runs = [b"first".as_slice(), b"second"].map(|bytes| {
                     let (partial, mut file) = rescue_file(&dir, name).unwrap();
                     file.write_all(bytes).unwrap();
@@ -3542,7 +3546,7 @@ mod tests {
                 let Backup(late_kept) = keep(&dir, name, &late, link).unwrap();
 
                 assert_eq!(early_kept, dir.join(name), "{first_finishes}");
-                assert_eq!(late_kept, dir.join("nord-rescued-7-10-2.ne5p"));
+                assert_eq!(late_kept, dir.join("drawbar-rescued-7-10-2.ne5p"));
                 assert_eq!(std::fs::read(&early_kept).unwrap(), early_bytes);
                 assert_eq!(std::fs::read(&late_kept).unwrap(), late_bytes);
                 assert_eq!(rescued(&dir).len(), 2, "{first_finishes}");

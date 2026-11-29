@@ -1,7 +1,7 @@
 //! The replay sweep: one test per script, built at runtime with `libtest-mimic`.
 //!
 //! Two trees feed it: `tests/scripts/`, committed so the sweep has something to read in
-//! any checkout, and the private corpus under `NORD_CORPUS_ROOT` with `--features
+//! any checkout, and the private corpus under `DRAWBAR_CORPUS_ROOT` with `--features
 //! corpus`. Every `*.script` under either, wherever it sits, is a trial: it must parse,
 //! and every frame's length field must agree with its bytes. A script that declares an
 //! `intent` is also driven: its sections are replayed in order through an exact-match
@@ -11,7 +11,7 @@
 //!
 //! ```sh
 //! cargo test -p drawbar-usb --features replay --test replay        # the fixtures
-//! NORD_CORPUS_ROOT=/path/to/nord-corpus \
+//! DRAWBAR_CORPUS_ROOT=/path/to/nord-corpus \
 //!   cargo test -p drawbar-usb --features corpus --test replay      # and the corpus
 //! ```
 //!

@@ -1,7 +1,7 @@
-# Start with the nord command
+# Start with the drawbar-cli command
 
-Use `nord` to inspect a file, make the same edit across several patches, or
-copy sounds to and from a connected keyboard. [Install drawbar-cli](../getting-started/install.md#the-nord-command)
+Use `drawbar-cli` to inspect a file, make the same edit across several patches, or
+copy sounds to and from a connected keyboard. [Install drawbar-cli](../getting-started/install.md#the-drawbar-cli-command)
 to get the command.
 
 ## Try it without a keyboard
@@ -10,9 +10,9 @@ Run these commands in an empty folder. The first makes a new program file with
 its gain set to 64. The next two read the file you just made.
 
 ```sh
-nord program edit --set center_panel.gain=64 -o practice.ne5p
-nord inspect practice.ne5p
-nord verify practice.ne5p
+drawbar-cli program edit --set center_panel.gain=64 -o practice.ne5p
+drawbar-cli inspect practice.ne5p
+drawbar-cli verify practice.ne5p
 ```
 
 `inspect` describes the program. `verify` checks that decoding and writing it
@@ -28,15 +28,15 @@ drawbar to see its panel controls.
 | List the keyboard's banks, copy a program or send one back | [Work with an instrument](instrument.md) |
 | Build a sample instrument or trim a piano | [Work with samples and pianos](libraries.md) |
 
-Add `--help` at the level you're using. For example, `nord piano --help`
-lists the piano commands, and `nord piano build --help` explains the inputs for
+Add `--help` at the level you're using. For example, `drawbar-cli piano --help`
+lists the piano commands, and `drawbar-cli piano build --help` explains the inputs for
 building one library.
 
 ## Slots
 
 A slot address is `BANK:SLOT`, counted from 1 as on the panel. For example,
-`nord program get 7:4` reads bank 7, slot 4 from the keyboard.
-`nord program get practice.ne5p` reads a file on your computer.
+`drawbar-cli program get 7:4` reads bank 7, slot 4 from the keyboard.
+`drawbar-cli program get practice.ne5p` reads a file on your computer.
 `live` and `settings` have fewer commands than `program`. Use their own
 `--help` to list them.
 

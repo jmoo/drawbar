@@ -171,20 +171,23 @@ mod tests {
     #[test]
     fn a_file_takes_its_free_name_only_once_finished() {
         let dir = Temp::new();
-        std::fs::write(dir.at("nord-rescued-1-1.npno"), b"earlier").unwrap();
+        std::fs::write(dir.at("drawbar-rescued-1-1.npno"), b"earlier").unwrap();
         let scratch = Scratch::shelved_in(dir.at("shelf"));
         scratch.keep_in(Some(dir.0.clone()));
-        let mut kept = drawbar_usb::block_on(scratch.create("nord-rescued-1-1.npno")).unwrap();
+        let mut kept = drawbar_usb::block_on(scratch.create("drawbar-rescued-1-1.npno")).unwrap();
         assert_eq!(
             dir.names(""),
-            ["nord-rescued-1-1-2.npno.partial", "nord-rescued-1-1.npno"]
+            [
+                "drawbar-rescued-1-1-2.npno.partial",
+                "drawbar-rescued-1-1.npno"
+            ]
         );
         drawbar_usb::block_on(kept.finish()).unwrap();
         assert_eq!(
             dir.names(""),
-            ["nord-rescued-1-1-2.npno", "nord-rescued-1-1.npno"]
+            ["drawbar-rescued-1-1-2.npno", "drawbar-rescued-1-1.npno"]
         );
-        assert_eq!(dir.read("nord-rescued-1-1.npno"), b"earlier");
+        assert_eq!(dir.read("drawbar-rescued-1-1.npno"), b"earlier");
     }
 
     /// With no library to take it, a file goes to drawbar's own data, made where missing.

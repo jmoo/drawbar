@@ -4,7 +4,7 @@
 //! Without a TTY there is no Unicode and no prompt, and no color unless `--color=always`
 //! asks for it.
 //!
-//! ⚠️ The cross-platform check compares what `nord.exe` under Wine and the native Linux
+//! ⚠️ The cross-platform check compares what `drawbar-cli.exe` under Wine and the native Linux
 //! binary print for the same input, so piped output must not depend on Wine's console
 //! code page.
 
@@ -64,7 +64,7 @@ impl Ui {
 
     /// Data. The only output that goes to stdout.
     ///
-    /// ⚠️ Not `println!`, which panics when the reader goes away, so `nord program edit
+    /// ⚠️ Not `println!`, which panics when the reader goes away, so `drawbar-cli program edit
     /// --fields | head` would print a backtrace. A closed pipe ends the run silently but
     /// with a failure status: every mutation prints what it will change here before it
     /// writes, so exiting 0 would report an edit that never happened.

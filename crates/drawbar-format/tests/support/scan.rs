@@ -16,11 +16,11 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// The corpus: `NORD_CORPUS_ROOT`, any tree of Nord files.
+/// The corpus: `DRAWBAR_CORPUS_ROOT`, any tree of Nord files.
 pub fn root() -> PathBuf {
-    std::env::var_os("NORD_CORPUS_ROOT")
+    std::env::var_os("DRAWBAR_CORPUS_ROOT")
         .map(PathBuf::from)
-        .expect("set NORD_CORPUS_ROOT to a tree of Nord files for --features corpus")
+        .expect("set DRAWBAR_CORPUS_ROOT to a tree of Nord files for --features corpus")
 }
 
 /// The classes of [`peek`] that `from_stream` reads in this build.

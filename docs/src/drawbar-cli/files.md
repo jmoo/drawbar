@@ -6,9 +6,9 @@ with yours, or use the [practice program](overview.md#try-it-without-a-keyboard)
 ## Identify and check a file
 
 ```sh
-nord inspect practice.ne5p
-nord inspect *.ne5p
-nord verify practice.ne5p
+drawbar-cli inspect practice.ne5p
+drawbar-cli inspect *.ne5p
+drawbar-cli verify practice.ne5p
 ```
 
 For a program, `inspect` describes the parts, effects and the piano or sample
@@ -22,13 +22,13 @@ or backups.
 ## Find the piano or sample a program needs
 
 ```sh
-nord program info practice.ne5p
-nord program deps practice.ne5p
+drawbar-cli program info practice.ne5p
+drawbar-cli program deps practice.ne5p
 ```
 
 `info` shows the file format, version and checksum. `deps` prints the IDs
 stored in the file. For names, connect the keyboard and give the program's
-slot, for example `nord program deps 7:4`. Live slots report IDs even with
+slot, for example `drawbar-cli program deps 7:4`. Live slots report IDs even with
 the instrument connected.
 
 ## Bundles
@@ -39,8 +39,8 @@ first example collects two programs. The second starts with a song and also
 collects the programs it calls.
 
 ```sh
-nord bundle get program 7:4 7:5 -o gig.ne5pbundle
-nord bundle get setlist 1:2 -o set.ne5tbundle
+drawbar-cli bundle get program 7:4 7:5 -o gig.ne5pbundle
+drawbar-cli bundle get setlist 1:2 -o set.ne5tbundle
 ```
 
 `get` leaves the instrument unchanged. Read its warnings if a needed piano
@@ -50,8 +50,8 @@ To work on a bundle you already have, choose a new folder name for `unpack`. An 
 `meta.xml` file with the contents to preserve the manifest when repacking.
 
 ```sh
-nord bundle unpack gig.ne5pbundle -o gig
-nord bundle pack gig -o revised.ne5pbundle
+drawbar-cli bundle unpack gig.ne5pbundle -o gig
+drawbar-cli bundle pack gig -o revised.ne5pbundle
 ```
 
 Without a manifest, `pack` makes one listing which songs use which programs and

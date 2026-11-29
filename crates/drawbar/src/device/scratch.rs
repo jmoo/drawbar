@@ -52,12 +52,12 @@ mod tests {
     #[test]
     fn a_taken_name_is_numbered_before_its_extension() {
         assert_eq!(
-            numbered("nord-rescued-1-1.npno", 0),
-            "nord-rescued-1-1.npno"
+            numbered("drawbar-rescued-1-1.npno", 0),
+            "drawbar-rescued-1-1.npno"
         );
         assert_eq!(
-            numbered("nord-rescued-1-1.npno", 1),
-            "nord-rescued-1-1-2.npno"
+            numbered("drawbar-rescued-1-1.npno", 1),
+            "drawbar-rescued-1-1-2.npno"
         );
         assert_eq!(numbered("plain", 2), "plain-3");
     }

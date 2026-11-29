@@ -1389,7 +1389,7 @@ fn with_rescue(root: &Temp) {
     first.create();
     first.close();
     fs::create_dir_all(rescued(root)).unwrap();
-    fs::write(rescued(root).join("nord-rescued-1-4.npno"), a_rescue()).unwrap();
+    fs::write(rescued(root).join("drawbar-rescued-1-4.npno"), a_rescue()).unwrap();
 }
 
 impl Session {
@@ -1416,7 +1416,7 @@ fn a_rescue_cut_short_by_a_crash_is_deleted_and_never_reaches_the_library() {
     let mut first = Session::open(&root);
     first.create();
     first.close();
-    let partial = "nord-rescued-1-4.npno.partial";
+    let partial = "drawbar-rescued-1-4.npno.partial";
     fs::create_dir_all(rescued(&root)).unwrap();
     fs::write(rescued(&root).join(partial), a_rescue()).unwrap();
     fs::write(shelf.at(partial), a_rescue()).unwrap();
@@ -1433,7 +1433,7 @@ fn a_rescue_cut_short_by_a_crash_is_deleted_and_never_reaches_the_library() {
     assert_eq!(session.bench.browser.asking(), None, "nothing is offered");
     assert_eq!(names_at(&rescued(&root)), Vec::<String>::new());
     assert_eq!(shelf.names(""), Vec::<String>::new());
-    let rescued = |name: &String| name.starts_with("nord-rescued");
+    let rescued = |name: &String| name.starts_with("drawbar-rescued");
     assert!(!root.names("").iter().any(rescued), "{:?}", root.names(""));
 }
 
@@ -1448,11 +1448,11 @@ fn a_rescue_file_that_does_not_decode_is_reported_not_offered() {
     let mut half = a_rescue();
     half[..8].fill(0);
     fs::create_dir_all(rescued(&root)).unwrap();
-    fs::write(rescued(&root).join("nord-rescued-1-4.npno"), half).unwrap();
+    fs::write(rescued(&root).join("drawbar-rescued-1-4.npno"), half).unwrap();
 
     let mut second = Session::open(&root);
     let (title, answers) = second.bench.browser.asking().expect("a question is asked");
-    assert!(title.contains("nord-rescued-1-4.npno"), "{title}");
+    assert!(title.contains("drawbar-rescued-1-4.npno"), "{title}");
     assert!(title.contains("does not read"), "{title}");
     assert_eq!(
         second.bench.browser.asking_note(),
@@ -1462,7 +1462,8 @@ fn a_rescue_file_that_does_not_decode_is_reported_not_offered() {
         )
     );
     let logged = second.bench.log.iter().any(|entry| {
-        entry.level == crate::log::Level::Error && entry.text.starts_with("nord-rescued-1-4.npno: ")
+        entry.level == crate::log::Level::Error
+            && entry.text.starts_with("drawbar-rescued-1-4.npno: ")
     });
     assert!(logged, "the activity log says why it does not read");
     assert_eq!(answers, ["Later", "Show the file", "Discard"]);
@@ -1484,22 +1485,22 @@ fn a_rescue_left_goes_into_the_library_once_with_its_slot_as_origin() {
     assert_eq!(
         second.said(
             "may be empty after a write to it failed: what it held goes into the library as \
-             “nord-rescued-1-4.npno”."
+             “drawbar-rescued-1-4.npno”."
         ),
         1
     );
     assert_eq!(names_at(&rescued(&root)), Vec::<String>::new());
-    assert_eq!(root.read("nord-rescued-1-4.npno"), a_rescue());
+    assert_eq!(root.read("drawbar-rescued-1-4.npno"), a_rescue());
     second.close();
 
     let third = Session::open(&root);
     let rescues: Vec<String> = root
         .names("")
         .into_iter()
-        .filter(|name| name.starts_with("nord-rescued"))
+        .filter(|name| name.starts_with("drawbar-rescued"))
         .collect();
-    assert_eq!(rescues, ["nord-rescued-1-4.npno"], "taken in once");
-    let kept = third.named("nord-rescued-1-4.npno");
+    assert_eq!(rescues, ["drawbar-rescued-1-4.npno"], "taken in once");
+    let kept = third.named("drawbar-rescued-1-4.npno");
     let origin = &third.bench.workspace.get(kept).unwrap().origin;
     assert!(
         matches!(origin, Origin::Rescued { at } if *at == Location::from_user(1, 4)),
@@ -1512,6 +1513,32 @@ fn a_rescue_left_goes_into_the_library_once_with_its_slot_as_origin() {
     );
 }
 
+/// Earlier releases named a rescue `nord-rescued-…`, and one they left may be a slot's only copy.
+#[test]
+fn a_rescue_an_earlier_release_left_goes_into_the_library_with_its_slot_as_origin() {
+    let root = Temp::new();
+    let mut first = Session::open(&root);
+    first.create();
+    first.close();
+    fs::create_dir_all(rescued(&root)).unwrap();
+    fs::write(rescued(&root).join("nord-rescued-1-4.npno"), a_rescue()).unwrap();
+
+    let mut second = Session::open(&root);
+    second.sync();
+    assert_eq!(names_at(&rescued(&root)), Vec::<String>::new());
+    assert_eq!(root.read("nord-rescued-1-4.npno"), a_rescue());
+    second.close();
+
+    let third = Session::open(&root);
+    let kept = third.named("nord-rescued-1-4.npno");
+    let origin = &third.bench.workspace.get(kept).unwrap().origin;
+    assert!(
+        matches!(origin, Origin::Rescued { at } if *at == Location::from_user(1, 4)),
+        "{}",
+        origin.label()
+    );
+}
+
 /// A rescue a write leaves while the library is open goes into it once the instrument is
 /// idle, once however often drawbar looks again before its copy lands.
 #[test]
@@ -1519,7 +1546,7 @@ fn a_rescue_a_write_leaves_goes_into_the_open_library_once() {
     let root = Temp::new();
     let mut session = Session::open(&root);
     fs::create_dir_all(rescued(&root)).unwrap();
-    fs::write(rescued(&root).join("nord-rescued-2-3.npno"), a_rescue()).unwrap();
+    fs::write(rescued(&root).join("drawbar-rescued-2-3.npno"), a_rescue()).unwrap();
     for _ in 0..2 {
         session.store.rescue_due();
         session.look_for_rescues();
@@ -1533,10 +1560,10 @@ fn a_rescue_a_write_leaves_goes_into_the_open_library_once() {
     let rescues: Vec<String> = root
         .names("")
         .into_iter()
-        .filter(|name| name.starts_with("nord-rescued"))
+        .filter(|name| name.starts_with("drawbar-rescued"))
         .collect();
-    assert_eq!(rescues, ["nord-rescued-2-3.npno"]);
-    let kept = session.named("nord-rescued-2-3.npno");
+    assert_eq!(rescues, ["drawbar-rescued-2-3.npno"]);
+    let kept = session.named("drawbar-rescued-2-3.npno");
     let origin = &session.bench.workspace.get(kept).unwrap().origin;
     assert!(
         matches!(origin, Origin::Rescued { at } if *at == Location::from_user(2, 3)),
@@ -1551,34 +1578,34 @@ fn a_rescue_a_write_leaves_goes_into_the_open_library_once() {
 fn a_rescue_a_read_only_library_cannot_take_stays_and_is_offered() {
     let (root, later) = newer_drawbar_wrote();
     fs::create_dir_all(rescued(&root)).unwrap();
-    fs::write(rescued(&root).join("nord-rescued-1-4.npno"), a_rescue()).unwrap();
+    fs::write(rescued(&root).join("drawbar-rescued-1-4.npno"), a_rescue()).unwrap();
     let mut second = Session::open(&root);
     assert!(second.store.read_only().is_some(), "opened read-only");
     let (title, answers) = second.bench.browser.asking().expect("a question is asked");
     assert_eq!(
         title,
-        "A write to the instrument left “nord-rescued-1-4.npno”"
+        "A write to the instrument left “drawbar-rescued-1-4.npno”"
     );
     assert_eq!(answers, ["Later", "Show the file", "Discard"]);
     second.choose("Discard");
     let (title, _) = second.bench.browser.asking().expect("asked again");
-    assert_eq!(title, "Discard “nord-rescued-1-4.npno”?");
+    assert_eq!(title, "Discard “drawbar-rescued-1-4.npno”?");
     second.choose("Later");
-    assert_eq!(names_at(&rescued(&root)), ["nord-rescued-1-4.npno"]);
+    assert_eq!(names_at(&rescued(&root)), ["drawbar-rescued-1-4.npno"]);
     second.close();
     fs::remove_file(later).unwrap();
 
     let mut third = Session::open(&root);
     third.sync();
     assert_eq!(names_at(&rescued(&root)), Vec::<String>::new());
-    assert_eq!(root.read("nord-rescued-1-4.npno"), a_rescue());
+    assert_eq!(root.read("drawbar-rescued-1-4.npno"), a_rescue());
 }
 
 #[test]
 fn a_rescue_that_names_its_occupant_still_says_which_slot_it_came_off() {
     let (root, _later) = newer_drawbar_wrote();
     fs::create_dir_all(rescued(&root)).unwrap();
-    let name = "nord-rescued-1-4 (Grand).npno";
+    let name = "drawbar-rescued-1-4 (Grand).npno";
     fs::write(rescued(&root).join(name), a_rescue()).unwrap();
     let mut second = Session::open(&root);
     let acts = second.bench.browser.answer("Discard");
@@ -1624,9 +1651,13 @@ fn a_copy_off_a_slot_still_says_which_once_reopened() {
 fn every_rescue_left_goes_into_the_library_that_opens() {
     let (root, shelf) = (Temp::new(), Temp::new());
     fs::create_dir_all(rescued(&root)).unwrap();
-    fs::write(rescued(&root).join("nord-rescued-1-4.npno"), a_rescue()).unwrap();
-    fs::write(rescued(&root).join("nord-rescued-1-4 2.npno"), a_rescue()).unwrap();
-    fs::write(shelf.at("nord-rescued-2-1.nsmp"), a_rescue()).unwrap();
+    fs::write(rescued(&root).join("drawbar-rescued-1-4.npno"), a_rescue()).unwrap();
+    fs::write(
+        rescued(&root).join("drawbar-rescued-1-4 2.npno"),
+        a_rescue(),
+    )
+    .unwrap();
+    fs::write(shelf.at("drawbar-rescued-2-1.nsmp"), a_rescue()).unwrap();
     let bench = Bench::new();
     let store = Store::start(crate::testing::backend(&bench.ctx, &root));
     let mut session = Session {
@@ -1641,9 +1672,9 @@ fn every_rescue_left_goes_into_the_library_that_opens() {
     assert_eq!(names_at(&rescued(&root)), Vec::<String>::new());
     assert_eq!(shelf.names(""), Vec::<String>::new());
     for name in [
-        "nord-rescued-1-4.npno",
-        "nord-rescued-1-4 2.npno",
-        "nord-rescued-2-1.nsmp",
+        "drawbar-rescued-1-4.npno",
+        "drawbar-rescued-1-4 2.npno",
+        "drawbar-rescued-2-1.nsmp",
     ] {
         assert_eq!(root.read(name), a_rescue(), "{name}");
     }
@@ -9587,12 +9618,12 @@ fn a_rescue_taken_in_survives_an_undo_and_a_close() {
     with_rescue(&root);
     let mut session = Session::open(&root);
     session.sync();
-    assert_eq!(root.read("nord-rescued-1-4.npno"), a_rescue());
+    assert_eq!(root.read("drawbar-rescued-1-4.npno"), a_rescue());
     assert_eq!(session.undo_label(), None, "Undo offers no rescue");
     session.undo();
     session.close();
     assert_eq!(
-        root.read("nord-rescued-1-4.npno"),
+        root.read("drawbar-rescued-1-4.npno"),
         a_rescue(),
         "the rescue stays in the library"
     );
@@ -10106,16 +10137,16 @@ fn a_rescue_the_next_change_finishes_survives_an_undo_and_a_close() {
     let mut session = Session::open(&root);
     session
         .store
-        .fault(Fault::Refuse(|io| puts(io, "nord-rescued-1-4.npno")));
+        .fault(Fault::Refuse(|io| puts(io, "drawbar-rescued-1-4.npno")));
     session.sync();
     session.make_tag("Sunday");
-    assert_eq!(root.read("nord-rescued-1-4.npno"), a_rescue());
+    assert_eq!(root.read("drawbar-rescued-1-4.npno"), a_rescue());
     session.undo();
     assert_eq!(session.undo_label(), None, "Undo offers no rescue");
     session.undo();
     session.close();
     assert_eq!(
-        root.read("nord-rescued-1-4.npno"),
+        root.read("drawbar-rescued-1-4.npno"),
         a_rescue(),
         "the rescue stays in the library"
     );

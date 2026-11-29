@@ -10,16 +10,16 @@ sounds.
 For a one-zone instrument from a recording of middle C:
 
 ```sh
-nord sample encode c4.wav --root-key C4 -o marimba.nsmp
-nord sample verify marimba.nsmp
+drawbar-cli sample encode c4.wav --root-key C4 -o marimba.nsmp
+drawbar-cli sample verify marimba.nsmp
 ```
 
 For several zones, keep the mapping in a Sample Editor project so you can
 adjust it and rebuild:
 
 ```sh
-nord sample project new --zone c3.wav=C3 --zone c4.wav=C4 --name Marimba -o marimba.nsmpproj
-nord sample build marimba.nsmpproj -o marimba.nsmp
+drawbar-cli sample project new --zone c3.wav=C3 --zone c4.wav=C4 --name Marimba -o marimba.nsmpproj
+drawbar-cli sample build marimba.nsmpproj -o marimba.nsmp
 ```
 
 Use 16-bit PCM WAVs at 44.1 kHz, mono or stereo, for `encode` and `build`.
@@ -33,7 +33,7 @@ Inspect a library first to find which roots, banks and layers it holds. A
 *stroke* is one recording identified by those three values.
 
 ```sh
-nord piano inspect grand.npno --keys
+drawbar-cli piano inspect grand.npno --keys
 ```
 
 To make a smaller library, drop release recordings or limit the number of
@@ -41,16 +41,16 @@ layers per root. Only request a bank the library contains. Inspect the result fo
 at middle C, use `split` with an output directory.
 
 ```sh
-nord piano trim grand.npno --drop-bank release --layers 3 -o small.npno
-nord piano inspect small.npno
-nord piano split grand.npno --at C4 -o halves/
+drawbar-cli piano trim grand.npno --drop-bank release --layers 3 -o small.npno
+drawbar-cli piano inspect small.npno
+drawbar-cli piano split grand.npno --at C4 -o halves/
 ```
 
-Use `nord piano edit` to rename, retune or remap. For example,
-`nord piano edit grand.npno --name "My Grand" --tune C4=-2c -o tuned.npno`
+Use `drawbar-cli piano edit` to rename, retune or remap. For example,
+`drawbar-cli piano edit grand.npno --name "My Grand" --tune C4=-2c -o tuned.npno`
 lowers middle C by about two cents. For a remap such as `--map C8=C7`, choose
 a destination root that the library actually contains. These edits, trimming
-and splitting preserve the retained audio. Use `nord piano verify` with
+and splitting preserve the retained audio. Use `drawbar-cli piano verify` with
 the resulting filename to check the file.
 
 ## Building a piano library
@@ -66,8 +66,8 @@ the recording:
 | `l00` | Loudest layer. Use `l01`, `l02` and so on for softer strikes. Use `v12`, for example, to give an explicit layer value. |
 
 ```sh
-nord piano build strokes/ --kind mallet --name Marimba -o marimba.npno
-nord piano inspect marimba.npno --keys
+drawbar-cli piano build strokes/ --kind mallet --name Marimba -o marimba.npno
+drawbar-cli piano inspect marimba.npno --keys
 ```
 
 The new library uses format 6. Use `--format 5` for an instrument that needs
@@ -90,9 +90,9 @@ keep the original recording. To try this with the guide's three-note example,
 and use `tine-take.wav` in place of `take.wav`.
 
 ```sh
-nord piano prep take.wav -o regions.wav
-nord piano build regions.wav --kind wurlitzer --name Wurli -o wurli.npno
-nord piano verify wurli.npno
+drawbar-cli piano prep take.wav -o regions.wav
+drawbar-cli piano build regions.wav --kind wurlitzer --name Wurli -o wurli.npno
+drawbar-cli piano verify wurli.npno
 ```
 
 `prep` writes a WAV with marks for attacks, loops, fades and releases. Read
@@ -112,11 +112,11 @@ accepted. A take at another rate is resampled to 35,002 Hz.
 loudest first. Each take keeps its layer wherever its recorded level falls.
 
 ```sh
-nord piano prep loud.wav medium.wav soft.wav -o regions/
-nord piano build regions/loud.wav regions/medium.wav regions/soft.wav --kind wurlitzer --name Wurli -o wurli.npno
+drawbar-cli piano prep loud.wav medium.wav soft.wav -o regions/
+drawbar-cli piano build regions/loud.wav regions/medium.wav regions/soft.wav --kind wurlitzer --name Wurli -o wurli.npno
 ```
 
-**A folder of one-note recordings.** Run `nord piano prep "Upright Piano/" -o regions/`.
+**A folder of one-note recordings.** Run `drawbar-cli piano prep "Upright Piano/" -o regions/`.
 It searches subfolders, groups hits by pitch and level, and prints the build
 command for the files it prepared. Check the listing for files it left out.
 

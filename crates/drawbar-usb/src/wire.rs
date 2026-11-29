@@ -704,7 +704,7 @@ pub struct Message {
 /// versions, never to sweep.
 #[cfg(feature = "fault-injection")]
 fn protocol_version_override() -> Option<u32> {
-    std::env::var("NORD_PROTOCOL_VERSION")
+    std::env::var("DRAWBAR_PROTOCOL_VERSION")
         .ok()
         .and_then(|v| v.parse().ok())
 }

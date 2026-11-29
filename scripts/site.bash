@@ -60,7 +60,7 @@ expr="$(printf '
     here = builtins.getFlake "git+file://%s";
     app = tag: (builtins.getFlake "git+file://%s?ref=refs/tags/${tag}").packages.${system}.drawbar-web;
   in
-  here.legacyPackages.${system}.nord.site.override {
+  here.legacyPackages.${system}.drawbarPackages.site.override {
     drawbarCliVersion = "%s";
     previous = if "%s" == "" then null else app "%s";
     web = app "%s";

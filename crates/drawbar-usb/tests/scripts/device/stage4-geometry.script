@@ -1,7 +1,7 @@
 # source: nord
 # device: Nord Stage 4, firmware v1.64 build 2918
 # trimmed: the partition-4 session the recording build wrapped the tables in
-# note: recorded with nord on a tester's Stage 4: the partition table and every
+# note: recorded with drawbar-cli on a tester's Stage 4: the partition table and every
 #   partition's banks. The Electro 5 answers both with no session; the Stage 4 has
 #   not been asked that way.
 # intent: device geometry

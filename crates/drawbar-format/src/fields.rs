@@ -398,7 +398,7 @@ pub struct Field {
     /// What the field currently holds, spelled the way `set_field` takes it.
     /// Feeding this straight back is always a no-op.
     pub value: String,
-    /// The same value as `nord inspect` renders it. Differs from `value` only for a
+    /// The same value as `drawbar-cli inspect` renders it. Differs from `value` only for a
     /// field too wide to have named values, where the rendering is a list and the
     /// spelling is the stored bits.
     pub display: String,

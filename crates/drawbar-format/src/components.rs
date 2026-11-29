@@ -1240,7 +1240,7 @@ impl<const LIBRARY: u8> Packed for LibraryRefOf<LIBRARY> {
 }
 
 impl<const LIBRARY: u8> Debug for LibraryRefOf<LIBRARY> {
-    /// Hex, matching how `nord program deps` reports the same id.
+    /// Hex, matching how `drawbar-cli program deps` reports the same id.
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "{:#010x}", self.inner)
     }

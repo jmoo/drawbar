@@ -13,7 +13,7 @@ pub enum Target {
 /// Decide whether an argument names a file or a slot.
 ///
 /// A path that exists wins, so a file called `7:4` is still a file. Otherwise anything
-/// that parses as `BANK:SLOT` is a slot, so `nord program edit 7:4` needs no flag to say
+/// that parses as `BANK:SLOT` is a slot, so `drawbar-cli program edit 7:4` needs no flag to say
 /// which was meant.
 pub fn target(s: &str) -> Result<Target, String> {
     let path = PathBuf::from(s);
@@ -62,7 +62,7 @@ pub fn shown_at(bank: impl Into<u64>, slot: impl Into<u64>) -> String {
 /// The CLI's noun for an object class: the word a recorded script's intent uses, and
 /// the word the sweep parses back.
 ///
-/// A class with no noun of its own, reached as `nord raw --class N`, is written as
+/// A class with no noun of its own, reached as `drawbar-cli raw --class N`, is written as
 /// `class-N`.
 pub fn noun(class: ObjectClass) -> String {
     match class {

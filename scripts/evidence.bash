@@ -2,7 +2,7 @@
 # nix-deps: coreutils gnugrep nix procps
 # Runs the evidence for a change, its independent parts at once, and prints each
 # part's wall time. The full tier gates a merge; `--fast` is the tier for every
-# change. TLC's model check, `nix build .#nord.toshokan-spec`, runs apart. Every
+# change. TLC's model check, `nix build .#drawbarPackages.toshokan-spec`, runs apart. Every
 # crate's tests run in its Nix build, with its declared test features.
 # shellcheck disable=SC2329 # `part` runs the functions it names
 set -euo pipefail
@@ -88,8 +88,8 @@ fast)
 full)
   mapfile -t checks < <(nix eval --raw "$repo#checks.$system" --apply \
     'checks: builtins.concatStringsSep "\n" (builtins.filter (name: name != "toshokan-spec") (builtins.attrNames checks))')
-  part nix nix_build "${checks[@]/#/$repo#checks.$system.}" "$repo#nord.all" \
-    ${linux:+"$repo#nord.browser-tests" "$repo#toshokan-browser-crash"}
+  part nix nix_build "${checks[@]/#/$repo#checks.$system.}" "$repo#drawbarPackages.all" \
+    ${linux:+"$repo#drawbarPackages.browser-tests" "$repo#toshokan-browser-crash"}
   sweep=$(sweep_binary) || {
     wait
     exit 1

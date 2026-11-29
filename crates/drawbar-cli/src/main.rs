@@ -1,4 +1,4 @@
-//! `nord`, a command-line tool over [`drawbar_format`] and `drawbar_usb` for Clavia Nord
+//! `drawbar-cli`, a command-line tool over [`drawbar_format`] and `drawbar_usb` for Clavia Nord
 //! files and instruments.
 //!
 //! > This is an unofficial community project: **not affiliated with, endorsed
@@ -36,7 +36,7 @@ use ui::{ColorChoice, Ui};
 
 #[derive(Parser)]
 #[command(
-    name = "nord",
+    name = "drawbar-cli",
     about = "Inspect and edit Clavia Nord files and instruments",
     version
 )]
@@ -58,7 +58,7 @@ struct Cli {
 
     /// Where a write into an occupied slot keeps the slot's occupant until the new
     /// object has landed, and leaves it if the write fails. Defaults to the folder
-    /// `NORD_RESCUE_DIR` names, else the working directory.
+    /// `DRAWBAR_RESCUE_DIR` names, else the working directory.
     #[arg(long, global = true, value_name = "DIR")]
     rescue_dir: Option<PathBuf>,
 
@@ -119,7 +119,7 @@ enum Command {
         action: ProgramAction,
     },
 
-    /// Set lists on the instrument. Same verbs as `nord program`.
+    /// Set lists on the instrument. Same verbs as `drawbar-cli program`.
     Setlist {
         #[command(subcommand)]
         action: SetlistAction,
@@ -153,11 +153,11 @@ enum Command {
     /// The slot verbs for any partition, given by its index.
     ///
     /// Use it for a partition with no noun of its own. Every model numbers its
-    /// partitions its own way; `nord device geometry` lists them. A partition whose name
+    /// partitions its own way; `drawbar-cli device geometry` lists them. A partition whose name
     /// gives it a class is treated as that class.
     #[command(hide = true)]
     Raw {
-        /// The partition's index, as `nord device geometry` prints it.
+        /// The partition's index, as `drawbar-cli device geometry` prints it.
         #[arg(long, global = true, value_name = "N", default_value_t = 4)]
         class: u32,
 
@@ -212,7 +212,7 @@ enum DeviceAction {
     /// Wedge the instrument by abandoning a session, to test recovery.
     ///
     /// Nothing stored is harmed, but every slot then reads as empty, with no error, until
-    /// `nord device recover` clears it.
+    /// `drawbar-cli device recover` clears it.
     #[cfg(feature = "wedge")]
     #[command(hide = true)]
     Wedge {
@@ -226,7 +226,7 @@ enum DeviceAction {
     },
 }
 
-/// `nord program`: the slot verbs, plus `edit`.
+/// `drawbar-cli program`: the slot verbs, plus `edit`.
 #[derive(Subcommand)]
 enum ProgramAction {
     #[command(flatten)]
@@ -242,7 +242,7 @@ enum ProgramAction {
     Edit(EditArgs),
 }
 
-/// `nord setlist`: the slot verbs, plus `edit` for the four program slots a set list
+/// `drawbar-cli setlist`: the slot verbs, plus `edit` for the four program slots a set list
 /// points at.
 #[derive(Subcommand)]
 enum SetlistAction {
@@ -258,7 +258,7 @@ enum SetlistAction {
     Edit(EditArgs),
 }
 
-/// `nord sample`: the slot verbs, plus verbs that edit, encode and build sample
+/// `drawbar-cli sample`: the slot verbs, plus verbs that edit, encode and build sample
 /// instruments.
 #[derive(Subcommand)]
 enum SampleAction {
@@ -291,14 +291,14 @@ enum SampleAction {
     Verify(sample::VerifyArgs),
 
     /// Sample Editor projects (`.nsmpproj`), the files the editor builds instruments
-    /// from. `nord edit` changes one, and this creates one.
+    /// from. `drawbar-cli edit` changes one, and this creates one.
     Project {
         #[command(subcommand)]
         action: SampleProjectAction,
     },
 }
 
-/// `nord piano`: the slot verbs, plus verbs that read and reshape a library file.
+/// `drawbar-cli piano`: the slot verbs, plus verbs that read and reshape a library file.
 ///
 /// A library is tens of megabytes, so these verbs take only a file. Move one to or from
 /// the instrument with `get` and `put`.
@@ -356,7 +356,7 @@ enum PianoAction {
     Verify(piano::VerifyArgs),
 }
 
-/// `nord sample project`: the editor's own save file, which no object class holds.
+/// `drawbar-cli sample project`: the editor's own save file, which no object class holds.
 #[derive(Subcommand)]
 enum SampleProjectAction {
     /// Create a project from WAV files, one zone per `--zone WAV=NOTE`.
@@ -368,7 +368,7 @@ enum SampleProjectAction {
     New(sample::ProjectNewArgs),
 }
 
-/// `nord live`: the verbs that apply to the live buffer.
+/// `drawbar-cli live`: the verbs that apply to the live buffer.
 ///
 /// The live buffer is the panel as it stands, so it has nothing to name or delete, and
 /// `select` on another class is what loads it. It keeps `get`, `info` and `deps` from
@@ -381,7 +381,7 @@ enum LiveAction {
     /// Change fields in a live slot, in a `.ne5l` file or on the instrument.
     ///
     /// A live slot holds a program body under another tag, so the fields are the same as
-    /// `nord program edit`'s. An Electro 5 has slots 1:1 to 1:3 and overwrites them in
+    /// `drawbar-cli program edit`'s. An Electro 5 has slots 1:1 to 1:3 and overwrites them in
     /// place.
     Edit(EditArgs),
 }
@@ -434,7 +434,7 @@ enum BundleRoot {
     Setlist,
 }
 
-/// `nord settings`: read or edit the singleton at 1:1.
+/// `drawbar-cli settings`: read or edit the singleton at 1:1.
 #[derive(Subcommand)]
 enum SettingsAction {
     #[command(flatten)]
@@ -655,8 +655,8 @@ struct GetArgs {
 
 #[derive(Args)]
 pub struct EditArgs {
-    /// A file (`.ne5p` for `nord program`, `.ne5t` for `nord setlist`, `.ne5l` for
-    /// `nord live`, `.ne5s` for `nord settings`) or a slot on the instrument (`7:4`).
+    /// A file (`.ne5p` for `drawbar-cli program`, `.ne5t` for `drawbar-cli setlist`, `.ne5l` for
+    /// `drawbar-cli live`, `.ne5s` for `drawbar-cli settings`) or a slot on the instrument (`7:4`).
     /// Editing a slot reads it, changes it and writes it back over USB, so it needs
     /// `--yes` or a confirmation. Omit it to start from a default, which then needs `-o`.
     #[arg(
@@ -896,14 +896,14 @@ mod tests {
         for noun in ["program", "setlist", "sample", "piano"] {
             let has = verbs(noun);
             let missing: Vec<_> = slot.iter().filter(|verb| !has.contains(verb)).collect();
-            assert!(missing.is_empty(), "nord {noun} lacks {missing:?}");
+            assert!(missing.is_empty(), "drawbar-cli {noun} lacks {missing:?}");
         }
     }
 
     #[test]
     fn a_rescue_folder_is_taken_after_any_verb() {
         let cli = Cli::try_parse_from([
-            "nord",
+            "drawbar-cli",
             "program",
             "put",
             "x.ne5p",

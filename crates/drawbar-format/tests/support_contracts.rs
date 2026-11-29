@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 fn scratch(label: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "nord-support-{label}-{}-{}",
+        "drawbar-support-{label}-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));

@@ -1,4 +1,4 @@
-//! `nord piano`: the verbs that apply only to a piano library file.
+//! `drawbar-cli piano`: the verbs that apply only to a piano library file.
 //!
 //! `edit`, `trim` and `split` copy every stroke they keep byte for byte. Only `build`
 //! encodes audio.
@@ -775,7 +775,7 @@ pub fn split(ui: &Ui, args: SplitArgs) -> Result<(), String> {
         ));
         report_size(ui, original.len(), bytes.len());
     }
-    ui.note("both halves keep the library's name; `nord piano edit --name` changes it");
+    ui.note("both halves keep the library's name; `drawbar-cli piano edit --name` changes it");
     Ok(())
 }
 
@@ -1216,7 +1216,7 @@ mod tests {
     use clap::Parser;
 
     fn piano(argv: &[&str]) -> Result<crate::PianoAction, clap::error::ErrorKind> {
-        match crate::Cli::try_parse_from([&["nord", "piano"], argv].concat()) {
+        match crate::Cli::try_parse_from([&["drawbar-cli", "piano"], argv].concat()) {
             Ok(crate::Cli {
                 command: crate::Command::Piano { action },
                 ..

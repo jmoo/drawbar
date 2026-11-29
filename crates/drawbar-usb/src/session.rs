@@ -495,7 +495,7 @@ async fn answer<T: Transport>(
 fn stalled(msg: &Message) -> Error {
     Error::Transport(format!(
         "the device did not accept command {:#04x} within {}s: its bulk endpoints are \
-         stalled. Only a power cycle clears them; `nord device recover` cannot, because its \
+         stalled. Only a power cycle clears them; `drawbar-cli device recover` cannot, because its \
          frames cannot be delivered either",
         msg.command,
         WRITE_LIMIT.as_secs()

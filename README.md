@@ -17,7 +17,7 @@ your terminal, or from your own code.
 | | | |
 |---|---|---|
 | 🎚️ | [drawbar](crates/drawbar/README.md) | Browse the sounds on your computer and your instrument side by side, edit them, and send them back. Browser or desktop. |
-| 🛠️ | [drawbar-cli](crates/drawbar-cli/README.md) | `nord`, the same from a terminal. |
+| 🛠️ | [drawbar-cli](crates/drawbar-cli/README.md) | `drawbar-cli`, the same from a terminal. |
 | 🎹 | [drawbar-format](crates/drawbar-format/README.md) | Library for reading and writing Nord files, byte for byte. |
 | 🔌 | [drawbar-usb](crates/drawbar-usb/README.md) | Library for talking to a Nord over USB. |
 | 📚 | [toshokan](crates/toshokan/README.md) | Library for keeping tags and history beside a folder of real files, in Dropbox, iCloud or any synced folder. |
@@ -30,15 +30,15 @@ Or, with [Nix](https://nixos.org/download/):
 
 ```sh
 nix run github:jmoo/drawbar#drawbar              # the desktop app
-nix run github:jmoo/drawbar#drawbar-cli -- --help   # the nord command
+nix run github:jmoo/drawbar#drawbar-cli -- --help   # the drawbar-cli command
 ```
 
 Download drawbar for [Windows](https://drawbar.app/download/windows),
 [macOS](https://drawbar.app/download/macos) or
-[Linux](https://drawbar.app/download/linux), and `nord` for
-[Windows](https://drawbar.app/download/nord-windows) or Linux
-([x86-64](https://drawbar.app/download/nord-linux-x86_64),
-[ARM64](https://drawbar.app/download/nord-linux-aarch64)).
+[Linux](https://drawbar.app/download/linux), and `drawbar-cli` for
+[Windows](https://drawbar.app/download/drawbar-cli-windows) or Linux
+([x86-64](https://drawbar.app/download/drawbar-cli-linux-x86_64),
+[ARM64](https://drawbar.app/download/drawbar-cli-linux-aarch64)).
 
 The [user guide](docs/src/introduction.md) covers both. Developers will find the
 file formats, the USB protocol and

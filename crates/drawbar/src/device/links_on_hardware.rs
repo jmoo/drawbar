@@ -85,8 +85,8 @@ static BANK: OnceLock<Bank> = OnceLock::new();
 /// claims the interface.
 fn bank() -> &'static Bank {
     BANK.get_or_init(|| {
-        let nord = std::env::var("DRAWBAR_HARDWARE_NORD").unwrap_or_else(|_| "nord".into());
-        let cli = Cli(PathBuf::from(nord));
+        let path = std::env::var("DRAWBAR_HARDWARE_CLI").unwrap_or_else(|_| "drawbar-cli".into());
+        let cli = Cli(PathBuf::from(path));
         let dir = std::env::temp_dir().join(format!("drawbar-links-{}", std::process::id()));
         fs::create_dir_all(&dir).expect("the run's folder");
         for slot in SPARES.map(at) {
@@ -932,7 +932,7 @@ fn l09_turning_the_model_dial_names_the_piano_there_by_the_hash_of_its_name() {
     drop(rig);
 
     let deps = bank().deps(spare());
-    eprintln!("nord program deps {}:\n{deps}", shown(spare()));
+    eprintln!("drawbar-cli program deps {}:\n{deps}", shown(spare()));
     let row = deps
         .lines()
         .find(|line| line.trim_start().starts_with("pianos"))
@@ -1008,7 +1008,7 @@ fn l10_a_program_placed_on_a_slot_lists_the_sample_it_plays_and_sync_writes_it_f
     drop(rig);
 
     let deps = bank().deps(spare());
-    eprintln!("nord program deps {}:\n{deps}", shown(spare()));
+    eprintln!("drawbar-cli program deps {}:\n{deps}", shown(spare()));
     let id = format!("{:#010x}", library_id(&sample));
     let names = |line: &str| {
         let line = line.trim();

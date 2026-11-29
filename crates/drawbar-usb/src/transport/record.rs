@@ -141,7 +141,8 @@ mod tests {
     /// A script missing frames replays as a different exchange.
     #[test]
     fn a_frame_that_could_not_be_written_is_reported_by_the_check() {
-        let path = std::env::temp_dir().join(format!("nord-record-{}.script", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("drawbar-record-{}.script", std::process::id()));
         File::create(&path).expect("the script path is writable");
         let unwritable = File::open(&path).expect("reopening it read-only");
         let mut recorder = Recorder {

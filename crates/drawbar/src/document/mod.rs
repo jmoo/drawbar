@@ -3381,7 +3381,7 @@ mod tests {
         assert_eq!(open.log.len(), said, "nothing was submitted a second time");
     }
 
-    /// The registry spells an id in decimal; a person spells it the way `nord deps` does.
+    /// The registry spells an id in decimal; a person spells it the way `drawbar-cli deps` does.
     #[test]
     fn a_library_id_reads_in_either_spelling() {
         assert_eq!(library_id("16909060"), Some(0x0102_0304));

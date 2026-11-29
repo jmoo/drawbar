@@ -41,9 +41,9 @@ jobs:
         with:
           cache: native
       - if: runner.os != 'Windows'
-        run: nix build .#nord.tests .#nord.packages --print-build-logs
+        run: nix build .#drawbarPackages.tests .#drawbarPackages.packages --print-build-logs
       # What scripts/assets.bash attaches to each release from macOS: drawbar's disk
-      # image, around the binary `nord.packages` built.
+      # image, around the binary `drawbarPackages.packages` built.
       - if: runner.os == 'macOS'
         run: scripts/dmg.bash
       # `nix flake check` holds this to the rustc in flake.lock's nixpkgs.
@@ -88,7 +88,7 @@ jobs:
       - uses: ./.github/actions/nix
         with:
           cache: web
-      - run: nix build .#site .#nord.browser-tests --print-build-logs
+      - run: nix build .#site .#drawbarPackages.browser-tests --print-build-logs
 
   # ⚠️ Corpus outputs contain private vendor bytes. Restore public dependencies;
   # never save this job's store to the public repository's Actions cache.
@@ -119,7 +119,7 @@ jobs:
           printf '%s\n' "$DEPLOY_KEY" >~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
           ssh-keyscan -t ed25519 github.com >>~/.ssh/known_hosts
-      - run: nix build .#nord.all-corpus --print-build-logs
+      - run: nix build .#drawbarPackages.all-corpus --print-build-logs
 
   # `build` is a required status context on master.
   build:

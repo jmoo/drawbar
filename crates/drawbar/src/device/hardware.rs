@@ -100,7 +100,7 @@ impl Cli {
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
         match out.status.success() {
             true => Ok((String::from_utf8_lossy(&out.stdout).into_owned(), stderr)),
-            false => Err(format!("nord {}: {stderr}", args.join(" "))),
+            false => Err(format!("drawbar-cli {}: {stderr}", args.join(" "))),
         }
     }
 
@@ -186,8 +186,8 @@ static RUN: OnceLock<Run> = OnceLock::new();
 /// claims the interface.
 fn run() -> &'static Run {
     RUN.get_or_init(|| {
-        let nord = std::env::var("DRAWBAR_HARDWARE_NORD").unwrap_or_else(|_| "nord".into());
-        let cli = Cli(PathBuf::from(nord));
+        let path = std::env::var("DRAWBAR_HARDWARE_CLI").unwrap_or_else(|_| "drawbar-cli".into());
+        let cli = Cli(PathBuf::from(path));
         let dir = std::env::temp_dir().join(format!("drawbar-hardware-{}", std::process::id()));
         fs::create_dir_all(&dir).expect("the run's folder");
         let pianos = cli.count(ObjectClass::Piano);
@@ -617,7 +617,7 @@ impl Rig {
                 entry
                     .file_name()
                     .to_string_lossy()
-                    .starts_with("nord-rescued")
+                    .starts_with("drawbar-rescued")
             })
             .map(|entry| {
                 let len = entry.metadata().map_or(0, |meta| meta.len());
@@ -1133,7 +1133,7 @@ fn s4_a_file_cut_short_mid_send_leaves_an_empty_slot_empty() {
     let after = run().cli.status();
     eprintln!("before:\n{before}\nafter:\n{after}");
     let held = run().cli.info(class, slot).expect("info");
-    eprintln!("nord piano info {}: {held:?}", shown(slot));
+    eprintln!("drawbar-cli piano info {}: {held:?}", shown(slot));
     assert_eq!(held, None, "{} holds a partial object", shown(slot));
     assert_eq!(
         run().cli.count(class),
