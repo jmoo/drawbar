@@ -2555,7 +2555,10 @@ fn a_forgotten_file_shows_only_while_the_folder_holds_it<F: Facade>() {
         .unwrap();
     c.rescan().unwrap();
     settle_everything(&mut c);
-    assert!(c.view().entity(song).is_some(), "taken back");
+    assert!(
+        c.view().entity(song).is_none(),
+        "not brought back without its file"
+    );
     assert_eq!(
         c.view().items(),
         [],
@@ -2563,19 +2566,15 @@ fn a_forgotten_file_shows_only_while_the_folder_holds_it<F: Facade>() {
     );
     e.undo().unwrap();
     c.rescan().unwrap();
-    if !folder.capabilities(Root::Folder).rename_file {
-        // Where moves copy, the file put back has a new modification time and no
-        // fact has the scan read its identity, so a take of it is still refused.
-        assert_eq!(c.view().items(), []);
-        return;
-    }
-    assert_eq!(
-        forgotten(&c.view()),
-        [(song, What::File)],
-        "shown again with the file"
+    assert!(
+        forgotten(&c.view()).contains(&(song, What::File)),
+        "shown again with the file: {:?}",
+        c.view().items()
     );
     settle_everything(&mut c);
     assert_eq!(c.view().items(), [], "every item settled by taking");
+    let file = c.view().entity(song).and_then(|song| song.file());
+    assert_eq!(file.map(|file| file.path), Some(path("song.npno")));
 }
 
 /// `a`, which made `song`, and another writer that tagged it “b”, closed, which

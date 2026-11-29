@@ -140,9 +140,6 @@ If there's already a sound at that file location, taking the change applies it
 there. A group that's still waiting for files to sync can only be taken or left
 to wait.
 
-A change that can't be taken, because its sound was deleted or its file isn't
-there, isn't listed. It's listed again if the sound or the file comes back.
-
 </details>
 
 ## Sounds from an earlier version

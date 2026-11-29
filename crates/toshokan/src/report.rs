@@ -143,7 +143,8 @@ pub enum ItemKind {
 /// would change nothing; a gap only while it would change something, and
 /// unplaced lines while they would and no dismissal names exactly their `run`.
 /// A change of a gap, or a forgotten basis, is shown only while a take of it
-/// can land: see [`ItemChange::forgotten`].
+/// can land, and a change that brings an entity back only while the item's
+/// change to its file, if any, can land: see [`ItemChange::forgotten`].
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Item {
     pub kind: ItemKind,
@@ -176,7 +177,8 @@ pub struct ItemChange {
     /// write no reader holds any more, so only a take settles it. Such a change,
     /// like a gap's, is shown only while its entity is shown or the item brings
     /// it back, its key is declared with its kind, and, of a file, while the
-    /// last scan found that file at its path bound to no other entity.
+    /// last scan found that file at its path bound to no other entity. A reader
+    /// shows no such file change before its first scan.
     pub forgotten: bool,
 }
 

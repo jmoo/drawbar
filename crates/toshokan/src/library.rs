@@ -1342,11 +1342,25 @@ impl Library {
         self.view = View::new(parts);
     }
 
+    /// The files the changes kept apart name, which a take binds only where a scan
+    /// read their identities.
+    fn kept_files(&self) -> Vec<FileFact> {
+        let items = self.reader.derived().items.values().flatten();
+        let values = items.flat_map(|item| item.change.values());
+        let files = values.filter_map(|(_, _, value)| match value {
+            contribution::Value::File { fact, .. } => fact.clone(),
+            _ => None,
+        });
+        files.collect()
+    }
+
     /// `item` of `writer`, as the view shows it, with the files bound `at` each
     /// path. A change only a take settles, a forgotten basis or a gap's, shows
     /// only while a take of it can land: on an entity shown or one the item
     /// brings back, under a key the schema declares with its kind, and of a file,
-    /// while the folder holds that file for the entity. `None` where that leaves nothing to show and nothing to dismiss.
+    /// while the folder holds that file for the entity. The item brings an entity
+    /// back only while its file change of the entity, if any, can land. `None`
+    /// where that leaves nothing to show and nothing to dismiss.
     fn item(
         &self,
         writer: WriterId,
@@ -1360,10 +1374,23 @@ impl Library {
             forgotten: item.forgotten.contains(field),
         });
         let changes: Vec<ItemChange> = changes.collect();
+        let file_lands = |change: &ItemChange| match &change.change {
+            Some(FactChange::File { entity, file }) => {
+                let bound = at.get(&file.path).copied();
+                binding::bindable(*entity, file, &self.scan, &self.unscanned, bound).is_ok()
+            }
+            _ => false,
+        };
+        let placed = |entity: EntityId| {
+            let mut files = changes
+                .iter()
+                .filter(|c| c.entity == entity && c.what == What::File);
+            files.all(file_lands)
+        };
         let revived: BTreeSet<EntityId> = changes
             .iter()
             .filter_map(|change| match change.change {
-                Some(FactChange::Revive { entity }) => Some(entity),
+                Some(FactChange::Revive { entity }) if placed(entity) => Some(entity),
                 _ => None,
             })
             .collect();
@@ -1371,25 +1398,25 @@ impl Library {
             let shown = self.folded.present(change.entity) || revived.contains(&change.entity);
             match &change.change {
                 None => false,
-                Some(FactChange::File { entity, file }) => {
-                    let bound = at.get(&file.path).copied();
-                    let bindable =
-                        binding::bindable(*entity, file, &self.scan, &self.unscanned, bound);
-                    shown && bindable.is_ok()
-                }
+                Some(FactChange::File { .. }) => shown && file_lands(change),
                 Some(FactChange::Set { key, .. } | FactChange::Clear { key, .. }) => {
                     shown && self.schema.kind(key) == Some(KeyKind::Register)
                 }
                 Some(FactChange::Add { key, .. } | FactChange::Remove { key, .. }) => {
                     shown && self.schema.kind(key) == Some(KeyKind::Set)
                 }
-                Some(FactChange::Delete { .. } | FactChange::Revive { .. }) => shown,
+                Some(FactChange::Delete { .. }) => shown,
+                Some(FactChange::Revive { entity }) => revived.contains(entity),
             }
+        };
+        let unplaced = |change: &ItemChange| match change.change {
+            Some(FactChange::Revive { entity }) => !revived.contains(&entity),
+            _ => false,
         };
         let only_taken = |change: &ItemChange| change.forgotten || item.kind == ItemKind::Gap;
         let changes: Vec<ItemChange> = changes
             .into_iter()
-            .filter(|change| !only_taken(change) || lands(change))
+            .filter(|change| (!only_taken(change) || lands(change)) && !unplaced(change))
             .collect();
         let dismissible = item.kind != ItemKind::Gap && item.entries > 0;
         if changes.is_empty() && !dismissible {
@@ -1983,7 +2010,8 @@ fn walked<'a, L: BorrowMut<Library> + 'a>(library: L) -> Fallible<'a, L> {
     let known = library.borrow();
     let mut found = known.walking.as_ref().map(Walk::found).unwrap_or_default();
     let names = &*known.env.names;
-    let needed = binding::resolve(&mut found, &known.facts, &known.scan, names);
+    let kept = known.kept_files();
+    let needed = binding::resolve(&mut found, &known.facts, &kept, &known.scan, names);
     let identified = binding::identified(found, needed, &known.env.identify);
     identified.map_ok(move |read| (library, read)).and_then(
         move |(library, (scan, read, unreadable))| {
@@ -2073,7 +2101,9 @@ fn rebind_logged<'a>(
         let identified = match listed {
             Ok(mut scan) => {
                 let names = &*library.env.names;
-                let unknown = binding::resolve(&mut scan, &library.facts, &library.scan, names);
+                let kept = library.kept_files();
+                let unknown =
+                    binding::resolve(&mut scan, &library.facts, &kept, &library.scan, names);
                 binding::identified(scan, unknown, &library.env.identify)
             }
             Err(error) => Flow::Done(Err(error)),

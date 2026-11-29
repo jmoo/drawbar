@@ -207,7 +207,7 @@ pub fn scan(
     let identify = Rc::clone(identify);
     list_all(layout)
         .and_then(move |mut scan| {
-            let unknown = resolve(&mut scan, &facts, &previous, &ExactNames);
+            let unknown = resolve(&mut scan, &facts, &[], &previous, &ExactNames);
             identified(scan, unknown, &identify)
         })
         .and_then(
@@ -415,12 +415,14 @@ fn under(path: &RelPath, paths: &BTreeSet<&str>) -> bool {
 
 /// Gives each file of `scan` without an identity the one known for its path,
 /// length and time: from `previous`, an earlier scan, else from the last of
-/// `facts` that names them. Returns the files left without one whose identities
-/// decide something, which must be read: one at an entity's path of its length,
-/// and one of the length of an entity that may have moved ([`Away`]).
+/// `facts`, then of `kept`, the facts of changes kept apart, that names them.
+/// Returns the files left without one whose identities decide something, which
+/// must be read: one at a path of its length that a fact names, and one of the
+/// length of an entity that may have moved ([`Away`]).
 pub(crate) fn resolve(
     scan: &mut Scan,
     facts: &Facts,
+    kept: &[FileFact],
     previous: &Scan,
     names: &dyn Names,
 ) -> Vec<(RelPath, u64)> {
@@ -430,12 +432,13 @@ pub(crate) fn resolve(
     }
     let away = away(facts, &FileKeys::of(scan, names), names);
     let mut logged: HashMap<&RelPath, Vec<Said>> = HashMap::new();
-    for written in facts.values() {
-        for fact in written.iter().map(|fact| &fact.value) {
-            if unknown.binary_search(&fact.path).is_ok() {
-                let said = (fact.len, fact.modified, fact.identity);
-                logged.entry(&fact.path).or_default().push(said);
-            }
+    let logged_facts = facts
+        .values()
+        .flat_map(|written| written.iter().map(|fact| &fact.value));
+    for fact in logged_facts.chain(kept) {
+        if unknown.binary_search(&fact.path).is_ok() {
+            let said = (fact.len, fact.modified, fact.identity);
+            logged.entry(&fact.path).or_default().push(said);
         }
     }
     let mut needed = Vec::new();
@@ -1138,7 +1141,7 @@ mod tests {
                     }
                 }
             }
-            let unknown = resolve(&mut fresh, &facts, &previous, &ExactNames);
+            let unknown = resolve(&mut fresh, &facts, &[], &previous, &ExactNames);
             assert_eq!(
                 (fresh, unknown),
                 (expected, needed),
@@ -1431,7 +1434,7 @@ mod tests {
                 .map(|(at, len)| (path(at), listed(len)))
                 .collect(),
         };
-        let needed = resolve(&mut scan, &facts, &Scan::default(), &Folding);
+        let needed = resolve(&mut scan, &facts, &[], &Scan::default(), &Folding);
         assert_eq!(
             needed,
             [(path("x.wav"), 7), (path("y.wav"), 5)],

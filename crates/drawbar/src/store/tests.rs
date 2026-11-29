@@ -7383,6 +7383,62 @@ fn changes_kept_apart_to_an_asset_deleted_since_go_once_dismissed() {
     assert_eq!(reader.bench.browser.folders.kept(), Vec::new());
 }
 
+/// A branch that deleted an asset and undid it, then compacted, can bring the asset back
+/// only as a change kept apart. While the asset's file is gone that change is not listed,
+/// since taking it would leave an asset with no file, listed nowhere, and each card goes
+/// once dismissed.
+#[test]
+fn an_asset_a_branch_brought_back_is_not_offered_while_its_file_is_gone() {
+    let root = Temp::new();
+    let mut first = Session::open(&root);
+    let id = first.create();
+    first.sync();
+    first.tag(&[id], "Live");
+    let file = root.at(&first.path(id).unwrap());
+    first.close();
+    let copy = Temp::new();
+    copy_tree(&root.local(), &copy.0);
+    let mut here = Session::open(&root);
+    let mut there = Session::open_at(&root, &copy.0);
+    let at_here = here.only();
+    here.bench.act(vec![crate::browser::Act::Remove(at_here)]);
+    here.decided();
+    here.undo();
+    here.untag_only("Live");
+    here.close();
+    there.untag_only("Live");
+    there.close();
+    let seen = Session::elsewhere(&root, &Temp::new());
+    let rows = |session: &Session| -> Vec<String> {
+        let kept = session.bench.browser.folders.kept().iter();
+        kept.flat_map(|kept| &kept.rows)
+            .map(|row| row.said.clone())
+            .collect()
+    };
+    assert!(
+        rows(&seen).iter().any(|said| said.ends_with("is made")),
+        "{:?}",
+        rows(&seen)
+    );
+    seen.close();
+    fs::remove_file(&file).unwrap();
+
+    let mut reader = Session::elsewhere(&root, &Temp::new());
+    assert_eq!(rows(&reader), Vec::<String>::new());
+    let runs: Vec<toshokan::log::Run> = reader
+        .bench
+        .browser
+        .folders
+        .kept()
+        .iter()
+        .map(|kept| kept.run)
+        .collect();
+    for run in runs {
+        reader.dismiss_kept(run);
+    }
+    assert_eq!(reader.bench.browser.folders.kept(), Vec::new());
+}
+
 /// A file a branch kept apart renamed is listed only while the asset's file is elsewhere,
 /// is taken as one change, and a take of it while the file is gone is refused, saying so
 /// in the user's words.
