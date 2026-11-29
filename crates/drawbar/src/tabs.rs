@@ -56,6 +56,9 @@ pub struct Tabs {
     keyboard: Option<ObjectClass>,
     /// The tab last scrolled into view, so a tab that comes forward is scrolled to once.
     seen: Option<Spot>,
+    /// The folder of a set tab whose × was clicked, while the app asks what becomes of
+    /// its WAVs' unsaved edits.
+    pub closing: Option<u64>,
 }
 
 impl Default for Tabs {
@@ -65,6 +68,7 @@ impl Default for Tabs {
             active: Spot::Library,
             keyboard: None,
             seen: None,
+            closing: None,
         }
     }
 }
@@ -172,6 +176,15 @@ impl Tabs {
         })
     }
 
+    /// Close the tab of the set in `folder`.
+    pub fn close_set(&mut self, folder: u64) {
+        let held = (self.open.iter().copied())
+            .find(|spot| matches!(spot, Spot::Set { folder: f, .. } if *f == folder));
+        if let Some(spot) = held {
+            self.close(spot);
+        }
+    }
+
     /// The folders a set tab is open on.
     pub fn sets(&self) -> impl Iterator<Item = u64> + '_ {
         self.open.iter().filter_map(|spot| match spot {
@@ -272,8 +285,10 @@ impl Tabs {
         if let Some(spot) = activate {
             self.active = spot;
         }
-        if let Some(spot) = close {
-            self.close(spot);
+        match close {
+            Some(Spot::Set { folder, .. }) => self.closing = Some(folder),
+            Some(spot) => self.close(spot),
+            None => {}
         }
         if let Some((from, x)) = dropped {
             if let Some(to) = landing(&painted, x) {
@@ -480,11 +495,9 @@ mod tests {
         assert_eq!(tabs.active(), Some(2));
         assert_eq!(tabs.sets().collect::<Vec<_>>(), [9], "one tab for the set");
         assert!(tabs.holds(2) && !tabs.holds(1));
-        tabs.close(Spot::Set {
-            folder: 9,
-            picked: 2,
-        });
-        assert_eq!(tabs.sets().count(), 0);
+        tabs.close_set(9);
+        assert_eq!(tabs.sets().count(), 0, "closed by its folder");
+        assert_eq!(tabs.showing(), Spot::Document(4));
     }
     use crate::testing::{self, Bench};
 

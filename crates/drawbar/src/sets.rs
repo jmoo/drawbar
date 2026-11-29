@@ -478,3 +478,63 @@ fn build_from(wavs: &[u64], workspace: &mut Workspace, log: &mut Log) {
     }
     workspace.draft_from(crate::newproject::Making::Piano, files);
 }
+
+/// The WAVs of the set in `folder` holding an unsaved edit.
+pub fn unsaved_in(folder: u64, workspace: &Workspace, folders: &Folders) -> Vec<u64> {
+    let Some(dir) = folders.path_of(folder) else {
+        return Vec::new();
+    };
+    (wavs_in(dir, workspace).into_iter())
+        .filter(|id| workspace.get(*id).is_some_and(|entity| entity.is_unsaved()))
+        .collect()
+}
+
+/// What becomes of a set's unsaved edits as its tab closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Closing {
+    SaveAll,
+    DiscardAll,
+    Cancel,
+}
+
+/// Ask what becomes of the unsaved edits of `count` WAVs of the set `name` as its tab
+/// closes: none yet while the question waits.
+pub fn ask_close(ctx: &egui::Context, name: &str, count: usize) -> Option<Closing> {
+    let (mut answer, mut discard) = (None, false);
+    egui::Modal::new(egui::Id::new("set_close"))
+        .frame(crate::sheet::frame(&ctx.style().visuals))
+        .show(ctx, |ui| {
+            ui.set_width(crate::sheet::width(ui.ctx(), 440.0));
+            ui.add_space(crate::sheet::GAP * 4.0);
+            crate::sheet::section(ui, |ui| {
+                let wavs = match count {
+                    1 => "1 WAV".to_string(),
+                    n => format!("{n} WAVs"),
+                };
+                let said =
+                    format!("“{name}” has unsaved edits to {wavs}, Detect's marks included.");
+                ui.add(egui::Label::new(egui::RichText::new(said).strong()).wrap());
+            });
+            crate::sheet::foot(
+                ui,
+                |ui| {
+                    if crate::sheet::secondary(ui, None, "Discard all").clicked() {
+                        discard = true;
+                    }
+                },
+                |ui| {
+                    // Right to left: Save all at the far right, Cancel beside it.
+                    if crate::sheet::primary(ui, None, "Save all").clicked() {
+                        answer = Some(Closing::SaveAll);
+                    }
+                    if crate::sheet::secondary(ui, None, "Cancel").clicked() {
+                        answer = Some(Closing::Cancel);
+                    }
+                },
+            );
+        });
+    match discard {
+        true => Some(Closing::DiscardAll),
+        false => answer,
+    }
+}

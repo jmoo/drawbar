@@ -1405,6 +1405,7 @@ impl DrawbarApp {
                 }
                 self.tab_row(ui, acts);
                 self.sets.keep(self.tabs.sets());
+                self.close_set(ui.ctx(), acts);
                 let rect = ui.available_rect_before_wrap();
                 let mut inside = crate::shell::card(ui, rect);
                 let ui_ = &mut inside;
@@ -1457,6 +1458,37 @@ impl DrawbarApp {
                 }
                 crate::shell::round_off(ui, rect);
             });
+    }
+
+    /// Close the set tab whose × was clicked: at once where none of its WAVs holds an
+    /// unsaved edit, and otherwise once asked whether to save or discard them all.
+    fn close_set(&mut self, ctx: &egui::Context, acts: &mut Vec<browser::Act>) {
+        let Some(folder) = self.tabs.closing else {
+            return;
+        };
+        let folders = &self.browser.folders;
+        let unsaved = crate::sets::unsaved_in(folder, &self.workspace, folders);
+        let answer = match unsaved.is_empty() {
+            true => Some(crate::sets::Closing::DiscardAll),
+            false => {
+                let name = folders
+                    .path_of(folder)
+                    .map_or("", |dir| dir.leaf())
+                    .to_string();
+                crate::sets::ask_close(ctx, &name, unsaved.len())
+            }
+        };
+        let Some(answer) = answer else {
+            return;
+        };
+        self.tabs.closing = None;
+        let each: fn(u64) -> browser::Act = match answer {
+            crate::sets::Closing::SaveAll => browser::Act::SaveDoc,
+            crate::sets::Closing::DiscardAll => browser::Act::Revert,
+            crate::sets::Closing::Cancel => return,
+        };
+        acts.extend(unsaved.into_iter().map(each));
+        self.tabs.close_set(folder);
     }
 
     /// The browser's toggle, the tabs, and the inspector's toggle, across the top of the
