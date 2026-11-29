@@ -2228,18 +2228,24 @@ impl Store {
         };
         let shown: Vec<crate::folders::Kept> = kept
             .iter()
-            .map(|kept| {
+            .filter_map(|kept| {
                 let rows = kept_rows(&kept.changes, held);
-                crate::folders::Kept {
+                // A run stays until it is dismissed; anything else goes once nothing
+                // is left to review.
+                let dismissible = match kept.kind {
+                    super::KeptKind::Run => kept.entries > 0,
+                    super::KeptKind::Unplaced => true,
+                    super::KeptKind::Gap => false,
+                };
+                let run_left = dismissible && kept.kind == super::KeptKind::Run;
+                (run_left || !rows.is_empty()).then(|| crate::folders::Kept {
                     kind: kept.kind,
                     run: kept.run,
                     title: kept_title(kept, rows.len()),
                     rows,
-                }
+                    dismissible,
+                })
             })
-            // A run stays until it is dismissed; a gap or unplaced lines go once
-            // nothing is left to review.
-            .filter(|kept| kept.kind == super::KeptKind::Run || !kept.rows.is_empty())
             .collect();
         let mut new = shown
             .iter()
@@ -4701,8 +4707,14 @@ fn kept_rows(
     let rows = changes.iter().filter_map(|change| {
         let asset = held(change.entity);
         let said = match (&change.what, &change.takes) {
-            (What::Created, _) if lists.contains(&change.entity) => return None,
-            (what, Some(KeptDo::Gain(tag))) if *what == catalog && gained(tag) => return None,
+            (What::Created, _) if lists.contains(&change.entity) && !change.forgotten => {
+                return None
+            }
+            (what, Some(KeptDo::Gain(tag)))
+                if *what == catalog && gained(tag) && !change.forgotten =>
+            {
+                return None
+            }
             (what, Some(KeptDo::Gain(tag))) if *what == catalog => format!("Made the tag “{tag}”"),
             (what, Some(KeptDo::Lose(tag))) if *what == catalog => {
                 format!("Removed the tag “{tag}”")
@@ -4710,14 +4722,16 @@ fn kept_rows(
             (what, _) if *what == catalog => "Changed the library's list of tags".to_string(),
             (_, Some(KeptDo::File(at))) => {
                 let now = asset.as_ref().and_then(|asset| asset.path.as_ref());
-                if now.is_some_and(|now| now.as_str() == at) {
+                if now.is_some_and(|now| now.as_str() == at) && !change.forgotten {
                     return None;
                 }
                 let file = at.rsplit_once('/').map_or(at.as_str(), |(_, file)| file);
                 let name = shown_name(asset.as_ref().map_or(file, |asset| &asset.name));
                 match now {
-                    Some(_) => format!("“{name}” moves to “{}”", shown_path(at)),
-                    None => format!("“{name}” is at “{}”", shown_path(at)),
+                    Some(now) if now.as_str() != at => {
+                        format!("“{name}” moves to “{}”", shown_path(at))
+                    }
+                    _ => format!("“{name}” is at “{}”", shown_path(at)),
                 }
             }
             (what, does) => {
@@ -4927,6 +4941,7 @@ mod tests {
                 label: label.to_string(),
             },
             span: (0, 0),
+            entries: 1,
             changes: Vec::new(),
         };
         let title = |label, rows| kept_title(&kept(label), rows);

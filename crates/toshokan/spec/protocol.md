@@ -223,10 +223,11 @@ Readers that see the same files name each run alike (see
 An intent takes changes from an item with ops that name its run in `take`, and
 dismisses a run or unplaced lines with a `dismiss` op; a gap cannot be
 dismissed. A run is shown until it is dismissed, with no change once it would
-change nothing; a gap only while it would change something, and unplaced lines
-while they would and no dismissal names them exactly. Nothing about a gap
-expires: when it fills, its entries are merged, and a change the user took from
-it writes the same value, so the field shows one value. An unplaced line's write
+change nothing; a gap only while it would change something and a take of it
+can land, and unplaced lines while they would and no dismissal names them
+exactly. Nothing about a gap expires: when it fills, its entries are merged, and
+a change the user took from it writes the same value, so the field shows one
+value. An unplaced line's write
 to a field its writer's merged history writes at the line's number or above
 changes nothing: that history already decided the field.
 
@@ -243,16 +244,31 @@ for a write above the fork point, no higher than the fork point could be: where
 several tips part inside a segment, just below the lowest head. When it did and
 no merged write of that writer on that field is numbered below it, the write is
 a **forgotten basis**: its run shows that field whatever the merged state shows,
-and a dismissal does not hide it. Only an intent that takes a run of that writer
-on that field settles it; a write that merely names the run's write, by a writer
-that had not seen the fork, does not.
+while a take of it can land, and a dismissal does not hide it. Only an intent
+that takes a run of that writer on that field settles it; a write that merely
+names the run's write, by a writer that had not seen the fork, does not.
+
+A change only a take settles, a gap's or a forgotten basis, is shown only while a
+take of it can land: the merged state shows its entity or the same item brings
+the entity back, the reader's schema declares its key with its kind, and, of a
+file, the last scan found that file at its path, by its identity or, where it
+read none, its length and time, bound to no other entity. An item's change that
+brings an entity back is shown only while the item still shows its change to
+that entity's file, if it has one. Each is shown again once that holds again. An
+item left with nothing to show and no entry to dismiss is not shown. The file
+condition reads the reader's last scan, not only its files: readers that see the
+same files can differ until each has scanned, and a reader just opened shows no
+such file change before its first scan.
 
 ### What a reader holds
 
-A reader derives what it shows from the files it sees and nothing else: every
-open reads every file of every writer's directory, so readers that see the same
-files show the same. While an instance runs, its reader keeps what it read of
-each file, to read again only the files that changed. What only a file the
+A reader derives what it shows from the files it sees and nothing else, but for
+the changes of items only a take settles, the changes that bring their entities
+back, and those that depend on them, which also read its schema and last scan
+(see [Runs](#runs)): every open reads every file of every writer's directory,
+so readers that see the same files show the same. While an instance runs, its
+reader keeps what it read of each file, to read again only the files that
+changed. What only a file the
 folder no longer holds gave is gone at the next read: while a sync client
 delivers a compaction's deletions before its snapshot, until the snapshot
 arrives, and at once after a restore of the folder from an older copy, with no
@@ -1014,6 +1030,8 @@ system.
 - A reader finds every fork point from the files, whichever branch's files it
   sees first, but for a fork inside a segment.
 - A run stays shown until it is dismissed or its files go.
+- Every item shown can be settled: a change only a take settles is shown only
+  while that take can land, and anything else goes by dismissing its run.
 - A step by one branch of a forked writer changes no merged value, except on a
   field shown as a forgotten basis.
 - A replaced value or removed member never comes back without a conflict, also

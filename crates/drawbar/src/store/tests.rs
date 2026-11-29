@@ -7214,41 +7214,73 @@ fn changes_kept_apart_are_taken_whole_or_dismissed_for_every_reader() {
     assert_eq!(there.worn(at_there), ["New", "There"]);
 }
 
+/// Another drawbar's session that tagged Grand.ne5p “Sunday” and closed, then tagged it
+/// “Monday”, with the snapshot the first session left moved away as a sync that has not
+/// brought it yet would leave it. Returns where the snapshot is and where it was moved.
+fn snapshot_not_brought(root: &Temp, held: &Temp) -> (std::path::PathBuf, std::path::PathBuf) {
+    let other = Temp::new();
+    let mut theirs = Session::elsewhere(root, &other);
+    let grand = theirs.named("Grand.ne5p");
+    theirs.tag(&[grand], "Sunday");
+    theirs.close();
+    let mut theirs = Session::elsewhere(root, &other);
+    let grand = theirs.named("Grand.ne5p");
+    theirs.tag(&[grand], "Monday");
+    theirs.settle();
+    let writers = fs::read_dir(root.at(".drawbar/library/writers.2")).unwrap();
+    let files = writers.flat_map(|writer| fs::read_dir(writer.unwrap().path()).unwrap());
+    let snapshot = files
+        .map(|entry| entry.unwrap().path())
+        .find(|file| file.extension().is_some_and(|ext| ext == "json"))
+        .expect("the snapshot the first session left");
+    let away = held.0.join("snapshot.json");
+    fs::rename(&snapshot, &away).unwrap();
+    (snapshot, away)
+}
+
 /// What another drawbar logged after a part of its history the folder does not hold yet
 /// waits apart, to take or leave, and is merged once that part arrives.
 #[test]
 fn changes_after_history_a_sync_has_not_brought_wait_apart_until_it_does() {
     let root = Temp::new();
     fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
-    let other = Temp::new();
-    let mut theirs = Session::elsewhere(&root, &other);
-    let grand = theirs.named("Grand.ne5p");
-    theirs.tag(&[grand], "Sunday");
-    theirs.close();
-    let mut theirs = Session::elsewhere(&root, &other);
-    let grand = theirs.named("Grand.ne5p");
-    theirs.tag(&[grand], "Monday");
-    theirs.settle();
-    let writers = fs::read_dir(root.at(".drawbar/library/writers.2")).unwrap();
-    let writer = writers.map(|entry| entry.unwrap().path()).next().unwrap();
-    let snapshot = fs::read_dir(&writer)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|file| file.extension().is_some_and(|ext| ext == "json"))
-        .expect("the snapshot the first session left");
-    let held = Temp::new();
-    let away = held.0.join("snapshot.json");
-    fs::rename(&snapshot, &away).unwrap();
-
     let mut ours = Session::listed(&root);
+    let grand = ours.named("Grand.ne5p");
+    ours.tag(&[grand], "Made");
+    let held = Temp::new();
+    let (snapshot, away) = snapshot_not_brought(&root, &held);
+
+    ours.refresh();
     let kept = ours.kept("gains the tag “Monday”");
     assert_eq!(kept.kind, KeptKind::Gap);
-    assert_eq!(crate::browser::kept::offers(kept.kind), (true, false));
-    assert_eq!(tagged(&ours), Vec::<(String, Vec<String>)>::new());
+    assert_eq!(crate::browser::kept::offers(&kept), (true, false));
+    assert_eq!(tagged(&ours), [wears("Grand.ne5p", &["Made"])]);
 
     fs::rename(&away, &snapshot).unwrap();
     ours.settle();
     assert_eq!(ours.bench.browser.folders.kept(), Vec::new(), "merged");
+    assert_eq!(
+        tagged(&ours),
+        [wears("Grand.ne5p", &["Made", "Monday", "Sunday"])]
+    );
+}
+
+/// A change logged after the part of another drawbar's history that recorded its asset
+/// is not kept apart while that part has not arrived, since nothing could take it, and
+/// is merged once it does.
+#[test]
+fn changes_to_an_asset_whose_record_a_sync_has_not_brought_are_not_listed() {
+    let root = Temp::new();
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let held = Temp::new();
+    let (snapshot, away) = snapshot_not_brought(&root, &held);
+
+    let mut ours = Session::listed(&root);
+    assert_eq!(ours.bench.browser.folders.kept(), Vec::new());
+    assert_eq!(tagged(&ours), Vec::<(String, Vec<String>)>::new());
+
+    fs::rename(&away, &snapshot).unwrap();
+    ours.settle();
     assert_eq!(tagged(&ours), [wears("Grand.ne5p", &["Monday", "Sunday"])]);
 }
 
@@ -7277,7 +7309,7 @@ fn a_run_kept_apart_counts_its_changes_and_offers_dismissal_once_nothing_is_left
         .cloned()
         .expect("the run stays until it is dismissed");
     assert_eq!(left.rows, Vec::new(), "nothing left to review");
-    assert_eq!(crate::browser::kept::offers(left.kind), (true, true));
+    assert_eq!(crate::browser::kept::offers(&left), (true, true));
     here.dismiss_kept(left.run);
     assert!(!here
         .bench
@@ -7286,6 +7318,190 @@ fn a_run_kept_apart_counts_its_changes_and_offers_dismissal_once_nothing_is_left
         .kept()
         .iter()
         .any(|kept| kept.run == left.run));
+}
+
+impl Session {
+    /// Take the tag `name` off the one asset the library lists, and wait until the
+    /// library has committed it.
+    fn untag_only(&mut self, name: &str) {
+        let tags = self.bench.browser.tags.all();
+        let tag = tags.iter().find(|tag| tag.name == name).expect(name).id;
+        let ids = vec![self.only()];
+        self.bench
+            .act(vec![crate::browser::Act::Untag { ids, tag }]);
+        self.decided();
+    }
+}
+
+/// A copied install's branch that compacted past the tag it took off shows that change
+/// whatever the library holds; once another drawbar deletes the asset, dismissing each
+/// card leaves Kept apart empty.
+#[test]
+fn changes_kept_apart_to_an_asset_deleted_since_go_once_dismissed() {
+    let root = Temp::new();
+    let mut first = Session::open(&root);
+    let id = first.create();
+    first.sync();
+    first.tag(&[id], "Live");
+    first.close();
+    let copy = Temp::new();
+    copy_tree(&root.local(), &copy.0);
+    let mut here = Session::open(&root);
+    let mut there = Session::open_at(&root, &copy.0);
+    here.untag_only("Live");
+    here.tag(&[here.only()], "Live");
+    here.untag_only("Live");
+    here.close();
+    there.untag_only("Live");
+    there.close();
+    let mut other = Session::elsewhere(&root, &Temp::new());
+    let kept = other.bench.browser.folders.kept();
+    let mut rows = kept.iter().flat_map(|kept| &kept.rows);
+    assert!(
+        rows.any(|row| row.forgotten),
+        "a change only taking settles: {kept:?}"
+    );
+    other
+        .bench
+        .act(vec![crate::browser::Act::Remove(other.only())]);
+    other.decided();
+    other.close();
+
+    let mut reader = Session::elsewhere(&root, &Temp::new());
+    let runs: Vec<toshokan::log::Run> = reader
+        .bench
+        .browser
+        .folders
+        .kept()
+        .iter()
+        .map(|kept| kept.run)
+        .collect();
+    assert!(!runs.is_empty(), "the branches are kept apart");
+    for run in runs {
+        reader.dismiss_kept(run);
+    }
+    assert_eq!(reader.bench.browser.folders.kept(), Vec::new());
+}
+
+/// A branch that deleted an asset and undid it, then compacted, can bring the asset back
+/// only as a change kept apart. While the asset's file is gone that change is not listed,
+/// since taking it would leave an asset with no file, listed nowhere, and each card goes
+/// once dismissed.
+#[test]
+fn an_asset_a_branch_brought_back_is_not_offered_while_its_file_is_gone() {
+    let root = Temp::new();
+    let mut first = Session::open(&root);
+    let id = first.create();
+    first.sync();
+    first.tag(&[id], "Live");
+    let file = root.at(&first.path(id).unwrap());
+    first.close();
+    let copy = Temp::new();
+    copy_tree(&root.local(), &copy.0);
+    let mut here = Session::open(&root);
+    let mut there = Session::open_at(&root, &copy.0);
+    let at_here = here.only();
+    here.bench.act(vec![crate::browser::Act::Remove(at_here)]);
+    here.decided();
+    here.undo();
+    here.untag_only("Live");
+    here.close();
+    there.untag_only("Live");
+    there.close();
+    let seen = Session::elsewhere(&root, &Temp::new());
+    let rows = |session: &Session| -> Vec<String> {
+        let kept = session.bench.browser.folders.kept().iter();
+        kept.flat_map(|kept| &kept.rows)
+            .map(|row| row.said.clone())
+            .collect()
+    };
+    assert!(
+        rows(&seen).iter().any(|said| said.ends_with("is made")),
+        "{:?}",
+        rows(&seen)
+    );
+    seen.close();
+    fs::remove_file(&file).unwrap();
+
+    let mut reader = Session::elsewhere(&root, &Temp::new());
+    assert_eq!(rows(&reader), Vec::<String>::new());
+    let runs: Vec<toshokan::log::Run> = reader
+        .bench
+        .browser
+        .folders
+        .kept()
+        .iter()
+        .map(|kept| kept.run)
+        .collect();
+    for run in runs {
+        reader.dismiss_kept(run);
+    }
+    assert_eq!(reader.bench.browser.folders.kept(), Vec::new());
+}
+
+impl Session {
+    /// Rename the one asset the library lists, and wait until the disk has it.
+    fn rename_only(&mut self, name: &str) {
+        let id = self.only();
+        let name = name.to_string();
+        self.bench
+            .act(vec![crate::browser::Act::RenameLocal { id, name }]);
+        self.sync();
+    }
+}
+
+/// A forgotten file change that names where the asset already is stays listed, and
+/// taking it leaves nothing kept apart.
+#[test]
+fn a_forgotten_file_change_naming_where_the_asset_is_is_listed_and_taken() {
+    let root = Temp::new();
+    let mut first = Session::open(&root);
+    let id = first.create();
+    first.sync();
+    let name = first.path(id).unwrap();
+    let name = name.strip_suffix(".ne5p").unwrap().to_string();
+    first.close();
+    let copy = Temp::new();
+    copy_tree(&root.local(), &copy.0);
+    let mut other = Session::elsewhere(&root, &Temp::new());
+    let mut here = Session::open(&root);
+    let mut there = Session::open_at(&root, &copy.0);
+    here.rename_only("Here");
+    here.rename_only(&name);
+    here.close();
+    other.refresh();
+    other.rename_only("Other");
+    other.undo();
+    other.sync();
+    there.rename_only("There");
+    there.rename_only(&name);
+    there.close();
+
+    let mut reader = Session::elsewhere(&root, &Temp::new());
+    let runs: Vec<toshokan::log::Run> = reader
+        .bench
+        .browser
+        .folders
+        .kept()
+        .iter()
+        .map(|kept| kept.run)
+        .collect();
+    for run in runs {
+        reader.dismiss_kept(run);
+    }
+    let kept = reader.bench.browser.folders.kept().to_vec();
+    let offers: Vec<_> = kept.iter().map(crate::browser::kept::offers).collect();
+    assert_eq!(offers, [(true, false)], "dismissed already: {kept:?}");
+    let forgotten = kept
+        .iter()
+        .flat_map(|kept| kept.rows.iter().map(move |row| (kept.run, row)));
+    let forgotten: Vec<_> = forgotten.filter(|(_, row)| row.forgotten).collect();
+    let said: Vec<&str> = forgotten.iter().map(|(_, row)| row.said.as_str()).collect();
+    assert_eq!(said, ["“untitled” is at “untitled”"], "{kept:?}");
+    for (run, row) in forgotten {
+        reader.take_kept(run, vec![row.key.clone()]);
+    }
+    assert_eq!(reader.bench.browser.folders.kept(), Vec::new());
 }
 
 /// A file a branch kept apart renamed is listed only while the asset's file is elsewhere,
