@@ -158,16 +158,17 @@ its stored text. A write of a file's links stores the whole list: for each mark 
 entry that stands, among every value the computers left apart. So a write of a
 file's links only moves what is stored for a mark to a greater entry, a copy of an
 earlier agreement never outranks a later one, and every computer settles on the same
-entry. Kept apart lists a change to `links agreed` and takes none of it, and an undo or
-redo that sets it back is followed by a write, in a change of its own, of the greatest
-entries again. An entry is kept though no member has its mark, since the member may
-not have arrived yet, and the library does not say which members were removed: a file
-keeps one entry for each link it ever had that was synced. An entry whose `held` this
-drawbar cannot read still counts: the file shows as kept off that keyboard, and a
-change to its link there is refused. One whose mark or count it cannot read is kept as
-it is. A count cannot pass 4,294,967,295, and a Sync that would is refused. A value
-that is no list holds no entry, hides none of a list stored beside it, and is replaced
-by the next write, so a change to the shape of the whole value would take a new key.
+entry. Kept apart lists a change to `links agreed` and takes none of it, and leaves it
+out of a group still waiting for changes to sync. An undo or redo that sets it back is
+followed by a write, in a change of its own, of the greatest entries again. An entry is
+kept though no member has its mark, since the member may not have arrived yet, and the
+library does not say which members were removed: a file keeps one entry for each link it
+ever had that was synced. An entry whose `held` this drawbar cannot read still counts:
+the file shows as kept off that keyboard, and a change to its link there is refused. One
+whose mark or count it cannot read is kept as it is. A count cannot pass 4,294,967,295,
+and a Sync that would is refused. A value that is no list holds no entry, hides none of
+a list stored beside it, and is replaced by the next write, so a change to the shape of
+the whole value would take a new key.
 
 One file is linked to a slot. Two computers can each link a different file to one
 slot before their libraries merge. One pass then keeps the file that holds the slot's

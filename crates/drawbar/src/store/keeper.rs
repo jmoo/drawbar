@@ -2259,8 +2259,9 @@ struct Listed {
 /// make is not listed. A gap, which waits for the history it follows, lists its changes
 /// as they are, and so does a forgotten basis, which only a take of its run settles. A
 /// change under [`AGREED`] is listed as one that cannot be taken: taken, it would replace
-/// what every link of the file has agreed on since. Where only a take settles it, it is
-/// listed as the change to what its entity holds there already.
+/// what every link of the file has agreed on since. A gap, which cannot be dismissed,
+/// does not list it. Where only a take settles it, it is listed as the change to what
+/// its entity holds there already.
 fn listed(item: &Item, view: &View) -> Vec<Listed> {
     let kept = view.items().iter().flat_map(|item| &item.changes);
     let files = kept.filter_map(|change| match &change.change {
@@ -2310,7 +2311,11 @@ fn listed(item: &Item, view: &View) -> Vec<Listed> {
         }
         listed
     });
-    untaken.collect()
+    let waits = item.kind == ItemKind::Gap;
+    let settled = untaken.filter(|Listed { change, .. }| {
+        !(waits && change.what == agreed && change.change.is_none())
+    });
+    settled.collect()
 }
 
 /// `change` made to the same field of `to`; `None` where it makes, ends or places an

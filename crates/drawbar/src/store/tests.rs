@@ -7452,6 +7452,12 @@ fn snapshot_not_brought(root: &Temp, held: &Temp) -> (std::path::PathBuf, std::p
     let grand = theirs.named("Grand.ne5p");
     theirs.tag(&[grand], "Monday");
     theirs.settle();
+    snapshot_moved_away(root, held)
+}
+
+/// Move the snapshot a closed session left in `root` to `held`, as a sync that has not
+/// brought it yet would leave it. Returns where it is and where it was moved.
+fn snapshot_moved_away(root: &Temp, held: &Temp) -> (std::path::PathBuf, std::path::PathBuf) {
     let writers = fs::read_dir(root.at(".drawbar/library/writers.2")).unwrap();
     let files = writers.flat_map(|writer| fs::read_dir(writer.unwrap().path()).unwrap());
     let snapshot = files
@@ -10629,6 +10635,37 @@ fn synced_past_a_copy(
     here.refresh();
     there.refresh();
     ([here, there], after)
+}
+
+/// A Sync of a link that another drawbar logged after a part of its history the folder
+/// does not hold yet cannot be taken, so it is not kept apart, and is merged once that
+/// part arrives.
+#[test]
+fn a_sync_of_a_link_after_history_a_sync_has_not_brought_is_not_listed() {
+    let root = Temp::new();
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let mut ours = Session::listed(&root);
+    let grand = ours.only();
+    ours.link(grand, &electro("A1"), program_at(6));
+    let other = Temp::new();
+    let mut theirs = Session::elsewhere(&root, &other);
+    let id = theirs.only();
+    theirs.tag(&[id], "Sunday");
+    theirs.close();
+    let mut theirs = Session::elsewhere(&root, &other);
+    let id = theirs.only();
+    theirs.link(id, &electro("A1"), synced(6, 1..=1));
+    theirs.settle();
+    let held = Temp::new();
+    let (snapshot, away) = snapshot_moved_away(&root, &held);
+
+    ours.refresh();
+    assert_eq!(ours.bench.browser.folders.kept(), Vec::new());
+    assert_eq!(held_on(&ours, "A1"), Some(program_at(6)));
+
+    fs::rename(&away, &snapshot).unwrap();
+    ours.settle();
+    assert_eq!(held_on(&ours, "A1"), Some(synced(6, 1..=1)));
 }
 
 /// A forked writer's branch holds a tag and a Sync of a link, and the library has synced
