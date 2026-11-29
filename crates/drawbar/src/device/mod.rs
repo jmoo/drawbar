@@ -3054,7 +3054,7 @@ mod tests {
         let body = nord_format::crc::crc32(&edited[v1.body_start() as usize..]);
         let stored = v1.checksum_range(edited.len()).unwrap();
         edited[stored].copy_from_slice(&body.to_le_bytes());
-        workspace.replace_bytes(id, edited.clone(), &mut log);
+        workspace.replace_bytes(id, edited.clone(), crate::workspace::Cause::User, &mut log);
         workspace.mark_saved(id);
         assert!(!workspace.get(id).unwrap().is_unsaved());
 
@@ -3296,7 +3296,7 @@ mod tests {
 
         let (_, edited) = crate::fields::apply(&sent, &[("center_panel.gain".into(), "96".into())])
             .expect("the registry takes the set");
-        workspace.replace_bytes(id, edited.clone(), &mut log);
+        workspace.replace_bytes(id, edited.clone(), crate::workspace::Cause::User, &mut log);
 
         device.pretend(DeviceEvent::Sent {
             id,
@@ -3747,9 +3747,12 @@ mod tests {
             "one link per keyboard"
         );
 
-        bench
-            .workspace
-            .replace_bytes(second, gained("41"), &mut bench.log);
+        bench.workspace.replace_bytes(
+            second,
+            gained("41"),
+            crate::workspace::Cause::User,
+            &mut bench.log,
+        );
         bench.workspace.mark_saved(second);
         sent(&mut bench, second, 2, gained("41"));
         let keyboard = bench.device.state.keyboard().cloned().unwrap();
@@ -3789,9 +3792,12 @@ mod tests {
         };
         sent(&mut bench, "Tine.ne5p", body());
         assert_eq!(name_held(&bench, id).as_deref(), Some("Tine"));
-        bench
-            .workspace
-            .replace_bytes(id, gained("41"), &mut bench.log);
+        bench.workspace.replace_bytes(
+            id,
+            gained("41"),
+            crate::workspace::Cause::User,
+            &mut bench.log,
+        );
         bench.workspace.mark_saved(id);
         sent(&mut bench, "Wurl.ne5p", gained("41"));
         assert_eq!(
@@ -4445,7 +4451,9 @@ mod tests {
         bench.workspace.link(id, &other, held);
         let gain = [("center_panel.gain".into(), "40".into())];
         let edited = crate::fields::apply(&body(), &gain).unwrap().1;
-        bench.workspace.replace_bytes(id, edited, &mut bench.log);
+        bench
+            .workspace
+            .replace_bytes(id, edited, crate::workspace::Cause::User, &mut bench.log);
         bench.act(vec![crate::browser::Act::SaveDoc(id)]);
         bench.act(vec![crate::browser::Act::Unqueue(id)]);
         bench.sync();

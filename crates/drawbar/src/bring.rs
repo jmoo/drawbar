@@ -1669,7 +1669,9 @@ mod tests {
         assert_eq!(piano.down_blocked(&bench.workspace), Some(Blocked::Library));
 
         let log = &mut bench.log;
-        bench.workspace.replace_bytes(id, gained("60"), log);
+        bench
+            .workspace
+            .replace_bytes(id, gained("60"), crate::workspace::Cause::User, log);
         assert_eq!(row.ways(&bench.workspace).allowed, [Way::Up]);
         assert_eq!(row.down_blocked(&bench.workspace), Some(Blocked::Unsaved));
     }
@@ -1679,9 +1681,12 @@ mod tests {
         let mut bench = Bench::new();
         walked(&mut bench, &[Some(crc(&gained("40")))]);
         let id = linked(&mut bench, "A.ne5p", body(), 1, &body());
-        bench
-            .workspace
-            .replace_bytes(id, gained("60"), &mut bench.log);
+        bench.workspace.replace_bytes(
+            id,
+            gained("60"),
+            crate::workspace::Cause::User,
+            &mut bench.log,
+        );
         let mut synced = Synced::default();
         let mut said = |bench: &Bench| {
             let rows = synced.of(&bench.workspace, &bench.device, &bench.queue);
@@ -1961,7 +1966,12 @@ mod tests {
             assert_eq!(pulls(&bench), [at(1)]);
             let log = &mut bench.log;
             match change {
-                "edited" => bench.workspace.replace_bytes(id, gained("60"), log),
+                "edited" => bench.workspace.replace_bytes(
+                    id,
+                    gained("60"),
+                    crate::workspace::Cause::User,
+                    log,
+                ),
                 _ => {
                     let keyboard = bench.device.state.keyboard().cloned().unwrap();
                     let held = Held::new(PROGRAM, at(2), "", print(&body())).unwrap();
@@ -2118,7 +2128,12 @@ mod tests {
             accept(&mut bench.device, &sync, &bench.workspace);
             if changed {
                 let log = &mut bench.log;
-                bench.workspace.replace_bytes(program, gained("60"), log);
+                bench.workspace.replace_bytes(
+                    program,
+                    gained("60"),
+                    crate::workspace::Cause::User,
+                    log,
+                );
             }
             bench.act(vec![Act::SyncAll]);
             let ids: Vec<u64> = written(&bench).iter().map(|(id, _)| *id).collect();
@@ -2281,9 +2296,12 @@ mod tests {
         );
 
         bench.sync();
-        bench
-            .workspace
-            .replace_bytes(id, gained("60"), &mut bench.log);
+        bench.workspace.replace_bytes(
+            id,
+            gained("60"),
+            crate::workspace::Cause::User,
+            &mut bench.log,
+        );
         got(&mut bench, 1, theirs.clone(), Purpose::Pull);
         assert_eq!(
             bench.log.status().1,
@@ -2582,9 +2600,12 @@ mod tests {
         let sync = Rows::of(&bench.device.state, &bench.workspace, &bench.queue);
         accept(&mut bench.device, &sync, &bench.workspace);
         for (id, gain) in [(ahead, "50"), (agreed, "51")] {
-            bench
-                .workspace
-                .replace_bytes(id, gained(gain), &mut bench.log);
+            bench.workspace.replace_bytes(
+                id,
+                gained(gain),
+                crate::workspace::Cause::User,
+                &mut bench.log,
+            );
             bench.workspace.mark_saved(id);
         }
         bench.act(vec![Act::SyncAll]);
@@ -2608,9 +2629,12 @@ mod tests {
         let id = linked(&mut bench, "A.ne5p", body(), 1, &body());
         bench.sync();
         assert_eq!(pulls(&bench), [at(1)]);
-        bench
-            .workspace
-            .replace_bytes(id, gained("60"), &mut bench.log);
+        bench.workspace.replace_bytes(
+            id,
+            gained("60"),
+            crate::workspace::Cause::User,
+            &mut bench.log,
+        );
         bench.workspace.mark_saved(id);
         got(&mut bench, 1, theirs, Purpose::Pull);
         assert_eq!(
@@ -2774,7 +2798,9 @@ mod tests {
         let sync = Rows::of(&bench.device.state, &bench.workspace, &bench.queue);
         accept(&mut bench.device, &sync, &bench.workspace);
         let log = &mut bench.log;
-        bench.workspace.replace_bytes(second, gained("60"), log);
+        bench
+            .workspace
+            .replace_bytes(second, gained("60"), crate::workspace::Cause::User, log);
         bench.act(vec![Act::SyncAll]);
         assert_eq!(slot_of(&bench, first), Some(Spot::at(at(1))));
         assert_eq!(slot_of(&bench, second), Some(Spot::at(at(2))));
@@ -2849,7 +2875,9 @@ mod tests {
         walked(&mut bench, &[Some(crc(&gained("40")))]);
         let id = linked(&mut bench, "A.ne5p", body(), 1, &body());
         let log = &mut bench.log;
-        bench.workspace.replace_bytes(id, gained("60"), log);
+        bench
+            .workspace
+            .replace_bytes(id, gained("60"), crate::workspace::Cause::User, log);
         open_read(&mut bench);
         let all = rows(&bench.device.state, &bench.workspace, &bench.queue);
         let row = row(&bench, id);
@@ -2901,7 +2929,9 @@ mod tests {
         walked(&mut bench, &[Some(crc(&gained("40")))]);
         let id = linked(&mut bench, "A.ne5p", body(), 1, &body());
         let log = &mut bench.log;
-        bench.workspace.replace_bytes(id, gained("60"), log);
+        bench
+            .workspace
+            .replace_bytes(id, gained("60"), crate::workspace::Cause::User, log);
         open_read(&mut bench);
         frame(&mut bench, Vec::new());
         let said = frame(&mut bench, Vec::new());

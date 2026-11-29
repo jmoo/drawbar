@@ -269,6 +269,7 @@ fn open(files: &[(&str, &Path)]) -> Rig {
     let mut rig = Rig {
         library,
         store,
+        timeline: crate::timeline::Timeline::default(),
         bench,
         syncing: false,
     };

@@ -24,6 +24,7 @@ use crate::ondisk::OnDisk;
 use crate::store::Store;
 use crate::strings::shown;
 use crate::testing::{largest_allocation_anywhere, Bench, Temp};
+use crate::timeline::Timeline;
 
 /// The prefix of every name this suite writes to a slot, and the only names it deletes.
 pub(super) const MARK: &str = "drawbar-hw-";
@@ -410,6 +411,7 @@ impl Sending {
 pub(super) struct Rig {
     pub(super) library: Temp,
     pub(super) store: Store,
+    pub(super) timeline: Timeline,
     pub(super) bench: Bench,
     /// Whether Sync was pressed and its sheet is still up: it is confirmed, as the user
     /// would, every frame from when its read lands until Sync has run and closed it.
@@ -428,6 +430,7 @@ impl Rig {
         let mut rig = Rig {
             library,
             store,
+            timeline: Timeline::default(),
             bench,
             syncing: false,
         };
@@ -468,7 +471,9 @@ impl Rig {
         for id in listed {
             workspace.hurry(id);
         }
-        let released = self.store.poll(workspace, browser, queue, log);
+        let released = self
+            .store
+            .poll(workspace, browser, queue, &mut self.timeline, log);
         device.poll(log, workspace, tabs, queue);
         if !device.take_kept().is_empty() {
             self.store.rescue_due();
@@ -680,6 +685,12 @@ impl Rig {
         self.bench.log.iter().any(|entry| entry.text.contains(text))
     }
 
+    /// What the Edit menu's Undo takes back now.
+    fn undo_label(&self) -> Option<String> {
+        let next = self.timeline.next_undo().filter(|_| self.store.undoes());
+        next.map(|next| next.label().to_string())
+    }
+
     /// The same library opened again, as the next start of the app opens it, with the
     /// instrument let go.
     pub(super) fn reopen(mut self) -> Rig {
@@ -691,6 +702,7 @@ impl Rig {
         let mut rig = Rig {
             library,
             store,
+            timeline: Timeline::default(),
             bench,
             syncing: false,
         };
@@ -1392,7 +1404,7 @@ fn s8_an_occupant_that_cannot_be_put_back_goes_into_the_library() {
     let name = rescues[0].0.clone();
     let rescue = kept_in.join(&name);
     fs::set_permissions(&rescue, mode(0o644)).expect("readable again");
-    let undoable = rig.store.undo_label();
+    let undoable = rig.undo_label();
     // As the app's next frame with the instrument idle does.
     rig.take_in_rescues();
     let landed = |rig: &Rig| {
@@ -1404,7 +1416,7 @@ fn s8_an_occupant_that_cannot_be_put_back_goes_into_the_library() {
             && !rescue.exists()
     };
     rig.until("the rescue lands in the library", SEND_LIMIT, landed);
-    assert_eq!(rig.store.undo_label(), undoable, "Undo offers no rescue");
+    assert_eq!(rig.undo_label(), undoable, "Undo offers no rescue");
 
     let rig = rig.reopen();
     let kept = rig.asset(&name);
