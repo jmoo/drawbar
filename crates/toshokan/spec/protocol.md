@@ -255,9 +255,10 @@ file, the last scan found that file at its path, by its identity or, where it
 read none, its length and time, bound to no other entity. An item's change that
 brings an entity back is shown only while the item still shows its change to
 that entity's file, if it has one. Each is shown again once that holds again. An
-item left with nothing to show and no entry to dismiss is not shown. The file condition reads the reader's last scan, not only its files:
-readers that see the same files can differ until each has scanned, and a reader
-just opened shows no such file change before its first scan.
+item left with nothing to show and no entry to dismiss is not shown. The file
+condition reads the reader's last scan, not only its files: readers that see the
+same files can differ until each has scanned, and a reader just opened shows no
+such file change before its first scan.
 
 ### What a reader holds
 
