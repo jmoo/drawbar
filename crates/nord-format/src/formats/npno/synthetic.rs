@@ -6,11 +6,10 @@
 //! directory order. Each span is filled with a byte naming its stroke, so a re-lay is
 //! visible in the bytes themselves.
 //!
-//! ⚠️ That filler is not encoded audio, so [`codec::decode`] refuses it. Use
-//! [`Take::silent`] for a span that decodes.
+//! ⚠️ That filler is not encoded audio. Use [`Take::silent`] for a span of coded
+//! silence.
 //!
 //! [`Library`]: crate::formats::npno::Library
-//! [`codec::decode`]: crate::formats::npno::codec::decode
 //! [`Take::silent`]: crate::formats::npno::synthetic::Take::silent
 
 use super::*;
@@ -37,7 +36,7 @@ pub struct Take {
     /// The identifier at `+0x6e`. When the caller names none, the stroke's place in the
     /// directory keeps a build's identifiers distinct.
     pub id: Option<u32>,
-    /// Whether the span holds decodable silent blocks instead of filler.
+    /// Whether the span holds coded silent blocks instead of filler.
     pub silent: bool,
 }
 
@@ -88,7 +87,7 @@ impl Take {
         self
     }
 
-    /// Lay the span out as decodable silence, every block at order zero over the widest
+    /// Lay the span out as coded silence, every block at order zero over the widest
     /// field, and state the frames those blocks own.
     pub fn silent(mut self) -> Take {
         self.silent = true;

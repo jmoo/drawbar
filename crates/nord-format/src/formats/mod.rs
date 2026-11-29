@@ -18,8 +18,8 @@
 //!   settings ([`ne5`]); the Stage 2, 3 and 4 programs and live slots ([`ns2`],
 //!   [`ns3`], [`ns4`]); the Stage 3 synth preset; and the Stage 4 synth, piano and
 //!   organ presets.
-//! - **Structurally decoded.** The body's framing decodes and is editable, and decoded
-//!   audio is available on request. These are sample instruments ([`nsmp`]: section
+//! - **Structurally decoded.** The body's framing decodes and is editable, the audio is
+//!   kept as stored, and new audio can be encoded. These are sample instruments ([`nsmp`]: section
 //!   chain, zones, stroke metadata, and encoded audio) and piano libraries ([`npno`]:
 //!   the CNSP prefix, the stroke directory, and audio spans, which transforms can drop
 //!   and the writer lays out again). Sample Editor projects ([`nsmpproj`]) are text,

@@ -325,7 +325,7 @@ roles! {
 pub enum Sample {
     V2(Cbin<nsmp::Sample>),
     /// The nsmp3 and nsmp4 generations: the section chain decodes, and the strokes are
-    /// kept as stored and decode through [`nsmp::codec`].
+    /// kept as stored in the format [`nsmp::codec`] describes.
     V3(Cbin<nsmp::SampleV3>),
 }
 
@@ -447,8 +447,8 @@ impl Sample {
 
     /// Every zone in stored order, paired with the stream that plays it.
     ///
-    /// One codec reads all three generations. Only the accessors that reach the zones
-    /// and their streams differ.
+    /// One stream format serves all three generations. Only the accessors that reach the
+    /// zones and their streams differ.
     pub fn zones(&self) -> Result<Vec<nsmp::ZoneAudio<'_>>, Error> {
         match self {
             Sample::V2(s) => {
@@ -490,8 +490,8 @@ impl Sample {
         }
     }
 
-    /// The [`nsmp::codec::file_peak`] of every stroke, which [`nsmp::codec::decode`]
-    /// takes for each of them.
+    /// The [`nsmp::codec::file_peak`] of every stroke, which each stroke's
+    /// [`nsmp::codec::shift_against`] reads against.
     pub fn file_peak(&self) -> Result<u32, Error> {
         let streams = self.stroke_streams();
         Ok(nsmp::codec::file_peak(
