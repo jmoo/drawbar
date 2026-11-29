@@ -638,6 +638,7 @@ through_both!(
     a_run_that_would_change_nothing_is_shown_until_dismissed,
     a_forgotten_basis_shows_only_while_its_entity_does,
     a_forgotten_file_row_whose_record_another_writer_replaced_is_settled,
+    a_forgotten_file_row_naming_a_file_another_record_holds_is_hidden_and_the_rest_taken,
     a_forgotten_file_shows_only_while_the_folder_holds_it,
     a_gap_shows_only_while_a_take_of_it_can_land,
     a_restored_folder_makes_the_writer_rekey,
@@ -2498,6 +2499,35 @@ fn a_forgotten_file_row_whose_record_another_writer_replaced_is_settled<F: Facad
     d.rescan().unwrap();
     settle_everything(&mut d);
     assert_eq!(d.view().items(), [], "every item settled");
+}
+
+fn a_forgotten_file_row_naming_a_file_another_record_holds_is_hidden_and_the_rest_taken<
+    F: Facade,
+>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    let song = untagged_on_both_copies::<F>(&folder, &clock, |original, song| {
+        let held = Expect::Holds(identity(b"song"));
+        original
+            .commit("Rename", |i| i.rename(song, &path("moved.npno"), held))
+            .unwrap();
+    });
+    put(&folder, "song.npno", b"song");
+    let (mut c, _) = F::open(Probe::new(&machine(&folder)), env("c", 3, &clock)).unwrap();
+    c.rescan().unwrap();
+    let held = Expect::Holds(identity(b"song"));
+    let copy = c
+        .commit("Adopt", |i| {
+            i.create(|e| _ = e.adopt(&path("moved.npno"), held)).0
+        })
+        .unwrap()
+        .created[0];
+    assert_eq!(c.view().at(&path("moved.npno")).map(|e| e.id()), Some(copy));
+    let tags_of = (song, What::Field("tags".into()));
+    assert_eq!(forgotten(&c.view()), [tags_of], "the file row is hidden");
+    settle_everything(&mut c);
+    assert_eq!(c.view().items(), [], "every item settled");
+    assert_eq!(tags(&c.view(), song), ["new"], "the untag taken");
 }
 
 fn a_forgotten_file_shows_only_while_the_folder_holds_it<F: Facade>() {

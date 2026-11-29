@@ -7355,6 +7355,12 @@ fn changes_kept_apart_to_an_asset_deleted_since_go_once_dismissed() {
     there.untag_only("Live");
     there.close();
     let mut other = Session::elsewhere(&root, &Temp::new());
+    let kept = other.bench.browser.folders.kept();
+    let mut rows = kept.iter().flat_map(|kept| &kept.rows);
+    assert!(
+        rows.any(|row| row.forgotten),
+        "a change only taking settles: {kept:?}"
+    );
     other
         .bench
         .act(vec![crate::browser::Act::Remove(other.only())]);
