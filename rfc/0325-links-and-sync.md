@@ -255,7 +255,7 @@ nothing else.
 A program names a piano or sample by an id. The id is MurmurHash2 (32-bit, seed 0) of
 the name the instrument keeps the object under, reading each four-byte block
 big-endian. Confirmed on hardware, on an Electro 5; only ASCII names were observed.
-`nord_format::components::library_id` computes it.
+`drawbar_format::components::library_id` computes it.
 
 So what a program plays, and which programs play a piano, are found by hashing file
 names and slot names, with or without a keyboard attached. Nothing is stored. A
