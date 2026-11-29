@@ -175,8 +175,8 @@ pub struct ItemChange {
     /// Shown whatever the merged state holds: the run replaced an earlier own
     /// write no reader holds any more, so only a take settles it. Such a change,
     /// like a gap's, is shown only while its entity is shown or the item brings
-    /// it back, and, of a file, while the last scan found that file at its path
-    /// bound to no other entity.
+    /// it back, its key is declared with its kind, and, of a file, while the
+    /// last scan found that file at its path bound to no other entity.
     pub forgotten: bool,
 }
 

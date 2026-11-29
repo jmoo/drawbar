@@ -249,8 +249,9 @@ that had not seen the fork, does not.
 
 A change only a take settles, a gap's or a forgotten basis, is shown only while a
 take of it can land: while the merged state shows its entity or the same item
-brings the entity back, and, of a file, while the last scan found that file at
-its path, bound to no other entity. It is shown again once that holds again. An
+brings the entity back, the reader's schema declares its key with its kind, and,
+of a file, while the last scan found that file at its path, bound to no other
+entity. It is shown again once that holds again. An
 item left with nothing to show and no entry to dismiss is not shown.
 
 ### What a reader holds

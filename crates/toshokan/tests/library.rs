@@ -2377,7 +2377,8 @@ fn a_run_that_would_change_nothing_is_shown_until_dismissed<F: Facade>() {
 }
 
 /// Takes every change of every item that can be taken, then dismisses every item
-/// that can be dismissed, until a pass settles nothing more.
+/// but a gap, which drawbar offers no dismissal of, until a pass settles nothing
+/// more.
 fn settle_everything<F: Facade>(library: &mut F) {
     for _ in 0..8 {
         let before = library.view().items().to_vec();
@@ -2386,7 +2387,9 @@ fn settle_everything<F: Facade>(library: &mut F) {
                 let _ = library.commit("Take", |i| i.take(item.run, change));
             }
         }
-        let runs: Vec<Run> = library.view().items().iter().map(|i| i.run).collect();
+        let items = library.view().items().to_vec();
+        let dismissible = items.iter().filter(|i| i.kind != ItemKind::Gap);
+        let runs: Vec<Run> = dismissible.map(|i| i.run).collect();
         for run in runs {
             let _ = library.commit("Dismiss", |i| i.dismiss(run));
         }
@@ -2545,16 +2548,16 @@ fn a_forgotten_file_shows_only_while_the_folder_holds_it<F: Facade>() {
     assert_eq!(c.view().items(), [], "every item settled by taking");
 }
 
-fn a_gap_shows_only_while_a_take_of_it_can_land<F: Facade>() {
-    let folder = disk();
-    let clock = TestClock::at(1_000);
-    let (mut a, _) = F::open(Probe::new(&machine(&folder)), env("a", 1, &clock)).unwrap();
+/// `a`, which made `song`, and another writer that tagged it “b”, closed, which
+/// compacts it, and tagged it “g”, whose snapshot is then lost: “g” waits in a gap.
+fn tagged_after_a_lost_snapshot<F: Facade>(folder: &MemDisk, clock: &TestClock) -> (F, EntityId) {
+    let (mut a, _) = F::open(Probe::new(&machine(folder)), env("a", 1, clock)).unwrap();
     let song = create(&mut a, "song.npno", b"song");
-    let b_root = machine(&folder);
-    let (mut b, _) = F::open(Probe::new(&b_root), env("b", 2, &clock)).unwrap();
+    let b_root = machine(folder);
+    let (mut b, _) = F::open(Probe::new(&b_root), env("b", 2, clock)).unwrap();
     b.commit("Tag", |i| i.add(song, TAGS, tag("b"))).unwrap();
     b.close().unwrap();
-    let (mut b, _) = F::open(Probe::new(&b_root), env("b", 3, &clock)).unwrap();
+    let (mut b, _) = F::open(Probe::new(&b_root), env("b", 3, clock)).unwrap();
     b.commit("Tag", |i| i.add(song, TAGS, tag("g"))).unwrap();
     let writers = b.view().writers().to_vec();
     let own = writers.iter().find(|w| w.here == Presence::This);
@@ -2572,12 +2575,21 @@ fn a_gap_shows_only_while_a_take_of_it_can_land<F: Facade>() {
             })
             .unwrap();
     }
-    let gap_rows = |view: &View| -> Vec<Option<FactChange>> {
-        let gaps = view.items().iter().filter(|i| i.kind == ItemKind::Gap);
-        gaps.flat_map(|i| i.changes.iter().map(|c| c.change.clone()))
-            .collect()
-    };
     a.refresh().unwrap();
+    (a, song)
+}
+
+/// The changes of `view`'s gaps.
+fn gap_rows(view: &View) -> Vec<Option<FactChange>> {
+    let gaps = view.items().iter().filter(|i| i.kind == ItemKind::Gap);
+    gaps.flat_map(|i| i.changes.iter().map(|c| c.change.clone()))
+        .collect()
+}
+
+fn a_gap_shows_only_while_a_take_of_it_can_land<F: Facade>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    let (mut a, song) = tagged_after_a_lost_snapshot::<F>(&folder, &clock);
     assert_eq!(gap_rows(&a.view()), [Some(added(song, "g"))]);
     a.commit("Delete", |i| i.delete(song)).unwrap();
     settle_everything(&mut a);
@@ -2594,6 +2606,35 @@ fn a_gap_shows_only_while_a_take_of_it_can_land<F: Facade>() {
     );
     settle_everything(&mut a);
     assert_eq!(a.view().items(), [], "every item settled by taking");
+}
+
+#[test]
+fn a_change_only_a_take_settles_under_a_key_the_reader_does_not_declare_is_not_shown() {
+    let clock = TestClock::at(1_000);
+    let (in_gap, forgotten_basis) = (disk(), disk());
+    tagged_after_a_lost_snapshot::<Blocking>(&in_gap, &clock);
+    untagged_on_both_copies::<Blocking>(&forgotten_basis, &clock, |_, _| {});
+    let only_taken = |view: &View| [gap_rows(view).len(), forgotten(view).len()];
+    let without_tags = Schema::of(&[ORIGIN.key(), PLAYS.key()]).unwrap();
+    for (folder, shown) in [(&in_gap, [1, 0]), (&forgotten_basis, [0, 1])] {
+        let probe = Probe::new(&machine(folder));
+        let older_env = env("d", 4, &clock);
+        let (older, _) =
+            blocking::Library::open(probe, layout(), &without_tags, older_env).unwrap();
+        assert_eq!(
+            only_taken(&older.view()),
+            [0, 0],
+            "{:?}",
+            older.view().items()
+        );
+        let (newer, _) = Blocking::open(Probe::new(&machine(folder)), env("e", 5, &clock)).unwrap();
+        assert_eq!(
+            only_taken(&newer.view()),
+            shown,
+            "{:?}",
+            newer.view().items()
+        );
+    }
 }
 
 fn copy_folder(folder: &MemDisk) -> MemDisk {

@@ -40,7 +40,7 @@ use crate::report::{
     Lag, Local, Mode, Opened, Orphan, Outcome, PathChange, Presence, Refreshed, Rekey, ScanReport,
     Settled, Start, TrashItem, What, WriterInfo,
 };
-use crate::schema::Schema;
+use crate::schema::{KeyKind, Schema};
 use crate::trash;
 use crate::undo::{self, Before, Entering, History};
 use crate::view::{self, FileRef, FileState, Listed, Parts, View};
@@ -1345,8 +1345,8 @@ impl Library {
     /// `item` of `writer`, as the view shows it, with the files bound `at` each
     /// path. A change only a take settles, a forgotten basis or a gap's, shows
     /// only while a take of it can land: on an entity shown or one the item
-    /// brings back, and of a file, while the folder holds that file for the
-    /// entity. `None` where that leaves nothing to show and nothing to dismiss.
+    /// brings back, under a key the schema declares with its kind, and of a file,
+    /// while the folder holds that file for the entity. `None` where that leaves nothing to show and nothing to dismiss.
     fn item(
         &self,
         writer: WriterId,
@@ -1377,7 +1377,13 @@ impl Library {
                         binding::bindable(*entity, file, &self.scan, &self.unscanned, bound);
                     shown && bindable.is_ok()
                 }
-                Some(_) => shown,
+                Some(FactChange::Set { key, .. } | FactChange::Clear { key, .. }) => {
+                    shown && self.schema.kind(key) == Some(KeyKind::Register)
+                }
+                Some(FactChange::Add { key, .. } | FactChange::Remove { key, .. }) => {
+                    shown && self.schema.kind(key) == Some(KeyKind::Set)
+                }
+                Some(FactChange::Delete { .. } | FactChange::Revive { .. }) => shown,
             }
         };
         let only_taken = |change: &ItemChange| change.forgotten || item.kind == ItemKind::Gap;
