@@ -19,7 +19,8 @@ Sound Manager. [Check support for your keyboard](../getting-started/support.md#u
 If your instrument doesn't appear, check [browser USB support](../getting-started/support.md#usb)
 or [USB permissions on Linux](../getting-started/install.md#connecting-on-linux).
 
-![drawbar's whole window with an instrument attached. On the left, This computer holds the demo sounds, and the instrument's Pianos folder is open below it. In the center, the demo piano drawbar-tine is open on its Key map, Trim to fit, Playback, Velocity layers and Roots. On the right, the inspector shows Selection, Tags and Room.](../assets/screenshot.png)
+![drawbar's whole window with an instrument attached. On the left, This computer holds the Demo sounds folder with drawbar-tine selected, and the instrument's Pianos folder is open below it. In the center, the demo piano drawbar-tine is open on its Key map, Trim to fit, Playback, Velocity layers and Roots. On the right, the inspector shows Selection, Tags, Played by and Room.](../assets/screenshot-light.png#gh-light-mode-only)
+![drawbar's whole window with an instrument attached. On the left, This computer holds the Demo sounds folder with drawbar-tine selected, and the instrument's Pianos folder is open below it. In the center, the demo piano drawbar-tine is open on its Key map, Trim to fit, Playback, Velocity layers and Roots. On the right, the inspector shows Selection, Tags, Played by and Room.](../assets/screenshot.png#gh-dark-mode-only)
 
 ## Folders and slots
 
