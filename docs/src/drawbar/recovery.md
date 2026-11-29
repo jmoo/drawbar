@@ -104,12 +104,12 @@ change left unfinished by another copy of drawbar, it may ask what to do:
 
 ### A write to the instrument was interrupted
 
-Look in the activity log and in your library for a file named after the slot. It
-holds the sound drawbar copied from the slot before replacing it, and may be the
-only copy. Sending it back restores the sound under the name in the file's
-parentheses. If the library can't take it yet, choose **Show the file** to find
-it, or **Later** to keep it for a writable library. **Discard** deletes the
-recovery copy.
+Look in the activity log and in your library for a file named after the slot,
+such as `nord-rescued-1-4 (Grand).npno`. It holds the sound drawbar copied from
+the slot before replacing it, and may be the only copy. Sending it back restores
+the sound, under the name in parentheses when the file has one. If the library
+can't take it yet, choose **Show the file** to find it, or **Later** to keep it
+for a writable library. **Discard** deletes the recovery copy.
 
 ## Kept apart
 

@@ -32,8 +32,9 @@ nord program put louder.ne5p 7:4
 
 Read the destination and the name of the current occupant when prompted. Press
 Enter to cancel or type `y` to continue. The slot takes its new name from the
-file. A file `nord` saved, such as `nord-rescued-7-50 (Grand).ne5p`, gives the
-name in parentheses. Use `--yes` to answer in advance when scripting a write.
+file. A recovery copy with a name in parentheses, such as
+`nord-rescued-7-50 (Grand).ne5p`, gives the slot that name. Use `--yes` to
+answer in advance when scripting a write.
 
 ## Organize slots
 
@@ -61,10 +62,9 @@ slot alone.
 If the write fails, `nord` tries to restore the old sound. After a successful
 write or restore, it removes the recovery file. If both fail, or the command
 was interrupted, look for a file such as `nord-rescued-7-50 (Grand).ne5p`. Use
-it with `nord program put` to restore the sound to the intended slot under the
-name in parentheses. A `.partial` file means the recovery copy was unfinished
-and the slot hadn't yet been changed. You can delete it. Live slots and settings
-are written in place.
+it with `nord program put` to restore the sound to the intended slot. A
+`.partial` file means the recovery copy was unfinished and the slot hadn't yet
+been changed. You can delete it. Live slots and settings are written in place.
 
 If the next command says the instrument answered out of step or refused the
 request after an interrupted session, run `nord device recover` and try again.
