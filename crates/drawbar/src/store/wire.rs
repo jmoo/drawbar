@@ -262,6 +262,7 @@ mod tests {
                 label: "drawbar".to_string(),
             },
             span: (1, u64::MAX),
+            entries: 7,
             changes: vec![KeptChange {
                 entity,
                 what: what.clone(),

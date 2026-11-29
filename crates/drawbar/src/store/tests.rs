@@ -7439,6 +7439,69 @@ fn an_asset_a_branch_brought_back_is_not_offered_while_its_file_is_gone() {
     assert_eq!(reader.bench.browser.folders.kept(), Vec::new());
 }
 
+impl Session {
+    /// Rename the one asset the library lists, and wait until the disk has it.
+    fn rename_only(&mut self, name: &str) {
+        let id = self.only();
+        let name = name.to_string();
+        self.bench
+            .act(vec![crate::browser::Act::RenameLocal { id, name }]);
+        self.sync();
+    }
+}
+
+/// A forgotten file change that names where the asset already is stays listed, and
+/// taking it leaves nothing kept apart.
+#[test]
+fn a_forgotten_file_change_naming_where_the_asset_is_is_listed_and_taken() {
+    let root = Temp::new();
+    let mut first = Session::open(&root);
+    let id = first.create();
+    first.sync();
+    let name = first.path(id).unwrap();
+    let name = name.strip_suffix(".ne5p").unwrap().to_string();
+    first.close();
+    let copy = Temp::new();
+    copy_tree(&root.local(), &copy.0);
+    let mut other = Session::elsewhere(&root, &Temp::new());
+    let mut here = Session::open(&root);
+    let mut there = Session::open_at(&root, &copy.0);
+    here.rename_only("Here");
+    here.rename_only(&name);
+    here.close();
+    other.refresh();
+    other.rename_only("Other");
+    other.undo();
+    other.sync();
+    there.rename_only("There");
+    there.rename_only(&name);
+    there.close();
+
+    let mut reader = Session::elsewhere(&root, &Temp::new());
+    let runs: Vec<toshokan::log::Run> = reader
+        .bench
+        .browser
+        .folders
+        .kept()
+        .iter()
+        .map(|kept| kept.run)
+        .collect();
+    for run in runs {
+        reader.dismiss_kept(run);
+    }
+    let kept = reader.bench.browser.folders.kept().to_vec();
+    let forgotten = kept
+        .iter()
+        .flat_map(|kept| kept.rows.iter().map(move |row| (kept.run, row)));
+    let forgotten: Vec<_> = forgotten.filter(|(_, row)| row.forgotten).collect();
+    let said: Vec<&str> = forgotten.iter().map(|(_, row)| row.said.as_str()).collect();
+    assert_eq!(said, ["“untitled” is at “untitled”"], "{kept:?}");
+    for (run, row) in forgotten {
+        reader.take_kept(run, vec![row.key.clone()]);
+    }
+    assert_eq!(reader.bench.browser.folders.kept(), Vec::new());
+}
+
 /// A file a branch kept apart renamed is listed only while the asset's file is elsewhere,
 /// is taken as one change, and a take of it while the file is gone is refused, saying so
 /// in the user's words.
