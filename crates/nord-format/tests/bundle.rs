@@ -163,6 +163,10 @@ fn a_malformed_backup_manifest_is_refused() {
         "<?xml version=\"1.0\"?>\n<backup a=\"1/>\n",
         "<?xml version=\"1.0\"?>\n<backup a=\"<\"/>\n",
         "<?xml version=\"1.0\"?>\n<backup/>\ntrailing",
+        "<?xml version=\"1.0\"?>\n<backup a=\"1\" />\n<backup a=\"2\"/>\n",
+        "<?xml version=\"1.0\"?>\n<backup /><evil x=\"1\"/>\n",
+        "<?xml version=\"1.0\"?>\n<backup =\"1\"/>\n",
+        "<?xml version=\"1.0\"?>\n<backup a=\"1\" a=\"2\"/>\n",
     ] {
         assert!(!manifest::is_backup(manifest.as_bytes()), "{manifest:?}");
     }

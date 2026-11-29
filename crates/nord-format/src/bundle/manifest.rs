@@ -150,8 +150,8 @@ pub fn check(r: &mut (impl Read + Seek), directory: &Directory) -> Result<(), Er
 
 /// Whether `bytes` is the manifest a backup carries in place of a bundle's: an XML 1.0
 /// declaration, UTF-8 if it names an encoding, then one empty `<backup>` element, each
-/// on a line of its own. The element's attributes are parsed as a bundle's are, and
-/// their values are not read.
+/// on a line of its own. The element's attributes are parsed as a bundle's are, each
+/// name at most once, and their values are not read.
 ///
 /// Inferred from specimens; not confirmed on hardware.
 pub fn is_backup(bytes: &[u8]) -> bool {
@@ -165,7 +165,13 @@ pub fn is_backup(bytes: &[u8]) -> bool {
         }
         _ => false,
     };
-    declared && element(&mut rest, "<backup", "/>\n").is_ok() && rest.is_empty()
+    let Ok(attributes) = element(&mut rest, "<backup", "/>\n") else {
+        return false;
+    };
+    let mut names: Vec<_> = attributes.iter().map(|(name, _)| *name).collect();
+    names.sort_unstable();
+    let distinct = names.windows(2).all(|pair| pair[0] != pair[1]);
+    declared && distinct && rest.is_empty()
 }
 
 fn malformed(what: &str) -> ParseError {
@@ -173,7 +179,8 @@ fn malformed(what: &str) -> ParseError {
 }
 
 /// The `(name, value)` attributes of the element `rest` starts with, after `open`, up to
-/// `close`. Each attribute is one space, a name, `="`, a value and `"`.
+/// `close`. Each attribute is one space, a name of ASCII letters, digits and `_`, `="`, a
+/// value and `"`.
 fn element<'a>(
     rest: &mut &'a str,
     open: &str,
@@ -187,6 +194,9 @@ fn element<'a>(
         let (name, after) = after
             .split_once("=\"")
             .ok_or_else(|| malformed("an attribute without a quoted value"))?;
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return Err(malformed("a malformed attribute name"));
+        }
         let (value, after) = after
             .split_once('"')
             .ok_or_else(|| malformed("an unterminated attribute"))?;

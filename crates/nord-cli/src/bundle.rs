@@ -486,6 +486,22 @@ mod tests {
                 stored(&[one, (manifest::PATH, b"garbage")]),
                 "meta.xml: a missing XML declaration",
             ),
+            (
+                "manifest-only",
+                stored(&[(manifest::PATH, b"garbage")]),
+                "the archive holds no members",
+            ),
+            (
+                "malformed-backup",
+                stored(&[
+                    one,
+                    (
+                        manifest::PATH,
+                        b"<?xml version=\"1.0\"?>\n<backup a=\"1\" a=\"2\"/>\n",
+                    ),
+                ]),
+                "meta.xml: a missing XML declaration",
+            ),
         ];
         for (what, bytes, why) in cases {
             let path = dir.join(format!("{what}.ne5pbundle"));
@@ -510,6 +526,16 @@ mod tests {
         assert_eq!(
             std::fs::read(dir.join("whole").join(manifest::PATH)).unwrap(),
             manifest
+        );
+
+        let backup = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<backup file_version=\"1\"/>\n";
+        let path = dir.join("backup.ne5pbundle");
+        std::fs::write(&path, stored(&[one, (manifest::PATH, backup)])).unwrap();
+        assert!(nord_format::from_path(&path).is_ok(), "inspect backup");
+        unpack(&Ui::piped(), &path, Some(dir.join("backup"))).expect("unpack backup");
+        assert_eq!(
+            std::fs::read(dir.join("backup").join(manifest::PATH)).unwrap(),
+            backup
         );
     }
 
