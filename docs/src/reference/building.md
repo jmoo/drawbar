@@ -25,7 +25,7 @@ denied, the tests of `scripts/bump.bash` and the telemetry collector, and TLC's
 model check of toshokan's protocol. It also checks that the Rust and
 wasm-bindgen versions CI installs outside Nix match the ones Nix pins.
 `nix build .#drawbarPackages.tests` runs the workspace tests and CLI checks together, using
-optimized code without full link-time optimization. `nix build .#drawbarPackages.packages`
+optimized code without full link-time optimization. `nix build .#drawbarPackages.shipping`
 builds each crate's shipping package on its own features, without its tests.
 
 On Linux, `nix build .#drawbarPackages.browser-tests` runs each crate's declared browser
@@ -56,7 +56,7 @@ the house rules.
 | Job | Runs |
 |---|---|
 | `check` | `nix flake check` |
-| `native` | `nix build .#drawbarPackages.tests .#drawbarPackages.packages` on Linux and macOS, and `scripts/test.bash` on Windows; on macOS also the disk image releases attach |
+| `native` | `nix build .#drawbarPackages.tests .#drawbarPackages.shipping` on Linux and macOS, and `scripts/test.bash` on Windows; on macOS also the disk image releases attach |
 | `downloads` | The files releases attach from Linux |
 | `web` | `nix build .#site .#drawbarPackages.browser-tests`: the production browser bundle, this guide and the browser suites |
 | `corpus` | `nix build .#drawbarPackages.all-corpus`, on `master` and in-repository pull requests |

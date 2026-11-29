@@ -143,7 +143,7 @@ on macOS. `crates/toshokan/spec/README.md` describes the cases.
 
 ## Everything at once
 
-`nix flake check` and `nix build .#drawbarPackages.tests .#drawbarPackages.packages .#site` run the
+`nix flake check` and `nix build .#drawbarPackages.tests .#drawbarPackages.shipping .#site` run the
 public CI gates locally. On Linux, add `.#drawbarPackages.browser-tests` for declared browser
 suites. See [Building from source](building.md).
 

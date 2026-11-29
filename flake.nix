@@ -173,23 +173,19 @@
               // {
                 inherit (pkgs.drawbarPackages) docs site;
               }
-              // pkgs.lib.optionalAttrs (pkgs.drawbarPackages ? drawbar-app) {
+              // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
                 inherit (pkgs.drawbarPackages) drawbar-app;
               }
-              // pkgs.lib.optionalAttrs (pkgs.drawbarPackages ? drawbar-appimage) {
-                inherit (pkgs.drawbarPackages) drawbar-appimage;
-              }
-              // pkgs.lib.optionalAttrs (pkgs.drawbarPackages ? toshokan-browser-crash) {
-                inherit (pkgs.drawbarPackages) toshokan-browser-crash;
+              // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+                inherit (pkgs.drawbarPackages) drawbar-appimage toshokan-browser-crash;
               };
 
             treefmt = {
               programs = {
                 nixfmt.enable = true;
                 rustfmt = {
-                  inherit (pkgs.drawbarPackages) edition;
+                  inherit (pkgs.drawbarPackages.workspace) edition;
                   enable = true;
-                  package = pkgs.drawbarPackages.rustfmt;
                 };
                 shellcheck.enable = true;
                 shfmt.enable = true;

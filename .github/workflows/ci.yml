@@ -41,9 +41,9 @@ jobs:
         with:
           cache: native
       - if: runner.os != 'Windows'
-        run: nix build .#drawbarPackages.tests .#drawbarPackages.packages --print-build-logs
+        run: nix build .#drawbarPackages.tests .#drawbarPackages.shipping --print-build-logs
       # What scripts/assets.bash attaches to each release from macOS: drawbar's disk
-      # image, around the binary `drawbarPackages.packages` built.
+      # image, around the binary `drawbarPackages.shipping` built.
       - if: runner.os == 'macOS'
         run: scripts/dmg.bash
       # `nix flake check` holds this to the rustc in flake.lock's nixpkgs.
