@@ -761,6 +761,15 @@ impl LocalEntity {
         held
     }
 
+    /// A WAV held only in memory: never in the library, never listed, saved or sent. A
+    /// piano project's long view is one, so the take editor can open the project's
+    /// recordings joined without a joined file being written.
+    pub(crate) fn held_only(name: String, bytes: Vec<u8>) -> LocalEntity {
+        let mut held = LocalEntity::undecoded(0, name, Origin::Fresh, bytes.into(), 0);
+        held.kept = false;
+        held
+    }
+
     /// An asset whose file nothing has read yet, `len` bytes long. It is
     /// [`VerifyState::Reading`], and its kind is what its name says.
     fn listed(id: u64, name: String, origin: Origin, len: u64, stamp: u64) -> LocalEntity {
@@ -1085,9 +1094,10 @@ impl LocalEntity {
     }
 
     /// Whether these bytes have no format to decode, so a parse error is no failure: a
-    /// note, or a WAV.
+    /// note, a WAV, or a piano project, which is drawbar's own.
     pub fn has_no_format(&self) -> bool {
-        self.is_text() || self.is_wav()
+        let project = matches!(self.by_name, Some((_, crate::browser::Kind::PianoProject)));
+        self.is_text() || self.is_wav() || project
     }
 
     /// Name it, and take what the new name says it is.
@@ -1624,6 +1634,8 @@ enum Incoming {
         making: Making,
         files: Vec<(String, Vec<u8>)>,
     },
+    /// Every file a pick for New ▸ Piano project… returned.
+    PianoWavs(Vec<(String, Vec<u8>)>),
     /// Every demo file, fetched; see [`crate::demo`].
     Demos(Vec<(String, Vec<u8>)>),
     Note(String),
@@ -1747,6 +1759,8 @@ pub struct Workspace {
     /// The WAVs a New pick came back with, waiting on their root keys. See
     /// [`crate::newproject`].
     draft: Option<Draft>,
+    /// The WAVs a New ▸ Piano project… pick came back with. See [`crate::newpiano`].
+    piano_setup: Option<crate::newpiano::Setup>,
     /// Demo files fetched and waiting to be filed, which takes the folders this list
     /// does not hold.
     demos: Option<Vec<(String, Vec<u8>)>>,
@@ -1899,6 +1913,7 @@ impl Workspace {
             tx,
             rx,
             draft: None,
+            piano_setup: None,
             demos: None,
             checks: VecDeque::new(),
             checking: None,
@@ -3620,6 +3635,7 @@ impl Workspace {
                 Incoming::Picked(from) => self.picked.push(from),
                 Incoming::Unbundled(read) => self.unbundled.push(read),
                 Incoming::Wavs { making, files } => self.draft = Draft::plan(making, files),
+                Incoming::PianoWavs(files) => self.piano_setup = crate::newpiano::Setup::of(files),
                 Incoming::Demos(files) => self.demos = Some(files),
                 Incoming::Note(text) => log.say(text),
                 Incoming::Failed(text) => log.trouble(text),
@@ -3704,11 +3720,27 @@ impl Workspace {
 
     /// Pick the WAVs a new project or instrument is laid out from.
     pub fn pick_wavs(&self, making: Making) {
+        self.pick_wavs_for(making.label(), move |files| Incoming::Wavs {
+            making,
+            files,
+        });
+    }
+
+    /// Ask for the WAVs of a new piano project.
+    pub fn pick_piano_wavs(&self) {
+        self.pick_wavs_for("piano project", Incoming::PianoWavs);
+    }
+
+    fn pick_wavs_for(
+        &self,
+        what: &'static str,
+        into: impl FnOnce(Vec<(String, Vec<u8>)>) -> Incoming + Send + 'static,
+    ) {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         spawn(async move {
             let picked = rfd::AsyncFileDialog::new()
-                .set_title(format!("Pick the WAVs for a {}", making.label()))
+                .set_title(format!("Pick the WAVs for a {what}"))
                 .add_filter("WAV", &["wav"])
                 .pick_files()
                 .await;
@@ -3717,7 +3749,7 @@ impl Workspace {
                 let bytes = handle.read().await;
                 files.push((handle.file_name(), bytes));
             }
-            let _ = tx.send(Incoming::Wavs { making, files });
+            let _ = tx.send(into(files));
             ctx.request_repaint();
         });
     }
@@ -3735,6 +3767,21 @@ impl Workspace {
     /// Take the draft away, whether it is about to be made or abandoned.
     pub fn take_draft(&mut self) -> Option<Draft> {
         self.draft.take()
+    }
+
+    /// Start a New ▸ Piano project… dialog over `files` held already, as if picked.
+    pub fn piano_setup_from(&mut self, files: Vec<(String, Vec<u8>)>) {
+        self.piano_setup = crate::newpiano::Setup::of(files);
+    }
+
+    /// The open New ▸ Piano project… dialog's WAVs.
+    pub fn piano_setup_mut(&mut self) -> Option<&mut crate::newpiano::Setup> {
+        self.piano_setup.as_mut()
+    }
+
+    /// Take the dialog's WAVs away, whether they are about to be made or abandoned.
+    pub fn take_piano_setup(&mut self) -> Option<crate::newpiano::Setup> {
+        self.piano_setup.take()
     }
 
     /// The filename an export suggests.
@@ -5122,6 +5169,17 @@ mod tests {
         assert_eq!(
             crate::browser::Kind::of(&entity),
             crate::browser::Kind::Text
+        );
+    }
+
+    #[test]
+    fn a_piano_project_has_no_drawbar_format_to_fail() {
+        let entity = ingest("Grand.drawbar-piano", b"{\"version\": 1}\n".to_vec());
+        assert!(entity.has_no_format());
+        assert!(!entity.is_text(), "it is no note");
+        assert_eq!(
+            crate::browser::Kind::of(&entity),
+            crate::browser::Kind::PianoProject
         );
     }
 

@@ -187,6 +187,20 @@ impl Kind {
         Self::ALL.into_iter().find(|kind| kind.word() == word)
     }
 
+    /// How slowly this kind's attack strokes fade at key-up, as the note-off fade falls
+    /// in a straight line from the first `(key, fade)` to the second, held past either:
+    /// the larger, the longer a damper takes, longest in the bass. None for a kind with
+    /// one fade on every key. Measured on vendor libraries of the kind (an upright, a
+    /// grand and a reed piano); not confirmed on hardware.
+    pub fn note_off_slope(self) -> Option<((u8, f64), (u8, f64))> {
+        match self {
+            Kind::Upright => Some(((22, 50.0), (108, 35.0))),
+            Kind::Grand => Some(((22, 35.0), (107, 26.0))),
+            Kind::Wurlitzer => Some(((31, 28.0), (79, 19.0))),
+            _ => None,
+        }
+    }
+
     /// The [`Rules::damper_top`] this kind of instrument has. The acoustic pianos damp up
     /// to a key well below the top of the keyboard and let the rest ring, the reed pianos
     /// damp up to a higher key, and everything else damps every key.
@@ -316,6 +330,19 @@ impl Rules {
             damper_top: kind.damper_top(),
             loop_fade: kind.loop_fade(),
             decays: true,
+        }
+    }
+
+    /// These rules with held notes decaying from note-on as their kind's do, or, without,
+    /// each keeping its recording's own decay and its loop holding its level.
+    pub fn decaying(self, decays: bool) -> Rules {
+        Rules {
+            decays,
+            loop_fade: match decays {
+                true => self.kind.loop_fade(),
+                false => 0,
+            },
+            ..self
         }
     }
 
@@ -811,7 +838,7 @@ fn rules_record(recording: &Recording, index: usize, rules: &Rules) -> [u8; RECO
     if recording.sustain.is_some() {
         put32(&mut out, REC_DECAY, loop_decay(rules, recording.root));
     }
-    out[REC_NOTE_OFF] = note_off_fade(recording.bank);
+    out[REC_NOTE_OFF] = note_off_fade(recording.bank, rules.kind, recording.root);
     let rate = ladder_rate(rules, recording.bank, recording.root);
     for (entry, value) in ladder(rate).into_iter().enumerate() {
         put32(&mut out, REC_DECAYS + entry * 4, value);
@@ -865,14 +892,20 @@ fn ladder(per_second: f64) -> [u32; DECAYS] {
     std::array::from_fn(|entry| fading(per_second * ((1.0 - entry as f64) / 12.0).exp2()))
 }
 
-/// The fade [`REC_NOTE_OFF`] states for a stroke of `bank`, inside the range vendor
-/// electric pianos hold: 26 to 35 on attack strokes and 46 to 70 on release strokes.
-/// The attack value fades a released note without a click: Confirmed on hardware. The
-/// release value: Inferred from specimens; not confirmed on hardware.
-fn note_off_fade(bank: Bank) -> u8 {
-    match bank {
-        Bank::Attack | Bank::Resonance => 32,
-        Bank::Release => 60,
+/// The fade [`REC_NOTE_OFF`] states for a stroke of `bank` on `root`, of an instrument
+/// of `kind`. A release stroke states 60, inside the 46 to 70 vendor libraries hold:
+/// Inferred from specimens; not confirmed on hardware. An attack or resonance stroke
+/// states its kind's [`Kind::note_off_slope`] at its root, or 32, inside the 26 to 35
+/// vendor electric pianos hold, which fades a released note without a click: Confirmed
+/// on hardware.
+fn note_off_fade(bank: Bank, kind: Kind, root: u8) -> u8 {
+    match (bank, kind.note_off_slope()) {
+        (Bank::Release, _) => 60,
+        (Bank::Attack | Bank::Resonance, None) => 32,
+        (Bank::Attack | Bank::Resonance, Some(((low, from), (high, to)))) => {
+            let at = (f64::from(root.clamp(low, high) - low)) / f64::from(high - low);
+            (from + (to - from) * at).round_ties_even() as u8
+        }
     }
 }
 
@@ -931,7 +964,7 @@ fn layer_trim(bank: Bank, layer: u8) -> i16 {
 /// hardware. Vendor 6.x libraries, whose release audio is as loud as their attacks',
 /// trim their releases about 9 dB over their attacks instead. Inferred from specimens;
 /// not confirmed on hardware.
-const RELEASE_UNDER_ATTACK: f64 = 18.0;
+pub const RELEASE_UNDER_ATTACK: f64 = 18.0;
 
 /// The most a release stroke's [`release_under`] lifts it over its recorded level, in
 /// decibels. Leveled all to one peak, quiet key-offs were lifted 25 to 40 dB and their
@@ -2441,6 +2474,20 @@ mod tests {
             [40, 48, 49, 50, 60, 61, 62, 100].map(|key| built.release_level(key).unwrap()),
             [0, 0, 0, RELEASE_LEVEL, RELEASE_LEVEL, RELEASE_LEVEL, 0, 0]
         );
+    }
+
+    /// An upright's dampers take longest in the bass, as a vendor upright's strokes
+    /// state: its attack fade falls from the bottom key to the top, held past both, and
+    /// its release fade does not slope.
+    #[test]
+    fn an_upright_s_attack_fades_slower_at_key_up_the_lower_its_root() {
+        let fade = |bank, root| note_off_fade(bank, Kind::Upright, root);
+        assert_eq!(
+            [21, 22, 65, 108].map(|root| fade(Bank::Attack, root)),
+            [50, 50, 42, 35]
+        );
+        assert_eq!(fade(Bank::Release, 21), fade(Bank::Release, 108));
+        assert_eq!(note_off_fade(Bank::Attack, Kind::ElectricPiano, 21), 32);
     }
 
     #[test]

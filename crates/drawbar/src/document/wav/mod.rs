@@ -28,10 +28,11 @@ mod limits;
 mod tests;
 
 pub(in crate::document) use detected::detect_loud;
+pub(crate) use detected::said as detected_said;
 use detected::DETECT_ASK_WIDTH;
 pub use detected::{Detect, DETECT_REPLACES};
-pub(crate) use edits::detected_value;
 use edits::*;
+pub(crate) use edits::{detected_marks, detected_value};
 pub(crate) use limits::web_refusal;
 use limits::*;
 
@@ -75,11 +76,32 @@ pub fn cut_path(label: &str, cut: hit::Cut) -> String {
 /// `drawbar-cli piano build --kind` takes: `wurlitzer`.
 pub const KIND: &str = "kind";
 
+/// The path of the order a piano project's long view shows its recordings in: `note`,
+/// by each one's lowest note and loudness, or `added`, as they were added.
+pub const ORDER: &str = "order";
+
 /// The path of whether the build cleans a take: `on` or `off`.
 pub const CLEAN: &str = "clean";
 
+/// The path of whether a take's held notes decay from note-on as its kind's do: `on` or
+/// `off`, which keeps each recording's own decay.
+pub const DECAYS: &str = "decays";
+
 /// The gains the control offers, in dB.
-const GAINS: RangeInclusive<f64> = -24.0..=24.0;
+pub(in crate::document) const GAINS: RangeInclusive<f64> = -24.0..=24.0;
+
+/// The gains the control offers a piano project, in dB: what the library's own gain
+/// holds over the [`encode::DEFAULT_GAIN`] a library states, in its tenths of a
+/// decibel, since a project's gain is built as that gain and never scales the audio.
+pub(in crate::document) const PROJECT_GAINS: RangeInclusive<f64> = -17.8..=7.7;
+
+/// The library gain a piano project's gain of `db` builds as, in tenths of a decibel;
+/// none outside [`PROJECT_GAINS`].
+pub(crate) fn library_gain(db: f64) -> Option<i8> {
+    PROJECT_GAINS
+        .contains(&db)
+        .then(|| (f64::from(encode::DEFAULT_GAIN) + (db * 10.0).round()) as i8)
+}
 
 /// Whether these bytes are in a RIFF/WAVE container.
 ///
@@ -102,7 +124,7 @@ pub(crate) fn marks_a_stroke(marks: &wav::Marks) -> bool {
 }
 
 /// What `db` multiplies a sample by, where the control offers that gain.
-fn factor(db: f64) -> Result<f64, String> {
+pub(super) fn factor(db: f64) -> Result<f64, String> {
     match GAINS.contains(&db) {
         true => Ok(10f64.powf(db / 20.0)),
         false => Err(format!(
@@ -148,6 +170,14 @@ pub fn apply(
             });
             continue;
         }
+        if path == DECAYS {
+            settings.decays = Some(match value.as_str() {
+                "on" => true,
+                "off" => false,
+                _ => return Err(format!("{DECAYS}: {value} is not on or off")),
+            });
+            continue;
+        }
         if path == GAIN {
             let db: f64 = value
                 .trim()
@@ -174,7 +204,7 @@ pub fn apply(
             .and_then(|rest| rest.rsplit_once('/'))
         else {
             return Err(format!(
-                "{path}: a WAV's edits are its {GAIN}, its cuts, its {KIND} and {CLEAN}"
+                "{path}: a WAV's edits are its {GAIN}, its cuts, its {KIND}, {CLEAN} and {DECAYS}"
             ));
         };
         let (Some(hit), Some(cut)) = (take::mark(label, 0..0).hit, hit::Cut::from_slug(slug))
@@ -312,6 +342,9 @@ fn facts(layout: &Layout) -> String {
 /// file is worked out again from the two whenever the document opens, so a WAV closed
 /// unsaved, or kept unsaved across a restart, opens on its gain.
 pub struct State {
+    /// Whether it is shown under its set's overview, which stands in for its lane: only
+    /// its picked hit's editor is drawn, and no gain.
+    pub(crate) in_set: bool,
     /// The total gain asked for against `original`, in dB to one decimal.
     pub gain: f64,
     /// The total gain the bytes hold against `original`.
@@ -340,6 +373,16 @@ pub struct State {
     pub audition: audition::Audition,
     /// What Detect asks for and found, kept across new bytes.
     pub detect: Detect,
+    /// The note found for each stretch of the take, by its frames, where one was: a
+    /// piano project's recordings each by the note found in it or its name states, which
+    /// a hit added there is named after when its own pitch is not read.
+    pub(crate) found_notes: Vec<(std::ops::Range<u32>, u8)>,
+    /// The recordings a piano project's long view joins, each by its frames in the take
+    /// and its path, in the order shown. Empty for a WAV on its own.
+    pub(crate) recordings: Vec<(std::ops::Range<u32>, String)>,
+    /// The order the long view's order button puts its recordings in, where that would
+    /// change what it shows.
+    pub(crate) offer: Option<take::Order>,
 }
 
 /// The notes of the original, each by its quietest and loudest integer sample, so the
@@ -565,6 +608,7 @@ impl State {
             (None, Err(_)) => Notes::default(),
         };
         State {
+            in_set: false,
             gain: applied,
             applied,
             read_gain: applied,
@@ -578,6 +622,9 @@ impl State {
             before_edit: None,
             audition: audition::Audition::default(),
             detect: Detect::default(),
+            found_notes: Vec::new(),
+            recordings: Vec::new(),
+            offer: None,
         }
     }
 
@@ -722,6 +769,12 @@ impl State {
     }
 
     /// The kind of instrument the take states it is, grand where it states none.
+    /// Whether the take's held notes decay from note-on as its kind's do, as they do
+    /// unless it says not.
+    pub fn decays(&self) -> bool {
+        self.read.settings.decays != Some(false)
+    }
+
     pub fn kind(&self) -> encode::Kind {
         self.read
             .settings
@@ -751,7 +804,7 @@ impl State {
         noise: Option<&drawbar_format::take::clean::Noise>,
     ) -> Option<audition::Sounding> {
         let (cuts, audio, root) = (self.cuts()?, self.audio()?, self.view.picked?.0);
-        let rules = audition::Sounding::rules(self.kind());
+        let rules = audition::Sounding::rules(self.kind()).decaying(self.decays());
         let marked = self.read.marked.as_ref().ok()?;
         let channels = usize::from(audio.channels.max(1));
         let loudest = marked
@@ -766,7 +819,17 @@ impl State {
                 &audio.samples[at(mark.frames.start)..at(mark.frames.end)]
             })
             .fold(0.0f32, |most, v| most.max(v.abs()));
-        audition::Sounding::of(audio, &cuts, root, &rules, noise, loudest)
+        // A release in its attack's own recording keeps its recorded balance with it.
+        let balanced = match (&cuts.attack, &cuts.release) {
+            (Some(attack), Some(release)) => {
+                self.recordings.is_empty()
+                    || (self.recordings.iter()).any(|(span, _)| {
+                        span.contains(&attack.start) && span.contains(&release.start)
+                    })
+            }
+            _ => true,
+        };
+        audition::Sounding::of(audio, &cuts, root, &rules, noise, loudest, balanced)
     }
 
     /// Whether the file marks hits, so the take's cards show.
@@ -791,6 +854,10 @@ impl State {
     }
 
     fn detect_now(&mut self, ctx: &egui::Context) {
+        if self.detect.over_set {
+            self.detect.wanted = true;
+            return;
+        }
         if let Ok(audio) = &self.read.source {
             self.detect.start(ctx, audio);
         }
@@ -854,6 +921,31 @@ impl State {
     }
 }
 
+impl State {
+    /// Pick the take's first hit, where it marks one and nothing is picked.
+    pub(crate) fn pick_first(&mut self) {
+        if self.view.picked.is_some() || self.view.place.is_some() {
+            return;
+        }
+        let first = self
+            .read
+            .marked
+            .as_ref()
+            .ok()
+            .and_then(|marked| marked.order().first().copied());
+        self.view.picked = first;
+    }
+
+    /// Pick a hit, or a place to add one, as a click in the set's overview asks.
+    pub(crate) fn pick(&mut self, pick: crate::document::overview::Pick) {
+        use crate::document::overview::Pick;
+        (self.view.picked, self.view.place) = match pick {
+            Pick::Hit(hit) => (Some(hit), None),
+            Pick::Place(frame) => (None, Some(frame)),
+        };
+    }
+}
+
 /// Draw the document: the gain over the take's lane, the picked hit's lane and Play under
 /// it where the bytes read,
 /// and why not where they do not. `true` once the operator has asked to play the file, or
@@ -884,13 +976,23 @@ pub fn ui(
     }
     // ⚠️ The gain sits over the take, not by Play: it is applied to the whole file, never
     // to the picked hit alone.
-    if state.audio().is_some() {
+    if state.audio().is_some() && !state.in_set {
         ui.horizontal(|ui| {
             gain(ui, state, sets);
             if state.marks_hits() {
                 ui.add_space(12.0);
                 if let Some(kind) = audition::category(ui, state.kind()) {
                     sets.push((KIND.to_string(), kind.word().to_string()));
+                }
+                ui.add_space(12.0);
+                let mut held = !state.decays();
+                if ui
+                    .checkbox(&mut held, crate::newproject::NO_DECAY)
+                    .on_hover_text(crate::newproject::NO_DECAY_HINT)
+                    .changed()
+                {
+                    let word = if held { "off" } else { "on" };
+                    sets.push((DECAYS.to_string(), word.to_string()));
                 }
             }
         });
@@ -914,15 +1016,25 @@ pub fn ui(
                 _ => None,
             };
             let marked = dragged.as_ref().unwrap_or(&read.marked);
-            take::ui(
-                ui,
+            let heard = take::Heard {
                 audio,
-                &read.summary,
-                &mut read.drawn,
-                marked,
-                &mut state.view,
-            );
-            ui.add_space(10.0);
+                summary: &read.summary,
+            };
+            if !state.in_set {
+                let reordered = take::ui(
+                    ui,
+                    &heard,
+                    &mut read.drawn,
+                    marked,
+                    &mut state.view,
+                    &state.recordings,
+                    state.offer,
+                );
+                if let Some(order) = reordered {
+                    sets.push((ORDER.to_string(), order.word().to_string()));
+                }
+                ui.add_space(10.0);
+            }
             let (dropped, wanted) = hit::ui(
                 ui,
                 audio,
@@ -944,7 +1056,16 @@ pub fn ui(
                 state.view.picked = Some(to);
                 state.close.renamed(to);
             } else if let (Some(wanted), Ok(held)) = (wanted, &read.marked) {
-                pieces(wanted, audio, held, &mut state.view, sets);
+                let note = (state.view.place)
+                    .and_then(|at| {
+                        state
+                            .found_notes
+                            .iter()
+                            .find(|(span, _)| span.contains(&at))
+                    })
+                    .map(|(_, note)| *note);
+                let one_note = state.detect.one_note;
+                pieces(wanted, audio, held, note, one_note, &mut state.view, sets);
             }
             if let (Some((cut, frame)), Some(hit), Ok(held)) = (dropped, picked, &read.marked) {
                 let cuts = hit::Cuts::of(held, hit);
@@ -985,17 +1106,20 @@ pub fn ui(
 }
 
 /// The sets that do what the close lane's menus asked of the picked hit, or of the
-/// place clicked: a hit added there is picked, and a hit deleted leaves its place.
+/// place clicked: a hit added there is picked, and a hit deleted leaves its place. A hit
+/// added in a recording of `one_note` finds its key-up as Detect does in one.
 fn pieces(
     wanted: hit::Wanted,
     audio: &Audio,
     marked: &take::Marked,
+    note: Option<u8>,
+    one_note: bool,
     view: &mut take::View,
     sets: &mut Sets,
 ) {
     use hit::{Piece, Wanted};
     if let (Wanted::Add(Piece::Hit), Some(place)) = (wanted, view.place) {
-        let added = adding::hit(audio, marked, place);
+        let added = adding::hit_named(audio, marked, place, note, one_note);
         sets.push((format!("{ADDED}{}", added.label), span_value(&added.attack)));
         if let Some(release) = &added.release {
             sets.push((
@@ -1024,7 +1148,11 @@ fn pieces(
         }
         Wanted::Add(Piece::Loop) => sets.push((
             format!("{LOOPED}{}", cuts.label),
-            span_value(&adding::default_loop(&attack, audio.rate)),
+            span_value(&adding::found_loop(audio, &attack, hit.0)),
+        )),
+        Wanted::Add(Piece::Fade) => sets.push((
+            format!("{ADDED}{}{}", cuts.label, encode::FADE_SUFFIX),
+            span_value(&adding::found_fade(audio, &attack, hit.0)),
         )),
         Wanted::Add(Piece::Hit) | Wanted::Rename(_) => {}
         Wanted::Delete(piece) => {
@@ -1088,10 +1216,15 @@ pub const APPLY_GAIN: &str = "Apply gain";
 ///
 /// ⚠️ Applied by a click and not as the control moves: every sample is written again.
 fn gain(ui: &mut egui::Ui, state: &mut State, sets: &mut Sets) {
+    // A piano project's gain is built as the library's own: it changes no sample.
+    let project = !state.recordings.is_empty();
     ui.label("Gain");
     ui.add(
         egui::DragValue::new(&mut state.gain)
-            .range(GAINS)
+            .range(match project {
+                true => PROJECT_GAINS,
+                false => GAINS,
+            })
             .speed(0.1)
             .fixed_decimals(1)
             .suffix(" dB"),
@@ -1100,6 +1233,9 @@ fn gain(ui: &mut egui::Ui, state: &mut State, sets: &mut Sets) {
     let apply = ui.add_enabled(state.gain != state.applied, egui::Button::new(APPLY_GAIN));
     if apply.clicked() {
         sets.push((GAIN.to_string(), format!("{:.1}", state.gain)));
+        return;
+    }
+    if project {
         return;
     }
     let (said, ink) = match state.clipping(state.gain) {

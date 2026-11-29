@@ -494,6 +494,35 @@ fn pieces_are_added_and_deleted_in_the_marks() {
     assert_eq!(marks.loops.len(), 1, "the other hit's loop stays");
 }
 
+/// A fade is added to a hit with no loop and deleted again, leaving its attack.
+#[test]
+fn a_fade_is_added_and_deleted_in_the_marks() {
+    let bytes = marked_take(&[0.9, 0.3]);
+    let set = |path: String, value: &str| (path, value.to_string());
+    let sets = [
+        set(format!("{ADDED}071-b0-v00"), "60000..70000"),
+        set(format!("{ADDED}071-b0-v00-fade"), "66000..70000"),
+    ];
+    let (out, _) = apply(&bytes, &bytes, &sets).unwrap();
+    let labels = |bytes: &[u8]| {
+        let marks = wav::read_marks(bytes).unwrap();
+        marks
+            .regions
+            .into_iter()
+            .map(|r| r.label)
+            .collect::<Vec<_>>()
+    };
+    assert!(labels(&out).contains(&"071-b0-v00-fade".to_string()));
+    let delete = set(format!("{DELETED}071-b0-v00/fade"), "");
+    let (faceless, _) = apply(&out, &out, &[delete]).unwrap();
+    let left = labels(&faceless);
+    assert!(
+        !left.contains(&"071-b0-v00-fade".to_string()),
+        "the fade is gone"
+    );
+    assert!(left.contains(&"071-b0-v00".to_string()), "its attack stays");
+}
+
 /// What the edits leave the build accepts, as its own check of a take's marks says,
 /// and an edit after which the build would refuse the take is refused when made.
 #[test]
@@ -851,4 +880,15 @@ fn a_detect_result_for_audio_since_changed_is_let_go() {
         said.contains("200 dB or less") && !said.contains("70"),
         "{said}"
     );
+}
+
+/// A piano project's gain is the library's own over its +5.0 dB, within what that holds.
+#[test]
+fn a_project_gain_builds_as_the_library_gain() {
+    assert_eq!(library_gain(0.0), Some(50));
+    assert_eq!(library_gain(-6.0), Some(-10));
+    assert_eq!(library_gain(*PROJECT_GAINS.end()), Some(i8::MAX));
+    assert_eq!(library_gain(*PROJECT_GAINS.start()), Some(i8::MIN));
+    assert_eq!(library_gain(8.0), None);
+    assert_eq!(library_gain(-18.0), None);
 }

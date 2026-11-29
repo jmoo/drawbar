@@ -21,6 +21,7 @@ pub mod cut;
 pub mod detect;
 mod fft;
 pub mod filter;
+pub mod folder;
 pub mod hum;
 pub mod layers;
 pub mod plan;

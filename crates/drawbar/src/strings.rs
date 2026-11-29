@@ -502,10 +502,11 @@ fn slot_pair(raw: &str) -> Option<String> {
 pub fn carries_tag(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(stem, tag)| {
         !stem.trim().is_empty()
-            && ((2..=5).contains(&tag.len())
-                || tag.eq_ignore_ascii_case(drawbar_format::formats::nsmpproj::FORMAT))
-            && tag.chars().all(|c| c.is_ascii_alphanumeric())
-            && tag.chars().any(|c| c.is_ascii_alphabetic())
+            && (tag.eq_ignore_ascii_case(crate::document::piano_project::EXTENSION)
+                || ((2..=5).contains(&tag.len())
+                    || tag.eq_ignore_ascii_case(drawbar_format::formats::nsmpproj::FORMAT))
+                    && tag.chars().all(|c| c.is_ascii_alphanumeric())
+                    && tag.chars().any(|c| c.is_ascii_alphabetic()))
     })
 }
 
@@ -619,6 +620,17 @@ pub fn quoted_some<S: std::fmt::Display>(names: &[S], shown: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_piano_project_keeps_its_extension_through_a_rename() {
+        assert!(super::carries_tag("Grand.drawbar-piano"));
+        assert_eq!(super::display_name("Grand.drawbar-piano"), "Grand");
+        assert_eq!(
+            super::tagged("Grand.drawbar-piano", "Ivy"),
+            "Ivy.drawbar-piano"
+        );
+        assert!(!super::carries_tag("Grand.a-b"));
+    }
+
     use super::*;
     use std::collections::HashSet;
 

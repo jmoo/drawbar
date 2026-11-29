@@ -23,6 +23,7 @@ use drawbar_format::formats::nsmpproj::{
 use drawbar_format::note;
 use drawbar_format::take::build as take_build;
 use drawbar_format::take::detect::Floor;
+use drawbar_format::take::folder::trailing_note;
 use drawbar_format::wav::{Loop, Marks, Pcm16, Play};
 use drawbar_format::Entity;
 use eframe::egui;
@@ -77,7 +78,10 @@ impl Making {
                 "for Nord Sample Editor; copies the WAVs into a new folder",
             ),
             Making::Instrument => ("Sample instrument", "encodes the WAVs"),
-            Making::Piano => ("Piano library", "encodes one WAV per stroke"),
+            Making::Piano => (
+                "Piano library",
+                "builds from finished strokes or marked takes; for raw recordings use Piano                  project…",
+            ),
         }
     }
 
@@ -131,6 +135,8 @@ pub struct Prepped {
     floor: Floor,
     /// The category its editor saved.
     kind: Option<Kind>,
+    /// Whether its held notes decay, where its editor said.
+    decays: Option<bool>,
 }
 
 impl Prepped {
@@ -163,6 +169,7 @@ impl Prepped {
                 clean: settings.clean != Some(false),
                 floor: settings.floor.unwrap_or_default(),
                 kind,
+                decays: settings.decays,
             })
         };
         Some(read())
@@ -349,6 +356,9 @@ pub struct Draft {
     /// Whether a piano library's held notes decay from note-on, as its category's do;
     /// off, each keeps its recording's own decay and its loop holds its level.
     pub decays: bool,
+    /// The library's own gain, in tenths of a decibel: a piano project's gain, where the
+    /// draft came from one.
+    pub gain: i8,
     /// The build in flight, once Create has been pressed.
     job: Option<Job<Result<Built, String>>>,
     /// Why the last build failed, kept with the takes so they can be fixed.
@@ -382,26 +392,16 @@ pub fn default_roots(paths: &[String]) -> Vec<u8> {
         .collect()
 }
 
-/// The note name at the end of a file's stem: `Marimba-C3.wav` is C3.
-///
-/// The token must start with a letter, so a trailing `1` is a take number, not MIDI
-/// note 1.
-fn trailing_note(path: &str) -> Option<u8> {
-    let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
-    let token = stem.rsplit(['-', '_', ' ']).next()?;
-    token
-        .chars()
-        .next()
-        .filter(char::is_ascii_alphabetic)
-        .and_then(|_| note::parse(token).ok())
-        .filter(|note| (LOWEST_NOTE..=HIGHEST_NOTE).contains(note))
-}
-
-/// The stroke a WAV's name states: `060-b0-l00`, as `drawbar-cli piano build` reads it, or
-/// that after a library's name, as `<stem>-060-b0-l00`.
+/// The stroke a WAV's name states: `060-b0-l00`, as `drawbar-cli piano build` reads it, and
+/// `<stem>-060-b0-l00` as [`crate::workspace::stroke_wav_name`] writes it.
 fn stroke_name(path: &str) -> Option<(u8, Bank, LayerTag)> {
     let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
     parse_stroke_name(stem, Stem::Any)
+}
+
+/// Whether a WAV's name states the stroke it holds, so a piano library builds it whole.
+pub(crate) fn names_a_stroke(path: &str) -> bool {
+    stroke_name(path).is_some()
 }
 
 /// Whether a dropped file goes to an open draft instead of opening as a document. Only
@@ -466,6 +466,7 @@ impl Draft {
                 version: Version::default(),
                 kind: Kind::Grand,
                 decays: true,
+                gain: drawbar_format::formats::npno::encode::DEFAULT_GAIN,
                 job: None,
                 refused: None,
             }
@@ -473,9 +474,9 @@ impl Draft {
         )
     }
 
-    /// The draft with the category its takes state, where they agree on one. The
-    /// category picked is the build's, as `drawbar-cli piano build --kind` is, so takes that
-    /// disagree leave it as it was for the user to pick.
+    /// The draft with the category its takes state, and whether their held notes decay,
+    /// each where they agree on one. The category picked is the build's, as `drawbar-cli piano
+    /// build --kind` is, so takes that disagree leave it as it was for the user to pick.
     fn stated(mut self) -> Draft {
         let mut kinds = (self.takes.iter())
             .filter_map(|take| take.prepped()?.kind)
@@ -483,6 +484,13 @@ impl Draft {
         kinds.dedup();
         if let [kind] = kinds[..] {
             self.kind = kind;
+        }
+        let mut decays = (self.takes.iter())
+            .filter_map(|take| take.prepped()?.decays)
+            .collect::<Vec<_>>();
+        decays.dedup();
+        if let [decays] = decays[..] {
+            self.decays = decays;
         }
         self
     }
@@ -625,6 +633,7 @@ impl Draft {
             version,
             kind: self.kind,
             decays: self.decays,
+            gain: self.gain,
             takes,
             marked,
         })
@@ -827,6 +836,8 @@ pub struct Coding {
     kind: Kind,
     /// Whether held notes decay from note-on.
     decays: bool,
+    /// The library's own gain, in tenths of a decibel, without a template.
+    gain: i8,
     /// The WAVs of one stroke each, or none where takes are built.
     takes: Vec<Recorded>,
     /// The takes, each region a stroke, or none.
@@ -1001,12 +1012,8 @@ pub struct Built {
 impl Coding {
     fn code(self, progress: &Progress) -> Result<Built, String> {
         let rules = Rules {
-            decays: self.decays,
-            loop_fade: match self.decays {
-                true => self.kind.loop_fade(),
-                false => 0,
-            },
-            ..Rules::new(self.version, self.kind)
+            gain: self.gain,
+            ..Rules::new(self.version, self.kind).decaying(self.decays)
         };
         let (recordings, clipped) = match self.marked.is_empty() {
             true => recorded(&self.takes, progress)?,
@@ -1245,11 +1252,10 @@ pub fn dialog(
             egui::CollapsingHeader::new("Advanced").show(ui, |ui| {
                 format_picker(ui, draft);
                 let mut held = !draft.decays;
-                ui.checkbox(&mut held, "Don't decay long notes")
-                    .on_hover_text(
-                        "Held notes keep their recording's own decay, and loops hold their \
+                ui.checkbox(&mut held, NO_DECAY).on_hover_text(
+                    "Held notes keep their recording's own decay, and loops hold their \
                          level: for organs and other steady sounds.",
-                    );
+                );
                 draft.decays = !held;
             });
         }
@@ -1337,6 +1343,13 @@ fn stroke_controls(ui: &mut egui::Ui, i: usize, take: &mut Take, version: Versio
         };
     }
 }
+
+/// The words of the choice that held notes keep their recording's own decay, here and in
+/// the take editor, and its hover.
+pub const NO_DECAY: &str = "Don't decay long notes";
+pub const NO_DECAY_HINT: &str =
+    "Held notes keep their recording's own decay, and loops hold their level: for organs and \
+     other steady sounds.";
 
 fn format_picker(ui: &mut egui::Ui, draft: &mut Draft) {
     ui.horizontal(|ui| {
@@ -1711,6 +1724,20 @@ mod tests {
         }
     }
 
+    /// A piano project's gain reaches the library as its own gain, not the audio.
+    #[test]
+    fn a_draft_s_gain_is_the_library_s_own() {
+        let mut plain = piano_draft(&["Grand-060-b0-l00"]);
+        assert_eq!(
+            plain.gain,
+            drawbar_format::formats::npno::encode::DEFAULT_GAIN
+        );
+        plain.gain = -10;
+        plain.begin(&egui::Context::default()).unwrap();
+        let built = finish(&mut plain).expect("a library").bytes;
+        assert_eq!(Library::borrow(&built).unwrap().gain(), -10);
+    }
+
     #[test]
     fn a_wavs_name_states_the_stroke_it_holds() {
         assert_eq!(
@@ -1999,7 +2026,22 @@ mod tests {
             "take, 23 notes, up to 3 layers each (66 hits)"
         );
         assert_eq!(draft.kind, Kind::Upright, "the category the take states");
+        assert!(draft.decays, "decays unless the take says not");
         assert_eq!(draft.refusal(), None);
+
+        let held = {
+            let bytes = marked_take();
+            let settings = drawbar_format::wav::Settings {
+                decays: Some(false),
+                ..drawbar_format::wav::read_settings(&bytes).unwrap()
+            };
+            drawbar_format::wav::with_settings(&bytes, &settings).unwrap()
+        };
+        let steady = Draft::plan(Making::Piano, vec![("organ.wav".into(), held)]).unwrap();
+        assert!(
+            !steady.decays,
+            "the take's own choice: its held notes keep their decay"
+        );
 
         let here = draft.coding().unwrap().code(&Progress::default()).unwrap();
         let sent = wire::encode(&Task::from(draft.coding().unwrap())).unwrap();

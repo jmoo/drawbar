@@ -563,17 +563,22 @@ fn pitched_roots<'a>(strokes: &[Stroke<'a>]) -> Result<Vec<Stroke<'a>>> {
 /// One recording holds both strokes, so their balance is the instrument's: a format 6
 /// library from rules plays the release at it, lifted as quiet key-offs need.
 fn release_balance(strokes: &[&Stroke], values: &[u8], leveled: bool) -> Vec<Option<f64>> {
-    let attacks: BTreeMap<(u8, u8), f64> = strokes
+    // ⚠️ Only an attack in the release's own recording: a release in a file of its own,
+    // as a library's strokes are, may have been raised to its attack's level, and so
+    // plays as the build plays any release whose balance is not known.
+    let attacks: BTreeMap<(u8, u8, &str), f64> = strokes
         .iter()
         .zip(values)
         .filter(|(stroke, _)| stroke.bank == Bank::Attack)
-        .filter_map(|(stroke, &value)| Some(((stroke.root, value), stroke.level()?)))
+        .filter_map(|(stroke, &value)| Some(((stroke.root, value, stroke.file), stroke.level()?)))
         .collect();
     strokes
         .iter()
         .zip(values)
         .map(|(stroke, &value)| match (leveled, stroke.bank) {
-            (true, Bank::Release) => Some(attacks.get(&(stroke.root, value))? - stroke.level()?),
+            (true, Bank::Release) => {
+                Some(attacks.get(&(stroke.root, value, stroke.file))? - stroke.level()?)
+            }
             _ => None,
         })
         .collect()
@@ -599,6 +604,37 @@ mod tests {
             bank: Bank::Attack,
             layer: LayerTag::Index(0),
         }
+    }
+
+    /// ⚠️ A release is balanced against the attack of its own recording only: one in a
+    /// file of its own, as a library's strokes are, may have been raised to its attack's
+    /// level, so its balance is not known.
+    #[test]
+    fn a_release_is_balanced_only_against_its_own_recording_s_attack() {
+        let take = Audio {
+            rate: 35_002,
+            channels: 1,
+            samples: (0..35_002).map(|i| (i as f32 / 20.0).sin() / 2.0).collect(),
+        };
+        let region = Region {
+            start: 0,
+            frames: 35_002,
+            label: "060-b0-l00".into(),
+        };
+        let attack = region_stroke(&take, &region, 60);
+        let release = |file: &'static str| Stroke {
+            file,
+            bank: Bank::Release,
+            sample_loop: None,
+            fade: None,
+            audio: take.samples.iter().map(|v| v / 10.0).collect(),
+            ..region_stroke(&take, &region, 60)
+        };
+        let (same, other) = (release("take.wav"), release("060-b2-l00.wav"));
+        let balances = release_balance(&[&attack, &same, &other], &[0, 0, 0], true);
+        let under = balances[1].expect("balanced in its own recording");
+        assert!((under - 20.0).abs() < 0.5, "{under}");
+        assert_eq!(balances[2], None, "a file of its own: not known");
     }
 
     #[test]

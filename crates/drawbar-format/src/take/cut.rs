@@ -61,6 +61,9 @@ pub struct Take<'a> {
     /// The envelope of the take with its hum taken out, which levels are measured
     /// against the floor on.
     pub quiet: &'a Envelope,
+    /// Whether it holds one note recorded alone, as a sample set's files do, which may
+    /// ring on with no key-up: its key-up is a [`detect::damped_keyup`].
+    pub one_note: bool,
 }
 
 /// One hit's strokes, in samples of the take.
@@ -76,6 +79,22 @@ pub struct Cuts {
 
 fn loudest(values: &[f64]) -> f64 {
     values.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+}
+
+/// How far the quiet after a note has died into it rises over its median so far, in
+/// dB, and for how many envelope frames running, to be a key-off: a wobble in the hiss
+/// is neither.
+const QUIET_RISE_DB: f64 = 6.0;
+const QUIET_RISE_FRAMES: usize = 3;
+
+/// The first envelope frame of `quiet` that starts a rise out of it, as
+/// [`QUIET_RISE_DB`] says.
+fn rise_out_of(quiet: &[f64]) -> Option<usize> {
+    let held = QUIET_RISE_FRAMES;
+    (5..quiet.len().saturating_sub(held - 1)).find(|&i| {
+        let level = detect::median(&quiet[i.saturating_sub(frames(0.5))..i]) + QUIET_RISE_DB;
+        quiet[i..i + held].iter().all(|&db| db > level)
+    })
 }
 
 /// Where `hit`'s attack and release lie.
@@ -127,7 +146,11 @@ pub fn cut(take: &Take<'_>, hit: &Hit, options: &CutOptions) -> Cuts {
     let quiet = &take.quiet.db;
     let floor = take.quiet.floor();
     let after = hit.onset + frames(0.3);
-    let mut keyup = detect::keyup(env, after, hit.next.saturating_sub(frames(0.05)));
+    let keyup_of = match take.one_note {
+        true => detect::damped_keyup,
+        false => detect::keyup,
+    };
+    let mut keyup = keyup_of(env, after, hit.next.saturating_sub(frames(0.05)));
     let mut end = match keyup {
         Some(at) => at * w,
         None => {
@@ -135,12 +158,7 @@ pub fn cut(take: &Take<'_>, hit: &Hit, options: &CutOptions) -> Cuts {
             let span = after.min(hit.next)..hit.next.min(quiet.len());
             if let Some(q) = quiet[span.clone()].iter().position(|&db| db < floor + 6.0) {
                 let q = span.start + q;
-                let mut lowest = f64::INFINITY;
-                let rise = quiet[q..span.end].iter().position(|&db| {
-                    lowest = lowest.min(db);
-                    db > lowest + 6.0
-                });
-                if let Some(rise) = rise {
+                if let Some(rise) = rise_out_of(&quiet[q..span.end]) {
                     let at = (q + rise).saturating_sub(2).max(q);
                     keyup = Some(at);
                     end = at * w;
@@ -216,6 +234,7 @@ mod tests {
             x: &x,
             env: &env,
             quiet: &quiet,
+            one_note: false,
         };
         detect::hits(&x, rate, &env)
             .iter()
@@ -248,5 +267,18 @@ mod tests {
         let found = cuts_of(rate, &[(1.0, 45.0, -10.0, 9.5)], 11.0);
         let attack = &found[0].attack;
         assert_eq!(attack.len(), samples(6.0, rate));
+    }
+
+    /// A note dying into the hiss has no key-off in a single frame that rises over the
+    /// quietest one; a held rise over the hiss's usual level is one.
+    #[test]
+    fn only_a_held_rise_out_of_the_quiet_is_a_key_off() {
+        let wobble: Vec<f64> = (0..200)
+            .map(|i| -80.0 + [0.0, -7.0, 0.0, 2.0, -3.0][i % 5])
+            .collect();
+        assert_eq!(rise_out_of(&wobble), None);
+        let mut thump = vec![-80.0; 100];
+        thump.extend([-70.0, -69.0, -71.0, -75.0, -80.0]);
+        assert_eq!(rise_out_of(&thump), Some(100));
     }
 }

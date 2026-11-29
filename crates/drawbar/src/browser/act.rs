@@ -41,6 +41,7 @@ pub enum Act {
     /// Pick the WAVs a new project or instrument is built from. It is built once the
     /// dialog has each file's root key; see [`crate::newproject`].
     NewFromWavs(Making),
+    NewPianoProject,
     /// Read the whole instrument again: every class, its geometry and its focus.
     Resync,
     ReadAgain(ObjectClass),
@@ -343,6 +344,7 @@ impl Act {
             | Act::Demos(_)
             | Act::New(_)
             | Act::NewFromWavs(_)
+            | Act::NewPianoProject
             | Act::Resync
             | Act::ReadAgain(_)
             | Act::Import { .. }
@@ -602,6 +604,14 @@ fn ready(act: &Act, workspace: &mut Workspace) -> Ready {
             continue;
         };
         if let VerifyState::NotRead(why) = &entity.verify() {
+            // ⚠️ A piano project refused for want of room opens all the same: its tab lists
+            // the unsaved files holding the room, to save or revert there.
+            let roomless = matches!(act, Act::Open(_))
+                && *why == crate::store::too_much()
+                && matches!(super::Kind::of(entity), super::Kind::PianoProject);
+            if roomless {
+                continue;
+            }
             return Ready::Never(format!("“{}” could not be read: {why}.", entity.name));
         }
         workspace.hurry(id);
@@ -662,6 +672,7 @@ pub fn apply(
                 }
             }
             Act::NewFromWavs(making) => workspace.pick_wavs(making),
+            Act::NewPianoProject => workspace.pick_piano_wavs(),
             Act::Resync => {
                 device.resync();
                 log.say("Reading the instrument again…");
@@ -739,8 +750,20 @@ pub fn apply(
                 shell.filter.keep_tags(&browser.tags);
             }
             Act::SendChecked(ids) => queue_all(workspace, device, queue, log, &ids),
-            Act::Open(Item::Folder(_) | Item::Tag(_)) => {}
-            Act::Open(Item::Local(id)) => tabs.open(id),
+            Act::Open(Item::Folder(folder)) => {
+                let first = (browser.folders.path_of(folder))
+                    .and_then(|dir| crate::sets::first_in(dir, workspace));
+                if let Some(first) = first {
+                    tabs.open_set(folder, first);
+                }
+            }
+            Act::Open(Item::Tag(_)) => {}
+            Act::Open(Item::Local(id)) => {
+                match crate::sets::set_of(id, workspace, &browser.folders) {
+                    Some(folder) => tabs.open_set(folder, id),
+                    None => tabs.open(id),
+                }
+            }
             // ⚠️ One view per slot prevents divergent copies queued back to one address.
             Act::Open(Item::Slot { class, at }) => match workspace.view_of(class, at) {
                 Some(id) => tabs.open(id),
@@ -2031,6 +2054,34 @@ mod tests {
                 at: at(3),
             },
         ]
+    }
+
+    /// ⚠️ A piano project refused for room opens its tab, which lists what holds the room:
+    /// refused here, the click would only log a line and open nothing.
+    #[test]
+    fn a_piano_project_refused_for_room_opens_and_other_refusals_do_not() {
+        let mut bench = Bench::new();
+        let mut refused = |name: &str, why: String| {
+            let at = LibPath::parse(&format!("Grand/{name}")).unwrap();
+            let workspace = &mut bench.workspace;
+            let id = workspace.ingest(name.into(), Origin::Fresh, b"{}".to_vec(), &mut bench.log);
+            workspace.place(id, at);
+            assert!(workspace.evict(id).is_some(), "{name} let go");
+            workspace.unreadable(id, why, &mut bench.log);
+            id
+        };
+        let project = refused("Grand.drawbar-piano", crate::store::too_much());
+        let wav = refused("c.wav", crate::store::too_much());
+        let broken = refused("Old.drawbar-piano", "permission denied".into());
+        let workspace = &mut bench.workspace;
+        let open = |id| Act::Open(Item::Local(id));
+        assert!(matches!(ready(&open(project), workspace), Ready::Now));
+        assert!(matches!(ready(&open(wav), workspace), Ready::Never(_)));
+        assert!(matches!(ready(&open(broken), workspace), Ready::Never(_)));
+        assert!(matches!(
+            ready(&Act::Build(project), workspace),
+            Ready::Never(_)
+        ));
     }
 
     #[test]

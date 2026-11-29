@@ -355,14 +355,16 @@ pub fn moved(
     Ok(out)
 }
 
-/// What the hit's lane shows: the hit it was opened on, and the frames in view, or the
-/// whole hit.
+/// What the hit's lane shows: the hit it was opened on, and the frames in view, or
+/// [`VIEW_SECONDS`] from just before the hit, as wide as the last view zoomed to.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Close {
     hit: Option<Hit>,
     /// The place clicked where no sample is, where the lane shows one.
     place: Option<u32>,
     span: Option<Range<f64>>,
+    /// How many frames wide the view was last zoomed to, kept from one hit to the next.
+    width: Option<f64>,
     /// The cut being dragged, and the frame it is at.
     dragging: Option<(Cut, u32)>,
     /// How far from linear toward log the lane's scale is drawn, in steps; kept from one
@@ -394,9 +396,18 @@ impl Close {
     }
 
     pub fn shown(&self, cuts: &Cuts, total: f64, rate: f64) -> Range<f64> {
+        let start = cuts.extent().map_or(0, |extent| extent.start);
         self.span
             .clone()
-            .unwrap_or_else(|| Close::whole(cuts, total, rate))
+            .unwrap_or_else(|| self.from(start, total, rate))
+    }
+
+    /// The view from [`PLACE_BEFORE`] before `at`, as wide as the last view zoomed to, or
+    /// [`VIEW_SECONDS`].
+    fn from(&self, at: u32, total: f64, rate: f64) -> Range<f64> {
+        let width = self.width.unwrap_or(VIEW_SECONDS * rate);
+        let from = (f64::from(at) - PLACE_BEFORE * rate).max(0.0);
+        from..(from + width).min(total)
     }
 
     /// Show `from` to `to`, held to the take and to the narrowest span.
@@ -405,12 +416,11 @@ impl Close {
     }
 
     /// What the lane shows about `place`, clicked where no sample is: the frames in
-    /// view, or from half a second before it to six seconds after.
+    /// view, or the view from just before it.
     pub fn about(&self, place: u32, total: f64, rate: f64) -> Range<f64> {
-        self.span.clone().unwrap_or_else(|| {
-            let at = f64::from(place);
-            (at - PLACE_BEFORE * rate).max(0.0)..(at + PLACE_AFTER * rate).min(total)
-        })
+        self.span
+            .clone()
+            .unwrap_or_else(|| self.from(place, total, rate))
     }
 
     fn zoom(&mut self, factor: f64, cuts: &Cuts, total: f64, rate: f64) {
@@ -475,6 +485,8 @@ pub enum Piece {
     /// A whole hit: its attack, and on adding, a release.
     Hit,
     Loop,
+    /// The attack's fade to silence, which the build gives a hit with no loop.
+    Fade,
     Release,
 }
 
@@ -516,15 +528,25 @@ pub const ADD: &str = "Add";
 pub const DELETE: &str = "Delete";
 pub const HIT: &str = "Hit";
 pub const LOOP_ITEM: &str = "Loop";
+pub const FADE_ITEM: &str = "Fade";
 pub const RELEASE: &str = "Release";
 
 /// What Add ▸ Note says, on hover, while a sample is picked.
 const HIT_WHERE: &str = "Click where the take marks no hit to add one there";
 
+/// What Add ▸ Loop says, on hover, on a hit with a fade: a hit loops or fades, not both.
+pub const LOOP_NOT_FADE: &str = "Remove fade to add loop";
+
+/// What Add ▸ Fade says, on hover, on a hit with a loop.
+pub const FADE_NOT_LOOP: &str = "Remove loop to add fade";
+
 /// How much of the take the close lane shows about a place: from before it to after,
 /// in seconds.
 const PLACE_BEFORE: f64 = 0.5;
-const PLACE_AFTER: f64 = 6.0;
+
+/// How long the hit's lane shows from just before a hit or a place until zoomed, in
+/// seconds: a badly cut hit still shows what is around it.
+const VIEW_SECONDS: f64 = 10.0;
 
 /// The Add and Delete menus, for the sample `cuts` describes in a take of `total`
 /// frames, or for a place where none is picked.
@@ -540,13 +562,19 @@ fn menus(ui: &mut egui::Ui, cuts: Option<&Cuts>, total: f64, wanted: &mut Option
         .is_some_and(|attack| f64::from(attack.end) < total);
     let picked = cuts.is_some();
     let items = |ui: &mut egui::Ui,
-                 items: [(&str, Piece, bool); 3],
+                 items: [(&str, Piece, bool); 4],
                  made: fn(Piece) -> Wanted,
                  wanted: &mut Option<Wanted>| {
         for (word, piece, there) in items {
             let item = ui.add_enabled(there, egui::Button::new(word));
             let item = match (piece, picked, made(piece)) {
                 (Piece::Hit, true, Wanted::Add(_)) => item.on_disabled_hover_text(HIT_WHERE),
+                (Piece::Loop, _, Wanted::Add(_)) if attack && faded => {
+                    item.on_disabled_hover_text(LOOP_NOT_FADE)
+                }
+                (Piece::Fade, _, Wanted::Add(_)) if attack && looped => {
+                    item.on_disabled_hover_text(FADE_NOT_LOOP)
+                }
                 _ => item,
             };
             if item.clicked() {
@@ -561,6 +589,7 @@ fn menus(ui: &mut egui::Ui, cuts: Option<&Cuts>, total: f64, wanted: &mut Option
             [
                 (HIT, Piece::Hit, !picked),
                 (LOOP_ITEM, Piece::Loop, attack && !looped && !faded),
+                (FADE_ITEM, Piece::Fade, attack && !faded && !looped),
                 (RELEASE, Piece::Release, attack && !release && room_after),
             ],
             Wanted::Add,
@@ -574,6 +603,7 @@ fn menus(ui: &mut egui::Ui, cuts: Option<&Cuts>, total: f64, wanted: &mut Option
                 [
                     (HIT, Piece::Hit, attack),
                     (LOOP_ITEM, Piece::Loop, looped),
+                    (FADE_ITEM, Piece::Fade, faded),
                     (RELEASE, Piece::Release, release),
                 ],
                 Wanted::Delete,
@@ -584,7 +614,7 @@ fn menus(ui: &mut egui::Ui, cuts: Option<&Cuts>, total: f64, wanted: &mut Option
 }
 
 /// The close lane about a place clicked where no sample is: the take from
-/// [`PLACE_BEFORE`] before it to [`PLACE_AFTER`] after, the place marked, and the menus
+/// [`PLACE_BEFORE`] before it, [`VIEW_SECONDS`] long, the place marked, and the menus
 /// to add a sample there.
 #[allow(clippy::too_many_arguments)]
 fn placed(
@@ -643,10 +673,10 @@ fn placed(
     let visuals = ui.visuals().clone();
     let columns = (rect.width() * ui.ctx().pixels_per_point()).round() as usize;
     let frames = shown.start.floor() as usize..shown.end.ceil() as usize;
-    take::level(
+    let names = take::level(
         &painter,
         rect,
-        drawn.lane(audio, summary, frames, columns),
+        drawn.lane(&take::Heard { audio, summary }, frames, columns),
         summary.loudest(),
         close.depth,
     );
@@ -656,6 +686,7 @@ fn placed(
         rect.y_range(),
         egui::Stroke::new(2.0_f32, visuals.text_color()),
     );
+    take::scale(&painter, rect, &names);
     painter.rect_stroke(
         rect,
         2.0,
@@ -690,9 +721,13 @@ pub fn ui(
     };
     let place = place.filter(|_| picked.is_none());
     if close.hit != picked || close.place != place {
+        let width = (close.span.as_ref())
+            .map(|span| span.end - span.start)
+            .or(close.width);
         *close = Close {
             hit: picked,
             place,
+            width,
             depth: close.depth,
             ..Close::default()
         };
@@ -794,11 +829,15 @@ pub fn ui(
         {
             close.fit_loop(&cuts, total, rate);
         }
+        let whole = Close::whole(&cuts, total, rate);
         if ui
-            .add_enabled(close.span.is_some(), egui::Button::new(WHOLE))
+            .add_enabled(
+                close.shown(&cuts, total, rate) != whole,
+                egui::Button::new(WHOLE),
+            )
             .clicked()
         {
-            close.span = None;
+            close.span = Some(whole);
         }
         ui.add_space(8.0);
         menus(ui, Some(&cuts), total, &mut wanted);
@@ -894,10 +933,10 @@ pub fn ui(
 
     let columns = (rect.width() * ui.ctx().pixels_per_point()).round() as usize;
     let frames = shown.start.floor() as usize..shown.end.ceil() as usize;
-    take::level(
+    let names = take::level(
         &painter,
         rect,
-        drawn.lane(audio, summary, frames, columns),
+        drawn.lane(&take::Heard { audio, summary }, frames, columns),
         summary.loudest(),
         close.depth,
     );
@@ -922,6 +961,7 @@ pub fn ui(
             ink,
         );
     }
+    take::scale(&painter, rect, &names);
     painter.rect_stroke(
         rect,
         2.0,
@@ -1188,12 +1228,14 @@ mod tests {
     }
 
     #[test]
-    fn the_hit_shows_whole_with_a_margin_and_zooms_to_50_ms() {
+    fn the_hit_shows_ten_seconds_from_just_before_it_and_zooms_to_50_ms() {
         let (rate, total) = (1000.0, 100_000.0);
         let cuts = Cuts::of(&marked(), (60, LayerTag::Value(22)));
         let mut close = Close::default();
+        // The cuts start at 1000: half a second before, then 10 s.
+        assert_eq!(close.shown(&cuts, total, rate), 500.0..10_500.0);
         // 8.5 s of cuts: 10% is 850 frames each side.
-        assert_eq!(close.shown(&cuts, total, rate), 150.0..10_350.0);
+        assert_eq!(Close::whole(&cuts, total, rate), 150.0..10_350.0);
         for _ in 0..20 {
             close.zoom(0.5, &cuts, total, rate);
         }
@@ -1201,5 +1243,23 @@ mod tests {
         assert_eq!(shown.end - shown.start, NARROWEST * rate);
         close.fit_loop(&cuts, total, rate);
         assert_eq!(close.shown(&cuts, total, rate), 4000.0..8000.0);
+    }
+
+    /// A short, badly cut hit is not zoomed into when picked: the next hit shows as wide
+    /// as the last view was zoomed to.
+    #[test]
+    fn picking_another_hit_keeps_the_view_s_width() {
+        let (rate, total) = (1000.0, 100_000.0);
+        let cuts = Cuts::of(&marked(), (60, LayerTag::Value(22)));
+        let mut close = Close::default();
+        close.zoom(0.5, &cuts, total, rate);
+        let width = close.shown(&cuts, total, rate);
+        let width = width.end - width.start;
+        let next = Close {
+            width: Some(width),
+            ..Close::default()
+        };
+        let shown = next.shown(&cuts, total, rate);
+        assert_eq!((shown.start, shown.end - shown.start), (500.0, width));
     }
 }

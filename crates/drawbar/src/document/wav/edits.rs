@@ -16,7 +16,7 @@ pub(crate) fn detected_value(marks: &wav::Marks) -> String {
 }
 
 /// The marks a [`DETECTED`] set's value holds.
-pub(super) fn detected_marks(value: &str) -> Result<wav::Marks, String> {
+pub(crate) fn detected_marks(value: &str) -> Result<wav::Marks, String> {
     let mut marks = wav::Marks::default();
     for line in value.lines().filter(|line| !line.trim().is_empty()) {
         let bad = || format!("{DETECTED}: {line:?} is no region or loop");
@@ -96,6 +96,7 @@ pub(super) fn piece_slug(piece: hit::Piece) -> &'static str {
     match piece {
         hit::Piece::Hit => "hit",
         hit::Piece::Loop => "loop",
+        hit::Piece::Fade => "fade",
         hit::Piece::Release => "release",
     }
 }
@@ -195,10 +196,17 @@ pub(super) fn pieced(
                 out.loops.retain(|found| !inside(found));
             }
             "loop" => out.loops.retain(|found| !inside(found)),
+            "fade" => out
+                .regions
+                .retain(|region| !of(region, Some(take::Part::Fade))),
             "release" => out
                 .regions
                 .retain(|region| !of(region, Some(take::Part::Release))),
-            _ => return Err(format!("{path}: {piece} is not a hit, a loop or a release")),
+            _ => {
+                return Err(format!(
+                    "{path}: {piece} is not a hit, a loop, a fade or a release"
+                ))
+            }
         }
         Ok(out.clone())
     };

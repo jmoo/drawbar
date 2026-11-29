@@ -44,6 +44,9 @@ pub enum Kind {
     /// A Nord Sample Editor project (`.nsmpproj`): a text file that generates a sample.
     /// No instrument has a folder for it.
     Project,
+    /// A piano project (`.drawbar-piano`): drawbar's own file listing the recordings a
+    /// piano library is built from. No instrument has a folder for it.
+    PianoProject,
     /// A text note. No instrument holds one, so it has no folder and nothing sends it.
     Text,
     /// A WAV file: audio a project plays, or an instrument is encoded from. No
@@ -71,7 +74,7 @@ const HOMES: [(Kind, ObjectClass); 9] = [
 
 impl Kind {
     /// Every kind, in the order any list of kinds uses.
-    pub const ALL: [Kind; 17] = [
+    pub const ALL: [Kind; 18] = [
         Kind::Program,
         Kind::SetList,
         Kind::Sample,
@@ -86,6 +89,7 @@ impl Kind {
         Kind::SampleLibrary,
         Kind::PipeLibrary,
         Kind::Project,
+        Kind::PianoProject,
         Kind::Text,
         Kind::Wav,
         Kind::Other,
@@ -114,6 +118,12 @@ impl Kind {
             None => {}
         }
         let Some(decoded) = entity.entity.as_deref() else {
+            if entity
+                .by_name()
+                .is_some_and(|(_, kind)| kind == Kind::PianoProject)
+            {
+                return Kind::PianoProject;
+            }
             return match (entity.is_wav(), entity.is_text()) {
                 (true, _) => Kind::Wav,
                 (false, true) => Kind::Text,
@@ -184,6 +194,7 @@ impl Kind {
             Kind::SampleLibrary => "sample library",
             Kind::PipeLibrary => "pipe library",
             Kind::Project => "project",
+            Kind::PianoProject => "piano project",
             Kind::Text => "note",
             Kind::Wav => "WAV",
             Kind::Other => "file",
@@ -203,6 +214,7 @@ impl Kind {
                 Kind::SampleLibrary => "Sample libraries",
                 Kind::PipeLibrary => "Pipe organ libraries",
                 Kind::Project => "Sample Editor projects",
+                Kind::PianoProject => "Piano projects",
                 Kind::Text => "Notes",
                 Kind::Wav => "WAVs",
                 _ => "Other",
@@ -227,6 +239,7 @@ impl Kind {
             Kind::SampleLibrary => Glyph::LibraryBig,
             Kind::PipeLibrary => Glyph::SlidersVertical,
             Kind::Project => Glyph::FolderGit2,
+            Kind::PianoProject => Glyph::PianoKeys,
             Kind::Text => Glyph::FileText,
             Kind::Wav => Glyph::FileAudio,
             Kind::Other => Glyph::HardDrive,
@@ -238,13 +251,16 @@ impl Kind {
 /// it holds: a format `drawbar-format` reads, a note, or a WAV. `None` for a file drawbar
 /// does not open.
 pub fn tagged(name: &str) -> Option<(&'static str, Kind)> {
-    use crate::document::{text, wav};
+    use crate::document::{piano_project, text, wav};
 
     #[cfg(test)]
     TAGGED.with(|taken| taken.set(taken.get() + 1));
     let (_, extension) = name.rsplit_once('.')?;
     if extension.eq_ignore_ascii_case(text::EXTENSION) {
         return Some((text::EXTENSION, Kind::Text));
+    }
+    if extension.eq_ignore_ascii_case(piano_project::EXTENSION) {
+        return Some((piano_project::EXTENSION, Kind::PianoProject));
     }
     if extension.eq_ignore_ascii_case(wav::EXTENSION) {
         return Some((wav::EXTENSION, Kind::Wav));
@@ -534,6 +550,10 @@ mod tests {
     fn a_note_a_wav_and_a_file_nothing_reads_are_kinds_of_name() {
         assert_eq!(tagged("Set list.TXT"), Some(("txt", Kind::Text)));
         assert_eq!(tagged("C3.WAV"), Some(("wav", Kind::Wav)));
+        assert_eq!(
+            tagged("Grand.Drawbar-Piano"),
+            Some(("drawbar-piano", Kind::PianoProject))
+        );
         assert_eq!(
             Kind::Wav.home(),
             None,
@@ -904,6 +924,16 @@ mod tests {
             held("broken.wav", b"Set 1\n".to_vec()),
             Kind::Wav,
             "named a WAV, so its document can say why it does not read"
+        );
+        assert_eq!(
+            held(
+                "Grand.drawbar-piano",
+                b"{\"version\": 1}
+"
+                .to_vec()
+            ),
+            Kind::PianoProject,
+            "words, but named a piano project, so never a note"
         );
 
         for kind in Kind::ALL.iter().filter(|kind| **kind != Kind::Other) {

@@ -131,18 +131,86 @@ where
 /// Whether two takes are named as one series, as `Grand-C5v00.wav` and `Grand-C5v01.wav`
 /// are: the same name once each drops its extension and the last run of digits in it.
 pub fn one_series(a: &str, b: &str) -> bool {
-    fn stem(name: &str) -> String {
-        let leaf = name.rsplit(['/', '\\']).next().unwrap_or(name);
-        let stem = leaf.rsplit_once('.').map_or(leaf, |(stem, _)| stem);
-        let Some(last) = stem.rfind(|c: char| c.is_ascii_digit()) else {
-            return stem.to_string();
+    a != b && series_of(a).0 == series_of(b).0
+}
+
+/// A take's name without its extension and last run of digits, and that run: the
+/// series it is one of, and its number there, where it has one.
+fn series_of(name: &str) -> (String, Option<u32>) {
+    let leaf = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let stem = leaf.rsplit_once('.').map_or(leaf, |(stem, _)| stem);
+    let Some(last) = stem.rfind(|c: char| c.is_ascii_digit()) else {
+        return (stem.to_string(), None);
+    };
+    let first = stem[..=last]
+        .rfind(|c: char| !c.is_ascii_digit())
+        .map_or(0, |at| at + 1);
+    let series = format!("{}{}", &stem[..first], &stem[last + 1..]);
+    (series, stem[first..=last].parse().ok())
+}
+
+/// The fewest takes of a series whose notes [`in_series`] puts in order.
+const SERIES_LEAST: usize = 5;
+
+/// How far a pitch read lies off its series' line, in semitones, to be on it, and to be
+/// put on it.
+const ON_LINE: f64 = 1.0;
+const OFF_LINE: f64 = 3.0;
+
+/// `struck`, the hit of each take named in `names`, with a pitch that breaks its series
+/// put where the series puts it: a sample set numbers its takes up the keyboard, and a
+/// top note's knock or a low note's missing fundamental is read as another note.
+///
+/// A series of at least [`SERIES_LEAST`] takes, two in three of whose pitches lie within
+/// [`ON_LINE`] of a straight line by number, is evenly spaced: a pitch [`OFF_LINE`] or
+/// more off it takes the line's note, within the 88 keys. The line is the median of the
+/// slopes between every two takes, so a few wrong reads do not move it. Any other series
+/// is left as read.
+fn in_series(struck: &mut [Option<crate::take::detect::Hit>], names: &[&str]) {
+    let mut series: std::collections::BTreeMap<String, Vec<(usize, f64, f64)>> =
+        std::collections::BTreeMap::new();
+    for (i, hit) in struck.iter().enumerate() {
+        let (Some(pitch), Some((stem, Some(number)))) = (
+            hit.as_ref().and_then(|hit| hit.pitch),
+            names.get(i).map(|name| series_of(name)),
+        ) else {
+            continue;
         };
-        let first = stem[..=last]
-            .rfind(|c: char| !c.is_ascii_digit())
-            .map_or(0, |at| at + 1);
-        format!("{}{}", &stem[..first], &stem[last + 1..])
+        series
+            .entry(stem)
+            .or_default()
+            .push((i, f64::from(number), pitch));
     }
-    a != b && stem(a) == stem(b)
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    for takes in series.values().filter(|takes| takes.len() >= SERIES_LEAST) {
+        let slopes: Vec<f64> = (takes.iter().enumerate())
+            .flat_map(|(k, a)| takes[k + 1..].iter().map(move |b| (a, b)))
+            .filter(|(a, b)| a.1 != b.1)
+            .map(|(a, b)| (b.2 - a.2) / (b.1 - a.1))
+            .collect();
+        if slopes.is_empty() {
+            continue;
+        }
+        let slope = median(slopes);
+        let base = median(takes.iter().map(|t| t.2 - slope * t.1).collect());
+        let line = |number: f64| base + slope * number;
+        let on = (takes.iter())
+            .filter(|t| (t.2 - line(t.1)).abs() <= ON_LINE)
+            .count();
+        if on * 3 < takes.len() * 2 {
+            continue;
+        }
+        for &(i, number, pitch) in takes {
+            if (pitch - line(number)).abs() >= OFF_LINE {
+                if let Some(hit) = &mut struck[i] {
+                    hit.pitch = Some(line(number).clamp(21.0, 108.0));
+                }
+            }
+        }
+    }
 }
 
 /// Each take of one note, planned on its own for its loudest hit, then placed among the
@@ -156,41 +224,73 @@ fn per_note<R>(
 where
     R: FnMut(usize) -> Result<(Vec<f64>, u32), String>,
 {
-    let mut alone = options.clone();
-    alone.notes = Vec::new();
-    alone.one_note = true;
+    let alone = one_note(options);
     let found: Vec<Result<Plan, String>> = (0..count)
         .map(|i| read(i).map(|(mono, rate)| plan::plan(&mono, rate, &alone)))
         .collect();
     let struck: Vec<_> = (found.iter())
-        .map(|plan| match plan.as_ref().ok().and_then(loudest) {
-            Some(planned) if !matches!(planned.fate, Fate::TooQuiet { .. }) => {
-                Some(planned.hit.clone())
-            }
-            _ => None,
-        })
+        .map(|plan| plan.as_ref().ok().and_then(struck))
         .collect();
-    let series = |a: usize, b: usize| match (names.get(a), names.get(b)) {
-        (Some(a), Some(b)) => one_series(a, b),
-        _ => false,
-    };
-    let placed = layers::place_series(&struck, options.layers, options.min_layer_gap_db, series);
+    let placed = place_notes(struck, names, options);
     (found.into_iter().zip(placed).enumerate())
         .map(|(i, (found, placed))| {
             let found = found?;
-            let plan = match placed {
-                Some(Placed::Layer { note, layer, of }) => {
+            let plan = match as_layer(options, placed.as_ref()) {
+                Some(options) => {
                     let (mono, rate) = read(i)?;
-                    let mut options = alone.clone();
-                    options.notes = vec![note];
-                    options.set = Some(SetLayer { layer, of });
                     plan::plan(&mono, rate, &options)
                 }
-                _ => found,
+                None => found,
             };
             Ok(Planned { plan, placed })
         })
         .collect()
+}
+
+/// How a take of one note is first planned, on its own, before the set places it.
+pub fn one_note(options: &PlanOptions) -> PlanOptions {
+    let mut alone = options.clone();
+    alone.notes = Vec::new();
+    alone.one_note = true;
+    alone
+}
+
+/// The hit a take of one note planned [`one_note`] strikes, as the set places it: its
+/// loudest, none where that is too quiet or it has none.
+pub fn struck(plan: &Plan) -> Option<crate::take::detect::Hit> {
+    match loudest(plan) {
+        Some(planned) if !matches!(planned.fate, Fate::TooQuiet { .. }) => {
+            Some(planned.hit.clone())
+        }
+        _ => None,
+    }
+}
+
+/// Where each take of one note is placed, from what each [`struck`] and the takes'
+/// `names`: of a series, its pitch first set back on the series' line.
+pub fn place_notes(
+    mut struck: Vec<Option<crate::take::detect::Hit>>,
+    names: &[&str],
+    options: &PlanOptions,
+) -> Vec<Option<Placed>> {
+    in_series(&mut struck, names);
+    let series = |a: usize, b: usize| match (names.get(a), names.get(b)) {
+        (Some(a), Some(b)) => one_series(a, b),
+        _ => false,
+    };
+    layers::place_series(&struck, options.layers, options.min_layer_gap_db, series)
+}
+
+/// How a take placed as a note's layer is planned again, as that layer: none where it
+/// was not placed as one, and its first plan stands.
+pub fn as_layer(options: &PlanOptions, placed: Option<&Placed>) -> Option<PlanOptions> {
+    let Some(&Placed::Layer { note, layer, of }) = placed else {
+        return None;
+    };
+    let mut options = one_note(options);
+    options.notes = vec![note];
+    options.set = Some(SetLayer { layer, of });
+    Some(options)
 }
 
 /// The loudest of `plan`'s hits, which is a one-note take's note, a hit with no pitch
@@ -227,6 +327,48 @@ mod tests {
             !one_series("Grand-C5v00.wav", "Grand-C5v00.wav"),
             "not itself"
         );
+    }
+
+    /// A sample set numbered up the keyboard, four semitones a take: a top note read as
+    /// F1 and a low note read an octave and more up go back on the series' line, and an
+    /// irregular series is left as read.
+    #[test]
+    fn a_pitch_that_breaks_an_evenly_spaced_series_takes_the_series_note() {
+        let hit = |pitch: f64| {
+            Some(crate::take::detect::Hit {
+                number: 1,
+                onset: 0,
+                next: 1,
+                level_db: -12.0,
+                pitch: Some(pitch),
+            })
+        };
+        let names: Vec<String> = (0..8)
+            .map(|k| format!("Set_dyn3_{:03}.wav", 2 * k))
+            .collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let read = [37.0, 25.1, 29.0, 32.9, 37.0, 41.0, 45.0, 29.0];
+        let mut struck: Vec<_> = read.iter().map(|&p| hit(p)).collect();
+        in_series(&mut struck, &names);
+        let pitches: Vec<f64> = struck
+            .iter()
+            .map(|h| h.as_ref().unwrap().pitch.unwrap())
+            .collect();
+        assert_eq!(pitches[1..7], read[1..7], "{pitches:?}");
+        assert_eq!(
+            (pitches[0].round(), pitches[7].round()),
+            (21.0, 49.0),
+            "{pitches:?}"
+        );
+
+        let scattered = [21.0, 40.0, 25.0, 60.0, 33.0, 30.0, 70.0, 22.0];
+        let mut struck: Vec<_> = scattered.iter().map(|&p| hit(p)).collect();
+        in_series(&mut struck, &names);
+        let pitches: Vec<f64> = struck
+            .iter()
+            .map(|h| h.as_ref().unwrap().pitch.unwrap())
+            .collect();
+        assert_eq!(pitches, scattered, "no line to go by");
     }
 
     const RATE: u32 = 35_002;

@@ -168,6 +168,8 @@ pub struct DrawbarApp {
     pub(crate) tabs: Tabs,
     pub(crate) document: Document,
     pub(crate) builds: crate::builds::Builds,
+    /// The overviews of the sets tabs are open on.
+    pub(crate) sets: crate::sets::Sets,
     pub(crate) log: Log,
     pub(crate) theme: ThemeChoice,
     pub(crate) zoom: Zoom,
@@ -303,6 +305,7 @@ impl DrawbarApp {
             tabs: Tabs::default(),
             document: Document::default(),
             builds: crate::builds::Builds::default(),
+            sets: crate::sets::Sets::default(),
             log: Log::default(),
             theme,
             zoom,
@@ -1255,6 +1258,14 @@ impl eframe::App for DrawbarApp {
         ) {
             self.tabs.open(made);
         }
+        if let Some(made) = crate::newpiano::dialog(
+            ctx,
+            &mut self.workspace,
+            &mut self.browser.folders,
+            &mut self.log,
+        ) {
+            self.tabs.open(made);
+        }
         let asked = self.splash.show(ctx, crate::splash::Usb::of(&self.device));
         if crate::about::dialog(ctx, &mut self.about) {
             self.report = Some(crate::report::Report::problem(
@@ -1393,6 +1404,7 @@ impl DrawbarApp {
                     ui.ctx().request_repaint();
                 }
                 self.tab_row(ui, acts);
+                self.sets.keep(self.tabs.sets());
                 let rect = ui.available_rect_before_wrap();
                 let mut inside = crate::shell::card(ui, rect);
                 let ui_ = &mut inside;
@@ -1420,6 +1432,28 @@ impl DrawbarApp {
                         ));
                     }
                     Spot::Document(id) => self.open_document(ui_, id, acts),
+                    Spot::Set { folder, picked } => {
+                        let folders = &self.browser.folders;
+                        let chosen = self.sets.ui(
+                            ui_,
+                            folder,
+                            picked,
+                            self.document.hit_of(picked),
+                            &mut self.workspace,
+                            folders,
+                            &mut self.log,
+                            acts,
+                        );
+                        if let Some((wav, pick)) = chosen {
+                            self.tabs.open_set(folder, wav);
+                            self.document.pick(wav, pick);
+                            ui_.ctx().request_repaint();
+                        }
+                        ui_.separator();
+                        self.document.in_set = true;
+                        self.open_document(ui_, picked, acts);
+                        self.document.in_set = false;
+                    }
                 }
                 crate::shell::round_off(ui, rect);
             });
@@ -1449,7 +1483,13 @@ impl DrawbarApp {
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         let followed = self.described() == self.tabs.active();
-        self.tabs.ui(&mut tabs, &self.workspace, followed, acts);
+        self.tabs.ui(
+            &mut tabs,
+            &self.workspace,
+            &self.browser.folders,
+            followed,
+            acts,
+        );
         ui.advance_cursor_after_rect(row);
     }
 
@@ -1498,6 +1538,7 @@ impl DrawbarApp {
         if let Some(name) = wants.rename {
             acts.push(browser::Act::RenameLocal { id, name });
         }
+        acts.extend(wants.acts);
     }
 }
 
