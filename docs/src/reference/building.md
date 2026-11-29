@@ -138,8 +138,7 @@ at all when the server compresses it.
 
 The checks need taplo, shfmt, shellcheck and nixfmt beside the Rust toolchain,
 with rustfmt and Clippy. CI uses the versions Nix pins, so a different version
-can still disagree. A pull request labeled `autofix` gets CI's formatting
-committed to it.
+can still disagree.
 
 Format from the repository root. The file lists come from Git, so `git add` new
 files first.
