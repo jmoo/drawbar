@@ -270,15 +270,12 @@ bundle unpacked into the library exports again with what its programs play.
   reads as changed on the keyboard, and a file put back to one as changed here.
   Turning a `↓` row to `↑`, or picking the file on a both-changed row, discards the
   keyboard's version.
-- Two computers that each sync the same file with its slot before their libraries
-  merge each record what they agreed on, and one of the two stands. The row then comes
-  up with `↑` or `↓` already lit where it should ask, and syncing it that way
-  overwrites the other computer's version.
+- Where two computers each synced the same file with its slot before their libraries
+  merged, one agreement is dropped and the link stays. The row then comes up with `↑`
+  or `↓` already lit where it should ask, and syncing it that way overwrites the other
+  computer's version.
 - A file edited back to bytes it held before reads as older than its slot, and Sync
   offers the slot's version. Turning the row to `↑` sends the file.
-- Where two computers each synced one slot before their libraries merged, one
-  agreement is dropped. The link stays, and the row can read as changed until the
-  next Sync.
 - A change made to a record another computer has already joined away is lost, whether a
   Sync, an Unlink or a link to another slot: the file's link is as it was before. A
   computer that has read both records and not yet joined them refuses a change to the
