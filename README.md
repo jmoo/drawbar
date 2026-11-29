@@ -1,6 +1,6 @@
 # 🎚️ drawbar
 
-**Read, edit and move the sounds on your Nord keyboard.** In your browser, from
+**Read, edit and move the sounds on your keyboard.** In your browser, from
 your terminal, or from your own code.
 
 [**Open drawbar**](https://drawbar.app/) · [User guide](docs/src/introduction.md) · [What is supported](docs/src/getting-started/support.md)
@@ -17,11 +17,11 @@ your terminal, or from your own code.
 | | | |
 |---|---|---|
 | 🎚️ | [drawbar](crates/drawbar/README.md) | Browse the sounds on your computer and your instrument side by side, edit them, and send them back. Browser or desktop. |
-| 🛠️ | [nord-cli](crates/nord-cli/README.md) | `nord`, the same from a terminal. |
-| 🎹 | [nord-format](crates/nord-format/README.md) | Library for reading and writing Nord files, byte for byte. |
-| 🔌 | [nord-usb](crates/nord-usb/README.md) | Library for talking to a Nord over USB. |
+| 🛠️ | [drawbar-cli](crates/drawbar-cli/README.md) | `drawbar-cli`, the same from a terminal. |
+| 🎹 | [drawbar-format](crates/drawbar-format/README.md) | Library for reading and writing Nord files, byte for byte. |
+| 🔌 | [drawbar-usb](crates/drawbar-usb/README.md) | Library for talking to a Nord over USB. |
 | 📚 | [toshokan](crates/toshokan/README.md) | Library for keeping tags and history beside a folder of real files, in Dropbox, iCloud or any synced folder. |
-| 🧬 | [nord-bits-derive](crates/nord-bits-derive/README.md) | The macro behind nord-format's layouts. |
+| 🧬 | [drawbar-bits-derive](crates/drawbar-bits-derive/README.md) | The macro behind drawbar-format's layouts. |
 
 ## Try it
 
@@ -30,15 +30,15 @@ Or, with [Nix](https://nixos.org/download/):
 
 ```sh
 nix run github:jmoo/drawbar#drawbar              # the desktop app
-nix run github:jmoo/drawbar#nord-cli -- --help   # the nord command
+nix run github:jmoo/drawbar#drawbar-cli -- --help   # the drawbar-cli command
 ```
 
 Download drawbar for [Windows](https://drawbar.app/download/windows),
 [macOS](https://drawbar.app/download/macos) or
-[Linux](https://drawbar.app/download/linux), and `nord` for
-[Windows](https://drawbar.app/download/nord-windows) or Linux
-([x86-64](https://drawbar.app/download/nord-linux-x86_64),
-[ARM64](https://drawbar.app/download/nord-linux-aarch64)).
+[Linux](https://drawbar.app/download/linux), and `drawbar-cli` for
+[Windows](https://drawbar.app/download/drawbar-cli-windows) or Linux
+([x86-64](https://drawbar.app/download/drawbar-cli-linux-x86_64),
+[ARM64](https://drawbar.app/download/drawbar-cli-linux-aarch64)).
 
 The [user guide](docs/src/introduction.md) covers both. Developers will find the
 file formats, the USB protocol and

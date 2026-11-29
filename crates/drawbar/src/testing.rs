@@ -339,18 +339,18 @@ pub(crate) fn key(key: egui::Key) -> egui::Event {
 
 /// One second of 44.1 kHz mono, long enough for the sample encoder's shortest stroke.
 pub(crate) fn wav_bytes() -> Vec<u8> {
-    use nord_format::formats::nsmp::codec;
+    use drawbar_format::formats::nsmp::codec;
     let samples: Vec<i16> = (0..codec::SOURCE_RATE as usize)
         .map(|i| ((i as f64 / 40.0).sin() * 12_000.0) as i16)
         .collect();
-    nord_format::wav::mono_pcm16(&samples, codec::SOURCE_RATE).unwrap()
+    drawbar_format::wav::mono_pcm16(&samples, codec::SOURCE_RATE).unwrap()
 }
 
 /// [`wav_bytes`] encoded as a sample named Marimba.
 pub(crate) fn sample_bytes() -> Vec<u8> {
-    let source = nord_format::wav::read_pcm16(&wav_bytes()).unwrap();
-    let options = nord_format::formats::nsmp::encode::Options::new("Marimba");
-    nord_format::formats::nsmp::encode::instrument(&source.samples, &options)
+    let source = drawbar_format::wav::read_pcm16(&wav_bytes()).unwrap();
+    let options = drawbar_format::formats::nsmp::encode::Options::new("Marimba");
+    drawbar_format::formats::nsmp::encode::instrument(&source.samples, &options)
         .unwrap()
         .to_bytes()
         .unwrap()
@@ -359,9 +359,9 @@ pub(crate) fn sample_bytes() -> Vec<u8> {
 /// [`sample_bytes`] with its `hdr` cut short of the name field, as the original
 /// Sample Library stores it.
 pub(crate) fn nameless_sample_bytes() -> Vec<u8> {
-    use nord_format::formats::nsmp::section;
-    let decoded = nord_format::from_stream(&mut std::io::Cursor::new(sample_bytes())).unwrap();
-    let nord_format::Entity::Sample(nord_format::Sample::V2(mut body)) = decoded else {
+    use drawbar_format::formats::nsmp::section;
+    let decoded = drawbar_format::from_stream(&mut std::io::Cursor::new(sample_bytes())).unwrap();
+    let drawbar_format::Entity::Sample(drawbar_format::Sample::V2(mut body)) = decoded else {
         panic!("the default options build the narrow chain");
     };
     section::find_mut(&mut body.body.sections, section::HDR)
@@ -375,10 +375,10 @@ pub(crate) fn nameless_sample_bytes() -> Vec<u8> {
 /// order, each playing `frames` frames of a ramp.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn zoned_sample(
-    layout: nord_format::formats::nsmp::codec::Layout,
+    layout: drawbar_format::formats::nsmp::codec::Layout,
     frames: usize,
 ) -> Vec<u8> {
-    use nord_format::formats::nsmp::encode::{self, Instrument, NewZone, Preset};
+    use drawbar_format::formats::nsmp::encode::{self, Instrument, NewZone, Preset};
 
     let source: Vec<i16> = (0..frames).map(|k| ((k % 64) as i16 - 32) * 256).collect();
     let zone = |global_id, root_key, top_note| NewZone {
@@ -412,8 +412,8 @@ pub(crate) fn zoned_sample(
 /// library a vendor's size: about 200 MB in all.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn piano(blocks: u16) -> Vec<u8> {
-    use nord_format::formats::npno::synthetic::{take, Build};
-    use nord_format::formats::npno::Bank;
+    use drawbar_format::formats::npno::synthetic::{take, Build};
+    use drawbar_format::formats::npno::Bank;
 
     const ROOTS: [u8; 3] = [48, 60, 72];
     Build {
@@ -537,7 +537,7 @@ pub(crate) fn streamed(
         out[at..at + bytes.len()].copy_from_slice(&bytes);
         Ok(())
     };
-    let wrote = nord_usb::block_on(crate::rewrite::stream(pieces, read, write));
+    let wrote = drawbar_usb::block_on(crate::rewrite::stream(pieces, read, write));
     (wrote.map(|()| out), reads)
 }
 

@@ -9,12 +9,12 @@ use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 
+use drawbar_format::accept::{self, Slot};
+use drawbar_format::cbin::{Cbin, Generation, Header};
+use drawbar_format::formats::{ne5, ns2, ns3, ns4, nsmpproj};
+use drawbar_format::{Entity, OrganPreset, PianoPreset, Program, Synth};
+use drawbar_usb::{Location, ObjectClass};
 use eframe::egui;
-use nord_format::accept::{self, Slot};
-use nord_format::cbin::{Cbin, Generation, Header};
-use nord_format::formats::{ne5, ns2, ns3, ns4, nsmpproj};
-use nord_format::{Entity, OrganPreset, PianoPreset, Program, Synth};
-use nord_usb::{Location, ObjectClass};
 
 use crate::link::{self, Keyboard, Link, Print};
 use crate::log::Log;
@@ -185,13 +185,13 @@ pub struct Container {
     pub checksum_label: &'static str,
     pub checksum: String,
     /// The checksum a slot holding this body reports. See
-    /// [`nord_format::cbin::Info::body_crc32`].
+    /// [`drawbar_format::cbin::Info::body_crc32`].
     pub body_crc32: u32,
 }
 
 impl Container {
     fn read(bytes: &[u8]) -> Option<Container> {
-        let info = nord_format::cbin::inspect(&mut std::io::Cursor::new(bytes)).ok()?;
+        let info = drawbar_format::cbin::inspect(&mut std::io::Cursor::new(bytes)).ok()?;
         let body = body_of(&info)?;
         Some(Container::of(info, body))
     }
@@ -206,7 +206,7 @@ impl Container {
         Ok(Container::of(sums.info, body))
     }
 
-    fn of(info: nord_format::cbin::Info, body: std::ops::Range<usize>) -> Container {
+    fn of(info: drawbar_format::cbin::Info, body: std::ops::Range<usize>) -> Container {
         let (checksum_label, checksum) = match info.header.generation {
             Generation::V0 => ("crc16:", format!("{:#06x}", info.stored_checksum)),
             Generation::V1 => ("crc32:", format!("{:#010x}", info.stored_checksum)),
@@ -253,7 +253,7 @@ pub fn print_of(bytes: &[u8]) -> Option<Print> {
 }
 
 /// Where the body sits in a file `inspect` read.
-fn body_of(info: &nord_format::cbin::Info) -> Option<std::ops::Range<usize>> {
+fn body_of(info: &drawbar_format::cbin::Info) -> Option<std::ops::Range<usize>> {
     let start = usize::try_from(info.header.generation.body_start()).ok()?;
     let end = start.checked_add(usize::try_from(info.body_len).ok()?)?;
     Some(start..end)
@@ -512,7 +512,7 @@ impl Baseline {
     /// The baseline of bytes not yet inspected, stamped with `stamp`.
     pub(crate) fn read(bytes: Bytes, stamp: u64) -> Baseline {
         let facts = Facts {
-            whole_crc: Some(nord_format::crc::crc32(&bytes)),
+            whole_crc: Some(drawbar_format::crc::crc32(&bytes)),
             slot: Container::read(&bytes).and_then(|held| held.print()),
         };
         Baseline::new(Content::Resident { bytes, facts }, stamp)
@@ -643,12 +643,12 @@ impl Decoded {
     }
 
     fn of(bytes: &[u8]) -> Decoded {
-        let (entity, parse_error) = match nord_format::from_stream(&mut std::io::Cursor::new(bytes))
-        {
-            Ok(entity) => (Some(Box::new(entity)), None),
-            Err(_) if bytes.is_empty() => (None, Some("it is empty".to_string())),
-            Err(e) => (None, Some(failed_decode(&e))),
-        };
+        let (entity, parse_error) =
+            match drawbar_format::from_stream(&mut std::io::Cursor::new(bytes)) {
+                Ok(entity) => (Some(Box::new(entity)), None),
+                Err(_) if bytes.is_empty() => (None, Some("it is empty".to_string())),
+                Err(e) => (None, Some(failed_decode(&e))),
+            };
         let verify = match &entity {
             Some(entity) => verify(entity, bytes),
             None => VerifyState::NotApplicable("the file did not decode"),
@@ -660,16 +660,16 @@ impl Decoded {
             parse_error,
             verify,
             words: crate::document::text::is_text(bytes),
-            crc: Some(nord_format::crc::crc32(bytes)),
+            crc: Some(drawbar_format::crc::crc32(bytes)),
         }
     }
 }
 
 /// Why bytes that are not empty did not decode, in words that read after the file's name:
-/// plain words for a file that ends early or is of no known format, and nord-format's own
+/// plain words for a file that ends early or is of no known format, and drawbar-format's own
 /// for anything else.
-fn failed_decode(e: &nord_format::error::Error) -> String {
-    use nord_format::error::{Error, ParseError};
+fn failed_decode(e: &drawbar_format::error::Error) -> String {
+    use drawbar_format::error::{Error, ParseError};
     const CUT_OFF: &str = "it is shorter than a Nord file should be, so it may be cut off";
     match e {
         Error::Io(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => CUT_OFF.to_string(),
@@ -1001,7 +1001,7 @@ impl LocalEntity {
             return Err(UNREAD.to_string());
         }
         let Some(file) = self.rests() else {
-            return nord_usb::envelope::unwrap(&self.bytes)
+            return drawbar_usb::envelope::unwrap(&self.bytes)
                 .map(|_| ())
                 .map_err(|e| e.to_string());
         };
@@ -1145,7 +1145,7 @@ impl LocalEntity {
     }
 
     /// A sample instrument's generation, `v2`, `v3` or `v4`, as
-    /// [`nord_format::Sample::generation`] spells it, from its decode, the index of the
+    /// [`drawbar_format::Sample::generation`] spells it, from its decode, the index of the
     /// file it rests in, or what a read of it found.
     pub fn generation(&self) -> Option<&'static str> {
         match (self.entity.as_deref(), self.rests(), self.remembered()) {
@@ -1191,7 +1191,7 @@ impl LocalEntity {
 
     /// The bytes the wire would carry: the file with its container stripped.
     ///
-    /// The counterpart of `nord … get --body` pointed at a file. `None` for anything
+    /// The counterpart of `drawbar-cli … get --body` pointed at a file. `None` for anything
     /// that is not a CBIN container.
     pub fn raw_body(&self) -> Option<Vec<u8>> {
         wire_body(&self.bytes)
@@ -1221,7 +1221,7 @@ fn family_of(tag: &str) -> Option<accept::Family> {
 /// A file's body as the wire carries it, without its container, or `None` for bytes no
 /// container this app unwraps.
 pub(crate) fn wire_body(bytes: &[u8]) -> Option<Vec<u8>> {
-    nord_usb::envelope::unwrap(bytes)
+    drawbar_usb::envelope::unwrap(bytes)
         .ok()
         .map(|read| read.body.0)
 }
@@ -1263,7 +1263,7 @@ fn tagged_filename(name: &str, tag: impl FnOnce() -> String) -> String {
 pub(crate) fn library_filename(entity: &LocalEntity) -> String {
     let stem = names::portable(&entity.name);
     let tag = entity.format_tag();
-    let carries = match nord_format::formats::by_extension(&tag) {
+    let carries = match drawbar_format::formats::by_extension(&tag) {
         Some(_) => crate::store::opens(&stem),
         None => crate::strings::carries_tag(&stem),
     };
@@ -1310,7 +1310,7 @@ fn filename_stem(label: &str) -> String {
 fn format_tag(bytes: &[u8]) -> String {
     // ⚠️ Offset 8 means something only after the CBIN magic. A text format can hold
     // alphanumerics there by accident.
-    if bytes.starts_with(nord_format::cbin::MAGIC) {
+    if bytes.starts_with(drawbar_format::cbin::MAGIC) {
         return bytes
             .get(8..12)
             .filter(|tag| tag.iter().all(|b| b.is_ascii_alphanumeric()))
@@ -1329,12 +1329,12 @@ fn format_tag(bytes: &[u8]) -> String {
     "bin".to_string()
 }
 
-/// Re-encode and compare, the same check `nord verify` runs on a file.
+/// Re-encode and compare, the same check `drawbar-cli verify` runs on a file.
 fn verify(entity: &Entity, bytes: &[u8]) -> VerifyState {
     if matches!(entity, Entity::Bundle(_)) {
         return VerifyState::NotApplicable("a bundle is an archive; it does not re-encode");
     }
-    let out = match nord_format::to_bytes(entity) {
+    let out = match drawbar_format::to_bytes(entity) {
         Ok(out) => out,
         Err(e) => return VerifyState::Failed(e.to_string()),
     };
@@ -1376,7 +1376,7 @@ macro_rules! zeroed {
 /// more, so a zeroed one would say nothing true.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Fresh {
-    /// The Electro 5's four kinds, each built by `nord-format`'s constructor.
+    /// The Electro 5's four kinds, each built by `drawbar-format`'s constructor.
     Program,
     Live,
     SetList,
@@ -1470,7 +1470,7 @@ impl Fresh {
     }
 
     /// Whether this makes a zeroed body instead of a constructed object. An Electro 5
-    /// kind comes from `nord-format`'s constructor, and every Stage kind has every
+    /// kind comes from `drawbar-format`'s constructor, and every Stage kind has every
     /// control at zero.
     pub fn zeroed(self) -> bool {
         match self {
@@ -1563,7 +1563,7 @@ impl Fresh {
             // A new note is an empty file, with nothing to encode.
             Fresh::Text => return Ok(Vec::new()),
         };
-        nord_format::to_bytes(&entity).map_err(|e| e.to_string())
+        drawbar_format::to_bytes(&entity).map_err(|e| e.to_string())
     }
 }
 
@@ -4659,7 +4659,7 @@ pub(crate) fn hand_over(name: &str, blob: &web_sys::Blob) -> Result<(), wasm_bin
 /// no CRC-32 word, and a CRC-16 over the whole file in the last two bytes.
 #[cfg(test)]
 pub(crate) fn as_type_0(bytes: &[u8]) -> Vec<u8> {
-    let mut file = nord_usb::envelope::unwrap(bytes).expect("a CBIN file with a body");
+    let mut file = drawbar_usb::envelope::unwrap(bytes).expect("a CBIN file with a body");
     file.header.generation = Generation::V0;
     let mut out = std::io::Cursor::new(Vec::new());
     file.write_to(&mut out).expect("a type-0 container writes");
@@ -4672,7 +4672,7 @@ pub(crate) fn as_type_0(bytes: &[u8]) -> Vec<u8> {
 /// queue, never to a thread, or the picker never resolves.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn spawn<F: std::future::Future<Output = ()> + Send + 'static>(future: F) {
-    std::thread::spawn(move || nord_usb::block_on(future));
+    std::thread::spawn(move || drawbar_usb::block_on(future));
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -4687,7 +4687,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_check_of_a_file_swapped_for_the_other_generation_is_refused() {
-        use nord_format::cbin::{Cbin, RawBody};
+        use drawbar_format::cbin::{Cbin, RawBody};
 
         let dir = crate::testing::Temp::new();
         let bytes = crate::testing::sample_bytes();
@@ -4695,7 +4695,7 @@ mod tests {
         let indexed = file.index.header().clone();
         assert_eq!(indexed.generation, Generation::V1);
 
-        let mut body = nord_usb::envelope::unwrap(&bytes).unwrap().body.0;
+        let mut body = drawbar_usb::envelope::unwrap(&bytes).unwrap().body.0;
         body.resize(body.len() + 0x2c - 0x18 - 2, 0);
         let swapped = Cbin {
             header: Header {
@@ -5069,8 +5069,8 @@ mod tests {
             .as_ref()
             .expect("a fresh program is a CBIN file");
         assert_eq!(container.header.generation, Generation::V1);
-        let body = nord_usb::envelope::unwrap(&bytes).expect("a file the wire takes");
-        let hashed = nord_format::crc::crc32(&body.body.0);
+        let body = drawbar_usb::envelope::unwrap(&bytes).expect("a file the wire takes");
+        let hashed = drawbar_format::crc::crc32(&body.body.0);
         assert_eq!(container.body_crc32, hashed);
         assert_eq!(
             container.body_crc32,
@@ -5092,8 +5092,8 @@ mod tests {
         assert!(container.checksum_ok);
         assert_eq!(container.checksum_label, "crc16:");
 
-        let body = nord_usb::envelope::unwrap(&bytes).expect("a file the wire takes");
-        let hashed = nord_format::crc::crc32(&body.body.0);
+        let body = drawbar_usb::envelope::unwrap(&bytes).expect("a file the wire takes");
+        let hashed = drawbar_format::crc::crc32(&body.body.0);
         assert_eq!(container.body_crc32, hashed);
         assert_eq!(entity.saved.crc32(), Some(hashed));
     }
@@ -5639,9 +5639,9 @@ mod tests {
     /// must not read a tag out of the prose, and the long extension counts as carried.
     #[test]
     fn a_project_export_keeps_its_own_extension() {
-        let project = nord_format::formats::nsmpproj::Project::new(
+        let project = drawbar_format::formats::nsmpproj::Project::new(
             "One",
-            &[nord_format::formats::nsmpproj::NewZone {
+            &[drawbar_format::formats::nsmpproj::NewZone {
                 path: "one.wav".into(),
                 sample_rate: 44100,
                 frames: 44100,
@@ -5650,7 +5650,7 @@ mod tests {
             0,
         )
         .unwrap();
-        let bytes = nord_format::to_bytes(&Entity::SampleProject(project)).unwrap();
+        let bytes = drawbar_format::to_bytes(&Entity::SampleProject(project)).unwrap();
         assert_eq!(
             export_filename("proj.nsmpproj", &bytes),
             "proj.nsmpproj",
@@ -5752,7 +5752,7 @@ mod tests {
     /// a tab, through an edit, and out to a filename.
     #[test]
     fn a_name_survives_being_fetched_opened_edited_and_exported() {
-        use nord_usb::{Location, ObjectClass};
+        use drawbar_usb::{Location, ObjectClass};
 
         let ctx = egui::Context::default();
         let mut workspace = Workspace::new(ctx);
@@ -6575,10 +6575,10 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     fn a_saved_print_is_what_a_slot_holding_the_same_body_reports() {
         let reported = |file: &[u8]| {
-            let body = nord_usb::envelope::unwrap(file).unwrap().body.0;
+            let body = drawbar_usb::envelope::unwrap(file).unwrap().body.0;
             let len = u32::try_from(body.len()).unwrap();
             Print {
-                crc: nord_format::crc::crc32(&body),
+                crc: drawbar_format::crc::crc32(&body),
                 len,
             }
         };

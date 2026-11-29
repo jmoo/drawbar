@@ -7,9 +7,9 @@
 
 use std::collections::BTreeMap;
 
+use drawbar_format::accept::Family;
+use drawbar_usb::{Location, ObjectClass};
 use eframe::egui;
-use nord_format::accept::Family;
-use nord_usb::{Location, ObjectClass};
 
 use super::act::{spare_slot, Act, Bulk, LOAD_ON_INSTRUMENT, SYNC};
 use super::drag::{kinds_present, qualifier, Item, Kept, Kind, Onto};

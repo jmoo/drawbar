@@ -5,10 +5,10 @@
 
 use std::ops::Range;
 
-use nord_format::formats::npno::encode::{self, LayerTag};
-use nord_format::formats::npno::Bank;
-use nord_format::take::detect::{self, Envelope};
-use nord_format::wav::Audio;
+use drawbar_format::formats::npno::encode::{self, LayerTag};
+use drawbar_format::formats::npno::Bank;
+use drawbar_format::take::detect::{self, Envelope};
+use drawbar_format::wav::Audio;
 
 use super::take::{Hit, Marked, Part};
 
@@ -76,7 +76,7 @@ impl Window {
             channels: audio.channels,
             samples: audio.samples[frames.start * channels..frames.end * channels].to_vec(),
         };
-        let x = detect::highpassed(&nord_format::take::plan::mono(&part), audio.rate);
+        let x = detect::highpassed(&drawbar_format::take::plan::mono(&part), audio.rate);
         let env = Envelope::of(&x, audio.rate);
         (!env.db.is_empty()).then_some(Window {
             from: frames.start,
@@ -456,9 +456,9 @@ mod tests {
     #[test]
     fn a_strike_just_before_a_marked_hit_is_found() {
         let audio = two_strikes();
-        let mono = nord_format::take::plan::mono(&audio);
-        let options = nord_format::take::plan::PlanOptions::new(Vec::new(), None);
-        let found = nord_format::take::plan::plan(&mono, RATE, &options);
+        let mono = drawbar_format::take::plan::mono(&audio);
+        let options = drawbar_format::take::plan::PlanOptions::new(Vec::new(), None);
+        let found = drawbar_format::take::plan::plan(&mono, RATE, &options);
         let regions: Vec<_> = (found.regions().iter())
             .map(|r| take::mark(&r.label, r.start..r.start + r.frames))
             .filter(|mark| mark.frames.start > RATE * 3)

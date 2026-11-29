@@ -4,9 +4,9 @@
 //! partition's unit, and the [`AllocationUnit`] that gives that unit's size in bytes.
 //! This app holds no capacity constants.
 
+use drawbar_usb::wire::{AllocationUnit, Status};
+use drawbar_usb::{Location, ObjectClass};
 use eframe::egui;
-use nord_usb::wire::{AllocationUnit, Status};
-use nord_usb::{Location, ObjectClass};
 
 use crate::app::{accent, canvas, warn};
 use crate::device::DeviceState;
@@ -297,7 +297,7 @@ mod tests {
     use crate::queue::enqueue;
     use crate::testing::Bench;
     use crate::workspace::{Fresh, Origin};
-    use nord_usb::Location;
+    use drawbar_usb::Location;
 
     fn status(class: ObjectClass, count: u32, free: u32, used: u32) -> Status {
         Status {

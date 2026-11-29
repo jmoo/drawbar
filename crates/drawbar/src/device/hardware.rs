@@ -16,7 +16,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use nord_usb::{Location, ObjectClass};
+use drawbar_usb::{Location, ObjectClass};
 
 use super::{Connection, DeviceCmd};
 use crate::browser::{apply, Act};
@@ -47,7 +47,7 @@ pub(super) fn attached() -> bool {
         eprintln!("skipped: set DRAWBAR_HARDWARE=1 to write to an attached instrument");
         return false;
     }
-    match nord_usb::transport::usb::list() {
+    match drawbar_usb::transport::usb::list() {
         Ok(found) if !found.is_empty() => true,
         Ok(_) => {
             eprintln!("skipped: no instrument is attached");
@@ -81,7 +81,7 @@ fn noun(class: ObjectClass) -> &'static str {
     }
 }
 
-/// nord-cli, for what drawbar is not under test for: reading sources, reading back and
+/// drawbar-cli, for what drawbar is not under test for: reading sources, reading back and
 /// deleting.
 pub(super) struct Cli(pub(super) PathBuf);
 
@@ -100,7 +100,7 @@ impl Cli {
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
         match out.status.success() {
             true => Ok((String::from_utf8_lossy(&out.stdout).into_owned(), stderr)),
-            false => Err(format!("nord {}: {stderr}", args.join(" "))),
+            false => Err(format!("drawbar-cli {}: {stderr}", args.join(" "))),
         }
     }
 
@@ -168,7 +168,7 @@ impl Cli {
     }
 }
 
-/// What this test process shares: nord-cli, the sources it read, the counts it found at
+/// What this test process shares: drawbar-cli, the sources it read, the counts it found at
 /// the start, and the record of every slot it wrote.
 struct Run {
     dir: PathBuf,
@@ -182,12 +182,12 @@ struct Run {
 
 static RUN: OnceLock<Run> = OnceLock::new();
 
-/// ⚠️ The first call counts the instrument with nord-cli, so it must come before drawbar
+/// ⚠️ The first call counts the instrument with drawbar-cli, so it must come before drawbar
 /// claims the interface.
 fn run() -> &'static Run {
     RUN.get_or_init(|| {
-        let nord = std::env::var("DRAWBAR_HARDWARE_NORD").unwrap_or_else(|_| "nord".into());
-        let cli = Cli(PathBuf::from(nord));
+        let path = std::env::var("DRAWBAR_HARDWARE_CLI").unwrap_or_else(|_| "drawbar-cli".into());
+        let cli = Cli(PathBuf::from(path));
         let dir = std::env::temp_dir().join(format!("drawbar-hardware-{}", std::process::id()));
         fs::create_dir_all(&dir).expect("the run's folder");
         let pianos = cli.count(ObjectClass::Piano);
@@ -209,7 +209,7 @@ fn run() -> &'static Run {
 }
 
 impl Run {
-    /// The object in `slot`, read once per run with nord-cli.
+    /// The object in `slot`, read once per run with drawbar-cli.
     fn source(&self, class: ObjectClass, slot: Location) -> PathBuf {
         let key = format!("{}-{}", noun(class), shown(slot).replace(':', "-"));
         let mut sources = self.sources.lock().expect("unpoisoned");
@@ -220,7 +220,7 @@ impl Run {
         let started = Instant::now();
         self.cli.get(class, slot, &path);
         eprintln!(
-            "read {} {} with nord-cli: {} bytes in {:.1?}",
+            "read {} {} with drawbar-cli: {} bytes in {:.1?}",
             noun(class),
             shown(slot),
             fs::metadata(&path).expect("read").len(),
@@ -318,7 +318,7 @@ impl Run {
 
 /// The slots one test wrote, emptied when it ends.
 ///
-/// ⚠️ Declared before the [`Rig`], so the rig releases the instrument first and nord-cli
+/// ⚠️ Declared before the [`Rig`], so the rig releases the instrument first and drawbar-cli
 /// can claim it.
 #[derive(Default)]
 struct Claims(Vec<(ObjectClass, Location)>);
@@ -549,7 +549,7 @@ impl Rig {
             }
             assert!(
                 !matches!(self.bench.device.state.connection, Connection::Disconnected),
-                "no instrument could be attached; is nord-cli or another drawbar holding \
+                "no instrument could be attached; is drawbar-cli or another drawbar holding \
                  it?\n{}",
                 self.bench.log.tail(20)
             );
@@ -617,7 +617,7 @@ impl Rig {
                 entry
                     .file_name()
                     .to_string_lossy()
-                    .starts_with("nord-rescued")
+                    .starts_with("drawbar-rescued")
             })
             .map(|entry| {
                 let len = entry.metadata().map_or(0, |meta| meta.len());
@@ -1133,7 +1133,7 @@ fn s4_a_file_cut_short_mid_send_leaves_an_empty_slot_empty() {
     let after = run().cli.status();
     eprintln!("before:\n{before}\nafter:\n{after}");
     let held = run().cli.info(class, slot).expect("info");
-    eprintln!("nord piano info {}: {held:?}", shown(slot));
+    eprintln!("drawbar-cli piano info {}: {held:?}", shown(slot));
     assert_eq!(held, None, "{} holds a partial object", shown(slot));
     assert_eq!(
         run().cli.count(class),
@@ -1210,20 +1210,20 @@ fn s5_a_sample_round_trips_and_replaces_streamed() {
     assert_holds(class, slot, &source, "drawbar-hw-again");
 }
 
-/// A program on the instrument exports as the bundle nord-cli makes of it: the program
+/// A program on the instrument exports as the bundle drawbar-cli makes of it: the program
 /// and what it plays, copied in one session per class, a large piano through a file and
 /// never held whole, each member byte for byte and the manifest the same. Reads only.
 #[test]
 #[ignore = "reads an attached instrument; see the module's documentation"]
-fn s7_a_program_on_the_instrument_exports_as_nord_cli_bundles_it() {
-    use nord_format::bundle::archive::{copy_member, Directory};
+fn s7_a_program_on_the_instrument_exports_as_drawbar_cli_bundles_it() {
+    use drawbar_format::bundle::archive::{copy_member, Directory};
 
     if !attached() {
         return;
     }
     let run = run();
     let program = slot_from("DRAWBAR_HARDWARE_PROGRAM", "6:9");
-    let theirs = run.dir.join("nord-cli.ne5pbundle");
+    let theirs = run.dir.join("drawbar-cli.ne5pbundle");
     run.cli.ok(&[
         "bundle",
         "get",
@@ -1292,7 +1292,7 @@ fn s7_a_program_on_the_instrument_exports_as_nord_cli_bundles_it() {
         "everything the program plays is in it"
     );
     let ours = run.dir.join("drawbar.ne5pbundle");
-    nord_usb::block_on(crate::bundle::write_to(&export, &ours)).unwrap();
+    drawbar_usb::block_on(crate::bundle::write_to(&export, &ours)).unwrap();
 
     let members = |path: &Path| -> Vec<(String, u32, Vec<u8>)> {
         let mut file = fs::File::open(path).unwrap();

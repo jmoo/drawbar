@@ -8,10 +8,10 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
 
+use drawbar_usb::device::Device;
+use drawbar_usb::transport::{web::WebUsbTransport, VENDOR_ID};
 use eframe::egui;
 use js_sys::Promise;
-use nord_usb::device::Device;
-use nord_usb::transport::{web::WebUsbTransport, VENDOR_ID};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast as _, JsValue};
 use wasm_bindgen_futures::{spawn_local, JsFuture};

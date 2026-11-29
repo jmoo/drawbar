@@ -13,8 +13,8 @@ note by its pitch and its layer by its level, mark each attack and release, and 
 The user tells them nothing; what they get wrong is fixed in the take editor. On Save, the results
 go into the WAV as standard regions and loops, labeled with stroke names. New ▸ Piano library then
 builds from "a WAV, or a named region of one". Leveling, fades, hum removal and the loop crossfade
-are build rules. The processing is pure functions over sample buffers in `nord_format::take`, beside
-the WAV reading and writing in `nord_format::wav`. It is exposed as a `nord-cli` command, `nord
+are build rules. The processing is pure functions over sample buffers in `drawbar_format::take`, beside
+the WAV reading and writing in `drawbar_format::wav`. It is exposed as a `drawbar-cli` command, `drawbar-cli
 piano prep`, and as a take editor in drawbar. A Python prototype did all of these steps first;
 libraries built from its output play on a Stage 4.
 
@@ -58,13 +58,13 @@ are, and the take editor follows the other document editors.
      not read. See One-note takes.
 2. **Rate.** Detect and the take editor work at the take's own rate, and Build resamples each stroke
    to 35,002 Hz, the rate the instrument plays at, with its marks. The take is never resampled in
-   place, so no Resample step is needed. `nord piano prep` writes its regions into a 35,002 Hz copy
+   place, so no Resample step is needed. `drawbar-cli piano prep` writes its regions into a 35,002 Hz copy
    instead, at the take's bit depth (24-bit or float); the build goes to 16-bit.
 3. **Detect.** Detect names each hit's note by its pitch, keeps a note's hits as its layers, loudest
    first, and leaves out hits too quiet to use. It runs only when pressed, writes regions and is
    done. Where the take marks regions already, it asks before replacing them ("Detect will replace
    any hits already defined"). Its one setting is the too-quiet limit, **Skip hits [54 dB] or less
-   over noise**. `nord piano prep` takes more, for takes whose pitch or level misleads; they are
+   over noise**. `drawbar-cli piano prep` takes more, for takes whose pitch or level misleads; they are
    inputs to the detectors, not stored:
    - `--notes`: the notes in playing order, as names or numbers (`B1,D2,F#2`). Takes of one layer
      each take their layer from their order.
@@ -118,7 +118,7 @@ is, and standard RIFF chunks hold all three:
 
 Two choices about the whole take sit in a small private chunk, id `npno`, of `key=value` lines, with
 lines it doesn't know skipped: the category it builds as (`kind=wurlitzer`, the words `--kind`
-takes) and whether it is cleaned of hum and hiss (`clean=off`). `nord piano build` reads them:
+takes) and whether it is cleaned of hum and hiss (`clean=off`). `drawbar-cli piano build` reads them:
 `--kind` defaults to the takes' category, and takes that disagree are refused.
 
 A save rewrites only the `cue `, `LIST`/`adtl`, `smpl` and `npno` chunks. The audio and every other
@@ -129,7 +129,7 @@ and write the same regions.
 | Step | Today | With this RFC |
 |---|---|---|
 | Split a long take into hits | — | Onset detection that skips clicks and handling noise |
-| Name each hit's root | `060-b0-l00.wav` names or the dialog | From its detected pitch, octaves checked against its neighbors; `nord piano prep` also takes a note list |
+| Name each hit's root | `060-b0-l00.wav` names or the dialog | From its detected pitch, octaves checked against its neighbors; `drawbar-cli piano prep` also takes a note list |
 | Choose velocity layers | `lNN` or `vNN` names | By measured loudness or playing order; renamed in the take editor |
 | Cut the attack | Whole WAV | Strike detection, key-up detection, length cap |
 | Cut the release | Separate WAV by hand | From the key-up of the same hit, kept only when it stands clear of the noise |
@@ -154,7 +154,7 @@ instrument (Stage 4, OS 1.64), loading the library through Sound Manager.
   frequencies a lower rate cannot hold. drawbar-web opens WAVs of up to 120 MB: opening a take costs
   the page several times its file in memory, finding its noise as much again, and a browser tab gets
   at most 4 GB, often far less.
-- `nord piano prep` writes a band-limited resample to 35,002 Hz at the take's own bit depth (24-bit,
+- `drawbar-cli piano prep` writes a band-limited resample to 35,002 Hz at the take's own bit depth (24-bit,
   or float for a float take) as a new WAV, and detection and loop search run on that, so its loop
   points are where the build plays them. On the interface take, detecting at 35,002 Hz rather than
   the take's 44.1 kHz gave 146 strokes for 148: one key-up and one release fell just the other side
@@ -186,11 +186,11 @@ instrument (Stage 4, OS 1.64), loading the library through Sound Manager.
   errors common on low notes, and is warned about. On the interface take, pitch alone named 90 of
   its 91 hits as its take sheet did; the other, a second key caught with the first, is one the sheet
   skips.
-- With a note list (`nord piano prep --notes`), hits are assigned by walking it in order. A hit
+- With a note list (`drawbar-cli piano prep --notes`), hits are assigned by walking it in order. A hit
   moves on to the next note when its pitch class is nearer that note's than the current one's.
   Dropped hits take no part. Comparing pitch class tolerates the octave errors common on low notes.
 - A hit more than half a semitone from its note's pitch class gets a warning.
-- The number of layers comes from the take: Detect and `nord piano prep` keep each note's hits, so
+- The number of layers comes from the take: Detect and `drawbar-cli piano prep` keep each note's hits, so
   a take played with 4 strikes over the middle octaves and 3 elsewhere builds 4 and 3 layers.
 - More hits than `--layers` allows: loudness mode keeps the hits nearest evenly spaced levels
   between the loudest and softest; playing-order mode keeps the first N.
@@ -222,7 +222,7 @@ instrument (Stage 4, OS 1.64), loading the library through Sound Manager.
   WAV within the layer gap of a louder one, such as a second round-robin, is left out: the
   instrument has no round-robins.
 - A WAV with no hit, no pitch, or too little level over its floor is listed and left out.
-- `nord piano prep FOLDER` writes each WAV's regions into it, and New ▸ Piano library builds from
+- `drawbar-cli piano prep FOLDER` writes each WAV's regions into it, and New ▸ Piano library builds from
   all of them at once; it refuses takes mixed with WAVs of one stroke each.
 
 ### Cuts
@@ -357,23 +357,23 @@ a Stage 4). Instead:
 
 ### Where the code goes
 
-- `nord_format::wav` reads and writes WAVs: PCM of 8 to 32 bits and float, the `cue `, `LIST`/`adtl`
+- `drawbar_format::wav` reads and writes WAVs: PCM of 8 to 32 bits and float, the `cue `, `LIST`/`adtl`
   and `smpl` chunks, and the `npno` settings chunk. Writing replaces only those chunks and copies
   the rest, so WAV metadata has one home.
-- `nord_format::take` holds the detectors, the resampler, cleaning, sustain and the build of a
+- `drawbar_format::take` holds the detectors, the resampler, cleaning, sustain and the build of a
   take's regions: pure functions over sample buffers, with no UI and no instrument. It builds for
   wasm, so the web app gets it too. The build that turns strokes into a library already lived in
-  `nord-format`, and it reads the same WAVs and regions, so the take code sits beside it; a separate
+  `drawbar-format`, and it reads the same WAVs and regions, so the take code sits beside it; a separate
   crate is under Rationale and alternatives.
 - The build accepts a region of a WAV as a stroke, named by the region's label, and makes on a
   take's marks every check it makes before reading its audio, so the editor can refuse an edit the
   build would refuse.
-- Pitch detection, hum tracking and hiss follow need an FFT. `nord_format::take` has its own radix-2
+- Pitch detection, hum tracking and hiss follow need an FFT. `drawbar_format::take` has its own radix-2
   real FFT, about 100 lines, so it adds no dependency or license to vendor. Everything else is plain
   arithmetic and IIR filters.
-- `nord-cli` gets `nord piano prep TAKE.wav… [--notes …] [--layers N] [--order played]`, or `nord
+- `drawbar-cli` gets `drawbar-cli piano prep TAKE.wav… [--notes …] [--layers N] [--order played]`, or `drawbar-cli
   piano prep FOLDER`. It writes the regions and loops into the take (or a copy, or one per take into
-  a directory), and prints a listing of hits, layers, loops and warnings. `nord piano build` takes
+  a directory), and prints a listing of hits, layers, loops and warnings. `drawbar-cli piano build` takes
   one or more takes.
 - The prep command is how the steps were checked on real takes before the editor existed. A user of
   the editor never needs it.
@@ -422,7 +422,7 @@ The pull requests that build this RFC, and those that follow it, are listed in i
 
 ## Drawbacks
 
-- It is a sizable addition: the take modules in `nord-format`, a CLI command and a take editor.
+- It is a sizable addition: the take modules in `drawbar-format`, a CLI command and a take editor.
 - The detectors are heuristics tuned on few recordings: two takes of one Wurlitzer, a four-note
   pilot, free sample sets and synthetic takes. Other instruments and rooms will find cases they
   miss, so the take editor's region edits are not optional.
@@ -439,7 +439,7 @@ The pull requests that build this RFC, and those that follow it, are listed in i
 | Keep preparing strokes in outside editors | Slow (one file per stroke) and error-prone; no general editor knows strike, key-up, release or loop rules |
 | Nord Sample Editor as the front end | It has key zones but no velocity layers, and it does not export WAVs |
 | A take document (a plan over the source WAVs, with a stored sheet and overrides) | A new file format that duplicates what WAV and npno files already hold, and its overrides must be re-matched whenever a detector changes |
-| A new crate, `npno-prep`, taking all WAV handling out of `nord-format` | Proposed first. The library build already in `nord-format` reads the same WAVs and regions as strokes, so a second crate would split one build across two crates; the take code went into `nord_format::take` and `nord_format::wav` instead |
+| A new crate, `npno-prep`, taking all WAV handling out of `drawbar-format` | Proposed first. The library build already in `drawbar-format` reads the same WAVs and regions as strokes, so a second crate would split one build across two crates; the take code went into `drawbar_format::take` and `drawbar_format::wav` instead |
 | Write regions on every edit | Rewrites a large WAV on each drag and floods sync history; the other editors write on Save |
 | Find loops on the take and refine them after the build's resample | Two loop searches, and the points the user dragged are not the points that play |
 | A spectral gate on the take | Spoiled the treble loops of an interface take, and the best results came without it |

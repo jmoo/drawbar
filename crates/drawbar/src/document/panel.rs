@@ -2,8 +2,8 @@
 //! document that the file alone cannot supply: the ids the file stores, the names they
 //! name, and the Model dial as the attached instrument's list of pianos.
 
+use drawbar_format::fields::{ControlKind, Field, Library};
 use eframe::egui;
-use nord_format::fields::{ControlKind, Field, Library};
 
 use super::controls::Sets;
 use super::sample;
@@ -96,7 +96,7 @@ impl PianoLookup {
     }
 
     /// Where the dials point at another piano than the id names, says so: see
-    /// `PianoPanel::id` in `nord-format` for which one plays.
+    /// `PianoPanel::id` in `drawbar-format` for which one plays.
     pub(super) fn ui(&self, ui: &mut egui::Ui) {
         let Some(scanned) = &self.scan_disagrees else {
             return;

@@ -1,6 +1,6 @@
 # drawbar
 
-**Your Nord's sounds, in a window.** See what is on your computer and on your
+**Your keyboard's sounds, in a window.** See what is on your computer and on your
 instrument side by side, edit programs, samples and pianos, and send them back.
 Runs in the browser or on the desktop.
 

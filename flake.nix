@@ -1,5 +1,5 @@
 {
-  description = "Read, edit and move the sounds on your Nord keyboard: an app, a command, and Rust libraries.";
+  description = "Read, edit and move the sounds on your keyboard: an app, a command, and Rust libraries.";
 
   inputs = {
     crane.url = "github:ipetkov/crane";
@@ -55,7 +55,7 @@
             # launches the site that `nix build .#site` produces.
             apps.drawbar-web = {
               meta.description = "serve the drawbar browser build with its guide and open it";
-              program = pkgs.lib.getExe pkgs.nord.drawbar-web-launch;
+              program = pkgs.lib.getExe pkgs.drawbarPackages.drawbar-web-launch;
               type = "app";
             };
 
@@ -76,11 +76,11 @@
 
             apps.toshokan-browser-crash = {
               meta.description = "kill toshokan's library mid-change in browsers and check what is left";
-              program = pkgs.lib.getExe pkgs.nord.toshokan-browser-crash-sweep;
+              program = pkgs.lib.getExe pkgs.drawbarPackages.toshokan-browser-crash-sweep;
               type = "app";
             };
 
-            # Rust tests run in the package builds: `nix build .#nord.all`.
+            # Rust tests run in the package builds: `nix build .#drawbarPackages.all`.
             checks = {
               assets =
                 pkgs.runCommand "check-assets"
@@ -108,7 +108,7 @@
                     bash ${./scripts}/check-bump.bash
                     touch "$out"
                   '';
-              clippy = pkgs.nord.clippy;
+              clippy = pkgs.drawbarPackages.clippy;
               # CI's Windows job installs its compiler through rustup.
               rustc-pin = pkgs.runCommand "check-rustc-pin" { } ''
                 for workflow in ${./.github/workflows/ci.yml} ${./.github/workflows/safari.yml}; do
@@ -123,7 +123,7 @@
                 }
                 touch "$out"
               '';
-              rustdoc = pkgs.nord.rustdoc;
+              rustdoc = pkgs.drawbarPackages.rustdoc;
               telemetry =
                 pkgs.runCommand "check-telemetry"
                   {
@@ -134,13 +134,13 @@
                     node --test "$src"/js/telemetry/test/*.test.js
                     touch "$out"
                   '';
-              toshokan-spec = pkgs.nord.toshokan-spec;
+              toshokan-spec = pkgs.drawbarPackages.toshokan-spec;
             };
 
             devShells.default = pkgs.lib.crane.devShell {
-              LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath pkgs.nord.guiLibs;
+              LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath pkgs.drawbarPackages.guiLibs;
               RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
-              inputsFrom = pkgs.lib.attrValues pkgs.nord.crates;
+              inputsFrom = pkgs.lib.attrValues pkgs.drawbarPackages.crates;
               # scripts/* (see their `nix-deps` lines), `mdbook serve docs`, the
               # collector in js/telemetry (its tests, `wrangler dev`), and toshokan's
               # browser suites (geckodriver, lld, wasm-bindgen-cli).
@@ -168,28 +168,28 @@
             legacyPackages = pkgs;
 
             packages =
-              pkgs.nord.crates
-              // pkgs.nord.crossPackages
+              pkgs.drawbarPackages.crates
+              // pkgs.drawbarPackages.crossPackages
               // {
-                inherit (pkgs.nord) docs site;
+                inherit (pkgs.drawbarPackages) docs site;
               }
-              // pkgs.lib.optionalAttrs (pkgs.nord ? drawbar-app) {
-                inherit (pkgs.nord) drawbar-app;
+              // pkgs.lib.optionalAttrs (pkgs.drawbarPackages ? drawbar-app) {
+                inherit (pkgs.drawbarPackages) drawbar-app;
               }
-              // pkgs.lib.optionalAttrs (pkgs.nord ? drawbar-appimage) {
-                inherit (pkgs.nord) drawbar-appimage;
+              // pkgs.lib.optionalAttrs (pkgs.drawbarPackages ? drawbar-appimage) {
+                inherit (pkgs.drawbarPackages) drawbar-appimage;
               }
-              // pkgs.lib.optionalAttrs (pkgs.nord ? toshokan-browser-crash) {
-                inherit (pkgs.nord) toshokan-browser-crash;
+              // pkgs.lib.optionalAttrs (pkgs.drawbarPackages ? toshokan-browser-crash) {
+                inherit (pkgs.drawbarPackages) toshokan-browser-crash;
               };
 
             treefmt = {
               programs = {
                 nixfmt.enable = true;
                 rustfmt = {
-                  inherit (pkgs.nord) edition;
+                  inherit (pkgs.drawbarPackages) edition;
                   enable = true;
-                  package = pkgs.nord.rustfmt;
+                  package = pkgs.drawbarPackages.rustfmt;
                 };
                 shellcheck.enable = true;
                 shfmt.enable = true;

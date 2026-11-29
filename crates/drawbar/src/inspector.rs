@@ -11,8 +11,8 @@ use std::collections::BTreeSet;
 
 use eframe::egui;
 
-use nord_usb::wire::Dependency;
-use nord_usb::{Location, ObjectClass};
+use drawbar_usb::wire::Dependency;
+use drawbar_usb::{Location, ObjectClass};
 
 use crate::app::{accent, bold, caption, good, tint, ui as ui_text, warn};
 use crate::browser::{tag_items, Act, Browser, Bulk, Item, Kind, Offer};
@@ -1200,7 +1200,7 @@ mod tests {
     use crate::tags::Asked;
     use crate::testing::{self, context, Bench};
     use crate::workspace::{Fresh, Origin};
-    use nord_usb::wire::{Dependency, Status};
+    use drawbar_usb::wire::{Dependency, Status};
 
     /// An instrument that has counted a library, holds a program, and has answered which
     /// libraries one slot needs: one named and one not.
@@ -1567,8 +1567,8 @@ mod tests {
 
     #[test]
     fn a_set_list_plays_its_programs_by_address_named_where_they_resolve() {
-        use nord_format::formats::ne5;
-        use nord_format::{Entity, Song};
+        use drawbar_format::formats::ne5;
+        use drawbar_format::{Entity, Song};
 
         let Bench {
             mut workspace,
@@ -1578,7 +1578,7 @@ mod tests {
         } = Bench::new();
         let (one, two) = ((0, 0).try_into().unwrap(), (1, 3).try_into().unwrap());
         let song = ne5::song::new((0, 0).try_into().unwrap(), 1, [one, two, one, one]).unwrap();
-        let bytes = nord_format::to_bytes(&Entity::Song(Song::Electro5(song))).unwrap();
+        let bytes = drawbar_format::to_bytes(&Entity::Song(Song::Electro5(song))).unwrap();
         let id = workspace.ingest("Gig.ne5t".into(), Origin::Fresh, bytes, &mut log);
         device.pretend_scanned(ObjectClass::Program, 1, &["Africa Split"]);
 
@@ -1725,7 +1725,7 @@ mod tests {
     #[test]
     fn the_hover_of_one_picked_asset_says_its_rows_own_kind_and_size() {
         use crate::browser::Qualifier;
-        use nord_format::accept::Family;
+        use drawbar_format::accept::Family;
 
         let row = Row {
             item: Item::Local(1),

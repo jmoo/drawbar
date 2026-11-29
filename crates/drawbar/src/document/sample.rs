@@ -5,15 +5,15 @@
 
 use std::io::Cursor;
 
-use eframe::egui;
-use nord_format::cbin::Cbin;
-use nord_format::error::Error;
-use nord_format::formats::nsmp::{
+use drawbar_format::cbin::Cbin;
+use drawbar_format::error::Error;
+use drawbar_format::formats::nsmp::{
     self, keymap, zone, Chain, Fields, KeyTable, Level, NarrowFields, Outline, Sty, StyV2,
     WideFields, ZoneV3,
 };
-use nord_format::note;
-use nord_format::{Entity, Sample};
+use drawbar_format::note;
+use drawbar_format::{Entity, Sample};
+use eframe::egui;
 
 use super::capability::{self, Fact, Offset, Stands, State as Cap};
 use super::controls::{self, Sets};
@@ -456,7 +456,7 @@ impl Settable for Sample {
     fn set_key_table(&mut self, table: &KeyTable) -> Result<(), Error> {
         match self {
             Sample::V2(body) => body.set_key_table(table),
-            Sample::V3(_) => Err(Error::Parse(nord_format::error::ParseError::AssertFail(
+            Sample::V3(_) => Err(Error::Parse(drawbar_format::error::ParseError::AssertFail(
                 WIDE_MAP.to_string(),
             ))),
         }
@@ -607,10 +607,10 @@ fn apply_keys(sample: &mut impl Settable, sets: &[(String, String)]) -> Result<(
 /// registry bodies follow.
 pub fn apply(bytes: &[u8], sets: &[(String, String)]) -> Result<Vec<u8>, String> {
     let mut entity =
-        nord_format::from_stream(&mut Cursor::new(bytes)).map_err(|e| e.to_string())?;
+        drawbar_format::from_stream(&mut Cursor::new(bytes)).map_err(|e| e.to_string())?;
     let sample = sample_mut(&mut entity).ok_or("not a sample instrument")?;
     applied(sample, sets)?;
-    nord_format::to_bytes(&entity).map_err(|e| e.to_string())
+    drawbar_format::to_bytes(&entity).map_err(|e| e.to_string())
 }
 
 /// Apply every set: the fields first, then every key of the keyboard map in one write.
@@ -1442,7 +1442,7 @@ pub fn ui(ui: &mut egui::Ui, state: &mut State, snapshot: &Snapshot, sets: &mut 
 
 /// The key × velocity field, on the generations whose records state a window.
 ///
-/// Read-only: `nord-format` has no setter for a wide zone's window. Clicking a block
+/// Read-only: `drawbar-format` has no setter for a wide zone's window. Clicking a block
 /// still opens its row.
 fn velocity(ui: &mut egui::Ui, state: &mut State, snapshot: &Snapshot) {
     let stated: Vec<(usize, &Zone)> = snapshot
@@ -1861,7 +1861,7 @@ pub fn follow(state: &mut State, id: u64, saved: &Baseline) {
             Fields::V2(fields) => fields.key_table().ok(),
             Fields::V3(_) => None,
         },
-        None => nord_format::from_stream(&mut Cursor::new(saved.bytes()))
+        None => drawbar_format::from_stream(&mut Cursor::new(saved.bytes()))
             .ok()
             .as_ref()
             .and_then(sample)
@@ -2069,7 +2069,7 @@ pub fn capabilities(generation: &str) -> Stands {
 
 /// Where each field the Basic face reads or writes lands in the file.
 ///
-/// Every figure is one of `nord_format`'s own declarations, not a measurement.
+/// Every figure is one of `drawbar_format`'s own declarations, not a measurement.
 pub fn offsets(snapshot: &Snapshot) -> Vec<Offset> {
     let mut rows = vec![Offset {
         at: format!("map+{}", zone::COUNT_AT),
@@ -2120,8 +2120,8 @@ pub fn note_picker(ui: &mut egui::Ui, id: (&str, usize), note: u8) -> Option<u8>
 
 #[cfg(test)]
 mod tests {
-    use nord_format::cbin::Cbin;
-    use nord_format::formats::nsmp;
+    use drawbar_format::cbin::Cbin;
+    use drawbar_format::formats::nsmp;
 
     use super::*;
     use crate::testing::{self, context, Word};
@@ -2208,7 +2208,7 @@ mod tests {
     }
 
     fn table_of(bytes: &[u8]) -> KeyTable {
-        let entity = nord_format::from_stream(&mut Cursor::new(bytes)).unwrap();
+        let entity = drawbar_format::from_stream(&mut Cursor::new(bytes)).unwrap();
         snapshot(&entity).unwrap().unwrap().key_table.unwrap()
     }
 
@@ -2325,7 +2325,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let entity = nord_format::from_stream(&mut Cursor::new(&edited)).unwrap();
+        let entity = drawbar_format::from_stream(&mut Cursor::new(&edited)).unwrap();
         let snapshot = snapshot(&entity).unwrap().unwrap();
         assert_eq!(snapshot.zones[0].top_note, 84);
         let key = snapshot.key_table.unwrap().key(60).unwrap();
@@ -2368,7 +2368,7 @@ mod tests {
     #[test]
     fn a_sample_storing_no_name_offers_none_and_refuses_a_rename() {
         let bytes = testing::nameless_sample_bytes();
-        let entity = nord_format::from_stream(&mut std::io::Cursor::new(&bytes)).unwrap();
+        let entity = drawbar_format::from_stream(&mut std::io::Cursor::new(&bytes)).unwrap();
         let held = snapshot(&entity).unwrap().unwrap();
         assert_eq!(held.max_name_len, None);
         assert_eq!(
@@ -2392,7 +2392,7 @@ mod tests {
             );
         }
         // The wide chain has no map to write, so a key edit is refused.
-        let wide = nord_format::to_bytes(&Entity::Sample(Sample::V3(v3_sample(300)))).unwrap();
+        let wide = drawbar_format::to_bytes(&Entity::Sample(Sample::V3(v3_sample(300)))).unwrap();
         assert!(apply(&wide, &[("key60.gain".into(), "+1.5 dB".into())]).is_err());
     }
 
@@ -2462,7 +2462,7 @@ mod tests {
             Body::Chips(_) => panic!("a sub name is not a chip"),
         }
 
-        let narrow = nord_format::from_stream(&mut Cursor::new(&v2_bytes())).unwrap();
+        let narrow = drawbar_format::from_stream(&mut Cursor::new(&v2_bytes())).unwrap();
         let cell = stated(&narrow).expect("the encoder writes a cat section");
         assert_eq!(cell.label, "Category");
         match cell.body {
@@ -2559,7 +2559,7 @@ mod tests {
     }
 
     fn v2_snapshot() -> Snapshot {
-        let entity = nord_format::from_stream(&mut Cursor::new(&v2_bytes())).unwrap();
+        let entity = drawbar_format::from_stream(&mut Cursor::new(&v2_bytes())).unwrap();
         snapshot(&entity).unwrap().unwrap()
     }
 
@@ -2610,7 +2610,7 @@ mod tests {
         let ctx = context();
         let bytes = v2_bytes();
         let edited = apply(&bytes, &[("key60.gain".into(), "+1.5 dB".into())]).unwrap();
-        let entity = nord_format::from_stream(&mut Cursor::new(&edited)).unwrap();
+        let entity = drawbar_format::from_stream(&mut Cursor::new(&edited)).unwrap();
         let snapshot = snapshot(&entity).unwrap().unwrap();
 
         let mut state = State::default();
@@ -2697,8 +2697,8 @@ mod tests {
     /// 16-byte record per zone high to low, each holding root, top and low notes and
     /// naming its stroke by global id at offset 8.
     fn v3_sample(version: u32) -> Cbin<nsmp::SampleV3> {
-        use nord_format::formats::nsmp::section::{Section4, HDR4, MAP4, STK4};
-        use nord_format::formats::nsmp::zone::Wide;
+        use drawbar_format::formats::nsmp::section::{Section4, HDR4, MAP4, STK4};
+        use drawbar_format::formats::nsmp::zone::Wide;
 
         // `hdr`: the main name at 10, the sub name from 76.
         let mut hdr = vec![0u8; 140];
@@ -2727,7 +2727,7 @@ mod tests {
             }
         };
         Cbin {
-            header: nord_format::cbin::Header::new(nsmp::FORMAT, (0, 0), version),
+            header: drawbar_format::cbin::Header::new(nsmp::FORMAT, (0, 0), version),
             body: nsmp::SampleV3 {
                 sections: vec![
                     Section4 {

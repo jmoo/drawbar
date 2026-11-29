@@ -7,8 +7,8 @@
 
 use std::collections::HashMap;
 
-use nord_format::components::library_id;
-use nord_usb::{Location, ObjectClass};
+use drawbar_format::components::library_id;
+use drawbar_usb::{Location, ObjectClass};
 
 use crate::browser::Kind;
 use crate::device::{occupied, slot_label, DeviceState};

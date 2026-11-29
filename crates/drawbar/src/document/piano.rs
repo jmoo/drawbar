@@ -9,13 +9,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::RangeInclusive;
 
+use drawbar_format::formats::ne5::velocity;
+use drawbar_format::formats::npno::encode::{Kind, ALL_KEYS_DAMPED};
+use drawbar_format::formats::npno::{self, Bank, FINE_TUNE_CENTS_PER_UNIT};
+use drawbar_format::note;
+use drawbar_format::Entity;
+use drawbar_usb::ObjectClass;
 use eframe::egui;
-use nord_format::formats::ne5::velocity;
-use nord_format::formats::npno::encode::{Kind, ALL_KEYS_DAMPED};
-use nord_format::formats::npno::{self, Bank, FINE_TUNE_CENTS_PER_UNIT};
-use nord_format::note;
-use nord_format::Entity;
-use nord_usb::ObjectClass;
 use serde::{Deserialize, Serialize};
 
 use super::capability::{self, Fact, Offset, Stands, State as Cap};
@@ -170,7 +170,7 @@ mod codes {
 
     pub mod banks {
         use super::*;
-        use nord_format::formats::npno::Bank;
+        use drawbar_format::formats::npno::Bank;
         use std::collections::BTreeSet;
 
         pub fn serialize<S: Serializer>(banks: &BTreeSet<Bank>, to: S) -> Result<S::Ok, S::Error> {
@@ -188,7 +188,7 @@ mod codes {
 
     pub mod kind {
         use super::*;
-        use nord_format::formats::npno::encode::Kind;
+        use drawbar_format::formats::npno::encode::Kind;
 
         pub fn serialize<S: Serializer>(kind: &Option<Kind>, to: S) -> Result<S::Ok, S::Error> {
             match kind {
@@ -458,7 +458,7 @@ fn replanned<'a>(mut library: npno::Library<'a>, plan: &Plan) -> Result<npno::Li
 /// is the only slow step, and [`State::start`] keeps it off the frame.
 pub fn materialize(library: &npno::Library<'_>) -> Result<Vec<u8>, String> {
     let edited = library.to_piano().map_err(|e| e.to_string())?;
-    nord_format::to_bytes(&Entity::Piano(edited)).map_err(|e| e.to_string())
+    drawbar_format::to_bytes(&Entity::Piano(edited)).map_err(|e| e.to_string())
 }
 
 /// The bytes a plan makes of the baseline: [`planned`] and then [`materialize`], which
@@ -3483,8 +3483,8 @@ fn offsets() -> Vec<Offset> {
 mod tests {
     use std::io::Cursor;
 
-    use nord_format::formats::npno::synthetic::{take, Build};
-    use nord_usb::wire::Status;
+    use drawbar_format::formats::npno::synthetic::{take, Build};
+    use drawbar_usb::wire::Status;
 
     use super::*;
     use crate::device::{pretend_allocation_unit, Device};
@@ -3563,7 +3563,7 @@ mod tests {
         plan.switch_bank(Bank::Release, false);
 
         let made = rebuild(&saved, &plan).unwrap();
-        let entity = nord_format::from_stream(&mut Cursor::new(&made)).unwrap();
+        let entity = drawbar_format::from_stream(&mut Cursor::new(&made)).unwrap();
         let library = piano(&entity).unwrap().library().unwrap();
         assert_eq!(library.strokes().len(), facts.strokes - 1);
         assert!(
@@ -3573,7 +3573,7 @@ mod tests {
                 .all(|stroke| stroke.bank() != Some(Bank::Release)),
             "a release stroke survived the drop"
         );
-        let was = nord_format::from_stream(&mut Cursor::new(&saved)).unwrap();
+        let was = drawbar_format::from_stream(&mut Cursor::new(&saved)).unwrap();
         assert_eq!(
             library.key_map(),
             piano(&was).unwrap().library().unwrap().key_map(),
@@ -3590,13 +3590,13 @@ mod tests {
     #[test]
     fn a_per_root_layer_drop_leaves_every_other_stroke_where_it_was() {
         let saved = bytes();
-        let before = nord_format::from_stream(&mut Cursor::new(&saved)).unwrap();
+        let before = drawbar_format::from_stream(&mut Cursor::new(&saved)).unwrap();
         let before = piano(&before).unwrap().library().unwrap();
 
         let mut plan = plan();
         plan.roots.insert((60, LAYERS[1]), false);
         let made = rebuild(&saved, &plan).unwrap();
-        let after = nord_format::from_stream(&mut Cursor::new(&made)).unwrap();
+        let after = drawbar_format::from_stream(&mut Cursor::new(&made)).unwrap();
         let after = piano(&after).unwrap().library().unwrap();
 
         assert_eq!(after.strokes().len(), before.strokes().len() - 1);
@@ -3645,7 +3645,7 @@ mod tests {
             .filter(|at| saved[*at] != made[*at])
             .collect();
         assert!(!moved.is_empty(), "the name did not land");
-        let entity = nord_format::from_stream(&mut Cursor::new(&made)).unwrap();
+        let entity = drawbar_format::from_stream(&mut Cursor::new(&made)).unwrap();
         let library = piano(&entity).unwrap().library().unwrap();
         assert_eq!(library.name(), ("Wurly 200A".into(), "Variant".into()));
 
@@ -3780,7 +3780,7 @@ mod tests {
             .windows(4)
             .position(|word| word == b"CNSP")
             .expect("a CNSP body");
-        let entity = nord_format::from_stream(&mut Cursor::new(&base)).unwrap();
+        let entity = drawbar_format::from_stream(&mut Cursor::new(&base)).unwrap();
         let body_len = piano(&entity)
             .unwrap()
             .library()
@@ -3841,7 +3841,7 @@ mod tests {
         plan.switch_layer(LAYERS[0], false);
 
         let made = rebuild(&saved, &plan).unwrap();
-        let entity = nord_format::from_stream(&mut Cursor::new(&made)).unwrap();
+        let entity = drawbar_format::from_stream(&mut Cursor::new(&made)).unwrap();
         let library = piano(&entity).unwrap().library().unwrap();
         for stroke in library.strokes() {
             let held = (stroke.root, stroke.bank_code(), stroke.layer());
@@ -3874,7 +3874,7 @@ mod tests {
             dropped.roots.insert((ROOTS[0], layer), false);
         }
         let made = rebuild(&saved, &dropped).unwrap();
-        let entity = nord_format::from_stream(&mut Cursor::new(&made)).unwrap();
+        let entity = drawbar_format::from_stream(&mut Cursor::new(&made)).unwrap();
         let library = piano(&entity).unwrap().library().unwrap();
         assert_eq!(library.key_root(60).unwrap(), None);
     }
@@ -4096,7 +4096,7 @@ mod tests {
         assert_eq!(plan.tune(&facts, 61), 0, "and no neighbor moved");
 
         let made = rebuild(&saved, &plan).unwrap();
-        let entity = nord_format::from_stream(&mut Cursor::new(&made)).unwrap();
+        let entity = drawbar_format::from_stream(&mut Cursor::new(&made)).unwrap();
         let library = piano(&entity).unwrap().library().unwrap();
         assert_eq!(library.fine_tune(60).unwrap(), -4);
         assert_eq!(library.fine_tune(61).unwrap(), 0);
@@ -4738,7 +4738,7 @@ mod tests {
         );
 
         let made = rebuild(&saved, plan).unwrap();
-        let entity = nord_format::from_stream(&mut Cursor::new(&made)).unwrap();
+        let entity = drawbar_format::from_stream(&mut Cursor::new(&made)).unwrap();
         let library = piano(&entity).unwrap().library().unwrap();
         assert_eq!(library.gain(), -20, "the other edit landed");
         let trims: Vec<i16> = library

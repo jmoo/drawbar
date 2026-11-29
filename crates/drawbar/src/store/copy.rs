@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use nord_usb::FileSource;
+use drawbar_usb::FileSource;
 use toshokan::asynch::Fs;
 use toshokan::io::{Io, IoError, Kind, Lock, Reply, Root};
 use toshokan::RelPath;
@@ -465,7 +465,7 @@ async fn write<F: Fs>(
     {
         return Err(unlike(format!("{path} overlaps what follows it")));
     }
-    let mut crc = nord_format::crc::Crc32Stream::new();
+    let mut crc = drawbar_format::crc::Crc32Stream::new();
     let mut at = 0;
     loop {
         let len = CHUNK.min(entry.len - at);
@@ -540,7 +540,7 @@ pub(super) fn saved(folder: &std::path::Path) -> Vec<u8> {
             Some(bytes) => zip::Entry {
                 name: path.clone(),
                 len: bytes.len() as u64,
-                crc: nord_format::crc::crc32(bytes),
+                crc: drawbar_format::crc::crc32(bytes),
                 modified: None,
             },
             None => zip::Entry {
@@ -571,11 +571,11 @@ mod tests {
         let windows: Vec<toshokan::MemDisk> = (0..WINDOWS).map(|_| disk.process()).collect();
         let held: BTreeSet<RelPath> = windows
             .iter()
-            .map(|window| nord_usb::block_on(hold_window(window)).expect("a lock"))
+            .map(|window| drawbar_usb::block_on(hold_window(window)).expect("a lock"))
             .collect();
         assert_eq!(held.len(), WINDOWS, "each window holds its own");
         let last = disk.process();
-        let why = nord_usb::block_on(hold_window(&last)).expect_err("every lock is held");
+        let why = drawbar_usb::block_on(hold_window(&last)).expect_err("every lock is held");
         assert!(why.contains("16 tabs or windows"), "{why}");
         let freed = window(3);
         windows[3]
@@ -583,7 +583,7 @@ mod tests {
                 name: freed.clone(),
             })
             .unwrap();
-        assert_eq!(nord_usb::block_on(hold_window(&last)), Ok(freed));
+        assert_eq!(drawbar_usb::block_on(hold_window(&last)), Ok(freed));
     }
 
     fn stored(name: &str, at: u64, len: u64) -> Stored {
@@ -744,7 +744,7 @@ mod tests {
     fn a_copy_with_too_long_a_list_of_files_is_refused_for_its_length() {
         let len = u32::try_from(MOST_DIRECTORY + 1).unwrap();
         let archive = end_of_one(len);
-        let refused = nord_usb::block_on(contents(&mut &archive[..])).unwrap_err();
+        let refused = drawbar_usb::block_on(contents(&mut &archive[..])).unwrap_err();
         assert!(refused.contains("list of files is longer"), "{refused}");
     }
 }

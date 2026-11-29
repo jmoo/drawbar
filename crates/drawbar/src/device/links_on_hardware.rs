@@ -3,7 +3,7 @@
 //! unless `DRAWBAR_HARDWARE=1`. `docs/src/reference/testing.md` gives the command.
 //!
 //! ⚠️ A test writes only to the programs [`SPARES`], which must be empty when the run
-//! starts, to the programs of [`SCRATCH`], which the run reads first with nord-cli and puts
+//! starts, to the programs of [`SCRATCH`], which the run reads first with drawbar-cli and puts
 //! back, and to one sample slot under a name of this suite. Each test empties the spares,
 //! puts the scratch programs back where they differ and deletes the suite's samples when
 //! it ends, however it ends.
@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use nord_format::components::library_id;
-use nord_usb::{Location, ObjectClass};
+use drawbar_format::components::library_id;
+use drawbar_usb::{Location, ObjectClass};
 
 use super::hardware::{attached, place, Cli, Rig, ATTACH_LIMIT, HEADER, MARK, SEND_LIMIT};
 use super::{link_offers, standing_of, Linked};
@@ -58,7 +58,7 @@ fn scratch(slot: u32) -> Location {
     at((SCRATCH.0, slot))
 }
 
-/// A program slot as nord-cli reports it: its name and its body's CRC-32.
+/// A program slot as drawbar-cli reports it: its name and its body's CRC-32.
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct Occupant {
     name: String,
@@ -72,7 +72,7 @@ struct Kept {
     file: PathBuf,
 }
 
-/// nord-cli, the run's folder, and the scratch programs as the run found them.
+/// drawbar-cli, the run's folder, and the scratch programs as the run found them.
 struct Bank {
     cli: Cli,
     dir: PathBuf,
@@ -81,12 +81,12 @@ struct Bank {
 
 static BANK: OnceLock<Bank> = OnceLock::new();
 
-/// ⚠️ The first call reads the instrument with nord-cli, so it must come before drawbar
+/// ⚠️ The first call reads the instrument with drawbar-cli, so it must come before drawbar
 /// claims the interface.
 fn bank() -> &'static Bank {
     BANK.get_or_init(|| {
-        let nord = std::env::var("DRAWBAR_HARDWARE_NORD").unwrap_or_else(|_| "nord".into());
-        let cli = Cli(PathBuf::from(nord));
+        let path = std::env::var("DRAWBAR_HARDWARE_CLI").unwrap_or_else(|_| "drawbar-cli".into());
+        let cli = Cli(PathBuf::from(path));
         let dir = std::env::temp_dir().join(format!("drawbar-links-{}", std::process::id()));
         fs::create_dir_all(&dir).expect("the run's folder");
         for slot in SPARES.map(at) {
@@ -223,7 +223,7 @@ impl Bank {
 
 /// Puts back what a test wrote when it ends.
 ///
-/// ⚠️ Declared before the [`Rig`], so the rig releases the instrument first and nord-cli
+/// ⚠️ Declared before the [`Rig`], so the rig releases the instrument first and drawbar-cli
 /// can claim it.
 struct Restores {
     checked: bool,
@@ -529,7 +529,7 @@ fn edit(rig: &mut Rig, id: u64, sets: &[(String, String)]) -> Vec<u8> {
     edited
 }
 
-fn field(bytes: &[u8], path: &str) -> nord_format::fields::Field {
+fn field(bytes: &[u8], path: &str) -> drawbar_format::fields::Field {
     let (fields, _) = crate::fields::apply(bytes, &[]).unwrap_or_else(|why| panic!("{why}"));
     fields
         .into_iter()
@@ -583,7 +583,7 @@ fn l01_a_new_program_is_only_a_hint_at_the_slot_holding_its_bytes_and_saving_que
         assert_eq!(
             held.map(|held| held.crc),
             Some(fresh.crc),
-            "nord-cli reads {} as holding a New program",
+            "drawbar-cli reads {} as holding a New program",
             shown(*slot)
         );
     }
@@ -932,7 +932,7 @@ fn l09_turning_the_model_dial_names_the_piano_there_by_the_hash_of_its_name() {
     drop(rig);
 
     let deps = bank().deps(spare());
-    eprintln!("nord program deps {}:\n{deps}", shown(spare()));
+    eprintln!("drawbar-cli program deps {}:\n{deps}", shown(spare()));
     let row = deps
         .lines()
         .find(|line| line.trim_start().starts_with("pianos"))
@@ -944,7 +944,7 @@ fn l09_turning_the_model_dial_names_the_piano_there_by_the_hash_of_its_name() {
     restores.finish();
 }
 
-fn field_list(bytes: &[u8]) -> Vec<nord_format::fields::Field> {
+fn field_list(bytes: &[u8]) -> Vec<drawbar_format::fields::Field> {
     crate::fields::apply(bytes, &[]).expect("fields").0
 }
 
@@ -958,7 +958,7 @@ fn l10_a_program_placed_on_a_slot_lists_the_sample_it_plays_and_sync_writes_it_f
     let source = std::env::var("DRAWBAR_HARDWARE_SMALL_SAMPLE").map_or_else(
         |_| {
             Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../nord-format/tests/fixtures/demo/drawbar-pad.nsmp")
+                .join("../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp")
         },
         PathBuf::from,
     );
@@ -1008,7 +1008,7 @@ fn l10_a_program_placed_on_a_slot_lists_the_sample_it_plays_and_sync_writes_it_f
     drop(rig);
 
     let deps = bank().deps(spare());
-    eprintln!("nord program deps {}:\n{deps}", shown(spare()));
+    eprintln!("drawbar-cli program deps {}:\n{deps}", shown(spare()));
     let id = format!("{:#010x}", library_id(&sample));
     let names = |line: &str| {
         let line = line.trim();

@@ -1,7 +1,7 @@
 # Open or install drawbar
 
 [Browser](#in-the-browser) · [Windows](#windows) · [macOS](#macos) ·
-[Linux](#linux) · [The `nord` command](#the-nord-command)
+[Linux](#linux) · [The `drawbar-cli` command](#the-drawbar-cli-command)
 
 ## In the browser
 
@@ -52,24 +52,24 @@ With Nix and flakes enabled, you can run the desktop app with
 (Linux also needs the ALSA headers and `pkg-config`).
 [Build from a checkout](../reference/building.md).
 
-## The `nord` command
+## The `drawbar-cli` command
 
-<a class="button" href="https://drawbar.app/download/nord-windows">nord for Windows</a>
-<a class="button" href="https://drawbar.app/download/nord-linux-x86_64">nord for Linux x86-64</a>
-<a class="button" href="https://drawbar.app/download/nord-linux-aarch64">nord for Linux ARM64</a>
+<a class="button" href="https://drawbar.app/download/drawbar-cli-windows">drawbar-cli for Windows</a>
+<a class="button" href="https://drawbar.app/download/drawbar-cli-linux-x86_64">drawbar-cli for Linux x86-64</a>
+<a class="button" href="https://drawbar.app/download/drawbar-cli-linux-aarch64">drawbar-cli for Linux ARM64</a>
 
-On Windows, rename the download `nord.exe` and put it in a directory on your
+On Windows, rename the download `drawbar-cli.exe` and put it in a directory on your
 `PATH`. On Linux, choose the archive for your processor, unpack it, and put
-`nord` on your `PATH`. Earlier versions are on the
-[nord-cli releases](https://github.com/jmoo/drawbar/releases?q=nord-cli-v) page.
+`drawbar-cli` on your `PATH`. Earlier versions are on the
+[drawbar-cli releases](https://github.com/jmoo/drawbar/releases?q=drawbar-cli-v) page.
 
-With Rust installed, use `cargo install nord-cli`. With Nix and flakes enabled,
-try `nix run github:jmoo/drawbar#nord-cli -- --help`. Once installed, follow
-[Start with the nord command](../nord-cli/overview.md).
+With Rust installed, use `cargo install drawbar-cli`. With Nix and flakes enabled,
+try `nix run github:jmoo/drawbar#drawbar-cli -- --help`. Once installed, follow
+[Start with the drawbar-cli command](../drawbar-cli/overview.md).
 
 ## Connecting on Linux
 
-Linux needs a USB permission rule for drawbar and `nord` to reach an instrument.
+Linux needs a USB permission rule for drawbar and `drawbar-cli` to reach an instrument.
 Run these commands once to give access to the user signed in at the computer:
 
 ```sh

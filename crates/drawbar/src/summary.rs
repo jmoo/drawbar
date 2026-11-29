@@ -4,10 +4,10 @@
 //! slot it matches and the library it plays come from its [`Summary`]
 //! ([`crate::workspace::Workspace::evict`]).
 
-use nord_format::fields::Library;
-use nord_format::formats::nsmpproj::build::AudioPath;
-use nord_format::Entity;
-use nord_usb::ObjectClass;
+use drawbar_format::fields::Library;
+use drawbar_format::formats::nsmpproj::build::AudioPath;
+use drawbar_format::Entity;
+use drawbar_usb::ObjectClass;
 
 use crate::browser::Kind;
 use crate::store::LibPath;

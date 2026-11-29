@@ -915,12 +915,12 @@ dependencies = [
  "ab_glyph",
  "base64 0.22.1",
  "blake3",
+ "drawbar-format",
+ "drawbar-usb",
  "eframe",
  "js-sys",
  "libc",
  "muda",
- "nord-format",
- "nord-usb",
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
  "proc-macro2",
@@ -944,6 +944,53 @@ dependencies = [
  "web-sys",
  "windows-sys 0.61.2",
  "zip",
+]
+
+[[package]]
+name = "drawbar-bits-derive"
+version = "0.6.1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "drawbar-cli"
+version = "0.11.0"
+dependencies = [
+ "clap",
+ "dialoguer",
+ "drawbar-format",
+ "drawbar-usb",
+]
+
+[[package]]
+name = "drawbar-format"
+version = "0.11.0"
+dependencies = [
+ "crcxx",
+ "drawbar-bits-derive",
+ "flate2",
+ "libtest-mimic",
+ "serde_json",
+ "thiserror 2.0.20",
+ "zip",
+]
+
+[[package]]
+name = "drawbar-usb"
+version = "0.10.0"
+dependencies = [
+ "drawbar-format",
+ "js-sys",
+ "libtest-mimic",
+ "nusb",
+ "pollster",
+ "thiserror 2.0.20",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -2057,53 +2104,6 @@ name = "nohash-hasher"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2bf50223579dc7cdcfb3bfcacf7069ff68243f8c363f62ffa99cf000a6b9c451"
-
-[[package]]
-name = "nord-bits-derive"
-version = "0.6.1"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "nord-cli"
-version = "0.11.0"
-dependencies = [
- "clap",
- "dialoguer",
- "nord-format",
- "nord-usb",
-]
-
-[[package]]
-name = "nord-format"
-version = "0.11.0"
-dependencies = [
- "crcxx",
- "flate2",
- "libtest-mimic",
- "nord-bits-derive",
- "serde_json",
- "thiserror 2.0.20",
- "zip",
-]
-
-[[package]]
-name = "nord-usb"
-version = "0.10.0"
-dependencies = [
- "js-sys",
- "libtest-mimic",
- "nord-format",
- "nusb",
- "pollster",
- "thiserror 2.0.20",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
 
 [[package]]
 name = "nu-ansi-term"

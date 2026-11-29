@@ -7,9 +7,9 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
+use drawbar_usb::wire::ProgramInfo;
+use drawbar_usb::{Location, ObjectClass};
 use eframe::egui;
-use nord_usb::wire::ProgramInfo;
-use nord_usb::{Location, ObjectClass};
 
 use crate::app::{accent, caption, tint, ui as ui_text, warn};
 use crate::browser::{cell_ink, Act, Browser, Held, Item, Kind, Onto};
@@ -897,7 +897,8 @@ fn fourth(view: &View, at: Location, info: Option<&ProgramInfo>) -> String {
 /// copy shows nothing.
 fn plays(at: Location, workspace: &Workspace, device: &Device) -> Option<String> {
     let entity = crate::device::standing_on(&device.state, workspace, ObjectClass::SetList, at)?;
-    let nord_format::Entity::Song(nord_format::Song::Electro5(song)) = entity.entity.as_deref()?
+    let drawbar_format::Entity::Song(drawbar_format::Song::Electro5(song)) =
+        entity.entity.as_deref()?
     else {
         return None;
     };
@@ -1063,7 +1064,7 @@ mod tests {
     use crate::tabs::Spot;
     use crate::testing::{self, Bench};
     use crate::workspace::{Fresh, Origin};
-    use nord_usb::wire::Status;
+    use drawbar_usb::wire::Status;
 
     /// An instrument with every folder the tab can switch to, and local copies of a set
     /// list and a settings object.

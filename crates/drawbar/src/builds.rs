@@ -8,11 +8,11 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use nord_format::formats::nsmp::codec::Layout;
-use nord_format::formats::nsmp::encode::Predictor;
-use nord_format::formats::nsmpproj::build::{self, AudioPath, Unavailable, Warning};
-use nord_format::formats::nsmpproj::{AudioFile, Project};
-use nord_format::Entity;
+use drawbar_format::formats::nsmp::codec::Layout;
+use drawbar_format::formats::nsmp::encode::Predictor;
+use drawbar_format::formats::nsmpproj::build::{self, AudioPath, Unavailable, Warning};
+use drawbar_format::formats::nsmpproj::{AudioFile, Project};
+use drawbar_format::Entity;
 
 use crate::browser::Kind;
 use crate::folders::Folders;

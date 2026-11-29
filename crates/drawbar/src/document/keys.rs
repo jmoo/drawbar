@@ -3,8 +3,8 @@
 //! bar, and a root marker all sit over the key they name. Nothing here scrolls, pins, or
 //! holds state.
 
+use drawbar_format::note;
 use eframe::egui;
-use nord_format::note;
 
 use crate::app;
 
