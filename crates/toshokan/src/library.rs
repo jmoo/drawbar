@@ -1047,8 +1047,9 @@ impl Library {
     }
 
     /// Takes in what a read derived. The library paths the changed file facts
-    /// name, and those where the entities they changed were bound, are unknown
-    /// until a scan lists them.
+    /// name, those where the entities they changed were bound, and those of
+    /// files of a kept fact's length the last scan read no identity of, are
+    /// unknown until a scan lists them.
     fn absorb_read(&mut self, report: &ReadReport) {
         self.lag_read();
         if !report.anything_new() {
@@ -1057,6 +1058,12 @@ impl Library {
         }
         let moved = self.take_derived();
         self.unrelisted.extend(moved);
+        let unread = self.kept_files().into_iter().filter(|fact| {
+            let scanned = self.scan.files.get(&fact.path);
+            scanned.is_some_and(|file| file.identity.is_none() && file.len == fact.len)
+        });
+        let unread: Vec<RelPath> = unread.map(|fact| fact.path).collect();
+        self.unrelisted.extend(unread);
         self.follow(self.reader.readings().collect());
     }
 
