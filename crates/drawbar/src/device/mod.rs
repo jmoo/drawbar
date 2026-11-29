@@ -736,7 +736,10 @@ impl DeviceState {
         self.keyboard.as_ref().filter(|_| self.connected())
     }
 
-    fn attach(&mut self, card: DeviceCard) {
+    fn attach(&mut self, mut card: DeviceCard) {
+        // Measured in Chrome: WebUSB gives a device with no serial number string an
+        // empty one.
+        card.serial = card.serial.filter(|serial| !serial.is_empty());
         self.keyboard = Some(Keyboard {
             model: card.product.clone(),
             serial: card.serial.clone(),
@@ -4366,6 +4369,29 @@ mod tests {
         heard(&mut bench);
         assert_eq!(held_at(&bench, copy), Some(Spot::at(at(2))));
         assert_eq!(held_at(&bench, original), Some(Spot::at(at(1))));
+    }
+
+    #[test]
+    fn a_keyboard_reporting_an_empty_serial_number_is_one_reporting_none() {
+        let mut bench = crate::testing::Bench::new();
+        let class = ObjectClass::Program;
+        let id = file(&mut bench, "A.ne5p", body());
+        bench
+            .device
+            .pretend_bodies(class, 1, &[Some(("A", print(&body()).crc))]);
+        let unnumbered = bench.device.state.keyboard().cloned().unwrap();
+        assert_eq!(unnumbered.serial, None);
+        let held = Held::new(class, at(1), "", print(&body())).unwrap();
+        bench.workspace.link(id, &unnumbered, held);
+        let linked = |bench: &crate::testing::Bench| {
+            standing_of(&bench.device.state, bench.workspace.get(id).unwrap())
+        };
+        let before = linked(&bench);
+        assert!(before.is_some(), "linked on the keyboard reporting none");
+
+        bench.device.pretend_serial("");
+        assert_eq!(bench.device.state.keyboard(), Some(&unnumbered));
+        assert_eq!(linked(&bench), before);
     }
 
     #[test]
