@@ -4,8 +4,8 @@ drawbar manages the sounds on your Nord keyboard. Copy them to your computer,
 keep them organized and backed up, edit programs and set lists, and build new
 samples and pianos from your own recordings.
 
-![drawbar's whole window with an instrument attached. On the left, This computer holds the Demo sounds folder with drawbar-tine selected, and the instrument's Pianos folder is open below it. In the center, the demo piano drawbar-tine is open on its Key map, Trim to fit, Playback, Velocity layers and Roots. On the right, the inspector shows Selection, Tags, Played by and Room.](assets/screenshot-light.png#gh-light-mode-only)
-![drawbar's whole window with an instrument attached. On the left, This computer holds the Demo sounds folder with drawbar-tine selected, and the instrument's Pianos folder is open below it. In the center, the demo piano drawbar-tine is open on its Key map, Trim to fit, Playback, Velocity layers and Roots. On the right, the inspector shows Selection, Tags, Played by and Room.](assets/screenshot.png#gh-dark-mode-only)
+![drawbar's whole window with an instrument attached. On the left, This computer holds the Demo sounds folder and three programs with Sunday Organ selected, and the instrument's Pianos folder is open below it. In the center, the program Sunday Organ is open on Keyboard & split and Organ, with the split on at C3, the lower part playing piano and the B3 drawbars of Preset 1 at 88 8600 035. On the right, the inspector shows Selection, Tags, Plays and Room.](assets/screenshot-light.png#gh-light-mode-only)
+![drawbar's whole window with an instrument attached. On the left, This computer holds the Demo sounds folder and three programs with Sunday Organ selected, and the instrument's Pianos folder is open below it. In the center, the program Sunday Organ is open on Keyboard & split and Organ, with the split on at C3, the lower part playing piano and the B3 drawbars of Preset 1 at 88 8600 035. On the right, the inspector shows Selection, Tags, Plays and Room.](assets/screenshot.png#gh-dark-mode-only)
 
 drawbar runs in your browser or as a desktop app.
 
