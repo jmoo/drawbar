@@ -221,6 +221,15 @@ fn an_archive_the_bundle_reader_refuses_fails_the_read() {
         err.contains("CRC-32"),
         "refused for the wrong reason: {err}"
     );
+
+    let manifest = Manifest::electro5(204, Vec::new()).to_bytes();
+    let mut lying = archive(&[(manifest::PATH, &manifest), ("One.nd2p", &drum_program())]);
+    lying[30 + manifest::PATH.len()] ^= 0xff;
+    let err = read(lying).unwrap_err();
+    assert!(
+        err.contains("CRC-32"),
+        "a manifest no check reads is still checked against its entry: {err}"
+    );
 }
 
 /// Of two members addressed to one slot, the bank keeps the later one.

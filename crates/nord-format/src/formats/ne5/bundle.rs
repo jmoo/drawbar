@@ -38,11 +38,11 @@ impl Bundle {
 
         for member in &directory.members {
             let name = member.entry.name.clone();
+            let mut buffer = try_with_capacity(member.entry.size as usize, "bytes")?;
+            copy_member(reader, member, &mut buffer)?;
             if name == manifest::PATH {
                 continue;
             }
-            let mut buffer = try_with_capacity(member.entry.size as usize, "bytes")?;
-            copy_member(reader, member, &mut buffer)?;
             let mut cursor = std::io::Cursor::new(buffer);
 
             match from_stream(&mut cursor) {
