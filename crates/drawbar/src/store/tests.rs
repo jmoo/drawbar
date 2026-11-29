@@ -7253,7 +7253,7 @@ fn changes_after_history_a_sync_has_not_brought_wait_apart_until_it_does() {
     ours.refresh();
     let kept = ours.kept("gains the tag “Monday”");
     assert_eq!(kept.kind, KeptKind::Gap);
-    assert_eq!(crate::browser::kept::offers(kept.kind), (true, false));
+    assert_eq!(crate::browser::kept::offers(&kept), (true, false));
     assert_eq!(tagged(&ours), [wears("Grand.ne5p", &["Made"])]);
 
     fs::rename(&away, &snapshot).unwrap();
@@ -7309,7 +7309,7 @@ fn a_run_kept_apart_counts_its_changes_and_offers_dismissal_once_nothing_is_left
         .cloned()
         .expect("the run stays until it is dismissed");
     assert_eq!(left.rows, Vec::new(), "nothing left to review");
-    assert_eq!(crate::browser::kept::offers(left.kind), (true, true));
+    assert_eq!(crate::browser::kept::offers(&left), (true, true));
     here.dismiss_kept(left.run);
     assert!(!here
         .bench
@@ -7490,6 +7490,8 @@ fn a_forgotten_file_change_naming_where_the_asset_is_is_listed_and_taken() {
         reader.dismiss_kept(run);
     }
     let kept = reader.bench.browser.folders.kept().to_vec();
+    let offers: Vec<_> = kept.iter().map(crate::browser::kept::offers).collect();
+    assert_eq!(offers, [(true, false)], "dismissed already: {kept:?}");
     let forgotten = kept
         .iter()
         .flat_map(|kept| kept.rows.iter().map(move |row| (kept.run, row)));

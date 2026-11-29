@@ -2232,12 +2232,18 @@ impl Store {
                 let rows = kept_rows(&kept.changes, held);
                 // A run stays until it is dismissed; anything else goes once nothing
                 // is left to review.
-                let dismissible = kept.kind == super::KeptKind::Run && kept.entries > 0;
-                (dismissible || !rows.is_empty()).then(|| crate::folders::Kept {
+                let dismissible = match kept.kind {
+                    super::KeptKind::Run => kept.entries > 0,
+                    super::KeptKind::Unplaced => true,
+                    super::KeptKind::Gap => false,
+                };
+                let run_left = dismissible && kept.kind == super::KeptKind::Run;
+                (run_left || !rows.is_empty()).then(|| crate::folders::Kept {
                     kind: kept.kind,
                     run: kept.run,
                     title: kept_title(kept, rows.len()),
                     rows,
+                    dismissible,
                 })
             })
             .collect();
