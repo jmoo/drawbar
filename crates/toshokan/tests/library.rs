@@ -640,9 +640,9 @@ through_both!(
     a_forgotten_file_row_whose_record_another_writer_replaced_is_settled,
     a_forgotten_file_row_naming_a_file_another_record_holds_is_hidden_and_the_rest_taken,
     a_run_that_makes_a_record_whose_file_is_gone_lists_it_and_refuses_its_take,
-    a_record_a_forgotten_basis_would_bring_back_with_no_file_is_not_offered,
     a_forgotten_file_shows_only_while_the_folder_holds_it,
     a_gap_shows_only_while_a_take_of_it_can_land,
+    a_gap_that_makes_a_record_with_no_file_is_taken,
     a_restored_folder_makes_the_writer_rekey,
     two_saves_undo_and_redo_one_after_the_other,
     saves_of_one_length_within_the_volumes_time_resolution_stay_in_sync,
@@ -2577,29 +2577,6 @@ fn a_run_that_makes_a_record_whose_file_is_gone_lists_it_and_refuses_its_take<F:
     );
 }
 
-fn a_record_a_forgotten_basis_would_bring_back_with_no_file_is_not_offered<F: Facade>() {
-    let folder = disk();
-    let clock = TestClock::at(1_000);
-    let song = untagged_on_both_copies::<F>(&folder, &clock, |original, song| {
-        original.commit("Delete", |i| i.delete(song)).unwrap();
-        original.commit("Revive", |i| i.revive(song)).unwrap();
-    });
-    let (mut c, _) = F::open(Probe::new(&machine(&folder)), env("c", 3, &clock)).unwrap();
-    c.rescan().unwrap();
-    assert!(
-        forgotten(&c.view()).contains(&(song, What::Created)),
-        "{:?}",
-        c.view().items()
-    );
-    c.commit("Delete", |i| i.delete(song)).unwrap();
-    settle_everything(&mut c);
-    assert_eq!(c.view().items(), [], "every item settled");
-    assert!(
-        c.view().entity(song).is_none(),
-        "not brought back with no file"
-    );
-}
-
 fn a_forgotten_file_shows_only_while_the_folder_holds_it<F: Facade>() {
     let folder = disk();
     let clock = TestClock::at(1_000);
@@ -2647,9 +2624,21 @@ fn a_forgotten_file_shows_only_while_the_folder_holds_it<F: Facade>() {
     assert_eq!(file.map(|file| file.path), Some(path("song.npno")));
 }
 
-/// `a`, which made `song`, and another writer that tagged it “b”, closed, which
-/// compacts it, and tagged it “g”, whose snapshot is then lost: “g” waits in a gap.
+/// [`after_a_lost_snapshot`], tagging `song` “g”.
 fn tagged_after_a_lost_snapshot<F: Facade>(folder: &MemDisk, clock: &TestClock) -> (F, EntityId) {
+    after_a_lost_snapshot(folder, clock, |b: &mut F, song| {
+        b.commit("Tag", |i| i.add(song, TAGS, tag("g"))).unwrap();
+    })
+}
+
+/// `a`, which made `song`, and another writer that tagged it “b”, closed, which
+/// compacts it, and did what `then` does, whose snapshot is then lost: what
+/// `then` did waits in a gap.
+fn after_a_lost_snapshot<F: Facade>(
+    folder: &MemDisk,
+    clock: &TestClock,
+    then: impl FnOnce(&mut F, EntityId),
+) -> (F, EntityId) {
     let (mut a, _) = F::open(Probe::new(&machine(folder)), env("a", 1, clock)).unwrap();
     let song = create(&mut a, "song.npno", b"song");
     let b_root = machine(folder);
@@ -2657,7 +2646,7 @@ fn tagged_after_a_lost_snapshot<F: Facade>(folder: &MemDisk, clock: &TestClock) 
     b.commit("Tag", |i| i.add(song, TAGS, tag("b"))).unwrap();
     b.close().unwrap();
     let (mut b, _) = F::open(Probe::new(&b_root), env("b", 3, clock)).unwrap();
-    b.commit("Tag", |i| i.add(song, TAGS, tag("g"))).unwrap();
+    then(&mut b, song);
     let writers = b.view().writers().to_vec();
     let own = writers.iter().find(|w| w.here == Presence::This);
     let dir = layout().writer(own.unwrap().writer);
@@ -2683,6 +2672,26 @@ fn gap_rows(view: &View) -> Vec<Option<FactChange>> {
     let gaps = view.items().iter().filter(|i| i.kind == ItemKind::Gap);
     gaps.flat_map(|i| i.changes.iter().map(|c| c.change.clone()))
         .collect()
+}
+
+fn a_gap_that_makes_a_record_with_no_file_is_taken<F: Facade>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    let mut made = None;
+    let (mut a, _) = after_a_lost_snapshot(&folder, &clock, |b: &mut F, _| {
+        let committed = b.commit("List", |i| i.create(|e| _ = e.add(TAGS, tag("list"))).0);
+        made = Some(committed.unwrap().created[0]);
+    });
+    let list = made.unwrap();
+    let revive = Some(FactChange::Revive { entity: list });
+    assert!(
+        gap_rows(&a.view()).contains(&revive),
+        "{:?}",
+        a.view().items()
+    );
+    settle_everything(&mut a);
+    assert_eq!(a.view().items(), [], "every item settled");
+    assert_eq!(tags(&a.view(), list), ["list"]);
 }
 
 fn a_gap_shows_only_while_a_take_of_it_can_land<F: Facade>() {

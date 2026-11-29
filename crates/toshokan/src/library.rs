@@ -1359,8 +1359,7 @@ impl Library {
     /// only while a take of it can land: on an entity shown or one the item
     /// brings back, under a key the schema declares with its kind, and of a file,
     /// while the folder holds that file for the entity. The item brings an entity
-    /// back only while it still shows its change to that entity's file, if any,
-    /// and, where only a take settles that, while the entity would have a file.
+    /// back only while it still shows its change to that entity's file, if any.
     /// `None` where that leaves nothing to show and nothing to dismiss.
     fn item(
         &self,
@@ -1375,6 +1374,7 @@ impl Library {
             forgotten: item.forgotten.contains(field),
         });
         let changes: Vec<ItemChange> = changes.collect();
+        let only_taken = |change: &ItemChange| change.forgotten || item.kind == ItemKind::Gap;
         let file_lands = |change: &ItemChange| match &change.change {
             Some(FactChange::File { entity, file }) => {
                 let bound = at.get(&file.path).copied();
@@ -1382,22 +1382,16 @@ impl Library {
             }
             _ => false,
         };
-        let only_taken = |change: &ItemChange| change.forgotten || item.kind == ItemKind::Gap;
-        let file_shown = |change: &ItemChange| !only_taken(change) || file_lands(change);
-        let files_of = |entity: EntityId| {
-            let files = changes.iter();
-            files.filter(move |c| c.entity == entity && c.what == What::File)
-        };
-        let has_file = |entity: EntityId| {
-            files_of(entity).any(file_shown) || !self.folded.file(entity).is_empty()
-        };
-        let revives = |change: &ItemChange, entity: EntityId| {
-            files_of(entity).all(file_shown) && (!only_taken(change) || has_file(entity))
+        let file_shown = |entity: EntityId| {
+            let mut files = changes
+                .iter()
+                .filter(|c| c.entity == entity && c.what == What::File);
+            files.all(|c| !only_taken(c) || file_lands(c))
         };
         let revived: BTreeSet<EntityId> = changes
             .iter()
             .filter_map(|change| match change.change {
-                Some(FactChange::Revive { entity }) if revives(change, entity) => Some(entity),
+                Some(FactChange::Revive { entity }) if file_shown(entity) => Some(entity),
                 _ => None,
             })
             .collect();
@@ -1412,18 +1406,14 @@ impl Library {
                 Some(FactChange::Add { key, .. } | FactChange::Remove { key, .. }) => {
                     shown && self.schema.kind(key) == Some(KeyKind::Set)
                 }
-                Some(FactChange::Delete { .. }) => shown,
-                Some(FactChange::Revive { entity }) => revived.contains(entity),
+                Some(FactChange::Delete { .. } | FactChange::Revive { .. }) => shown,
             }
         };
-        let unplaced = |change: &ItemChange| match change.change {
-            Some(FactChange::Revive { entity }) => !revived.contains(&entity),
-            _ => false,
+        let shown = |change: &ItemChange| match change.change {
+            Some(FactChange::Revive { entity }) => revived.contains(&entity),
+            _ => !only_taken(change) || lands(change),
         };
-        let changes: Vec<ItemChange> = changes
-            .into_iter()
-            .filter(|change| (!only_taken(change) || lands(change)) && !unplaced(change))
-            .collect();
+        let changes: Vec<ItemChange> = changes.into_iter().filter(shown).collect();
         let dismissible = item.kind != ItemKind::Gap && item.entries > 0;
         if changes.is_empty() && !dismissible {
             return None;
