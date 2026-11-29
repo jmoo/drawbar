@@ -106,9 +106,9 @@ change left unfinished by another copy of drawbar, it may ask what to do:
 
 Look in the activity log and in your library for a file named after the slot. It
 holds the sound drawbar copied from the slot before replacing it, and may be the
-only copy. If the library can't take it yet, choose **Show the file** to find
-it, or **Later** to keep it for a writable library. **Discard** deletes the
-recovery copy.
+only copy. Sending it back restores the sound under its old name. If the library
+can't take it yet, choose **Show the file** to find it, or **Later** to keep it
+for a writable library. **Discard** deletes the recovery copy.
 
 ## Kept apart
 
