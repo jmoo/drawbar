@@ -142,6 +142,8 @@ pub enum ItemKind {
 /// dismissed. A run is shown until it is dismissed, with no changes once it
 /// would change nothing; a gap only while it would change something, and
 /// unplaced lines while they would and no dismissal names exactly their `run`.
+/// A change of a gap, or a forgotten basis, is shown only while a take of it
+/// can land: see [`ItemChange::forgotten`].
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Item {
     pub kind: ItemKind,
@@ -171,7 +173,10 @@ pub struct ItemChange {
     /// [`crate::Invalid::Unbindable`].
     pub change: Option<FactChange>,
     /// Shown whatever the merged state holds: the run replaced an earlier own
-    /// write no reader holds any more, so only a take settles it.
+    /// write no reader holds any more, so only a take settles it. Such a change,
+    /// like a gap's, is shown only while its entity is shown or the item brings
+    /// it back, and, of a file, while the last scan found that file at its path
+    /// bound to no other entity.
     pub forgotten: bool,
 }
 

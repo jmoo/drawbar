@@ -125,14 +125,20 @@ pub enum Conflicted {
     File { entity: EntityId },
 }
 
+/// The entity bound to each file in sync or changed outside.
+pub(crate) fn bound_at(bindings: &Bindings) -> BTreeMap<RelPath, EntityId> {
+    let mut at = BTreeMap::new();
+    for (entity, file) in bindings.bound.iter() {
+        if matches!(file.state, FileState::InSync | FileState::ChangedOutside) {
+            at.entry(file.path.clone()).or_insert(*entity);
+        }
+    }
+    at
+}
+
 impl View {
     pub fn new(parts: Parts) -> Self {
-        let mut at = BTreeMap::new();
-        for (entity, file) in parts.bindings.bound.iter() {
-            if matches!(file.state, FileState::InSync | FileState::ChangedOutside) {
-                at.entry(file.path.clone()).or_insert(*entity);
-            }
-        }
+        let at = bound_at(&parts.bindings);
         Self(Arc::new(Shared { parts, at }))
     }
 

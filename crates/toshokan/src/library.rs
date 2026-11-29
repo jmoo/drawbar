@@ -36,14 +36,14 @@ use crate::plan::{FactChange, FileChange, Plan};
 use crate::reader::{ReadReport, Reader, Stamp};
 use crate::recovery::{self, Recovery, Resumed, Settling};
 use crate::report::{
-    By, Change, Committed, Compacted, Emptied, Fork, Gap, HistoryItem, Item, ItemChange, Lag,
-    Local, Mode, Opened, Orphan, Outcome, PathChange, Presence, Refreshed, Rekey, ScanReport,
+    By, Change, Committed, Compacted, Emptied, Fork, Gap, HistoryItem, Item, ItemChange, ItemKind,
+    Lag, Local, Mode, Opened, Orphan, Outcome, PathChange, Presence, Refreshed, Rekey, ScanReport,
     Settled, Start, TrashItem, What, WriterInfo,
 };
 use crate::schema::Schema;
 use crate::trash;
 use crate::undo::{self, Before, Entering, History};
-use crate::view::{FileRef, FileState, Listed, Parts, View};
+use crate::view::{self, FileRef, FileState, Listed, Parts, View};
 use crate::writer::{self, Claimed, Picked, Writer};
 
 pub struct Library {
@@ -1323,11 +1323,12 @@ impl Library {
                 });
             }
         }
+        let at = view::bound_at(&self.bindings);
         let items = derived
             .items
             .iter()
             .flat_map(|(writer, items)| items.iter().map(move |item| (*writer, item)))
-            .map(|(writer, item)| self.item(writer, item))
+            .filter_map(|(writer, item)| self.item(writer, item, &at))
             .collect();
         let parts = Parts {
             folded: self.folded.clone(),
@@ -1341,22 +1342,61 @@ impl Library {
         self.view = View::new(parts);
     }
 
-    /// `item` of `writer`, as the view shows it.
-    fn item(&self, writer: WriterId, item: &derive::Item) -> Item {
+    /// `item` of `writer`, as the view shows it, with the files bound `at` each
+    /// path. A change only a take settles, a forgotten basis or a gap's, shows
+    /// only while a take of it can land: on an entity shown or one the item
+    /// brings back, and of a file, while the folder holds that file for the
+    /// entity. `None` where that leaves nothing to show and nothing to dismiss.
+    fn item(
+        &self,
+        writer: WriterId,
+        item: &derive::Item,
+        at: &BTreeMap<RelPath, EntityId>,
+    ) -> Option<Item> {
         let changes = item.change.iter().map(|(field, (_, _, value))| ItemChange {
             entity: field.entity(),
             what: what_of(field),
             change: fact_change(field, value),
             forgotten: item.forgotten.contains(field),
         });
-        Item {
+        let changes: Vec<ItemChange> = changes.collect();
+        let revived: BTreeSet<EntityId> = changes
+            .iter()
+            .filter_map(|change| match change.change {
+                Some(FactChange::Revive { entity }) => Some(entity),
+                _ => None,
+            })
+            .collect();
+        let lands = |change: &ItemChange| {
+            let shown = self.folded.present(change.entity) || revived.contains(&change.entity);
+            match &change.change {
+                None => false,
+                Some(FactChange::File { entity, file }) => {
+                    let bound = at.get(&file.path).copied();
+                    let bindable =
+                        binding::bindable(*entity, file, &self.scan, &self.unscanned, bound);
+                    shown && bindable.is_ok()
+                }
+                Some(_) => shown,
+            }
+        };
+        let only_taken = |change: &ItemChange| change.forgotten || item.kind == ItemKind::Gap;
+        let changes: Vec<ItemChange> = changes
+            .into_iter()
+            .filter(|change| !only_taken(change) || lands(change))
+            .collect();
+        let dismissible = item.kind != ItemKind::Gap && item.entries > 0;
+        if changes.is_empty() && !dismissible {
+            return None;
+        }
+        Some(Item {
             kind: item.kind,
             run: item.run,
             by: self.by(writer),
             span: item.span,
             entries: item.entries,
-            changes: changes.collect(),
-        }
+            changes,
+        })
     }
 
     fn writer_infos(&self) -> Vec<WriterInfo> {

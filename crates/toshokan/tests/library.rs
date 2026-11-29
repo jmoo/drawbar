@@ -636,6 +636,10 @@ through_both!(
     a_file_change_is_taken_only_while_the_folder_holds_that_file,
     a_run_counts_and_spans_its_entries_whether_or_not_its_branch_compacted,
     a_run_that_would_change_nothing_is_shown_until_dismissed,
+    a_forgotten_basis_shows_only_while_its_entity_does,
+    a_forgotten_file_row_whose_record_another_writer_replaced_is_settled,
+    a_forgotten_file_shows_only_while_the_folder_holds_it,
+    a_gap_shows_only_while_a_take_of_it_can_land,
     a_restored_folder_makes_the_writer_rekey,
     two_saves_undo_and_redo_one_after_the_other,
     saves_of_one_length_within_the_volumes_time_resolution_stay_in_sync,
@@ -2370,6 +2374,226 @@ fn a_run_that_would_change_nothing_is_shown_until_dismissed<F: Facade>() {
     };
     assert_ne!(left.run, run);
     assert_eq!(left.changes.len(), 1, "the other branch is still to review");
+}
+
+/// Takes every change of every item that can be taken, then dismisses every item
+/// that can be dismissed, until a pass settles nothing more.
+fn settle_everything<F: Facade>(library: &mut F) {
+    for _ in 0..8 {
+        let before = library.view().items().to_vec();
+        for item in &before {
+            for change in item.changes.iter().filter_map(|c| c.change.clone()) {
+                let _ = library.commit("Take", |i| i.take(item.run, change));
+            }
+        }
+        let runs: Vec<Run> = library.view().items().iter().map(|i| i.run).collect();
+        for run in runs {
+            let _ = library.commit("Dismiss", |i| i.dismiss(run));
+        }
+        if library.view().items() == before {
+            return;
+        }
+    }
+}
+
+/// A writer that made `song` and tagged it, copied twice and opened on both
+/// copies: one untags it, tags it and untags it again, and closes, which compacts
+/// it; then the other untags it and closes. The first copy's compaction forgets
+/// the tag its untag replaced. Before it closes, the first copy also does what
+/// `then` does to `song`.
+fn untagged_on_both_copies<F: Facade>(
+    folder: &MemDisk,
+    clock: &TestClock,
+    then: impl FnOnce(&mut F, EntityId),
+) -> EntityId {
+    let here = machine(folder);
+    let (mut a, _) = F::open(Probe::new(&here), env("a", 1, clock)).unwrap();
+    let song = create(&mut a, "song.npno", b"song");
+    a.commit("Tag", |i| i.add(song, TAGS, tag("t"))).unwrap();
+    a.close().unwrap();
+    let there = here.cloned();
+    let untag = |library: &mut F| {
+        clock.advance(10);
+        library
+            .commit("Untag", |i| i.remove(song, TAGS, &tag("t")))
+            .unwrap();
+    };
+    let (mut original, _) = F::open(Probe::new(&here), env("a", 10, clock)).unwrap();
+    let (mut copy, _) = F::open(Probe::new(&there), env("a", 11, clock)).unwrap();
+    untag(&mut original);
+    original
+        .commit("Tag", |i| i.add(song, TAGS, tag("t")))
+        .unwrap();
+    untag(&mut original);
+    then(&mut original, song);
+    original.close().unwrap();
+    untag(&mut copy);
+    copy.close().unwrap();
+    song
+}
+
+/// The fields `view`'s items show as a forgotten basis.
+fn forgotten(view: &View) -> Vec<(EntityId, What)> {
+    let changes = view.items().iter().flat_map(|item| &item.changes);
+    let forgotten = changes.filter(|change| change.forgotten);
+    forgotten.map(|c| (c.entity, c.what.clone())).collect()
+}
+
+fn a_forgotten_basis_shows_only_while_its_entity_does<F: Facade>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    let song = untagged_on_both_copies::<F>(&folder, &clock, |_, _| {});
+    let tags_of = (song, What::Field("tags".into()));
+    let (mut c, _) = F::open(Probe::new(&machine(&folder)), env("c", 3, &clock)).unwrap();
+    assert_eq!(forgotten(&c.view()), [tags_of.clone()]);
+    c.commit("Delete", |i| i.delete(song)).unwrap();
+    let (mut d, _) = F::open(Probe::new(&machine(&folder)), env("d", 4, &clock)).unwrap();
+    settle_everything(&mut d);
+    assert_eq!(
+        d.view().items(),
+        [],
+        "every item settled once the song is gone"
+    );
+    c.refresh().unwrap();
+    assert_eq!(c.view().items(), [], "settled for every reader");
+    c.undo().unwrap();
+    d.refresh().unwrap();
+    for view in [c.view(), d.view()] {
+        assert_eq!(
+            forgotten(&view),
+            [tags_of.clone()],
+            "shown again with the song"
+        );
+    }
+    settle_everything(&mut d);
+    assert_eq!(d.view().items(), [], "every item settled by taking");
+}
+
+fn a_forgotten_file_row_whose_record_another_writer_replaced_is_settled<F: Facade>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    let song = untagged_on_both_copies::<F>(&folder, &clock, |original, song| {
+        let held = Expect::Holds(identity(b"song"));
+        original
+            .commit("Rename", |i| i.rename(song, &path("moved.npno"), held))
+            .unwrap();
+    });
+    let (mut c, _) = F::open(Probe::new(&machine(&folder)), env("c", 3, &clock)).unwrap();
+    c.rescan().unwrap();
+    assert_eq!(
+        forgotten(&c.view()),
+        [(song, What::Field("tags".into())), (song, What::File)]
+    );
+    c.commit("Replace", |i| {
+        let (i, _) = i.delete(song).create(|e| {
+            e.adopt(&path("moved.npno"), Expect::Holds(identity(b"song")));
+        });
+        i
+    })
+    .unwrap();
+    let (mut d, _) = F::open(Probe::new(&machine(&folder)), env("d", 4, &clock)).unwrap();
+    d.rescan().unwrap();
+    settle_everything(&mut d);
+    assert_eq!(d.view().items(), [], "every item settled");
+}
+
+fn a_forgotten_file_shows_only_while_the_folder_holds_it<F: Facade>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    let song = untagged_on_both_copies::<F>(&folder, &clock, |original, song| {
+        original.commit("Delete", |i| i.delete(song)).unwrap();
+        original.undo().unwrap();
+    });
+    let (mut c, _) = F::open(Probe::new(&machine(&folder)), env("c", 3, &clock)).unwrap();
+    c.rescan().unwrap();
+    assert!(
+        c.view().entity(song).is_none(),
+        "the merge forgot its create"
+    );
+    assert!(
+        forgotten(&c.view()).contains(&(song, What::File)),
+        "{:?}",
+        c.view().items()
+    );
+    let (mut e, _) = F::open(Probe::new(&machine(&folder)), env("e", 5, &clock)).unwrap();
+    e.rescan().unwrap();
+    let held = Expect::Holds(identity(b"song"));
+    e.commit("Trash", |i| i.trash_file(&path("song.npno"), held))
+        .unwrap();
+    c.rescan().unwrap();
+    settle_everything(&mut c);
+    assert!(c.view().entity(song).is_some(), "taken back");
+    assert_eq!(
+        c.view().items(),
+        [],
+        "every item settled while the file is gone"
+    );
+    e.undo().unwrap();
+    c.rescan().unwrap();
+    if !folder.capabilities(Root::Folder).rename_file {
+        // Where moves copy, the file put back has a new modification time and no
+        // fact has the scan read its identity, so a take of it is still refused.
+        assert_eq!(c.view().items(), []);
+        return;
+    }
+    assert_eq!(
+        forgotten(&c.view()),
+        [(song, What::File)],
+        "shown again with the file"
+    );
+    settle_everything(&mut c);
+    assert_eq!(c.view().items(), [], "every item settled by taking");
+}
+
+fn a_gap_shows_only_while_a_take_of_it_can_land<F: Facade>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    let (mut a, _) = F::open(Probe::new(&machine(&folder)), env("a", 1, &clock)).unwrap();
+    let song = create(&mut a, "song.npno", b"song");
+    let b_root = machine(&folder);
+    let (mut b, _) = F::open(Probe::new(&b_root), env("b", 2, &clock)).unwrap();
+    b.commit("Tag", |i| i.add(song, TAGS, tag("b"))).unwrap();
+    b.close().unwrap();
+    let (mut b, _) = F::open(Probe::new(&b_root), env("b", 3, &clock)).unwrap();
+    b.commit("Tag", |i| i.add(song, TAGS, tag("g"))).unwrap();
+    let writers = b.view().writers().to_vec();
+    let own = writers.iter().find(|w| w.here == Presence::This);
+    let dir = layout().writer(own.unwrap().writer);
+    drop(b);
+    let snapshots = folder
+        .files(Root::Folder)
+        .into_keys()
+        .filter(|path| path.parent().as_ref() == Some(&dir) && path.as_str().contains("snapshot-"));
+    for path in snapshots.collect::<Vec<_>>() {
+        folder
+            .perform(Io::Remove {
+                root: Root::Folder,
+                path,
+            })
+            .unwrap();
+    }
+    let gap_rows = |view: &View| -> Vec<Option<FactChange>> {
+        let gaps = view.items().iter().filter(|i| i.kind == ItemKind::Gap);
+        gaps.flat_map(|i| i.changes.iter().map(|c| c.change.clone()))
+            .collect()
+    };
+    a.refresh().unwrap();
+    assert_eq!(gap_rows(&a.view()), [Some(added(song, "g"))]);
+    a.commit("Delete", |i| i.delete(song)).unwrap();
+    settle_everything(&mut a);
+    assert_eq!(
+        a.view().items(),
+        [],
+        "every item settled once the song is gone"
+    );
+    a.undo().unwrap();
+    assert_eq!(
+        gap_rows(&a.view()),
+        [Some(added(song, "g"))],
+        "shown again with the song"
+    );
+    settle_everything(&mut a);
+    assert_eq!(a.view().items(), [], "every item settled by taking");
 }
 
 fn copy_folder(folder: &MemDisk) -> MemDisk {

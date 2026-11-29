@@ -247,6 +247,12 @@ and a dismissal does not hide it. Only an intent that takes a run of that writer
 on that field settles it; a write that merely names the run's write, by a writer
 that had not seen the fork, does not.
 
+A change only a take settles, a gap's or a forgotten basis, is shown only while a
+take of it can land: while the merged state shows its entity or the same item
+brings the entity back, and, of a file, while the last scan found that file at
+its path, bound to no other entity. It is shown again once that holds again. An
+item left with nothing to show and no entry to dismiss is not shown.
+
 ### What a reader holds
 
 A reader derives what it shows from the files it sees and nothing else: every
@@ -1014,6 +1020,8 @@ system.
 - A reader finds every fork point from the files, whichever branch's files it
   sees first, but for a fork inside a segment.
 - A run stays shown until it is dismissed or its files go.
+- Every item shown can be settled: taking what it shows and dismissing it leaves
+  no item.
 - A step by one branch of a forked writer changes no merged value, except on a
   field shown as a forgotten basis.
 - A replaced value or removed member never comes back without a conflict, also
