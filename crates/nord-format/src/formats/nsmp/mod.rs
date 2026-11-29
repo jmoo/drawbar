@@ -7,8 +7,8 @@
 //!
 //! Strokes are kept as stored, so this module reads and rewrites instruments
 //! byte-exactly and can retune, rename and remap them in either chain without touching
-//! the audio. The [`codec`] decodes that audio in every generation; it is one codec in
-//! three sets of units, and a caller selects the units with [`codec::Layout`].
+//! the audio. The [`codec`] describes that audio's stream in every generation; it is one
+//! format in three sets of units, and a caller selects the units with [`codec::Layout`].
 //! [`encode`] builds a new instrument from PCM in all three generations.
 //!
 //! [`Index`] reads the zones and the position of each zone's stroke without reading the
@@ -16,7 +16,7 @@
 //! answers outside the audio, and [`Index::patch`] saves an edited one as a few
 //! replaced sections.
 
-/// A zone and the stroke stream that plays it, ready for [`codec::decode`].
+/// A zone and the stroke stream that plays it.
 pub struct ZoneAudio<'a> {
     pub root_key: u8,
     pub top_note: u8,
@@ -122,13 +122,6 @@ impl Chain {
 
     /// Whether the `hdr` carries an instrument name.
     pub const fn names_instrument(self) -> bool {
-        !matches!(self, Chain::Early)
-    }
-
-    /// Whether a looped stroke also sets the mark bit on the record its directory
-    /// points at. [`Chain::Early`] never does; the pointer alone marks the loop, so a
-    /// reader that requires the flag rejects those libraries.
-    pub const fn flags_the_marked_record(self) -> bool {
         !matches!(self, Chain::Early)
     }
 }
@@ -470,10 +463,10 @@ impl Cbin<SampleV3> {
     /// Every stroke's encoded stream with its offset from the start of the body, in
     /// file order.
     ///
-    /// The offset is the base the stroke's own [`codec::Directory`] is written
+    /// The offset is the base the stroke's own word directory is written
     /// against, so a caller checking those pointers needs it as well as the payload.
-    /// Decode the streams with
-    /// [`codec::Layout::from_version(self.header.version)`](codec::Layout::from_version).
+    /// The streams' units are
+    /// [`codec::Layout::from_version(self.header.version)`](codec::Layout::from_version)'s.
     pub fn stroke_streams(&self) -> Vec<(usize, &[u8])> {
         self.placed()
             .filter(|(_, _, s)| s.is(section::STK4))
@@ -481,7 +474,7 @@ impl Cbin<SampleV3> {
             .collect()
     }
 
-    /// One zone's encoded stream, in [`Self::zones`] order. Decode it with
+    /// One zone's encoded stream, in [`Self::zones`] order, in the units of
     /// [`codec::Layout::from_version(self.header.version)`](codec::Layout::from_version).
     ///
     /// Paired by the global id the zone record names, so it is safe on library
@@ -651,7 +644,7 @@ impl Cbin<Sample> {
     /// Every stroke's encoded stream with its offset from the start of the body, in
     /// file order.
     ///
-    /// The offset is the base the stroke's own [`codec::Directory`] is written
+    /// The offset is the base the stroke's own word directory is written
     /// against, so a caller checking those pointers needs it as well as the payload.
     pub fn stroke_streams(&self) -> Vec<(usize, &[u8])> {
         self.placed()
@@ -660,8 +653,7 @@ impl Cbin<Sample> {
             .collect()
     }
 
-    /// One zone's encoded stream, in [`Self::zones`] order, ready for
-    /// [`codec::decode`].
+    /// One zone's encoded stream, in [`Self::zones`] order.
     ///
     /// Paired by stroke id like [`Self::strokes`], so it is safe on library content
     /// that the editor did not build in a single pass.

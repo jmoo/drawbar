@@ -10,8 +10,8 @@ tables below to check your file, your USB connection and your browser separately
 |---|---|
 | Electro 5 programs, live slots, songs and settings | View, edit and transfer. Tested on the Electro 5. |
 | Stage 2, 3 and 4 programs and live slots, and Stage 3 and 4 presets | View and edit. Support comes from documentation and specimen files. These edits have yet to be tested on the instruments. |
-| Sample instruments (`.nsmp`, `.nsmp3`, `.nsmp4`) | Listen, edit zones, extract WAVs and transfer. The app builds v2 files from WAVs or Sample Editor projects. V2 playback has been tested. Files encoded as v3 or v4 have not been played on an instrument. |
-| Piano libraries (`.npno`) | Listen, trim, rename, tune, map keys and build from WAVs, including loops. The CLI can also split and re-encode libraries. [Hardware playback results](#piano-libraries) |
+| Sample instruments (`.nsmp`, `.nsmp3`, `.nsmp4`) | Edit zones and transfer. The app builds v2 files from WAVs or Sample Editor projects. V2 playback has been tested. Files encoded as v3 or v4 have not been played on an instrument. |
+| Piano libraries (`.npno`) | Trim, rename, tune, map keys and build from WAVs, including loops. The CLI can also split libraries. [Hardware playback results](#piano-libraries) |
 | Electro 5 program and song bundles (`.ne5pbundle`, `.ne5tbundle`) | Import and export uncompressed bundles in the form Nord Sound Manager writes. Sound Manager opens drawbar's bundles and sends them to the instrument. Bundles from the instrument match those made by nord-cli. Sending a drawbar-built piano or sample *inside* a bundle remains untested. |
 | Other recognized Nord files | Keep and copy the original file byte for byte. Editing depends on the format. |
 
@@ -43,12 +43,12 @@ instrument's own name and is read-only.
 All of these recent desktop browsers can open files and keep a library for
 drawbar.app. Choose a browser by what else you want to connect.
 
-| Browser | Nord over USB | Folder on disk | MIDI input |
-|---|---|---|---|
-| Chrome or Edge | Yes | Yes | Yes |
-| Brave | Yes | With setting enabled | Yes |
-| Firefox | No | No | Yes, with permission |
-| Safari | No | No | No |
+| Browser | Nord over USB | Folder on disk |
+|---|---|---|
+| Chrome or Edge | Yes | Yes |
+| Brave | Yes | With setting enabled |
+| Firefox | No | No |
+| Safari | No | No |
 
 To open a folder in Brave, enable `brave://flags/#file-system-access-api`.
 Outside Chrome, moving a file in that folder copies it, which takes longer for
@@ -59,18 +59,11 @@ the site's library, unless drawbar.app is added to the Home Screen. The Home
 Screen app has storage of its own. Other browsers may clear site data when space is low unless they have
 granted persistent storage. [Back up the library or move it to another browser](../drawbar/backup.md#keeping-a-copy-in-the-browser).
 
-## MIDI controllers
-
-Listening for MIDI lets you play the sample or piano open in drawbar through
-the computer. The desktop app listens on all available MIDI inputs. In a
-browser, the table above shows where the option is available.
-[Set up a controller](../drawbar/overview.md#midi-controllers).
-
 ## Piano libraries
 
 On an Electro 5 running OS 2.04, both 5.x and 6.x piano libraries play, built
-from drawbar's rules or with a 6.x template. Trimmed, newly built and
-re-encoded libraries have played in mono and stereo across their covered keys.
+from drawbar's rules or with a 6.x template. Trimmed and newly built
+libraries have played in mono and stereo across their covered keys.
 
 - **Touch.** The displayed velocity ranges are for the Electro 5. A 6.x library
   built without a template switched layers within two velocity steps of the

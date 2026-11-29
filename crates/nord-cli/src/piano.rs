@@ -1,7 +1,7 @@
 //! `nord piano`: the verbs that apply only to a piano library file.
 //!
 //! `edit`, `trim` and `split` copy every stroke they keep byte for byte. Only `build`
-//! and `rebuild` encode audio.
+//! encodes audio.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -21,30 +21,20 @@ use nord_format::Entity;
 use crate::edit::{write_edit, write_file};
 use crate::ui::Ui;
 
-/// A bank named as [`Bank::name`] spells it, from the names `offered`.
-fn bank_parser(
-    offered: impl IntoIterator<Item = PossibleValue>,
-) -> impl TypedValueParser<Value = Bank> {
-    PossibleValuesParser::new(offered).try_map(|name| {
+/// The banks a trim can drop, named as [`Bank::name`] spells them. Dropping the attack
+/// bank would leave silence, so it is not offered.
+fn droppable_bank() -> impl TypedValueParser<Value = Bank> {
+    PossibleValuesParser::new([
+        PossibleValue::new(Bank::Resonance.name())
+            .help("The pedal-down resonance set, which the larger libraries add"),
+        PossibleValue::new(Bank::Release.name()).help("The note-off sample"),
+    ])
+    .try_map(|name| {
         Bank::ALL
             .into_iter()
             .find(|bank| bank.name() == name)
             .ok_or_else(|| format!("{name} is not a bank"))
     })
-}
-
-fn any_bank() -> impl TypedValueParser<Value = Bank> {
-    bank_parser(Bank::ALL.map(|bank| PossibleValue::new(bank.name())))
-}
-
-/// The banks a trim can drop. Dropping the attack bank would leave silence, so it is
-/// not offered.
-fn droppable_bank() -> impl TypedValueParser<Value = Bank> {
-    bank_parser([
-        PossibleValue::new(Bank::Resonance.name())
-            .help("The pedal-down resonance set, which the larger libraries add"),
-        PossibleValue::new(Bank::Release.name()).help("The note-off sample"),
-    ])
 }
 
 #[derive(Args)]
@@ -60,34 +50,6 @@ pub struct InspectArgs {
     /// List every covered key with the root it plays and its fine tune.
     #[arg(long)]
     pub keys: bool,
-}
-
-#[derive(Args)]
-pub struct DecodeArgs {
-    /// The piano library to read.
-    #[arg(value_name = "FILE")]
-    pub file: PathBuf,
-
-    /// The stroke's index in the directory. An alternative to `--key`.
-    #[arg(long, value_name = "N", conflicts_with = "key")]
-    pub stroke: Option<usize>,
-
-    /// A key the library covers: a name (`C4`, `F#3`) or 0-127. Narrow the strokes
-    /// it selects with `--layer` and `--bank`.
-    #[arg(long, value_name = "KEY")]
-    pub key: Option<String>,
-
-    /// Velocity layer, 0 being the loudest recording of the root.
-    #[arg(long, value_name = "N", requires = "key")]
-    pub layer: Option<u8>,
-
-    #[arg(long, value_name = "BANK", value_parser = any_bank(), requires = "key")]
-    pub bank: Option<Bank>,
-
-    /// Where to write the WAV. Frames come out at the rate the instrument plays
-    /// them, with no gain applied.
-    #[arg(short, long, value_name = "WAV")]
-    pub out: PathBuf,
 }
 
 #[derive(Args)]
@@ -275,25 +237,10 @@ fn kind_parser() -> impl TypedValueParser<Value = encode::Kind> {
 }
 
 #[derive(Args)]
-pub struct RebuildArgs {
-    /// The piano library to re-encode from its own audio.
-    #[arg(value_name = "FILE")]
-    pub file: PathBuf,
-
-    /// Where to write the result.
-    #[arg(short, long, value_name = "FILE")]
-    pub out: PathBuf,
-}
-
-#[derive(Args)]
 pub struct VerifyArgs {
     /// The piano libraries to check.
     #[arg(required = true, value_name = "FILE")]
     pub files: Vec<PathBuf>,
-
-    /// Also decode every stroke, checking each block against the one before it.
-    #[arg(long)]
-    pub deep: bool,
 }
 
 #[derive(Args)]
@@ -536,97 +483,6 @@ fn key_span(keys: &[u8]) -> String {
     }
 }
 
-pub fn decode(ui: &Ui, args: DecodeArgs) -> Result<(), String> {
-    let (_, piano) = read(&args.file)?;
-    let library = piano.library().map_err(|e| e.to_string())?;
-
-    let chosen = match (args.stroke, &args.key) {
-        (Some(index), _) => {
-            let stroke = library.strokes().get(index).ok_or_else(|| {
-                format!(
-                    "stroke {index} is outside 0..{}",
-                    library.strokes().len().saturating_sub(1)
-                )
-            })?;
-            (index, stroke)
-        }
-        (None, Some(spec)) => {
-            let key = note::parse(spec)?;
-            let root = library
-                .key_root(key)
-                .map_err(|e| format!("--key {spec}: {e}"))?
-                .ok_or_else(|| format!("{} is not a key this library covers", note::name(key)))?;
-            let matching: Vec<(usize, _)> = library
-                .strokes()
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.root == root)
-                .filter(|(_, s)| args.layer.is_none_or(|l| s.layer() == l))
-                .filter(|(_, s)| args.bank.is_none_or(|b| s.bank_code() == b.code()))
-                .collect();
-            match matching.len() {
-                0 => {
-                    return Err(format!(
-                        "no stroke plays {} with that bank and layer",
-                        note::name(key)
-                    ))
-                }
-                1 => matching[0],
-                _ => {
-                    let listing: Vec<String> = matching
-                        .iter()
-                        .map(|(i, s)| {
-                            format!("{i}: {} layer {}", bank_label(s.bank_code()), s.layer())
-                        })
-                        .collect();
-                    return Err(format!(
-                        "{} selects {} strokes; narrow it with --bank/--layer, or name one \
-                         with --stroke:\n  {}",
-                        note::name(key),
-                        matching.len(),
-                        listing.join("\n  ")
-                    ));
-                }
-            }
-        }
-        (None, None) => return Err("give --stroke N or --key KEY".into()),
-    };
-
-    let (index, stroke) = chosen;
-    let audio = codec::decode(stroke, library.channels()).map_err(|e| e.to_string())?;
-    let wav = nord_format::wav::pcm16(&audio.interleaved(), codec::RATE, library.channels())
-        .map_err(|e| e.to_string())?;
-    write_file(ui, &args.out, &wav)?;
-
-    let peak = audio
-        .lanes
-        .iter()
-        .flatten()
-        .map(|s| i32::from(*s).abs())
-        .max()
-        .unwrap_or(0);
-    ui.out(format!(
-        "  stroke {index}  root {}  {}  layer {}  keys {}",
-        note::name(stroke.root),
-        bank_label(stroke.bank_code()),
-        stroke.layer(),
-        key_span(&library.keys_for(stroke.root)),
-    ));
-    ui.out(format!(
-        "  {} frames, {:.3} s, {} channel(s) at {} Hz; peak {peak}, no gain applied",
-        audio.frames(),
-        audio.seconds(),
-        library.channels(),
-        codec::RATE,
-    ));
-    ui.out(ui.dim(format!(
-        "  {} repeated sample(s) checked against the block before, {} block(s)",
-        audio.overlap_checked,
-        stroke.blocks(),
-    )));
-    Ok(())
-}
-
 pub fn edit(ui: &Ui, args: EditArgs) -> Result<(), String> {
     let (original, piano) = read(&args.file)?;
     let mut library = piano.library().map_err(|e| e.to_string())?;
@@ -847,61 +703,24 @@ fn parse_range(spec: &str) -> Result<(u8, u8), String> {
     Ok((lo, hi))
 }
 
-/// Rebuild each library from its model and compare, and with `--deep` decode every
-/// stroke it holds.
+/// Rebuild each library from its model and compare.
 pub fn verify(ui: &Ui, args: VerifyArgs) -> Result<(), String> {
-    let mut total = Counted::default();
-    let checked = crate::file::check_each(ui, &args.files, "file(s) did not check out", |path| {
-        match verify_one(path, args.deep) {
-            Ok(counted) => {
-                total.strokes += counted.strokes;
-                total.frames += counted.frames;
-                total.overlap += counted.overlap;
-                Ok(format!(
-                    "ok     {} ({})",
-                    path.display(),
-                    counted.line(args.deep)
-                ))
-            }
+    crate::file::check_each(
+        ui,
+        &args.files,
+        "file(s) did not check out",
+        |path| match verify_one(path) {
+            Ok(line) => Ok(format!("ok     {} ({line})", path.display())),
             Err(line) => Err(format!(
                 "{} {} ({line})",
                 ui.danger("FAILED"),
                 path.display()
             )),
-        }
-    });
-    if args.deep {
-        ui.note(format!(
-            "{} stroke(s), {} frame(s) decoded, {} repeated sample(s) matched the block \
-             before",
-            total.strokes, total.frames, total.overlap
-        ));
-    }
-    checked
+        },
+    )
 }
 
-#[derive(Default)]
-struct Counted {
-    strokes: usize,
-    frames: usize,
-    overlap: usize,
-    bytes: usize,
-}
-
-impl Counted {
-    fn line(&self, deep: bool) -> String {
-        if deep {
-            format!(
-                "{} bytes, {} stroke(s), {} frame(s), {} repeated sample(s) matched",
-                self.bytes, self.strokes, self.frames, self.overlap
-            )
-        } else {
-            format!("{} bytes, {} stroke(s)", self.bytes, self.strokes)
-        }
-    }
-}
-
-fn verify_one(path: &Path, deep: bool) -> Result<Counted, String> {
+fn verify_one(path: &Path) -> Result<String, String> {
     let (original, piano) = read(path)?;
     let library = piano.library().map_err(|e| e.to_string())?;
     let rebuilt = to_bytes(&library, path)?;
@@ -913,26 +732,11 @@ fn verify_one(path: &Path, deep: bool) -> Result<Counted, String> {
             rebuilt.len()
         ));
     }
-    let mut counted = Counted {
-        strokes: library.strokes().len(),
-        bytes: original.len(),
-        ..Counted::default()
-    };
-    if deep {
-        for stroke in library.strokes() {
-            let audio = codec::decode(stroke, library.channels())
-                .map_err(|e| format!("{stroke:?}: {e}"))?;
-            if audio.clipped > 0 {
-                return Err(format!(
-                    "{stroke:?}: {} sample(s) fell outside the 16-bit range",
-                    audio.clipped
-                ));
-            }
-            counted.frames += audio.frames();
-            counted.overlap += audio.overlap_checked;
-        }
-    }
-    Ok(counted)
+    Ok(format!(
+        "{} bytes, {} stroke(s)",
+        original.len(),
+        library.strokes().len()
+    ))
 }
 
 pub fn split(ui: &Ui, args: SplitArgs) -> Result<(), String> {
@@ -1406,65 +1210,6 @@ fn damper_reach(top: u8) -> String {
     }
 }
 
-pub fn rebuild(ui: &Ui, args: RebuildArgs) -> Result<(), String> {
-    refuse_in_place(&args.file, &args.out)?;
-    let (original, piano) = read(&args.file)?;
-    let library = piano.library().map_err(|e| e.to_string())?;
-    let again = encode::rebuild(&library).map_err(|e| e.to_string())?;
-
-    ui.out(ui.dim(format!(
-        "  {:>5} {:>6} {:>10} {:>5} {:>7}  blocks",
-        "index", "root", "bank", "layer", "blocks"
-    )));
-    let mut exact = 0usize;
-    let mut restated = 0usize;
-    let mut recoded = 0usize;
-    for (index, (stroke, coded)) in library.strokes().iter().zip(&again.strokes).enumerate() {
-        restated += coded.restated;
-        recoded += coded.recoded();
-        exact += usize::from(coded.identical == coded.blocks);
-        ui.out(format!(
-            "  {index:>5} {:>6} {:>10} {:>5} {:>7}  {}",
-            note::name(stroke.root),
-            bank_label(stroke.bank_code()),
-            stroke.layer(),
-            coded.blocks,
-            match (coded.restated, coded.recoded()) {
-                (0, 0) => "exact".to_string(),
-                (n, 0) => format!("{n} restating the attenuation"),
-                (0, n) => format!("{} {n} coded differently", ui.danger("!")),
-                (n, m) => format!(
-                    "{} {n} restating the attenuation, {m} coded differently",
-                    ui.danger("!")
-                ),
-            }
-        ));
-    }
-
-    let bytes = to_bytes(&again.library, &args.file)?;
-    write_file(ui, &args.out, &bytes)?;
-    ui.out(format!(
-        "  {exact} of {} stroke(s) came back byte for byte",
-        again.strokes.len()
-    ));
-    report_size(ui, original.len(), bytes.len());
-    if restated > 0 {
-        ui.note(format!(
-            "{restated} block(s) declare a different attenuation. The original encoder \
-             measured that value independently of the stored frames, and decoding never \
-             reads it"
-        ));
-    }
-    if recoded > 0 {
-        ui.note(format!(
-            "{} {recoded} block(s) came back with different residuals, width or order; \
-             this library was not encoded the way this tool encodes one",
-            ui.danger("warning:")
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1548,14 +1293,6 @@ mod tests {
         assert_eq!(trim("resonance"), Ok(vec![Bank::Resonance]));
         assert_eq!(trim("release"), Ok(vec![Bank::Release]));
         assert_eq!(trim("attack"), Err(clap::error::ErrorKind::InvalidValue));
-
-        for bank in Bank::ALL {
-            let decode = ["decode", "in.npno", "--key", "C4", "-o", "a.wav"];
-            match piano(&[&decode[..], &["--bank", bank.name()]].concat()) {
-                Ok(crate::PianoAction::Decode(args)) => assert_eq!(args.bank, Some(bank)),
-                _ => panic!("--bank {bank} did not parse"),
-            }
-        }
     }
 
     fn wav(root: u8, bank: Bank, layer: LayerTag) -> StrokeFile<'static> {
@@ -1784,7 +1521,8 @@ mod tests {
         // The cuts above go through the build's own cleaning and shaping, so what the
         // take holds is checked against the take itself too: each region's stroke, as
         // long as the region or up to its loop's end and padded to a whole block, with
-        // the loop where it was, and each attack as loud as the region recorded.
+        // the loop where it was, and each attack handed to the encoder as loud as the
+        // region recorded.
         let (_, piano) = read(&dir.join("take.npno")).unwrap();
         let library = piano.library().unwrap();
         let block =
@@ -1816,23 +1554,16 @@ mod tests {
                 .expect("no frame is lost");
             assert!(padding < block as u32, "{padding} frames past the region");
         }
-        let loudest = |left: &mut dyn Iterator<Item = f64>| {
-            let power: Vec<f64> = left.map(|v| v * v).collect();
-            let most = power
-                .windows(codec::RATE as usize / 100)
-                .map(|w| w.iter().sum::<f64>())
-                .fold(0.0, f64::max);
-            10.0 * most.log10()
-        };
+        let recordings = take_recordings(&path, Version::V5, false);
         for (stroke, start, frames) in [(0, 100, 6_900), (2, 9_000, 8_000)] {
-            let found = &library.strokes()[stroke];
-            let decoded = codec::decode(found, library.channels()).unwrap();
-            let built = loudest(&mut decoded.lanes[0].iter().map(|&v| f64::from(v)));
+            let built =
+                loudest(&recording_for(&recordings, &library.strokes()[stroke]).channels[0]);
             let recorded = loudest(
-                &mut audio.samples[2 * start..2 * (start + frames)]
+                &audio.samples[2 * start..2 * (start + frames)]
                     .iter()
                     .step_by(2)
-                    .map(|&v| f64::from(v) * 32_767.0),
+                    .map(|&v| (f64::from(v) * 32_767.0) as i16)
+                    .collect::<Vec<_>>(),
             );
             assert!(
                 (built - recorded).abs() < 0.5,
@@ -2076,24 +1807,68 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Each stroke of the library at `path`: its peak, and the decibels it plays at, the
-    /// most power any 10 ms of it holds less its trim, as the level rule measures it.
-    fn stroke_levels(path: &Path) -> Vec<(i16, f64)> {
+    /// The most power any 10 ms of `lane` holds, in decibels.
+    fn loudest(lane: &[i16]) -> f64 {
+        let power = lane
+            .windows(codec::RATE as usize / 100)
+            .map(|window| window.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>())
+            .fold(0.0, f64::max);
+        10.0 * power.log10()
+    }
+
+    /// What the build of the take at `path` hands the encoder.
+    fn take_recordings(path: &Path, version: Version, leveled: bool) -> Vec<encode::Recording> {
+        let names = [path.display().to_string()];
+        let takes = [crate::wav::take(path).unwrap()];
+        take_strokes(&Ui::piped(), &names, &takes, version, leveled)
+            .unwrap()
+            .iter()
+            .map(|prepared| prepared.recording().unwrap().0)
+            .collect()
+    }
+
+    /// What the build of the directory of WAVs at `dir` hands the encoder.
+    fn file_recordings(dir: &Path, version: Version) -> Vec<encode::Recording> {
+        let files = stroke_files(dir).unwrap();
+        let values = layer_values(&files, version).unwrap();
+        let count = files.len();
+        recordings(
+            &Ui::piped(),
+            &files,
+            values,
+            vec![1.0; count],
+            vec![None; count],
+        )
+        .unwrap()
+        .0
+    }
+
+    /// The recording `stroke` was encoded from.
+    fn recording_for<'a>(
+        recordings: &'a [encode::Recording],
+        stroke: &npno::Stroke<'_>,
+    ) -> &'a encode::Recording {
+        recordings
+            .iter()
+            .find(|r| {
+                (r.root, Some(r.bank), r.layer) == (stroke.root, stroke.bank(), stroke.layer())
+            })
+            .expect("every stroke is encoded from a recording")
+    }
+
+    /// Each stroke of the library at `path`, encoded from `recordings`: the peak of its
+    /// recording, and the decibels it plays at, the loudest 10 ms of that recording
+    /// less its stored trim, as the level rule measures it.
+    fn stroke_levels(path: &Path, recordings: &[encode::Recording]) -> Vec<(i16, f64)> {
         let (_, piano) = read(path).unwrap();
         let library = piano.library().unwrap();
         library
             .strokes()
             .iter()
             .map(|stroke| {
-                let audio = codec::decode(stroke, library.channels()).unwrap();
-                let lane = &audio.lanes[0];
+                let lane = &recording_for(recordings, stroke).channels[0];
                 let peak = lane.iter().map(|v| v.saturating_abs()).max().unwrap();
-                let power = lane
-                    .windows(codec::RATE as usize / 100)
-                    .map(|window| window.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>())
-                    .fold(0.0, f64::max);
-                let level = 10.0 * power.log10();
-                (peak, level - f64::from(stroke.trim()) / 10.0)
+                (peak, loudest(lane) - f64::from(stroke.trim()) / 10.0)
             })
             .collect()
     }
@@ -2136,8 +1911,14 @@ mod tests {
         build_from(&path, &dir.join("take.npno")).unwrap();
         build_from(&dir.join("cuts"), &dir.join("cuts.npno")).unwrap();
 
-        let raised = stroke_levels(&dir.join("take.npno"));
-        let unraised = stroke_levels(&dir.join("cuts.npno"));
+        let raised = stroke_levels(
+            &dir.join("take.npno"),
+            &take_recordings(&path, Version::V6, true),
+        );
+        let unraised = stroke_levels(
+            &dir.join("cuts.npno"),
+            &file_recordings(&dir.join("cuts"), Version::V6),
+        );
         for stroke in 1..raised.len() {
             let under = 20.0 * (f64::from(raised[0].0) / f64::from(raised[stroke].0)).log10();
             assert!(

@@ -15,13 +15,13 @@ the space for the part you'll play.
    Open the copy and find **Trim to fit** below the keys.
 3. Compare the size kept with the space available, and cut until it fits. The
    meter suggests a cut that would free enough space.
-4. Click keys across the range you'll play, especially at its ends. A hatched
-   range is silent. You can switch a cut back on while you try others.
+4. Check the keys across the range you'll play, especially at its ends. A
+   hatched range is silent. You can switch a cut back on while you try others.
 5. When the meter says the piano fits, choose **Save**. Use **Export…** if you
    also want the smaller file elsewhere.
-6. [Send the piano to the keyboard](sending.md#sending).
+6. [Send the piano to the keyboard](sending.md#sync).
 
-Until the piano fits, it can't be queued, and **Queue send** reads as a
+Until the piano fits, it can't be sent, and **Send to…** reads as a
 warning such as `Won't fit · 70 MB over`.
 
 | If you play | Try cutting |
@@ -41,9 +41,7 @@ discard trial cuts, choose **Revert** before any of those.
 Each lane is a layer and each segment a recorded note, or *root*. Click a
 segment to drop that layer for just that root.
 
-The velocity ranges shown assume the program's **KBD Touch** is at 0. The
-on-screen piano and MIDI preview play the loudest layer you've kept for each
-key, so check the softer layers on the instrument.
+The velocity ranges shown assume the program's **KBD Touch** is at 0.
 
 </details>
 
@@ -53,7 +51,7 @@ key, so check the softer layers on the instrument.
 |---|---|
 | **Key map** | Drag the boundary between two roots to give keys to the neighbor. Drag the outer edges to change the range. |
 | **Playback** | **Instrument gain** sets the overall level. **Keys ring on above** sets the highest key that is damped when you let go. **Kind** changes where the keyboard files the piano. |
-| **Roots** | Open a row to hear a recording, save a WAV, adjust its level or drop that root. |
+| **Roots** | Open a row to adjust a recording's level or drop that root. |
 | **Per key** | Fine-tune one key, or draw a tuning change across several. |
 
 <details>
@@ -80,8 +78,8 @@ own, not together with one-stroke WAVs.
 4. For a sustained organ or pad, choose **Hybrid**, then open **Advanced** and
    select **Don't decay long notes**. For a piano, leave the box clear so the
    sound fades as you hold the key.
-5. Choose **Create**. Try keys on the map and check the roots.
-6. [Choose a destination and review the send](sending.md#sending).
+5. Choose **Create**. Check the key map and the roots.
+6. [Choose a slot and sync](sending.md#sync).
 
 <details>
 <summary>Loops and releases</summary>

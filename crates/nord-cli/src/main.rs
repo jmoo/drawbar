@@ -258,7 +258,7 @@ enum SetlistAction {
     Edit(EditArgs),
 }
 
-/// `nord sample`: the slot verbs, plus verbs that edit, decode, encode and build sample
+/// `nord sample`: the slot verbs, plus verbs that edit, encode and build sample
 /// instruments.
 #[derive(Subcommand)]
 enum SampleAction {
@@ -271,15 +271,6 @@ enum SampleAction {
     /// zone's root key and top note, and its low note in the generations that store
     /// one. `--fields` lists them.
     Edit(sample::EditArgs),
-
-    /// Decode a sample instrument's audio to WAV, one file per zone, from a file or a
-    /// slot.
-    ///
-    /// The WAVs keep the stored sample rate, about 35 kHz. The rate the instrument plays
-    /// back at depends on its interpolator, which is not decoded. Audio the decoder
-    /// cannot read is reported as unsupported. A slot is only read, and its WAVs are
-    /// named after the instrument.
-    Decode(sample::DecodeArgs),
 
     /// Build a one-zone sample instrument from a 44.1 kHz mono or stereo 16-bit WAV.
     ///
@@ -296,8 +287,7 @@ enum SampleAction {
     /// ignored and reported. The v3 and v4 outputs need `--unverified`.
     Build(sample::BuildArgs),
 
-    /// Round-trip a sample instrument from a file or a slot, and with `--deep` also
-    /// check its encoded audio stream. A slot is only read.
+    /// Round-trip a sample instrument from a file or a slot. A slot is only read.
     Verify(sample::VerifyArgs),
 
     /// Sample Editor projects (`.nsmpproj`), the files the editor builds instruments
@@ -320,14 +310,6 @@ enum PianoAction {
     /// Report a library's directory: its roots, the layers each holds per bank, the
     /// keys it covers, its channels and its size. Read-only.
     Inspect(piano::InspectArgs),
-
-    /// Decode one stroke to a WAV, at the rate the instrument plays it and with no
-    /// gain applied.
-    ///
-    /// A stroke is one recording: a root note, a bank and a velocity layer. Name it
-    /// by index with `--stroke`, or by the key it plays with `--key`, narrowing
-    /// with `--bank` and `--layer` when a key selects more than one.
-    Decode(piano::DecodeArgs),
 
     /// Change a library's name, a key's fine tune, or which root a key plays.
     ///
@@ -367,20 +349,10 @@ enum PianoAction {
     /// once: each take is one layer, whatever its level.
     Prep(prep::PrepArgs),
 
-    /// Re-encode a library's audio from its decoded frames, and report how each
-    /// stroke's blocks compare.
-    ///
-    /// A library this tool wrote comes back byte for byte. Any other library comes back
-    /// block for block, except for the attenuation each block declares, which decoding
-    /// never reads.
-    Rebuild(piano::RebuildArgs),
-
-    /// Rebuild each library from its decoded model and check that the bytes match, and
-    /// with `--deep` also decode every stroke.
+    /// Rebuild each library from its decoded model and check that the bytes match.
     ///
     /// The rebuild recomputes every count, offset and checksum, so a match shows the
-    /// model accounts for the whole file. `--deep` also checks that each block repeats
-    /// the previous block's last frames and each stroke decodes to its stated length.
+    /// model accounts for the whole file.
     Verify(piano::VerifyArgs),
 }
 
@@ -749,7 +721,6 @@ fn main() -> ExitCode {
                 },
                 ObjectClass::Sample,
             ),
-            SampleAction::Decode(args) => sample::decode(&ui, args),
             SampleAction::Encode(args) => sample::encode(&ui, args),
             SampleAction::Build(args) => sample::build(&ui, args),
             SampleAction::Verify(args) => sample::verify(&ui, args),
@@ -760,13 +731,11 @@ fn main() -> ExitCode {
         Command::Piano { action } => match action {
             PianoAction::Slot(action) => slot_action(&ui, action, ObjectClass::Piano),
             PianoAction::Inspect(args) => piano::inspect(&ui, args),
-            PianoAction::Decode(args) => piano::decode(&ui, args),
             PianoAction::Edit(args) => piano::edit(&ui, args),
             PianoAction::Trim(args) => piano::trim(&ui, args),
             PianoAction::Split(args) => piano::split(&ui, args),
             PianoAction::Build(args) => piano::build(&ui, args),
             PianoAction::Prep(args) => prep::prep(&ui, args),
-            PianoAction::Rebuild(args) => piano::rebuild(&ui, args),
             PianoAction::Verify(args) => piano::verify(&ui, args),
         },
         Command::Setlist { action } => match action {

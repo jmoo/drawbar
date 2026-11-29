@@ -41,6 +41,11 @@ fn refusal(bytes: &[u8]) -> ArchiveError {
 }
 
 #[test]
+fn an_empty_file_is_refused_as_empty() {
+    assert_eq!(read(&[]).unwrap_err(), "the file is empty");
+}
+
+#[test]
 fn a_dos_time_packs_as_the_words_an_nsm_member_recorded() {
     // A member NSM wrote at 2026-07-25 16:48:26 carries time 0x860d, date 0x5cf9.
     assert_eq!(DosTime::new(2026, 7, 25, 16, 48, 26), Some(MODIFIED));
@@ -214,7 +219,6 @@ fn only_nsm_shaped_archives_are_read() {
         refusal(&bytes[..bytes.len() - 1]),
         ArchiveError::NoEndRecord
     );
-    assert_eq!(refusal(&[]), ArchiveError::NoEndRecord);
 }
 
 #[test]
@@ -412,6 +416,27 @@ fn a_plan_stores_libraries_first_and_lists_set_lists_first() {
         ]
     );
     assert_eq!(plan.unmet, [("A.ne5p".to_string(), Key::Sample(9))]);
+}
+
+/// 0x92e0cba2 is the `library_id` of `drawbar-tine`.
+#[test]
+fn a_piano_member_provides_the_id_of_its_name() {
+    let program = item(
+        "Program/Bank 1/Keys.ne5p",
+        Class::Program,
+        None,
+        &[Key::Piano(0x92e0_cba2)],
+    );
+    let piano = Item::of(&header("npno", 2, 0), "drawbar-tine", None).unwrap();
+    let plan = Plan::new(vec![program, piano], 204).unwrap();
+    assert_eq!(plan.unmet, []);
+    assert_eq!(
+        plan.manifest.files,
+        [Dependencies {
+            name: "Program/Bank 1/Keys.ne5p".into(),
+            deps: vec!["Piano/EPiano1/drawbar-tine.npno".into()]
+        }]
+    );
 }
 
 #[test]

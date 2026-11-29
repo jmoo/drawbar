@@ -21,10 +21,10 @@ the bytes.
 | What | Desktop | Browser |
 |---|---|---|
 | Library files | The library folder | The private file system's root, or a picked folder |
-| Tags, origins, each drawbar's log, staging and trash | `.drawbar/library/` in the library | `.drawbar/library/` in the library |
+| Tags, origins, links, each drawbar's log, staging and trash | `.drawbar/library/` in the library | `.drawbar/library/` in the library |
 | Unsaved edits, identities, rescued slot contents | `libraries/<hash>/` beside `app.ron` | `.drawbar/local/private/` or `.drawbar/local/picked-<id>/` of the private file system |
 | Theme, panels and other preferences | eframe's store: `app.ron` in drawbar's data folder | eframe's store, in local storage |
-| MIDI on or off, recent libraries | eframe's store | |
+| Recent libraries | eframe's store | |
 | Recent picked folders | | IndexedDB, as folder handles |
 
 On the desktop the default library is `library` in drawbar's data folder; the
@@ -47,9 +47,17 @@ A library is a folder tree. A folder in the sidebar is a directory, an asset is
 a file, and a move is a rename. Any folder can be opened as a library.
 
 What a file cannot say lives in `.drawbar/library/`: an asset's tags, where it
-came from (New, a slot, or a rescue), and the library's list of tags. toshokan
-keeps these as facts about entities. An entity exists only for a file with
-something to say, so a library of untouched files keeps nothing about them.
+came from (New, a slot, or a rescue), the slot it is linked to on each keyboard,
+and the library's list of tags. toshokan keeps these as facts about entities. An
+entity exists only for a file with something to say, so a library of untouched
+files keeps nothing about them.
+
+A link names a keyboard by its model and serial number, and records the checksums
+its file and its slot have shared, newest first. The library keeps it as it was made
+under `links`, and what it holds since its file and slot agreed again under
+`links agreed`. A file has one link per keyboard.
+Where two drawbars each left one, every drawbar shows the same one, and the next
+change to the file's link on that keyboard leaves at most one.
 
 toshokan binds each entity to its file by path. Where the file moved, it finds
 the file by its identity: a BLAKE3 hash of its length and bytes. A Nord file's
@@ -67,7 +75,8 @@ Every name drawbar makes follows the strictest rules of macOS, Windows and
 Linux, so a library can move between them. Two names in one folder collide when
 they differ only in case or Unicode normalization (`store/names.rs`).
 
-Losing `.drawbar/` loses the tags, the origins and the trash that undo needs.
+Losing `.drawbar/` loses the tags, the origins, the links and the trash that undo
+needs.
 Every other file stays as it was.
 
 ## What this install keeps
@@ -144,10 +153,13 @@ failed write leaves each path holding its old bytes or its new ones
 drawbar never reads a file whole to write it: a copy, or an edit
 of a resting file, streams a chunk at a time.
 
-Undo reaches only this session's intents. It is refused where another drawbar
-changed the same thing since
+Undo reaches only this session's intents. It is refused where the same thing
+was changed since
 ([Undo and redo](https://github.com/jmoo/drawbar/blob/master/crates/toshokan/spec/protocol.md#undo-and-redo)),
-and drawbar then lets go of that step, so the next undo reaches the one before.
+and where a file no longer holds what the intent left there. drawbar lets go of
+a step the library refuses, so the next undo reaches the one before. A step
+that fails because the folder could not be read or written, or the library is
+read-only, stays, except a redo that a change made since has ended.
 An intent too large for one log entry is refused before it writes anything.
 
 The trash holds what a delete or a save displaced, for this session's undo and
@@ -182,10 +194,11 @@ of each change it commits, and they read it at once.
 Two drawbars can each make an entity of one file before either sees the other's,
 as when both tag it while a sync is paused.
 [Binding](https://github.com/jmoo/drawbar/blob/master/crates/toshokan/spec/protocol.md#binding)
-says which keeps the file. A drawbar that can write commits one change joining
-each such pair: the entity that keeps the file gains the tags and the origin it
-lacks, and the other is deleted. That change is no step of Undo. A read-only
-drawbar writes nothing and shows the tags of both on the file.
+says which keeps the file. A drawbar that can write joins each such pair: the
+entity that keeps the file gains the tags, the links and the origin it lacks, and
+the other is deleted. It first commits what both hold under `links agreed` onto the
+one that stays, then the join, and neither is a step of Undo. A read-only drawbar
+writes nothing and shows the tags of both on the file.
 
 A change another drawbar left unfinished is settled
 ([File effects and pending records](https://github.com/jmoo/drawbar/blob/master/crates/toshokan/spec/protocol.md#file-effects-and-pending-records)).
@@ -225,7 +238,7 @@ opening.
 
 A rescan lists every file by name, length and time, and reads a file's identity
 only where that decides which file is an entity's, so an asset renamed or moved
-outside drawbar keeps its tags and its origin
+outside drawbar keeps its tags, its links and its origin
 ([Binding](https://github.com/jmoo/drawbar/blob/master/crates/toshokan/spec/protocol.md#binding)).
 A file with no entity is known by its path alone, so its rename reads as one file
 gone and another arrived, with nothing lost.

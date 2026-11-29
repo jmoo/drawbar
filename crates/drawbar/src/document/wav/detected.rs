@@ -84,6 +84,11 @@ impl Detect {
         }
     }
 
+    /// Let go of the search running, whose answer is for bytes the take no longer holds.
+    pub fn stop(&mut self) {
+        self.running = None;
+    }
+
     /// Take what the search found, once it has, as the set that marks it, where the take
     /// still holds the `audio` it searched: a result for audio since changed, as by a
     /// gain or Revert, is let go.
@@ -129,8 +134,8 @@ impl Detect {
             ),
             Ok((found, limit)) => format!(
                 "{} of {}{}",
-                crate::queue::plural(found.kept, "hit", "hits"),
-                crate::queue::plural(found.notes, "note", "notes"),
+                crate::strings::counted(found.kept, "hit", "hits"),
+                crate::strings::counted(found.notes, "note", "notes"),
                 match found.too_quiet {
                     0 => String::new(),
                     n => format!(" · {}", skipped(n, *limit)),

@@ -123,35 +123,67 @@ impl<L: Driver> Intent<L> {
         self
     }
 
+    /// Adds the member stored as `value`, which may hold more than `T` reads, as a
+    /// member a newer writer wrote does.
+    pub fn add_stored<T: Value>(mut self, entity: EntityId, key: Set<T>, value: Raw) -> Self {
+        self.plan.facts.push((
+            FactChange::Add {
+                entity,
+                key: key.name().to_owned(),
+                value,
+            },
+            None,
+        ));
+        self
+    }
+
     /// Removes every add of `value` this writer has observed.
     pub fn remove<T: Value>(mut self, entity: EntityId, key: Set<T>, value: &T) -> Self {
-        if let Some(value) = encode(&mut self.invalid, key.name(), value) {
-            self.plan.facts.push((
-                FactChange::Remove {
-                    entity,
-                    key: key.name().to_owned(),
-                    value,
-                },
-                None,
-            ));
+        match encode(&mut self.invalid, key.name(), value) {
+            Some(value) => self.remove_stored(entity, key, value),
+            None => self,
         }
+    }
+
+    /// Removes every add of the member stored as `value`, which may hold more than
+    /// `T` reads, as a member a newer writer wrote does.
+    pub fn remove_stored<T: Value>(mut self, entity: EntityId, key: Set<T>, value: Raw) -> Self {
+        self.plan.facts.push((
+            FactChange::Remove {
+                entity,
+                key: key.name().to_owned(),
+                value,
+            },
+            None,
+        ));
         self
     }
 
     /// Deletes the entity, observing every field write this writer has seen. Its
     /// file stays where it is unless the intent also trashes it.
     pub fn delete(mut self, entity: EntityId) -> Self {
-        self.plan.facts.push((FactChange::Delete { entity }, None));
+        let delete = FactChange::Delete { entity, into: None };
+        self.plan.facts.push((delete, None));
         self
     }
 
     /// Gives `into` each member of each set `entity` holds that `into` does not,
-    /// and `entity`'s shown value of each register `into` holds no value of, then
-    /// deletes `entity`. Refused unless both are shown and differ. An intent that
-    /// only joins entities is no step of undo, which takes its writes for another
-    /// writer's.
+    /// and `entity`'s shown value of each register `into` holds no value of, under
+    /// every key, the schema's or not, then deletes `entity`. The delete names
+    /// `into`, so a relation that names `entity` resolves to `into`
+    /// ([`crate::View::resolve`]). Refused unless both are shown and differ, and
+    /// where the intent also deletes or joins `into`, or deletes, brings back or
+    /// joins `entity` again. An intent that only joins entities is no step of
+    /// undo, which takes its writes for another writer's.
     pub fn join(mut self, entity: EntityId, into: EntityId) -> Self {
         self.plan.joins.push(Joined { entity, into });
+        self
+    }
+
+    /// Commits it as final: no step of undo, leaving redo as it was, and undo takes
+    /// its writes for another writer's.
+    pub fn as_final(mut self) -> Self {
+        self.plan.r#final = true;
         self
     }
 
@@ -407,8 +439,10 @@ fn encode<T: Value>(invalid: &mut Option<Invalid>, key: &str, value: &T) -> Opti
 /// to an entity that is neither shown, created nor revived by the plan, and a
 /// join of an entity not shown, into one not shown or into itself. Of several
 /// changes to one register of one entity, or to one entity's existence, the last
-/// is logged. A plan that changes nothing is refused unless it reverses an entry
-/// or dismisses a run.
+/// is logged. A join of an entity the plan's ops delete, bring back or join
+/// again, or into one they delete or join, is refused as of an entity not shown.
+/// A plan that changes nothing is refused unless it reverses an entry or
+/// dismisses a run.
 pub fn ops(plan: &Plan, folded: &Folded, schema: &Schema) -> Result<Vec<Op>, Invalid> {
     let nothing = plan.created.is_empty()
         && plan.facts.is_empty()
@@ -499,11 +533,14 @@ pub fn ops(plan: &Plan, folded: &Folded, schema: &Schema) -> Result<Vec<Op>, Inv
                     take,
                 }
             }
-            FactChange::Delete { entity } => {
+            FactChange::Delete { entity, into } => {
                 if !folded.present(*entity) && !revived.contains(entity) {
                     return Err(Invalid::NoEntity(*entity));
                 }
-                delete(folded, *entity, take)
+                if *into == Some(*entity) {
+                    return Err(Invalid::JoinedIntoItself(*entity));
+                }
+                delete(folded, *entity, *into, take)
             }
             FactChange::Revive { entity } => {
                 let replaces = existence(folded, *entity);
@@ -529,8 +566,24 @@ pub fn ops(plan: &Plan, folded: &Folded, schema: &Schema) -> Result<Vec<Op>, Inv
         };
         ops.push(op);
     }
+    let (mut made, mut ended) = (BTreeSet::new(), BTreeSet::new());
+    for op in &ops {
+        match op {
+            Op::Create { entity, .. } => made.insert(*entity),
+            Op::Delete { entity, .. } => ended.insert(*entity),
+            _ => false,
+        };
+    }
     for joined in &plan.joins {
-        ops.extend(join(folded, schema, *joined)?);
+        if made.contains(&joined.entity) || !ended.insert(joined.entity) {
+            return Err(Invalid::NoEntity(joined.entity));
+        }
+    }
+    for joined in &plan.joins {
+        if joined.into != joined.entity && ended.contains(&joined.into) {
+            return Err(Invalid::NoEntity(joined.into));
+        }
+        ops.extend(join(folded, *joined)?);
     }
     if !plan.dismiss.is_empty() {
         ops.push(Op::Dismiss {
@@ -542,8 +595,9 @@ pub fn ops(plan: &Plan, folded: &Folded, schema: &Schema) -> Result<Vec<Op>, Inv
 
 /// The ops that give `joined.into` what `joined.entity` holds and it does not:
 /// each member of each set, and the shown value of each register it holds no
-/// value of. Then the delete of `joined.entity`.
-fn join(folded: &Folded, schema: &Schema, joined: Joined) -> Result<Vec<Op>, Invalid> {
+/// value of, under every key, declared or not. Then the delete of
+/// `joined.entity`, which names `joined.into`.
+fn join(folded: &Folded, joined: Joined) -> Result<Vec<Op>, Invalid> {
     let Joined { entity, into } = joined;
     if entity == into {
         return Err(Invalid::JoinedIntoItself(entity));
@@ -552,37 +606,33 @@ fn join(folded: &Folded, schema: &Schema, joined: Joined) -> Result<Vec<Op>, Inv
         return Err(Invalid::NoEntity(absent));
     }
     let mut ops = Vec::new();
-    for key in schema.keys() {
-        let name = key.name;
-        match key.kind {
-            KeyKind::Set => {
-                let held = folded.members(into, name);
-                let lacking = folded.members(entity, name).into_iter();
-                let lacking = lacking.filter(|member| held.binary_search(member).is_err());
-                ops.extend(lacking.map(|value| Op::Add {
-                    replaces: member_writes(folded, into, name, &value),
-                    entity: into,
-                    key: name.to_owned(),
-                    value,
-                    take: None,
-                }));
-            }
-            KeyKind::Register => {
-                let shown = folded.register(entity, name).pop();
-                let unset = folded.register(into, name).is_empty();
-                if let (Some(shown), true) = (shown, unset) {
-                    let value = Some(&shown.value);
-                    ops.push(register_write(folded, into, name.to_owned(), value, None));
-                }
-            }
+    for name in folded.sets(entity) {
+        let held = folded.members(into, name);
+        let lacking = folded.members(entity, name).into_iter();
+        let lacking = lacking.filter(|member| held.binary_search(member).is_err());
+        ops.extend(lacking.map(|value| Op::Add {
+            replaces: member_writes(folded, into, name, &value),
+            entity: into,
+            key: name.to_owned(),
+            value,
+            take: None,
+        }));
+    }
+    for name in folded.registers(entity) {
+        let shown = folded.register(entity, name).pop();
+        let unset = folded.register(into, name).is_empty();
+        if let (Some(shown), true) = (shown, unset) {
+            let value = Some(&shown.value);
+            ops.push(register_write(folded, into, name.to_owned(), value, None));
         }
     }
-    ops.push(delete(folded, entity, None));
+    ops.push(delete(folded, entity, Some(into), None));
     Ok(ops)
 }
 
-/// A delete of `entity` observing every live field write of it.
-fn delete(folded: &Folded, entity: EntityId, take: Option<Run>) -> Op {
+/// A delete of `entity` observing every live field write of it, which names the
+/// entity `into` where a join deletes it.
+fn delete(folded: &Folded, entity: EntityId, into: Option<EntityId>, take: Option<Run>) -> Op {
     let observed = folded.live_writes(entity).into_iter();
     let observed = observed.filter_map(|(field, write)| {
         Some(Observed {
@@ -594,6 +644,7 @@ fn delete(folded: &Folded, entity: EntityId, take: Option<Run>) -> Op {
         entity,
         replaces: existence(folded, entity),
         observed: observed.collect(),
+        into,
         take,
     }
 }
@@ -605,7 +656,7 @@ fn superseded(rest: &[(FactChange, Option<Run>)], change: &FactChange) -> bool {
         FactChange::Set { entity, key, .. } | FactChange::Clear { entity, key } => {
             Some((*entity, Some(key.clone())))
         }
-        FactChange::Delete { entity } | FactChange::Revive { entity } => Some((*entity, None)),
+        FactChange::Delete { entity, .. } | FactChange::Revive { entity } => Some((*entity, None)),
         FactChange::Add { .. } | FactChange::Remove { .. } | FactChange::File { .. } => None,
     };
     let Some(own) = slot(change) else {

@@ -1,9 +1,8 @@
 //! Where each stroke's audio sits in a piano library, read without the audio.
 
-use super::{overflow, Extent, Library, Stroke, DIRECTORY_AT, FORMAT};
+use super::{overflow, Extent, Library, DIRECTORY_AT, FORMAT};
 use crate::cbin;
-use crate::error::{try_vec, Error, ParseError};
-use std::borrow::Cow;
+use crate::error::{try_vec, Error};
 use std::io::{Read, Seek};
 use std::ops::Range;
 
@@ -12,7 +11,7 @@ use std::ops::Range;
 ///
 /// No audio byte is read, so memory and I/O grow with the stroke count, not with the
 /// library. A stroke's audio can then be read by its range, positionally from a file or
-/// as a slice of a browser `File`, and paired with its record by [`Index::stroke`].
+/// as a slice of a browser `File`.
 ///
 /// The layout is checked as [`Library::borrow`] checks it, and a file one refuses the
 /// other refuses for the same reason.
@@ -81,10 +80,8 @@ impl Index {
 
     /// The header, the prefix and every stroke's record, as a parse holds them.
     ///
-    /// ⚠️ Its strokes carry no audio: [`Stroke::audio`] is empty, so
-    /// [`codec::decode`](super::codec::decode) refuses them and [`Library::to_body`]
-    /// refuses the library. [`Index::stroke`] pairs a record with its audio, and
-    /// [`Library::write_from`] writes the library, or one its transforms made, with each
+    /// ⚠️ Its strokes carry no audio: [`super::Stroke::audio`] is empty, so
+    /// [`Library::to_body`] refuses the library. [`Library::write_from`] writes the library, or one its transforms made, with each
     /// stroke's audio read from this stream by its range.
     pub fn library(&self) -> &Library<'static> {
         &self.library
@@ -95,35 +92,6 @@ impl Index {
     /// ends where the body does.
     pub fn audio_ranges(&self) -> &[Range<u64>] {
         &self.audio
-    }
-
-    /// The `index`-th stroke, holding `audio`: the bytes read from its range, ready for
-    /// [`codec::decode`](super::codec::decode). Audio of any other length is refused.
-    pub fn stroke<'a>(&self, index: usize, audio: &'a [u8]) -> Result<Stroke<'a>, Error> {
-        let count = self.audio.len();
-        let (stroke, range) = self
-            .library
-            .strokes
-            .get(index)
-            .zip(self.audio.get(index))
-            .ok_or_else(|| ParseError::OutOfBounds {
-                value: format!("stroke {index}"),
-                bound: format!("the {count} strokes the directory holds"),
-            })?;
-        let len = range.end - range.start;
-        if u64::try_from(audio.len()) != Ok(len) {
-            return Err(ParseError::AssertFail(format!(
-                "stroke {index} spans {len} bytes, and {} were given",
-                audio.len()
-            ))
-            .into());
-        }
-        Ok(Stroke {
-            root: stroke.root,
-            record: stroke.record,
-            audio: Cow::Borrowed(audio),
-            from: stroke.from.clone(),
-        })
     }
 }
 
@@ -139,7 +107,7 @@ fn offset(body: &Range<u64>, at: usize) -> Result<u64, Error> {
 mod tests {
     use super::super::synthetic::{take, Build};
     use super::super::{
-        codec, put16, put32, AudioSource, Bank, GAIN_AT, RECORD, REC_BLOCKS, REC_ID, REC_START,
+        put16, put32, AudioSource, Bank, GAIN_AT, RECORD, REC_BLOCKS, REC_ID, REC_START,
         STROKE_COUNT_AT,
     };
     use super::*;
@@ -174,8 +142,8 @@ mod tests {
         assert_eq!(ranges.len(), parsed.strokes().len());
         for (i, (range, whole)) in ranges.iter().zip(parsed.strokes()).enumerate() {
             let audio = &bytes[range.start as usize..range.end as usize];
-            let stroke = index.stroke(i, audio).unwrap();
-            assert_eq!(stroke.audio(), whole.audio(), "stroke {i}'s audio");
+            let stroke = &index.library().strokes()[i];
+            assert_eq!(audio, whole.audio(), "stroke {i}'s audio");
             assert_eq!(stroke.record(), whole.record(), "stroke {i}'s record");
             assert_eq!(stroke.root, whole.root, "stroke {i}'s root");
         }
@@ -231,27 +199,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_stroke_read_by_its_range_decodes_as_the_parsed_stroke_does() {
-        let mut build = Build::new();
-        build.takes = vec![
-            take(60, Bank::Attack, 0, 2).silent(),
-            take(72, Bank::Attack, 0, 1).silent(),
-        ];
-        let bytes = build.bytes().unwrap();
-        let parsed = Library::borrow(&bytes).unwrap();
-        let index = index(&bytes).unwrap();
-        for (i, range) in index.audio_ranges().iter().enumerate() {
-            let audio = &bytes[range.start as usize..range.end as usize];
-            let stroke = index.stroke(i, audio).unwrap();
-            assert_eq!(
-                codec::decode(&stroke, index.library().channels()).unwrap(),
-                codec::decode(&parsed.strokes()[i], parsed.channels()).unwrap(),
-                "stroke {i}"
-            );
-        }
-    }
-
     /// `bytes` after seven bytes of something else.
     fn led(bytes: &[u8]) -> Cursor<Vec<u8>> {
         let mut stream = b"leading".to_vec();
@@ -294,20 +241,6 @@ mod tests {
             error.contains("ends inside the stroke directory"),
             "{error}"
         );
-    }
-
-    #[test]
-    fn a_stroke_is_refused_audio_of_another_length_or_an_index_past_the_directory() {
-        let bytes = Build::new().bytes().unwrap();
-        let index = index(&bytes).unwrap();
-        let range = index.audio_ranges()[0].clone();
-        let audio = &bytes[range.start as usize..range.end as usize];
-
-        let error = index.stroke(0, &audio[1..]).unwrap_err().to_string();
-        assert!(error.contains("stroke 0 spans 1022 bytes"), "{error}");
-        let error = index.stroke(3, audio).unwrap_err().to_string();
-        assert!(error.contains("stroke 3"), "{error}");
-        assert!(index.stroke(2, audio).is_err(), "stroke 2 spans two blocks");
     }
 
     #[test]

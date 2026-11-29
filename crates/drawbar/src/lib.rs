@@ -5,6 +5,7 @@
 pub mod about;
 pub mod app;
 pub mod audio;
+pub mod bring;
 pub mod browser;
 pub mod builds;
 pub mod bundle;
@@ -30,17 +31,18 @@ pub mod knob;
 pub mod led;
 pub mod libraries;
 pub mod library;
+pub mod link;
 pub mod log;
 pub mod menu;
 #[cfg(target_os = "macos")]
 mod menubar;
-pub mod midi;
 pub mod named;
 pub mod net;
 pub mod newproject;
 pub mod ondisk;
 pub mod panel;
 pub mod platform;
+mod plays;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod presence;
 pub mod queue;
@@ -58,6 +60,7 @@ pub mod tags;
 pub mod telemetry;
 #[cfg(test)]
 mod testing;
+pub mod timeline;
 mod when;
 pub mod work;
 pub mod workspace;

@@ -59,6 +59,48 @@ impl Temp {
     }
 }
 
+/// Give the file at `path` the modification time `time`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn date(path: &std::path::Path, time: std::time::SystemTime) -> std::io::Result<()> {
+    patiently(|| {
+        fs::File::options()
+            .write(true)
+            .open(path)?
+            .set_modified(time)
+    })
+}
+
+/// Run `op` again, for about half a second, while another program holds the file it
+/// names, as antivirus and indexing do on Windows for a moment after a file is written.
+#[cfg(windows)]
+pub(crate) fn patiently<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
+    };
+    const HELD: [u32; 3] = [
+        ERROR_SHARING_VIOLATION,
+        ERROR_LOCK_VIOLATION,
+        ERROR_ACCESS_DENIED,
+    ];
+    for wait in [10, 40, 150, 400] {
+        match op() {
+            Err(e)
+                if e.raw_os_error()
+                    .is_some_and(|code| HELD.contains(&(code as u32))) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(wait));
+            }
+            done => return done,
+        }
+    }
+    op()
+}
+
+#[cfg(all(not(windows), not(target_arch = "wasm32")))]
+pub(crate) fn patiently<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    op()
+}
+
 /// The backend over the library in `root`, with this install's own state for it beside
 /// the library, as drawbar's own data is.
 #[cfg(not(target_arch = "wasm32"))]
@@ -572,6 +614,34 @@ impl Bench {
             &mut self.queue,
             &mut self.builds,
             &mut self.log,
+        );
+    }
+
+    /// Press Sync, let the read it asks for land, and press the sheet's Sync.
+    pub fn sync(&mut self) {
+        self.act(vec![Act::Sync(None)]);
+        self.land();
+        self.press();
+    }
+
+    /// Press the sheet's Sync on what it shows now.
+    pub fn press(&mut self) {
+        let sync = crate::bring::Rows::of(&self.device.state, &self.workspace, &self.queue);
+        crate::bring::accept(&mut self.device, &sync, &self.workspace);
+        self.act(vec![Act::SyncAll]);
+    }
+
+    /// Finish every walk asked for, as the keyboard would once it had answered, and hear
+    /// it.
+    pub fn land(&mut self) {
+        while let Some(class) = self.device.state.scan.take() {
+            self.device.state.scan.finished(class);
+        }
+        self.device.poll(
+            &mut self.log,
+            &mut self.workspace,
+            &mut self.tabs,
+            &mut self.queue,
         );
     }
 }

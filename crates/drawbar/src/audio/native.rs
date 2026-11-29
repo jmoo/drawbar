@@ -14,7 +14,8 @@ use rodio::{ChannelCount, SampleRate, Source};
 
 use super::Sample;
 
-/// The rate the codec decodes to, in the mixer's units. A zero here is a compile error.
+/// The field rate every clock is measured against, in the mixer's units. A zero here is a
+/// compile error.
 const RATE: NonZero<u32> = match NonZero::new(FIELD_RATE) {
     Some(rate) => rate,
     None => panic!("the field rate must not be zero"),

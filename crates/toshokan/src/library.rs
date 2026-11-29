@@ -36,14 +36,14 @@ use crate::plan::{FactChange, FileChange, Plan};
 use crate::reader::{ReadReport, Reader, Stamp};
 use crate::recovery::{self, Recovery, Resumed, Settling};
 use crate::report::{
-    By, Change, Committed, Compacted, Emptied, Fork, Gap, HistoryItem, Item, ItemChange, Lag,
-    Local, Mode, Opened, Orphan, Outcome, PathChange, Presence, Refreshed, Rekey, ScanReport,
+    By, Change, Committed, Compacted, Emptied, Fork, Gap, HistoryItem, Item, ItemChange, ItemKind,
+    Lag, Local, Mode, Opened, Orphan, Outcome, PathChange, Presence, Refreshed, Rekey, ScanReport,
     Settled, Start, TrashItem, What, WriterInfo,
 };
-use crate::schema::Schema;
+use crate::schema::{KeyKind, Schema};
 use crate::trash;
 use crate::undo::{self, Before, Entering, History};
-use crate::view::{FileRef, FileState, Listed, Parts, View};
+use crate::view::{self, FileRef, FileState, Listed, Parts, View};
 use crate::writer::{self, Claimed, Picked, Writer};
 
 pub struct Library {
@@ -1323,11 +1323,12 @@ impl Library {
                 });
             }
         }
+        let at = view::bound_at(&self.bindings);
         let items = derived
             .items
             .iter()
             .flat_map(|(writer, items)| items.iter().map(move |item| (*writer, item)))
-            .map(|(writer, item)| self.item(writer, item))
+            .filter_map(|(writer, item)| self.item(writer, item, &at))
             .collect();
         let parts = Parts {
             folded: self.folded.clone(),
@@ -1341,22 +1342,78 @@ impl Library {
         self.view = View::new(parts);
     }
 
-    /// `item` of `writer`, as the view shows it.
-    fn item(&self, writer: WriterId, item: &derive::Item) -> Item {
+    /// `item` of `writer`, as the view shows it, with the files bound `at` each
+    /// path. A change only a take settles, a forgotten basis or a gap's, shows
+    /// only while a take of it can land: on an entity shown or one the item
+    /// brings back, under a key the schema declares with its kind, and of a file,
+    /// while the folder holds that file for the entity. The item brings an entity
+    /// back only while it still shows its change to that entity's file, if any.
+    /// `None` where that leaves nothing to show and nothing to dismiss.
+    fn item(
+        &self,
+        writer: WriterId,
+        item: &derive::Item,
+        at: &BTreeMap<RelPath, EntityId>,
+    ) -> Option<Item> {
         let changes = item.change.iter().map(|(field, (_, _, value))| ItemChange {
             entity: field.entity(),
             what: what_of(field),
             change: fact_change(field, value),
             forgotten: item.forgotten.contains(field),
         });
-        Item {
+        let changes: Vec<ItemChange> = changes.collect();
+        let only_taken = |change: &ItemChange| change.forgotten || item.kind == ItemKind::Gap;
+        let file_lands = |change: &ItemChange| match &change.change {
+            Some(FactChange::File { entity, file }) => {
+                let bound = at.get(&file.path).copied();
+                binding::bindable(*entity, file, &self.scan, &self.unscanned, bound).is_ok()
+            }
+            _ => false,
+        };
+        let file_shown = |entity: EntityId| {
+            let mut files = changes
+                .iter()
+                .filter(|c| c.entity == entity && c.what == What::File);
+            files.all(|c| !only_taken(c) || file_lands(c))
+        };
+        let revived: BTreeSet<EntityId> = changes
+            .iter()
+            .filter_map(|change| match change.change {
+                Some(FactChange::Revive { entity }) if file_shown(entity) => Some(entity),
+                _ => None,
+            })
+            .collect();
+        let lands = |change: &ItemChange| {
+            let shown = self.folded.present(change.entity) || revived.contains(&change.entity);
+            match &change.change {
+                None => false,
+                Some(FactChange::File { .. }) => shown && file_lands(change),
+                Some(FactChange::Set { key, .. } | FactChange::Clear { key, .. }) => {
+                    shown && self.schema.kind(key) == Some(KeyKind::Register)
+                }
+                Some(FactChange::Add { key, .. } | FactChange::Remove { key, .. }) => {
+                    shown && self.schema.kind(key) == Some(KeyKind::Set)
+                }
+                Some(FactChange::Delete { .. } | FactChange::Revive { .. }) => shown,
+            }
+        };
+        let shown = |change: &ItemChange| match change.change {
+            Some(FactChange::Revive { entity }) => revived.contains(&entity),
+            _ => !only_taken(change) || lands(change),
+        };
+        let changes: Vec<ItemChange> = changes.into_iter().filter(shown).collect();
+        let dismissible = item.kind != ItemKind::Gap && item.entries > 0;
+        if changes.is_empty() && !dismissible {
+            return None;
+        }
+        Some(Item {
             kind: item.kind,
             run: item.run,
             by: self.by(writer),
             span: item.span,
             entries: item.entries,
-            changes: changes.collect(),
-        }
+            changes,
+        })
     }
 
     fn writer_infos(&self) -> Vec<WriterInfo> {
@@ -1465,10 +1522,15 @@ fn what_of(field: &contribution::FieldKey) -> What {
 /// The fact change that writes `value` to `field`; `None` for a file write of no
 /// file, which only trashing the file makes.
 fn fact_change(field: &contribution::FieldKey, value: &contribution::Value) -> Option<FactChange> {
-    use contribution::{FieldKey, Value};
+    use contribution::{Exists, FieldKey, Value};
     Some(match (field, value) {
-        (FieldKey::Exist(entity), Value::Exist(true)) => FactChange::Revive { entity: *entity },
-        (FieldKey::Exist(entity), Value::Exist(false)) => FactChange::Delete { entity: *entity },
+        (FieldKey::Exist(entity), Value::Exist(Exists::Created)) => {
+            FactChange::Revive { entity: *entity }
+        }
+        (FieldKey::Exist(entity), Value::Exist(Exists::Deleted { into })) => FactChange::Delete {
+            entity: *entity,
+            into: *into,
+        },
         (FieldKey::Register(entity, key), Value::Register(Some(value))) => FactChange::Set {
             entity: *entity,
             key: key.to_string(),
@@ -2127,6 +2189,7 @@ fn commit<'a>(
                 library,
                 Committed {
                     left: ended.left,
+                    files: ended.files,
                     undoable: committed.undoable && entering != Entering::Final,
                     ..committed
                 },
@@ -2165,6 +2228,7 @@ fn committed(entries: &[Entry], created: Vec<EntityId>, local: Local) -> Committ
         trees: trees.collect(),
         local,
         left: Vec::new(),
+        files: Vec::new(),
     }
 }
 
@@ -2644,9 +2708,12 @@ fn close(mut logged: Logged, closing: Option<Closing>) -> (Logged, Option<Settle
     (logged, Some(settle))
 }
 
-/// The directories the folder still holds that a commit's effects were to remove.
+/// How a commit's effects ended: the directories the folder still holds that they
+/// were to remove, and the facts logged of the files they left.
+#[derive(Default)]
 struct Ended {
     left: Vec<RelPath>,
+    files: Vec<FileFact>,
 }
 
 /// Logs `logged`, which enters the history as `entering` says, carrying out
@@ -2672,8 +2739,7 @@ fn transact<'a>(
             })
             .map_ok(|(library, entries)| {
                 library.show();
-                let ended = Ended { left: Vec::new() };
-                (library, entries, ended)
+                (library, entries, Ended::default())
             });
     }
     let mut logged = logged;
@@ -2822,6 +2888,9 @@ fn log_effects<'a>(
 ) -> Fallible<'a, (&'a mut Library, Vec<Entry>, Ended)> {
     let (name, journaled) = (effects.record, effects.moves_files());
     let file_ops = file_ops(&applied, &record.files);
+    let files = applied.files.iter().map(|(_, file)| file);
+    let files = files.chain(applied.unbound.iter().map(|(_, file)| file));
+    let files: Vec<FileFact> = files.flatten().cloned().collect();
     let (mut logged, settle) = close(logged, closing);
     logged.ops.extend(file_ops);
     logged.displaced = applied.displaced;
@@ -2849,7 +2918,10 @@ fn log_effects<'a>(
             library.wrote(&touched);
             rescan_paths(library, touched).map_ok(move |library| {
                 library.show();
-                let ended = Ended { left: applied.left };
+                let ended = Ended {
+                    left: applied.left,
+                    files,
+                };
                 (library, entries, ended)
             })
         })
@@ -2883,7 +2955,8 @@ fn settle_orphan(
         .and_then(tidy_staging)
         .and_then(
             move |library| match effects.is_empty() && facts.is_empty() {
-                true => append(library, vec![EntryKind::Settle(settle)]),
+                true => append(library, vec![EntryKind::Settle(settle)])
+                    .map_ok(|(library, entries)| (library, entries, Vec::new())),
                 false => {
                     let logged = Logged {
                         label: theirs.label,
@@ -2901,14 +2974,15 @@ fn settle_orphan(
                         Some(closing),
                         Vec::new(),
                     )
-                    .map_ok(|(library, entries, _)| (library, entries))
+                    .map_ok(|(library, entries, ended)| (library, entries, ended.files))
                 }
             },
         )
-        .and_then(move |(library, entries)| {
+        .and_then(move |(library, entries, files)| {
             library.show();
             let committed = Committed {
                 undoable: false,
+                files,
                 ..committed(&entries, Vec::new(), library.local())
             };
             library

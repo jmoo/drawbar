@@ -71,10 +71,13 @@ With an instrument connected, more columns help:
 
 | Column | Shows |
 |---|---|
-| **Where** | **computer**, **keyboard** or **both**. **both =** means the copies match, and **both ≠** that they differ. |
-| **Needs** | The sample or piano a program uses, when drawbar knows it. The inspector lists it under **Dependencies**. |
+| **Where** | **computer**, **keyboard** or **both**. A file is on both when the slot it's [linked](sending.md#sync) to holds something. |
+| **At** | That slot. In gray, the slot hasn't been read yet, or its keyboard isn't attached. |
+| **Needs** | The piano or sample a program plays, once it's on this computer or on the keyboard. The inspector lists it under **Plays**, and a piano's or sample's **Played by** lists the programs that play it. |
 
-Choose **Waiting to send** to find sounds queued for the instrument.
+The mark before a name says how a file stands with its slot: `↑` when the file
+is newer, `↓` when the slot is, and `!` when it waits for your pick. Choose **To
+sync** or **Needs attention** to find those sounds.
 
 ## Rename, remove or undo
 
@@ -82,10 +85,13 @@ Select a file and press F2 to rename it. Removing a folder moves its contents up
 one level. If drawbar finds hidden files in it, **Show them** lets you look
 before you decide.
 
-**Edit ▸ Undo** names the last library change it can take back, and **Edit ▸
-Redo** repeats it. A move, save, deletion or tag change across several files is
-one step. Undo lasts while this window has the library open. To drop an edit you
-haven't saved, choose **Revert** in the open document.
+**Edit ▸ Undo** names the last change it can take back, an
+[edit to a sound](editing.md#undo-an-edit) or a change to your files and tags,
+and **Edit ▸ Redo** repeats it. A move, save, deletion or tag change across
+several files is one step. Undo lasts while this window has the library open. If
+another drawbar, or a change made outside drawbar, has changed what an undo would
+take back, that undo is refused and let go, and the next Undo takes the change
+before it.
 
 Deleted and overwritten files are kept for Undo up to 1 GiB, oldest first out.
 Quitting empties that trash.

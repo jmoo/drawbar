@@ -19,8 +19,8 @@ decoding goes, and each format's own documentation says what a read validates,
 where its field placements came from, and its byte map. There are three tiers:
 
 - **Decoded**: every field named.
-- **Structurally decoded**: the container and layout are understood, and the
-  audio is decoded and encoded. These are sample instruments, piano libraries in
+- **Structurally decoded**: the container and layout are understood, and new
+  audio is encoded. These are sample instruments, piano libraries in
   both formats (5.x and 6.x), and Sample Editor projects.
 - **Container-verified**: recognized, checksummed and kept byte for byte.
   Everything else.

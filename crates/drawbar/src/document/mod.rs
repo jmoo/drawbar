@@ -13,12 +13,11 @@ use nord_usb::{Location, ObjectClass};
 use crate::device::Device;
 use crate::fields;
 use crate::log::Log;
-use crate::midi::Played;
 use crate::queue::Queue;
 use crate::rewrite::Edit;
 use crate::strings;
 use crate::tags::Tags;
-use crate::workspace::{LocalEntity, VerifyState, Workspace};
+use crate::workspace::{Cause, LocalEntity, VerifyState, Working, Workspace};
 
 mod adding;
 mod advanced;
@@ -33,7 +32,7 @@ mod panel;
 pub(crate) mod piano;
 mod project;
 pub(crate) mod sample;
-mod setlist;
+pub(crate) mod setlist;
 mod table;
 mod take;
 pub(crate) mod text;
@@ -43,6 +42,7 @@ pub(crate) mod wav;
 use advanced::Advanced;
 use controls::{Ctx, Sets};
 
+pub(crate) use header::action;
 pub use header::{Body, Cell, Click, Extras, Face, Ink, Loud, SizeLine, Stage, StateLine, Tone};
 pub use sample::note_picker;
 
@@ -147,21 +147,11 @@ fn shape(entity: &LocalEntity) -> Shape {
     }
 }
 
-/// A write to the instrument that the header asked for. The browser asks any question
-/// the write needs first.
-pub struct SendBack {
-    pub id: u64,
-    pub class: ObjectClass,
-    pub at: Location,
-}
-
-/// The window state a document reads: the send queue, this computer's tags, and what a
-/// MIDI controller played since the last frame.
+/// The window state a document reads: the send queue and this computer's tags.
 pub struct Around<'a> {
     pub queue: &'a Queue,
+    pub sync: &'a crate::bring::Rows,
     pub tags: &'a Tags,
-    /// Keys played here strike the key map when the current face shows one.
-    pub played: &'a Played,
     pub builds: &'a crate::builds::Builds,
     pub folders: &'a crate::folders::Folders,
 }
@@ -169,14 +159,18 @@ pub struct Around<'a> {
 /// What a document's frame asked the app for.
 #[derive(Default)]
 pub struct Wants {
-    /// The write the header queued.
-    pub send: Option<SendBack>,
+    /// Whether the header asked to send the document to a slot the user picks.
+    pub pick: bool,
+    /// Whether the header asked to save the document.
+    pub save: bool,
     /// The slot the header asked the panel to play.
     pub load: Option<(ObjectClass, Location)>,
     /// The banner's offer to put a view of a slot on this computer.
     pub keep: bool,
     /// The header's build of this project.
     pub build: bool,
+    /// The header's Sync of this document.
+    pub sync: bool,
     /// An item a body asked to open, such as the program a set list entry points at.
     /// The browser opens it.
     pub open: Option<crate::browser::Item>,
@@ -190,8 +184,6 @@ pub struct Wants {
 /// audio, or a new asset made from this one.
 #[derive(Clone, Copy)]
 enum Asked {
-    Zone(sample::Ask),
-    Root(piano::Ask),
     /// Play the open WAV, or stop it.
     Audition,
     /// Play the open take's picked sample as the instrument will, as its controls ask.
@@ -216,12 +208,14 @@ struct Opened {
     variant: String,
     /// The path boxes for a project's audio files, by file id, kept for the same reason.
     paths: std::collections::HashMap<u32, String>,
+    /// The stamp and the names a save writes that the boxes were filled from.
+    filled: (u64, (Option<String>, Option<String>)),
     /// The last refusal message.
     error: Option<String>,
     /// A WAV's read and gain.
     wav: Option<wav::State>,
-    /// What the instrument editor keeps between frames: the open zone, the struck key,
-    /// the folded key table. Never an edit: edits go to the working copy immediately.
+    /// What the instrument editor keeps between frames: the open zone and the folded key
+    /// table. Never an edit: edits go to the working copy immediately.
     sample: sample::State,
     /// What the field document keeps between frames: the morph lens, where the reader
     /// is, and the two decodes a pending count is measured across. Never an edit.
@@ -250,6 +244,7 @@ impl Opened {
         parked: Option<wav::State>,
     ) -> Opened {
         let entity = asset.entity;
+        let filled = (entity.stamp, renaming.clone());
         let (name, variant) = header::boxes(entity, asset.shape, view, renaming);
         Opened {
             id: entity.id,
@@ -257,6 +252,7 @@ impl Opened {
             name,
             variant,
             paths: std::collections::HashMap::new(),
+            filled,
             error: None,
             wav: match asset.shape {
                 Shape::Wav => Some(parked.unwrap_or_else(|| wav::State::new(entity))),
@@ -276,6 +272,19 @@ impl Opened {
             wavs: project::Located::default(),
         }
     }
+
+    /// Fill the boxes again, and let go of the last refusal, where the content they were
+    /// filled from has moved.
+    fn fill(&mut self, asset: Asset<'_>, view: bool, renaming: &(Option<String>, Option<String>)) {
+        if self.filled.0 == asset.entity.stamp && self.filled.1 == *renaming {
+            return;
+        }
+        self.filled = (asset.entity.stamp, renaming.clone());
+        (self.name, self.variant) =
+            header::boxes(asset.entity, asset.shape, view, renaming.clone());
+        self.paths.clear();
+        self.error = None;
+    }
 }
 
 #[derive(Default)]
@@ -291,21 +300,16 @@ pub struct Document {
     /// The Advanced table's filter and selected cell. One table serves every tab; see
     /// [`Advanced::leave`].
     advanced: Advanced,
-    /// Decoded audio for zones shown in open rows, dropped when their strokes change.
-    audio: sample::Cache,
-    /// The sounding zones, and the audio backend that plays them.
+    /// The sounding WAV, and the audio backend that plays it.
     player: crate::audio::Player,
     /// Edits the open document's cards in the dock asked for, applied with its own.
     pub(crate) docked: Sets,
-    /// The piano library's plan, the facts it is based on, and its decoded strokes.
+    /// The piano library's plan, and the facts it is based on.
     ///
     /// ⚠️ Not tied to one document. An apply runs on its own thread, and the acts it
     /// holds may come back after the tab that started it has closed. See
     /// [`Document::settle`].
     piano: piano::State,
-    /// A root or zone the user asked to hear, and the document asking, while its stroke
-    /// is read from the file. It is asked again each frame until it decodes.
-    reading: Option<(u64, Asked)>,
     /// The edits of sample instruments resting in their files.
     samples: sample::Edits,
     /// Acts waiting for the edits of assets resting in their files to be saved into
@@ -317,6 +321,8 @@ pub struct Document {
 /// [`crate::ondisk::OnDisk::serial`] of the file it rested in as the act began.
 struct Saving {
     files: Vec<(u64, u64)>,
+    /// Every asset the act carries.
+    carried: Vec<u64>,
     act: crate::browser::Act,
 }
 
@@ -331,7 +337,6 @@ impl Document {
         log: &mut Log,
         around: &Around<'_>,
     ) -> Wants {
-        let played = around.played;
         // A file not read yet is asked for, and the tab says so until it comes; one read
         // and not yet decoded is decoded here.
         if let Some(entity) = workspace.get(id).filter(|entity| entity.unread()) {
@@ -365,23 +370,17 @@ impl Document {
                 parked,
             ));
             self.advanced.leave();
-            // ⚠️ Leaving the tab stops playback: a zone still playing over another
+            // ⚠️ Leaving the tab stops playback: a WAV still playing over another
             // document has no control on screen to stop it.
             self.player.stop();
             self.piano.leave();
         }
-        self.audio.follow(id, entity.stamp);
         // Paint marks are measured against the bytes the asset was last saved as.
         if let Some(open) = &mut self.open {
             sample::follow(&mut open.sample, id, &entity.saved);
         }
-        // A release is heard whatever face is showing: the key it lets go of may have
-        // been struck on another.
-        for key in &played.released {
-            self.player.release(*key);
-        }
         self.player.settle();
-        if self.player.sounding().next().is_some() {
+        if self.player.sounding().is_some() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(250));
         }
@@ -420,16 +419,9 @@ impl Document {
             _ => 0,
         };
         let extras = match shape {
-            Shape::Piano => {
-                let held = match workspace
-                    .edit(id)
-                    .filter(|_| workspace.edit_of(id).is_some())
-                {
-                    Some(Edit::Piano(plan)) => Some(plan),
-                    _ => None,
-                };
-                self.piano.begin(id, entity, &device.state, held)
-            }
+            Shape::Piano => self
+                .piano
+                .begin(id, entity, &device.state, held_plan(workspace, id)),
             Shape::Project => match self.open.as_mut() {
                 Some(open) => header::Extras {
                     loud: Some(project::loud(
@@ -461,6 +453,7 @@ impl Document {
         let Some(open) = self.open.as_mut() else {
             return Wants::default();
         };
+        open.fill(asset, viewing, &renaming);
         let mut sets: Sets = Vec::new();
         let act = header::ui(
             ui,
@@ -470,6 +463,7 @@ impl Document {
                 showing: face,
                 device: &device.state,
                 queue: around.queue,
+                sync: around.sync,
                 tags: around.tags,
                 view: viewing,
                 renaming,
@@ -491,16 +485,18 @@ impl Document {
         }
 
         let mut wants = Wants {
-            send: act.send,
+            pick: act.pick,
+            save: act.save,
             load: act.load,
             build: act.build,
+            sync: act.sync,
             rename: act.rename,
             ..Wants::default()
         };
         let mut details = None;
         let mut typed = false;
         let mut asked = Vec::new();
-        let mut lookup = piano_lookup(entity, registry.as_deref(), device);
+        let mut lookup = piano_lookup(registry.as_deref(), workspace, device);
         // A child `Ui` with a salted id keeps the body's scroll state under one id,
         // whatever the header drew above it. See [`PAGE`].
         let mut page = ui.new_child(
@@ -508,6 +504,9 @@ impl Document {
                 .id_salt(PAGE)
                 .max_rect(ui.available_rect_before_wrap().shrink(BODY_MARGIN)),
         );
+        if saving(workspace, entity) {
+            page.disable();
+        }
         {
             let ui = &mut page;
             // ⚠️ A view's tab looks like a local document; the banner is the only
@@ -519,7 +518,7 @@ impl Document {
                 ui.label(egui::RichText::new(why).color(crate::app::bad(ui.visuals())));
             }
             if face == Face::Basic {
-                asked = self.pinned(ui, asset, doc.as_ref(), &mut sets, played);
+                self.pinned(ui, asset, doc.as_ref(), &mut sets);
             }
             egui::ScrollArea::vertical()
                 .id_salt(SCROLL)
@@ -566,23 +565,10 @@ impl Document {
                 device.send(cmd, log);
             }
         }
-        // A request the user made since takes the place of one still waiting.
-        let heard = |asked: &Asked| match asked {
-            Asked::Root(ask) => !matches!(ask, piano::Ask::Show(_)),
-            Asked::Zone(ask) => !matches!(ask, sample::Ask::Decode(_)),
-            _ => false,
-        };
-        let waited = self
-            .reading
-            .take()
-            .filter(|(on, _)| *on == id && !asked.iter().any(heard));
-        let asked = waited.map(|(_, ask)| ask).into_iter().chain(asked);
         for asked in asked {
             match asked {
                 Asked::Open(item) => wants.open = Some(item),
                 Asked::Export => self.export(ui.ctx(), id, workspace, log),
-                Asked::Zone(ask) => self.zone_audio(id, ask, workspace, log),
-                Asked::Root(ask) => self.root_audio(id, ask, workspace, log),
                 Asked::Audition => self.audition(id, log),
                 Asked::Hear(ask) => {
                     let player = &mut self.player;
@@ -590,13 +576,6 @@ impl Document {
                         refused(audition::hear(ask, held, player, id), log, "sample");
                     }
                 }
-            }
-        }
-        if let Some((class, at)) = workspace.get(id).and_then(|e| e.origin.slot()) {
-            match lookup.asked {
-                true => device.ask_deps_again(class, at, log),
-                false if lookup.wants_a_name() => device.read_deps(class, at, log),
-                false => {}
             }
         }
         if act.export {
@@ -610,10 +589,7 @@ impl Document {
             }
         }
         if act.revert {
-            workspace.revert(id, log);
-            self.piano.forget(id);
-            // Reopened on the next frame, because every box holds a reverted edit.
-            self.open = None;
+            self.revert(id, workspace, log);
             return wants;
         }
         // The take's cards in the dock ran earlier this frame.
@@ -643,7 +619,7 @@ impl Document {
 
     /// Commit the plan a piano library's frame drafted, if the library accepts it.
     ///
-    /// ⚠️ Nothing is rebuilt here. The plan is only checked against the saved bytes, so a
+    /// ⚠️ Nothing is rebuilt here. The plan is only checked against the bytes it edits, so a
     /// name the format refuses, or a switch that would leave no strokes, is refused now
     /// and cannot block every later edit. The bytes are laid out only when something
     /// needs them; see [`piano::State::start`].
@@ -652,17 +628,28 @@ impl Document {
             return;
         };
         let checked = match workspace.get(id) {
-            Some(entity) => piano::check(entity, &plan).map(|()| entity.rests().is_some()),
+            Some(entity) if saving(workspace, entity) => {
+                Err(format!("“{}” is still saving.", entity.name))
+            }
+            Some(entity) => self
+                .piano
+                .check(entity, &plan)
+                .map(|()| entity.rests().is_some()),
             None => return,
         };
         match checked {
             Ok(resting) => {
-                self.piano.commit(plan.clone());
+                let body = workspace
+                    .get(id)
+                    .and_then(|entity| self.piano.commit(entity, plan.clone()));
+                if let Some(body) = body {
+                    workspace.lay_out(id, body, log);
+                }
                 self.refused(None);
                 // A library resting in its file is saved by writing the plan through it.
                 if resting {
-                    let edit = (!plan.is_empty()).then_some(Edit::Piano(plan));
-                    workspace.hold_edit(id, edit);
+                    let edit = (!plan.is_empty()).then(|| Edit::Piano(plan.unmarked()));
+                    workspace.hold_edit(id, edit, Cause::User);
                 }
             }
             Err(why) => {
@@ -674,8 +661,11 @@ impl Document {
     }
 
     /// Whether this document holds an edit its bytes do not.
-    fn pends(&self, id: u64) -> bool {
-        self.piano.pending(id) || self.samples.pending(id)
+    fn pends(&self, id: u64, workspace: &Workspace) -> bool {
+        workspace
+            .get(id)
+            .is_some_and(|entity| self.piano.pending(entity))
+            || self.samples.pending(id)
     }
 
     /// The names a save writes, where the document's edit renames the file's.
@@ -703,7 +693,7 @@ impl Document {
             return;
         }
         if let Some(sets) = self.samples.unheld(id) {
-            workspace.hold_edit(id, Some(Edit::Sample(sets)));
+            workspace.hold_edit(id, Some(Edit::Sample(sets)), Cause::User);
         }
     }
 
@@ -713,7 +703,131 @@ impl Document {
     /// The plan lives here, but the unsaved state is read from the asset; see
     /// [`LocalEntity::is_unsaved`]. Call this wherever a plan is committed or laid out.
     fn note_pending(&self, id: u64, workspace: &mut Workspace) -> bool {
-        workspace.mark_pending(id, self.pends(id))
+        workspace.mark_pending(id, self.pends(id, workspace))
+    }
+
+    /// What the editor holds of the document `id`: all of its content, so two documents
+    /// holding equal working copies show and save the same thing. `None` while unread.
+    ///
+    /// A piano library held whole has none: its plan is this editor's alone, and reaches
+    /// the body only once something needs it laid out, so its content is no one value.
+    pub fn working(&self, workspace: &Workspace, id: u64) -> Option<Working> {
+        match workspace.get(id) {
+            Some(entity) if piano::held_whole(entity) => None,
+            _ => workspace.working(id),
+        }
+    }
+
+    /// Whether the document `id` holds exactly `working`, which takes the document's body
+    /// where it holds an equal one in another allocation.
+    pub fn holds(&self, workspace: &Workspace, id: u64, working: &mut Working) -> bool {
+        let Some(entity) = workspace
+            .get(id)
+            .filter(|entity| !entity.unread() && !piano::held_whole(entity))
+        else {
+            return false;
+        };
+        match (entity.rests(), working) {
+            (None, Working::Body(held)) => shares(held, &entity.bytes),
+            (Some(_), Working::Edit { over, edit }) => {
+                *over == entity.saved.stamp() && edit.as_ref() == workspace.edit(id)
+            }
+            (None, Working::Edit { .. }) | (Some(_), Working::Body(_)) => false,
+        }
+    }
+
+    /// Whether an act waits for the plan of document `id` to be laid out.
+    #[cfg(test)]
+    pub fn waits_for_lay_out(&self, id: u64) -> bool {
+        self.piano.holds_for(id)
+    }
+
+    /// Whether something waits on what the document `id` holds: a save of the edit held
+    /// over its file, not yet sent, or an act that carries it and waits for a save.
+    pub fn awaits_save(&self, id: u64, workspace: &Workspace) -> bool {
+        workspace.saving_edit(id) || (self.saving.iter()).any(|held| held.carried.contains(&id))
+    }
+
+    /// Put back a working copy the document held, with no step, and return whether it
+    /// holds it now. Every editor takes it up, and keeps where the user is looking.
+    /// All or nothing: one it cannot hold exactly changes nothing.
+    ///
+    /// ⚠️ A save asked of the document and not yet sent saves what it holds after this,
+    /// and the acts waiting on that save carry it. Undo waits while one is asked; see
+    /// [`Document::awaits_save`].
+    pub fn hold(
+        &mut self,
+        id: u64,
+        working: &Working,
+        workspace: &mut Workspace,
+        log: &mut Log,
+    ) -> bool {
+        if self.holds(workspace, id, &mut working.clone()) {
+            return true;
+        }
+        if !holdable(workspace, id, working) || !workspace.hold(id, working, log) {
+            return false;
+        }
+        self.take_up(id, workspace);
+        self.replaced(id);
+        self.note_pending(id, workspace);
+        self.holds(workspace, id, &mut working.clone())
+    }
+
+    /// Drop every edit of `id`, in its editors and its bytes, as the user's revert, noted
+    /// as the document held it. A document with no working copy notes nothing.
+    fn revert(&mut self, id: u64, workspace: &mut Workspace, log: &mut Log) {
+        let cause = match self.working(workspace, id) {
+            Some(before) => {
+                workspace.note(id, before, true);
+                Cause::User
+            }
+            None => Cause::Follow,
+        };
+        self.let_go(id, workspace);
+        workspace.revert_as(id, cause, log);
+        self.note_pending(id, workspace);
+    }
+
+    /// Let go of every edit of `id` its editors hold, which the workspace drops too.
+    fn let_go(&mut self, id: u64, workspace: &Workspace) {
+        self.samples.forget(id);
+        if let Some(entity) = workspace.get(id) {
+            self.piano.adopt(entity, None);
+        }
+        self.replaced(id);
+    }
+
+    /// Make the editors that mirror an edit the workspace holds take up the one it holds
+    /// of `id` now, or none.
+    fn take_up(&mut self, id: u64, workspace: &mut Workspace) {
+        self.samples.forget(id);
+        self.follow_sample(id, workspace);
+        let Some(entity) = workspace.get(id).filter(|entity| piano::is_piano(entity)) else {
+            return;
+        };
+        let plan = match workspace.edit(id) {
+            Some(Edit::Piano(plan)) => Some(plan),
+            Some(Edit::Sample(_)) | None => None,
+        };
+        self.piano.adopt(entity, plan);
+    }
+
+    /// Nothing goes on playing or searching what `id` held before its content was put
+    /// back from elsewhere.
+    fn replaced(&mut self, id: u64) {
+        let open = self.open.as_mut().filter(|open| open.id == id);
+        let parked = self.parked.get_mut(&id);
+        for wav in open
+            .and_then(|open| open.wav.as_mut())
+            .into_iter()
+            .chain(parked)
+        {
+            wav.detect.stop();
+        }
+        if self.opened() == Some(id) {
+            self.player.stop();
+        }
     }
 
     /// Let go of what is kept about an asset that has left the workspace.
@@ -739,7 +853,7 @@ impl Document {
         ctx: &egui::Context,
         acts: Vec<crate::browser::Act>,
         workspace: &mut Workspace,
-        queue: &Queue,
+        sync: &[u64],
         log: &mut Log,
     ) -> Vec<crate::browser::Act> {
         let mut ids = self.samples.ids();
@@ -749,29 +863,46 @@ impl Document {
         for id in ids {
             self.follow_sample(id, workspace);
         }
-        let mut out = Vec::new();
-        for act in acts {
-            // Whatever the gesture's source, the saved bytes are about to be restored or
-            // removed, and an edit over them would edit nothing.
-            if let crate::browser::Act::Revert(id) | crate::browser::Act::Remove(id) = &act {
-                self.piano.forget(*id);
-                self.parked.remove(id);
-                self.samples.forget(*id);
-            }
-            // Reopened on the next frame, because every box holds a reverted edit.
-            if let crate::browser::Act::Revert(id) = &act {
-                if self.open.as_ref().is_some_and(|open| open.id == *id) {
-                    self.open = None;
-                }
-            }
-            let carried = act.carries(queue);
-            if let Some(act) = self.save_first(act, &carried, workspace, log) {
-                out.extend(self.piano.hold(ctx, act, workspace));
+        for id in self.piano.moved(workspace) {
+            match workspace.get(id) {
+                Some(entity) => self.piano.follow(entity, held_plan(workspace, id)),
+                None => self.piano.unplan(id),
             }
         }
+        let mut out = Vec::new();
+        for act in acts {
+            if let crate::browser::Act::Revert(id) = act {
+                self.revert(id, workspace, log);
+                continue;
+            }
+            let carried = act.carries(sync);
+            let held = self
+                .save_first(act, &carried, workspace, log)
+                .and_then(|act| self.piano.hold(ctx, act, workspace));
+            out.extend(held.inspect(|act| self.let_go_of(act)));
+        }
         out.extend(self.saved(workspace, log));
-        out.extend(self.released(ctx, workspace, log));
+        for act in self.released(ctx, workspace, log) {
+            self.let_go_of(&act);
+            out.push(act);
+        }
         out
+    }
+
+    /// Drop the edits an act about to run lets go of: whatever the gesture's source, the
+    /// bytes they edit are about to be replaced or removed.
+    fn let_go_of(&mut self, act: &crate::browser::Act) {
+        use crate::browser::Act;
+        let (Act::Remove(id) | Act::KeepBoth(id) | Act::Restore { id, .. }) = act else {
+            return;
+        };
+        self.piano.forget(*id);
+        self.parked.remove(id);
+        self.samples.forget(*id);
+        // Reopened on the next frame, because every box holds an edit let go.
+        if self.open.as_ref().is_some_and(|open| open.id == *id) {
+            self.open = None;
+        }
     }
 
     /// Hold an act that carries assets out of the app while any of them holds an edit
@@ -799,7 +930,7 @@ impl Document {
         }
         let files: Vec<(u64, u64)> = carried
             .iter()
-            .filter(|id| workspace.edit_of(**id).is_some())
+            .filter(|id| workspace.edit(**id).is_some())
             .filter_map(|id| Some((*id, workspace.get(*id)?.rests()?.serial)))
             .collect();
         if files.is_empty() {
@@ -808,8 +939,19 @@ impl Document {
         for (id, _) in &files {
             workspace.save_edit(*id);
         }
-        self.saving.push(Saving { files, act });
+        let carried = carried.to_vec();
+        self.saving.push(Saving {
+            files,
+            carried,
+            act,
+        });
         None
+    }
+
+    /// Whether a Sync waits here for a save.
+    pub fn holds_sync(&self) -> bool {
+        let syncs = |held: &Saving| matches!(held.act, crate::browser::Act::SyncAll);
+        self.saving.iter().any(syncs)
     }
 
     /// The acts whose saves have all answered: each runs where every save landed, and
@@ -820,7 +962,7 @@ impl Document {
             .partition(|held| held.files.iter().all(|(id, _)| !workspace.saving_edit(*id)));
         self.saving = waiting;
         let mut out = Vec::new();
-        for Saving { files, act } in answered {
+        for Saving { files, act, .. } in answered {
             let unsaved = files.iter().find_map(|(id, serial)| {
                 let entity = workspace.get(*id)?;
                 let moved = entity.rests().is_some_and(|file| file.serial != *serial);
@@ -838,15 +980,16 @@ impl Document {
         out
     }
 
-    /// Release the acts a finished apply was holding, and put the bytes it made into
-    /// the document.
+    /// Release the acts a finished apply was holding, once the bytes it made are in the
+    /// document.
     pub fn released(
         &mut self,
         ctx: &egui::Context,
         workspace: &mut Workspace,
         log: &mut Log,
     ) -> Vec<crate::browser::Act> {
-        match self.piano.answered(ctx, workspace) {
+        self.piano.let_go(workspace);
+        match self.piano.answered(ctx, workspace, log) {
             Some(applied) => self.put_back(applied, workspace, log),
             None => Vec::new(),
         }
@@ -859,9 +1002,8 @@ impl Document {
         log: &mut Log,
     ) -> Vec<crate::browser::Act> {
         match applied.made {
-            Some(Ok(bytes)) => {
+            Some(Ok(())) => {
                 self.refused(None);
-                workspace.replace_bytes(applied.id, bytes, log);
                 self.note_pending(applied.id, workspace);
             }
             Some(Err(why)) => {
@@ -905,16 +1047,6 @@ impl Document {
         }
     }
 
-    /// The sounding roots that belong to this document.
-    fn sounding_roots(&self) -> Vec<u8> {
-        let opened = self.opened();
-        self.player
-            .sounding()
-            .filter(|(id, _)| Some(*id) == opened)
-            .filter_map(|(_, root)| u8::try_from(root).ok())
-            .collect()
-    }
-
     /// Draw the inspector cards of document `id`, from what it last drew, and say whether
     /// there were any: a program's Morph card while its Basic face has morph slots.
     pub fn cards(&mut self, ui: &mut egui::Ui, id: u64) -> bool {
@@ -931,7 +1063,7 @@ impl Document {
 
     /// Close the document.
     ///
-    /// ⚠️ A zone keeps sounding until something stops it, and the stop control is on the
+    /// ⚠️ A WAV keeps sounding until something stops it, and the stop control is on the
     /// document. With no document there is nothing to click.
     pub fn leave(&mut self) {
         self.park();
@@ -977,7 +1109,10 @@ impl Document {
                 );
                 None
             }
-            Shape::Sample => self.sample_body(ui, asset.entity, sets).map(Asked::Zone),
+            Shape::Sample => {
+                self.sample_body(ui, asset.entity, sets);
+                None
+            }
             Shape::Project => {
                 self.project_body(ui, asset.decoded()?, sets);
                 None
@@ -987,8 +1122,8 @@ impl Document {
                 setlist::ui(ui, &mut open.list, asset.entity, seen, sets).map(Asked::Open)
             }
             Shape::Piano => {
-                let sounding = self.sounding_roots();
-                self.piano.ui(ui, &sounding).map(Asked::Root)
+                self.piano.ui(ui);
+                None
             }
             Shape::Fields => {
                 let open = self.open.as_mut()?;
@@ -1032,28 +1167,18 @@ impl Document {
         refused(played, log, "WAV");
     }
 
-    fn sample_body(
-        &mut self,
-        ui: &mut egui::Ui,
-        entity: &LocalEntity,
-        sets: &mut Sets,
-    ) -> Option<sample::Ask> {
-        let snapshot = match self.sample_snapshot(entity)? {
-            Ok(snapshot) => snapshot,
-            Err(why) => {
+    fn sample_body(&mut self, ui: &mut egui::Ui, entity: &LocalEntity, sets: &mut Sets) {
+        let snapshot = match self.sample_snapshot(entity) {
+            Some(Ok(snapshot)) => snapshot,
+            Some(Err(why)) => {
                 ui.label(egui::RichText::new(why).color(crate::app::bad(ui.visuals())));
-                return None;
+                return;
             }
+            None => return,
         };
-        let target = self.opened();
-        let sounds: Vec<sample::Sound> = (0..snapshot.zones.len())
-            .map(|index| sample::Sound {
-                decoded: self.audio.get(index),
-                playing: target.is_some_and(|id| self.player.sounds((id, index))),
-            })
-            .collect();
-        let open = self.open.as_mut()?;
-        sample::ui(ui, &mut open.sample, &snapshot, &sounds, sets)
+        if let Some(open) = self.open.as_mut() {
+            sample::ui(ui, &mut open.sample, &snapshot, sets);
+        }
     }
 
     /// What the file states about itself, shown at the top of the Advanced face.
@@ -1147,28 +1272,22 @@ impl Document {
         asset: Asset<'_>,
         doc: Option<&field::Doc<'_>>,
         sets: &mut Sets,
-        played: &Played,
-    ) -> Vec<Asked> {
+    ) {
         if asset.shape == Shape::Piano {
-            return self
-                .piano
-                .map(ui, played)
-                .into_iter()
-                .map(Asked::Root)
-                .collect();
+            self.piano.map(ui);
+            return;
         }
         if asset.shape == Shape::Sample {
             let Some(Ok(snapshot)) = self.sample_snapshot(asset.entity) else {
-                return Vec::new();
+                return;
             };
-            let Some(open) = self.open.as_mut() else {
-                return Vec::new();
-            };
-            let asks = sample::map(ui, &mut open.sample, &snapshot, sets, played);
-            return asks.into_iter().map(Asked::Zone).collect();
+            if let Some(open) = self.open.as_mut() {
+                sample::map(ui, &mut open.sample, &snapshot, sets);
+            }
+            return;
         }
         let (Some(open), Some(decoded)) = (self.open.as_mut(), asset.decoded()) else {
-            return Vec::new();
+            return;
         };
         match asset.shape {
             Shape::Fields => {
@@ -1178,7 +1297,7 @@ impl Document {
             }
             Shape::Project => {
                 if let Some(Ok(snapshot)) = project::snapshot(decoded) {
-                    project::map(ui, &mut open.sample, &snapshot, sets, played);
+                    project::map(ui, &mut open.sample, &snapshot, sets);
                 }
             }
             Shape::Piano
@@ -1189,137 +1308,10 @@ impl Document {
             | Shape::Wav
             | Shape::Undecoded => {}
         }
-        Vec::new()
     }
 
-    /// Decode, play, strike, or save one zone of a sample instrument.
-    fn zone_audio(&mut self, id: u64, ask: sample::Ask, workspace: &mut Workspace, log: &mut Log) {
-        let (zone, ask) = match ask {
-            sample::Ask::Decode(zone) => {
-                if self.audio.due(zone) {
-                    self.decode_zone(id, ask, zone, workspace);
-                }
-                return;
-            }
-            // ⚠️ An edit drops the decoded audio of a zone that is still sounding,
-            // so stopping a sounding zone must not depend on decoded audio.
-            sample::Ask::Play(zone) if self.player.sounds((id, zone)) => {
-                self.player.silence((id, zone));
-                return;
-            }
-            sample::Ask::Play(zone) => (zone, Hear::Play),
-            sample::Ask::Strike {
-                zone,
-                semitones,
-                finger,
-            } => {
-                if !self.decode_zone(id, ask, zone, workspace) {
-                    return;
-                }
-                (zone, Hear::Strike { semitones, finger })
-            }
-            sample::Ask::Save(zone) => {
-                let name = self.instrument_name(id, workspace);
-                (
-                    zone,
-                    Hear::Save(crate::workspace::zone_wav_name(&name, zone + 1)),
-                )
-            }
-        };
-        let Some(Ok(decoded)) = self.audio.get(zone) else {
-            return;
-        };
-        let audio = &decoded.audio;
-        hear(
-            &mut self.player,
-            workspace,
-            log,
-            (id, zone),
-            (&audio.samples, audio.channels, codec::FIELD_RATE),
-            ask,
-            "zone",
-        );
-    }
-
-    /// Decode one zone, from the bytes held or from its stroke's range of the file the
-    /// instrument rests in. Returns `false` while that range is still being read, and
-    /// asks again on the frames after.
-    fn decode_zone(
-        &mut self,
-        id: u64,
-        ask: sample::Ask,
-        zone: usize,
-        workspace: &Workspace,
-    ) -> bool {
-        let Some(entity) = workspace.get(id) else {
-            return true;
-        };
-        if let Some((file, index)) = sample::resting(entity) {
-            let answered = self.audio.decode_resting(file, index, zone);
-            // An open row asks for its waveform again by itself.
-            if !answered && !matches!(ask, sample::Ask::Decode(_)) {
-                self.reading = Some((id, Asked::Zone(ask)));
-            }
-            return answered;
-        }
-        if let Some(decoded) = entity.entity.as_deref() {
-            self.audio.decode(decoded, zone);
-        }
-        true
-    }
-
-    /// Show, play, or save one root of a piano library. The stroke is decoded first,
-    /// once, because every request needs it.
-    fn root_audio(&mut self, id: u64, ask: piano::Ask, workspace: &mut Workspace, log: &mut Log) {
-        let root = ask.root();
-        if ask == piano::Ask::Show(root) && !self.piano.due(root) {
-            return;
-        }
-        let Some(entity) = workspace.get(id) else {
-            return;
-        };
-        match self.piano.decode(entity, root) {
-            Ok(()) => {}
-            // An open row asks again by itself.
-            Err(piano::Unheard::Reading) if matches!(ask, piano::Ask::Show(_)) => return,
-            Err(piano::Unheard::Reading) => {
-                self.reading = Some((id, Asked::Root(ask)));
-                return;
-            }
-            // ⚠️ An open row asks for its waveform itself and shows why it has none.
-            // The log is for requests the user made.
-            Err(piano::Unheard::Refused(why)) => {
-                if !matches!(ask, piano::Ask::Show(_)) {
-                    log.error(why);
-                    log.trouble("That root could not be decoded.");
-                }
-                return;
-            }
-        }
-        let Some(sound) = self.piano.sound(root) else {
-            return;
-        };
-        let ask = match ask {
-            piano::Ask::Show(_) => return,
-            piano::Ask::Play(_) => Hear::Play,
-            piano::Ask::Strike {
-                semitones, finger, ..
-            } => Hear::Strike { semitones, finger },
-            piano::Ask::Save(_) => Hear::Save(sound.name),
-        };
-        hear(
-            &mut self.player,
-            workspace,
-            log,
-            (id, usize::from(root)),
-            (sound.samples, sound.channels, sound.rate),
-            ask,
-            "root",
-        );
-    }
-
-    /// The name a zone's WAV file is based on: the instrument's name, or the asset's
-    /// name when the instrument has none.
+    /// The name the instrument goes by: its own, or the asset's name when it has none.
+    #[cfg(test)]
     fn instrument_name(&self, id: u64, workspace: &Workspace) -> String {
         let entity = workspace.get(id);
         entity
@@ -1372,17 +1364,24 @@ impl Document {
         let Some(entity) = workspace.get(id) else {
             return Ok(());
         };
-        let (before, edited) = (entity.stamp, shape(entity));
+        let edited = shape(entity);
         let mut gained = None;
         if let (Shape::Sample, Some((file, index))) = (edited, sample::resting(entity)) {
-            if let Err(why) = self.samples.take(id, file, index, &sets) {
-                log.error(why.clone());
-                self.refused(Some(why.clone()));
-                return Err(why);
-            }
+            let kept = match workspace.edit(id) {
+                Some(Edit::Sample(kept)) => kept.as_slice(),
+                _ => &[],
+            };
+            let all = match self.samples.take(id, file, index, kept, &sets) {
+                Ok(all) => all,
+                Err(why) => {
+                    log.error(why.clone());
+                    self.refused(Some(why.clone()));
+                    return Err(why);
+                }
+            };
             self.refused(None);
             if !self.samples.pending(id) {
-                workspace.hold_edit(id, None);
+                workspace.hold_edit(id, Some(Edit::Sample(all)), Cause::User);
             }
             self.follow_sample(id, workspace);
             return Ok(());
@@ -1429,7 +1428,7 @@ impl Document {
         // `replace_bytes` decides whether the bytes changed; it is the only place two
         // bodies are compared.
         if let Some(out) = made {
-            workspace.replace_bytes(id, out, log);
+            workspace.replace_bytes(id, out, Cause::User, log);
         }
         if let (Some(db), Some(held)) = (gained, workspace.get(id)) {
             let stamp = held.stamp;
@@ -1438,13 +1437,82 @@ impl Document {
                 state.made(stamp, db);
             }
         }
-        if let (Shape::Sample, Some(held)) = (edited, workspace.get(id)) {
-            if let Some(decoded) = held.entity.as_deref() {
-                self.audio.carry(id, (before, held.stamp), decoded);
-            }
-        }
         Ok(())
     }
+}
+
+/// The documents of a window and the workspace they edit, as the timeline puts their
+/// working copies back.
+pub struct Editors<'a> {
+    pub document: &'a mut Document,
+    pub workspace: &'a mut Workspace,
+    pub log: &'a mut Log,
+}
+
+impl crate::timeline::Documents for Editors<'_> {
+    fn holds(&self, id: u64, working: &mut Working) -> bool {
+        self.document.holds(self.workspace, id, working)
+    }
+
+    fn hold(&mut self, id: u64, working: &Working) -> bool {
+        self.document.hold(id, working, self.workspace, self.log)
+    }
+}
+
+/// Whether `entity` is a piano library held whole whose save is unanswered. That save
+/// folds the plan into the baseline, and a refused one gives the plan back, so the plan is
+/// not edited until the save is answered.
+fn saving(workspace: &Workspace, entity: &LocalEntity) -> bool {
+    piano::held_whole(entity) && workspace.saves_asked(entity.id)
+}
+
+/// Whether the document `id` can be made to hold exactly `working`, decided before
+/// anything changes. A piano library held whole holds no working copy, and a piano
+/// library takes no body back: its body would hold no plan. An edit is held over the file
+/// of the baseline it names, where it changes that file, and a body where the file the
+/// document rests in does not hold it already.
+fn holdable(workspace: &Workspace, id: u64, working: &Working) -> bool {
+    let Some(entity) = workspace.get(id).filter(|entity| !entity.unread()) else {
+        return false;
+    };
+    match working {
+        Working::Body(bytes) => {
+            !piano::is_piano(entity) && entity.rests().is_none_or(|file| !file.holds(bytes))
+        }
+        Working::Edit { over, edit } => {
+            let file = (entity.saved.file()).filter(|_| *over == entity.saved.stamp());
+            let changes = |file: &crate::ondisk::OnDisk| {
+                edit.as_ref()
+                    .is_none_or(|edit| !matches!(edit.over(file), Ok(None)))
+            };
+            !piano::held_whole(entity) && file.is_some_and(|file| changes(file))
+        }
+    }
+}
+
+/// The plan the workspace holds of a piano library resting in its file, where it applies
+/// to that file.
+fn held_plan(workspace: &Workspace, id: u64) -> Option<&piano::Plan> {
+    match workspace
+        .edit(id)
+        .filter(|_| workspace.edit_of(id).is_some())
+    {
+        Some(Edit::Piano(plan)) => Some(plan),
+        Some(Edit::Sample(_)) | None => None,
+    }
+}
+
+/// Whether `held` is the body `body` is, which it takes where it is an equal body in
+/// another allocation.
+fn shares(held: &mut crate::workspace::Bytes, body: &crate::workspace::Bytes) -> bool {
+    if held.shares(body) {
+        return true;
+    }
+    if **held != **body {
+        return false;
+    }
+    *held = body.clone();
+    true
 }
 
 /// The faces this document offers, in the order the control shows them.
@@ -1477,7 +1545,6 @@ fn extras(
                 ink: Ink::Warn,
                 hint: format!("raw ≠ bits on {pending} fields"),
             }),
-            loud: queued(entity, device, pending),
             ..header::Extras::default()
         },
         Shape::SetList => header::Extras {
@@ -1494,11 +1561,16 @@ fn extras(
         },
         Shape::Verbatim => {
             // The strip's own write, relabeled for a body that cannot be edited.
-            let mut loud = header::action(entity, &device.state);
-            loud.label = "Send as-is".to_string();
-            loud.short = "Send".to_string();
+            let loud = header::action(entity, &device.state).map(|loud| match loud.click {
+                header::Click::Load(..) => loud,
+                _ => Loud {
+                    label: "Send as-is".to_string(),
+                    short: "Send".to_string(),
+                    ..loud
+                },
+            });
             header::Extras {
-                loud: Some(loud),
+                loud,
                 ..header::Extras::default()
             }
         }
@@ -1518,52 +1590,6 @@ fn showing(faces: &[Face], remembered: Face) -> Face {
         true => remembered,
         false => faces.first().copied().unwrap_or(Face::Advanced),
     }
-}
-
-/// What to do with a decoded zone or root.
-enum Hear {
-    Play,
-    Strike {
-        semitones: i16,
-        finger: crate::audio::Finger,
-    },
-    /// Write it as a WAV file with this name.
-    Save(String),
-}
-
-/// Play, strike, or save decoded audio at `rate`. `what` names the zone or root in the
-/// trouble line.
-fn hear(
-    player: &mut crate::audio::Player,
-    workspace: &Workspace,
-    log: &mut Log,
-    key: crate::audio::Zone,
-    (samples, channels, rate): (&[i16], u16, u32),
-    ask: Hear,
-    what: &str,
-) {
-    let clock = rate as f32 / codec::FIELD_RATE as f32;
-    let played = match ask {
-        Hear::Play => player.toggle(key, samples, channels, clock),
-        Hear::Strike { semitones, finger } => player.strike(
-            finger,
-            key,
-            samples,
-            channels,
-            crate::audio::rate(semitones) * clock,
-        ),
-        Hear::Save(name) => {
-            match nord_format::wav::pcm16(samples, rate, channels) {
-                Ok(bytes) => workspace.save_bytes(name, bytes),
-                Err(e) => {
-                    log.error(e.to_string());
-                    log.trouble(format!("That {what} could not be written as a WAV."));
-                }
-            }
-            return;
-        }
-    };
-    refused(played, log, what);
 }
 
 /// Say so where the player refused to sound `what`.
@@ -1609,46 +1635,22 @@ fn viewing_banner(ui: &mut egui::Ui, entity: &LocalEntity) -> bool {
     keep
 }
 
-/// The header's loud action for a field document, with the pending count added.
-///
-/// ⚠️ The count is added only when the header already offers the write. A document
-/// with nothing to send to says so, and a count beside that message would read as an
-/// offer.
-fn queued(entity: &LocalEntity, device: &Device, pending: usize) -> Option<Loud> {
-    if pending == 0 {
-        return None;
-    }
-    let loud = header::action(entity, &device.state);
-    if loud.tone != Tone::Ready {
-        return None;
-    }
-    Some(Loud {
-        label: format!("Queue send · {pending}"),
-        short: format!("Send {pending}"),
-        hint: format!("{pending} pending edits. All are applied together, or none are applied."),
-        ..loud
-    })
-}
-
 /// What is known about the piano a program plays.
 ///
-/// ⚠️ The name can only come from the instrument. A `.ne5p` stores the piano's id and no
-/// name, and the category and model beside it are the panel's dial positions, which do
-/// not identify a piano. A document opened with no instrument attached shows the id and
-/// says so.
+/// A `.ne5p` stores the piano's id and no name. The piano is the one here or on the
+/// attached instrument whose name hashes to the id. The category and model beside it are
+/// the panel's dial positions, which name a piano only on the attached instrument.
 fn piano_lookup(
-    entity: &LocalEntity,
     registry: Option<&[Field]>,
+    workspace: &Workspace,
     device: &Device,
 ) -> panel::PianoLookup {
     let stored = registry
         .and_then(|fields| fields.iter().find(|field| field.path == panel::PIANO_ID))
         .and_then(|field| library_id(&field.value));
     let id = stored.filter(|id| *id != 0);
-    let slot = entity.origin.slot();
-    let name = id
-        .and_then(|id| device.state.dependency_name(ObjectClass::Piano, id))
-        .map(str::to_string);
+    let name =
+        id.and_then(|id| crate::plays::name_of((ObjectClass::Piano, id), workspace, &device.state));
     let models = registry
         .map(|fields| piano_models(fields, device))
         .unwrap_or_default();
@@ -1657,11 +1659,6 @@ fn piano_lookup(
         .and_then(current_model)
         .and_then(|n| models.iter().find(|(i, _)| *i == n))
         .map(|(_, piano)| piano.trim().to_string());
-    let dialed_unnamed = dialed
-        .as_deref()
-        .is_some_and(|piano| device.state.library_id(ObjectClass::Piano, piano).is_none());
-    // Dependency ids are authoritative; disagreement means the scanned position mapping
-    // is wrong.
     let scan_disagrees = match (&name, registry) {
         (Some(named), Some(fields)) => current_model(fields)
             .and_then(|n| models.iter().find(|(i, _)| *i == n))
@@ -1670,17 +1667,21 @@ fn piano_lookup(
             .cloned(),
         _ => None,
     };
+    let sample = registry
+        .and_then(|fields| fields.iter().find(|field| field.path == panel::SAMPLE_ID))
+        .and_then(|field| library_id(&field.value))
+        .filter(|id| *id != 0)
+        .and_then(|id| {
+            let name = crate::plays::name_of((ObjectClass::Sample, id), workspace, &device.state);
+            Some((id, name?))
+        });
     panel::PianoLookup {
         id,
         name,
         dialed,
-        dialed_unnamed,
-        can_ask: slot.is_some_and(|(class, _)| class.reports_dependencies())
-            && device.state.connected(),
-        refused: slot.is_some_and(|(class, at)| device.deps_refused(class, at)),
-        asked: false,
         models,
         scan_disagrees,
+        sample,
     }
 }
 
@@ -1689,8 +1690,8 @@ fn piano_lookup(
 ///
 /// The instrument's bank list names the piano banks after the panel's categories, in
 /// panel order, and a program's stored category and model match the bank and slot the
-/// instrument reports for the piano it depends on. The dependency name remains the
-/// check; see `scan_disagrees` in [`piano_lookup`].
+/// instrument reports for the piano it depends on. Where the id names another piano, the
+/// id wins; see `scan_disagrees` in [`piano_lookup`].
 fn piano_models(fields: &[Field], device: &Device) -> Vec<(u32, String)> {
     let Some(category) = fields
         .iter()
@@ -1723,11 +1724,16 @@ fn stored_category(category: &Field, value: &str) -> Option<u8> {
 }
 
 /// The id an edit that moves the Type or Model dial also writes, unless it sets the id
-/// itself: the id the instrument has given the piano now at that position, or 0.
+/// itself: the id of the piano the attached instrument holds at that position, or 0
+/// where no walk has read one there.
 ///
 /// ⚠️ The Electro 5 plays the piano the id names, whatever the dials say, and plays the
 /// piano at the dials' position only where the id is 0. Confirmed on hardware.
-fn piano_follows(sets: &Sets, fields: &[Field], device: &Device) -> Option<(String, String)> {
+pub(crate) fn piano_follows(
+    sets: &Sets,
+    fields: &[Field],
+    device: &Device,
+) -> Option<(String, String)> {
     let set = |path: &str| {
         sets.iter()
             .rev()
@@ -1749,8 +1755,7 @@ fn piano_follows(sets: &Sets, fields: &[Field], device: &Device) -> Option<(Stri
     .zip(model.trim().parse::<usize>().ok());
     let id = at
         .and_then(|(category, model)| device.state.piano_at(category, model))
-        .and_then(|name| device.state.library_id(ObjectClass::Piano, name))
-        .unwrap_or(0);
+        .map_or(0, |name| crate::plays::slot_key(ObjectClass::Piano, name).1);
     Some((panel::PIANO_ID.to_string(), id.to_string()))
 }
 
@@ -1771,6 +1776,7 @@ pub(crate) fn library_id(value: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bring::Rows;
     use crate::testing::{self, nameless_sample_bytes, sample_bytes, wav_bytes, Bench, Word};
     use crate::workspace::{Fresh, Origin};
 
@@ -1846,9 +1852,10 @@ mod tests {
         #[cfg(not(target_arch = "wasm32"))]
         fn act(&mut self, acts: Vec<crate::browser::Act>) {
             let ctx = self.ctx.clone();
-            let acts =
-                self.document
-                    .settle(&ctx, acts, &mut self.workspace, &self.queue, &mut self.log);
+            let sync = crate::bring::writes(&self.device);
+            let acts = self
+                .document
+                .settle(&ctx, acts, &mut self.workspace, &sync, &mut self.log);
             crate::browser::apply(
                 &mut crate::browser::Browser::default(),
                 &mut crate::shell::Shell::default(),
@@ -1860,6 +1867,11 @@ mod tests {
                 &mut self.builds,
                 &mut self.log,
             );
+        }
+
+        /// Whether the document holds an edit its bytes do not.
+        fn pends(&self) -> bool {
+            self.document.pends(self.id, &self.workspace)
         }
 
         /// The open document's state.
@@ -1874,7 +1886,8 @@ mod tests {
                 .map(|(path, value)| ((*path).to_string(), (*value).to_string()))
                 .collect();
             let (_, edited) = fields::apply(&bytes, &sets).expect("the sets are legal");
-            self.workspace.replace_bytes(self.id, edited, &mut self.log);
+            self.workspace
+                .replace_bytes(self.id, edited, Cause::User, &mut self.log);
         }
 
         /// One frame, and every word it put on screen.
@@ -1945,9 +1958,9 @@ mod tests {
                         &mut self.device,
                         &mut self.log,
                         &Around {
+                            sync: &Rows::default(),
                             queue: &self.queue,
                             tags: &self.tags,
-                            played: &Played::default(),
                             builds: &self.builds,
                             folders: &crate::folders::Folders::default(),
                         },
@@ -1964,6 +1977,17 @@ mod tests {
             self.frame(Vec::new())
         }
 
+        /// Rename the open sample instrument as its name box does, and draw it twice.
+        #[cfg(not(target_arch = "wasm32"))]
+        fn rename_sample(&mut self, name: &str) {
+            let sets = vec![("name".to_string(), name.to_string())];
+            let (document, workspace) = (&mut self.document, &mut self.workspace);
+            document
+                .apply(self.id, sets, workspace, &mut self.log)
+                .unwrap();
+            self.twice();
+        }
+
         /// Every word one frame of the document puts on screen.
         fn words(&mut self) -> Vec<String> {
             self.painted(Vec::new())
@@ -1978,11 +2002,10 @@ mod tests {
     }
 
     /// A sample instrument resting in its file opens from its index: the document draws
-    /// with nothing read whole, and an open row's waveform reads its own stroke's range
-    /// and nothing else, decoding to the audio a whole read decodes.
+    /// with no stroke read, and an open row reads none either.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn a_resting_sample_opens_from_its_index_and_decodes_a_zone_from_its_range() {
+    fn a_resting_sample_opens_from_its_index_and_reads_no_stroke() {
         let bytes = sample_bytes();
         let dir = testing::Temp::new();
         let file = testing::on_disk(&dir, "Marimba.nsmp", &bytes);
@@ -1996,26 +2019,9 @@ mod tests {
         assert_eq!(file.take_reads(), [], "the frames read no stroke");
 
         sample::pick_row(&mut open.state().sample, 0);
-        open.twice();
-        let crate::ondisk::Index::Sample(index) = &file.index else {
-            panic!("a sample's index")
-        };
-        let stroke = index.zones()[0].stream.clone();
-        assert_eq!(
-            file.take_reads(),
-            [stroke],
-            "one read, of the zone's stroke"
-        );
-        let decoded = open
-            .document
-            .audio
-            .get(0)
-            .expect("the open row asked for it");
-        let whole = nord_format::from_stream(&mut std::io::Cursor::new(&bytes)).unwrap();
-        let mut held = sample::Cache::default();
-        held.decode(&whole, 0);
-        let whole = held.get(0).unwrap().as_ref().unwrap();
-        assert!(decoded.as_ref().unwrap().audio == whole.audio);
+        let words = open.twice();
+        assert!(words.iter().any(|word| word == "ROOT KEY"), "{words:?}");
+        assert_eq!(file.take_reads(), [], "the open row read no stroke");
     }
 
     /// An edit of a sample resting in its file is held over the file, which nothing reads
@@ -2055,11 +2061,10 @@ mod tests {
         let Open {
             document,
             workspace,
-            queue,
             log,
             ..
         } = &mut open;
-        let ran = document.settle(&ctx, vec![Act::SaveDoc(id)], workspace, queue, log);
+        let ran = document.settle(&ctx, vec![Act::SaveDoc(id)], workspace, &[], log);
         assert_eq!(ran, [], "the save waits for the file");
         assert!(workspace.saving_edit(id));
 
@@ -2069,7 +2074,7 @@ mod tests {
         let saved = std::fs::File::open(dir.at("Saved.nsmp")).unwrap();
         let saved = crate::ondisk::OnDisk::open(saved, None).unwrap().unwrap();
         workspace.edit_saved(id, std::sync::Arc::new(saved));
-        let ran = document.settle(&ctx, Vec::new(), workspace, queue, log);
+        let ran = document.settle(&ctx, Vec::new(), workspace, &[], log);
         assert_eq!(ran, [Act::SaveDoc(id)]);
 
         let whole = sample::apply(&bytes, &sets).unwrap();
@@ -2111,9 +2116,15 @@ mod tests {
         } = &mut open;
         document.apply(id, sets.clone(), workspace, log).unwrap();
         open.twice();
-        open.act(vec![Act::SendAll]);
+        open.act(vec![Act::Sync(None)]);
+        while let Some(class) = open.device.state.scan.take() {
+            open.device.state.scan.finished(class);
+        }
+        let sync = Rows::of(&open.device.state, &open.workspace, &open.queue);
+        crate::bring::accept(&mut open.device, &sync, &open.workspace);
+        open.act(vec![Act::SyncAll]);
         let sent = |open: &Open| {
-            let batch = open.device.queued().iter().find_map(|cmd| match cmd {
+            let batch = open.device.queued().into_iter().find_map(|cmd| match cmd {
                 DeviceCmd::SendAll { items, .. } => Some(items),
                 _ => None,
             });
@@ -2121,6 +2132,7 @@ mod tests {
         };
         assert!(sent(&open).is_none(), "nothing is sent before the save");
         assert!(open.workspace.saving_edit(id));
+        assert!(open.document.holds_sync(), "the Sync waits for it");
 
         let (from, edit) = open.workspace.send_edit(id).expect("the store takes it");
         let (out, _) = testing::streamed(&edit.pieces(&from).unwrap(), &bytes);
@@ -2134,9 +2146,49 @@ mod tests {
         let Some(Payload::File { file: sent, .. }) = sent(&open) else {
             panic!("the file the save wrote is sent: {:?}", open.log.status())
         };
+        assert!(!open.document.holds_sync());
         assert!(std::sync::Arc::ptr_eq(&sent, &saved));
         assert!(dir.read("Saved.nsmp") == sample::apply(&bytes, &sets).unwrap());
         assert_eq!(saved.take_reads(), [], "nothing read it to send it");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn sync_saves_no_edit_of_a_sample_left_out_of_it() {
+        use crate::browser::Act;
+
+        let dir = testing::Temp::new();
+        let file = testing::on_disk(&dir, "Marimba.nsmp", &sample_bytes());
+        let mut open = Open::empty();
+        let id = testing::rest(&mut open.workspace, "Marimba.nsmp", file);
+        open.id = id;
+        open.workspace.settle_files(&mut open.log);
+        open.twice();
+        let (class, at) = (ObjectClass::Sample, Location::from_user(1, 1));
+        open.device.pretend_scanned(class, 1, &[""]);
+        open.act(vec![Act::Send { id, class, at }]);
+        let sets = vec![("name".to_string(), "Vibes".to_string())];
+        let Open {
+            document,
+            workspace,
+            log,
+            ..
+        } = &mut open;
+        document.apply(id, sets, workspace, log).unwrap();
+        open.twice();
+        open.act(vec![Act::Sync(None)]);
+        while let Some(class) = open.device.state.scan.take() {
+            open.device.state.scan.finished(class);
+        }
+
+        let sync = Rows::of(&open.device.state, &open.workspace, &open.queue);
+        let row = sync.list.iter().find(|row| row.id == id).expect("a row");
+        let sheet = open.device.asks.sheet.as_mut().expect("open");
+        sheet.turn(row, crate::bring::Way::Up, &sync.list, &open.workspace);
+        crate::bring::accept(&mut open.device, &sync, &open.workspace);
+        open.act(vec![Act::SyncAll]);
+        assert!(!open.workspace.saving_edit(id), "no save was asked for");
+        assert!(open.entity().is_unsaved(), "the edit is still only here");
     }
 
     /// An edit of a sample resting in its file is not sent as the file without it.
@@ -2178,7 +2230,7 @@ mod tests {
                 let has = |word: &str| said.iter().any(|held| held == word);
                 assert!(has("Basic"), "{kind:?} in {dark}: {said:?}");
                 assert!(has("Advanced"), "{kind:?} in {dark}: {said:?}");
-                assert!(has("Queue send"), "the loud action: {said:?}");
+                assert!(has("Send to…"), "the loud action: {said:?}");
                 assert!(has("Revert") && has("Export…"), "the quiet ones: {said:?}");
             }
         }
@@ -2223,9 +2275,10 @@ mod tests {
         }
         // The controls, and the glyphs painted where their icons would load. The kind
         // glyph at the far left is the only glyph that is not a control.
-        const CONTROLS: [&str; 6] = [
+        const CONTROLS: [&str; 7] = [
             "Send",
-            "Queue send",
+            "Send to…",
+            "Save",
             "Basic",
             "Advanced",
             "Revert",
@@ -2276,7 +2329,7 @@ mod tests {
                 .find(|word| word.text.ends_with(" kB"))
                 .expect("the size is painted");
             let wrapped = size.rect.top() > row.bottom();
-            let short = !said.iter().any(|word| word.text == "Queue send");
+            let short = !said.iter().any(|word| word.text == "Send to…");
             assert!(
                 !wrapped || short,
                 "at {width} px the size wrapped while the loud action kept its words"
@@ -2297,7 +2350,7 @@ mod tests {
         let full = at(1100.0);
         assert!(full.contains(&"Export…".to_string()), "{full:?}");
         assert!(full.contains(&"Basic".to_string()));
-        assert!(full.contains(&"Queue send".to_string()));
+        assert!(full.contains(&"Send to…".to_string()));
 
         let quiet = at(900.0);
         assert!(!quiet.contains(&"Export…".to_string()), "{quiet:?}");
@@ -2305,14 +2358,14 @@ mod tests {
             quiet.contains(&"Basic".to_string()),
             "the faces keep their labels"
         );
-        assert!(quiet.contains(&"Queue send".to_string()));
+        assert!(quiet.contains(&"Send to…".to_string()));
 
         let faces = at(800.0);
         assert!(!faces.contains(&"Basic".to_string()), "{faces:?}");
-        assert!(faces.contains(&"Queue send".to_string()));
+        assert!(faces.contains(&"Send to…".to_string()));
 
         let narrow = at(700.0);
-        assert!(!narrow.contains(&"Queue send".to_string()), "{narrow:?}");
+        assert!(!narrow.contains(&"Send to…".to_string()), "{narrow:?}");
         assert!(
             narrow.contains(&"Send".to_string()),
             "the loud action is never a bare glyph: {narrow:?}"
@@ -2595,37 +2648,6 @@ mod tests {
         open.set(&[("center_panel.split", "true")]);
         let said = open.twice();
         assert!(said.iter().any(|word| word == "2 pending"), "{said:?}");
-    }
-
-    /// A count on a dashed action would read as an offer.
-    #[test]
-    fn the_loud_action_carries_the_count_where_there_is_somewhere_to_send_it() {
-        let mut open = Open::fresh(Fresh::Program);
-        let bytes = open.entity().bytes.to_vec();
-        open.id = open.workspace.ingest(
-            "Africa Split.ne5p".into(),
-            Origin::Device {
-                class: ObjectClass::Program,
-                at: Location { bank: 6, slot: 3 },
-            },
-            bytes,
-            &mut open.log,
-        );
-        open.set(&[("center_panel.gain", "96")]);
-
-        let unattached = open.twice();
-        assert!(
-            unattached.iter().any(|word| word == "Queue send"),
-            "with nothing attached, the action carries no count: {unattached:?}"
-        );
-
-        open.device
-            .pretend_scanned(ObjectClass::Program, 7, &["", "", "", "Africa Split"]);
-        let attached = open.twice();
-        assert!(
-            attached.iter().any(|word| word == "Queue send · 1"),
-            "{attached:?}"
-        );
     }
 
     /// A group is not in use when the file's state leaves its controls without effect.
@@ -3014,9 +3036,9 @@ mod tests {
                         &mut device,
                         &mut log,
                         &Around {
+                            sync: &Rows::default(),
                             queue: &queue,
                             tags: &tags,
-                            played: &Played::default(),
                             builds: &crate::builds::Builds::default(),
                             folders: &crate::folders::Folders::default(),
                         },
@@ -3036,130 +3058,60 @@ mod tests {
         );
     }
 
-    /// A program stores its piano's id; only the instrument knows the name.
+    /// A program stores its piano's id, and the piano is named by the file or slot whose
+    /// name hashes to it. 0x92e0cba2 is the `library_id` of `drawbar-tine`.
     #[test]
-    fn a_pianos_name_comes_only_from_the_instrument() {
-        use nord_usb::{Location, ObjectClass};
-
+    fn a_pianos_name_is_that_of_the_file_or_slot_its_id_hashes_from() {
         let Bench {
             mut workspace,
-            device,
+            mut device,
             mut log,
             ..
         } = Bench::new();
+        let bytes = Fresh::Program.bytes().unwrap();
+        let fields = fields::apply(&bytes, &[(panel::PIANO_ID.into(), "0x92e0cba2".into())])
+            .unwrap()
+            .0;
+        let named = |workspace: &Workspace, device: &Device| {
+            piano_lookup(Some(&fields), workspace, device).name
+        };
+        assert_eq!(
+            named(&workspace, &device),
+            None,
+            "no piano goes by that name"
+        );
 
-        let id = workspace.create(Fresh::Program, &mut log).unwrap();
-        let bytes = workspace.get(id).unwrap().bytes.to_vec();
-        let fields = fields::apply(&bytes, &[]).unwrap().0;
-        let local = piano_lookup(workspace.get(id).unwrap(), Some(&fields), &device);
-        assert!(local.name.is_none(), "nothing has been asked");
-        assert!(!local.can_ask, "and nothing can be asked");
+        device.pretend_lengths(ObjectClass::Piano, 4, &[Some(("drawbar-tine", 1000))]);
+        assert_eq!(named(&workspace, &device).as_deref(), Some("drawbar-tine"));
 
-        let from_device = workspace.ingest(
-            "Africa-Split.ne5p".into(),
-            Origin::Device {
-                class: ObjectClass::Program,
-                at: Location { bank: 6, slot: 3 },
-            },
-            bytes,
+        let offline = Device::new(egui::Context::default());
+        workspace.ingest(
+            "drawbar-tine.npno".into(),
+            Origin::Fresh,
+            crate::testing::piano(1),
             &mut log,
         );
-        let copied = piano_lookup(workspace.get(from_device).unwrap(), Some(&fields), &device);
-        assert!(copied.name.is_none(), "still nothing has been asked");
-        // A fresh program stores 0, so its dials pick its piano.
-        assert_eq!(copied.id, None);
+        assert_eq!(
+            named(&workspace, &offline).as_deref(),
+            Some("drawbar-tine"),
+            "a piano file on this computer"
+        );
     }
 
-    /// The piano's name survives a read of another slot.
+    /// A program's name for its piano is worked out, so a document asks the instrument
+    /// nothing about what its slot plays.
     #[test]
-    fn a_document_asks_what_its_slot_plays_and_keeps_the_answer() {
-        use nord_usb::wire::Dependency;
-
-        let class = ObjectClass::Program;
+    fn a_document_from_a_slot_asks_nothing_about_what_it_plays() {
         let at = Location { bank: 6, slot: 3 };
-        let piano = 0x0102_0304;
-
         let mut open = Open::empty();
         open.device.pretend_attached();
-        let fresh = open
-            .workspace
-            .create(Fresh::Program, &mut open.log)
-            .expect("a fresh default");
-        let bytes = open.workspace.get(fresh).expect("just made").bytes.to_vec();
-        let (_, plays) = fields::apply(&bytes, &[("piano_panel.id".into(), piano.to_string())])
+        let bytes = Fresh::Program.bytes().unwrap();
+        let (_, plays) = fields::apply(&bytes, &[("piano_panel.id".into(), "16909060".into())])
             .expect("a program can name a piano");
         open.id = open.workspace.ingest(
             "Africa-Split.ne5p".into(),
-            Origin::Device { class, at },
-            plays,
-            &mut open.log,
-        );
-
-        let reads = |open: &Open| {
-            open.device
-                .queued()
-                .iter()
-                .filter(|cmd| {
-                    matches!(cmd, crate::device::DeviceCmd::Deps { at: asked, .. }
-                    if *asked == at)
-                })
-                .count()
-        };
-        open.frame(Vec::new());
-        assert_eq!(reads(&open), 1, "the document asked what the slot plays");
-        open.frame(Vec::new());
-        assert_eq!(reads(&open), 1, "and asked only once");
-
-        let named = |open: &Open| {
-            let registry = fields::apply(&open.entity().bytes, &[])
-                .expect("the registry reads it")
-                .0;
-            piano_lookup(open.entity(), Some(&registry), &open.device)
-                .name
-                .clone()
-        };
-        assert_eq!(named(&open), None, "nothing has answered yet");
-
-        open.device.pretend_deps(
-            class,
-            at,
-            vec![Dependency {
-                flag: 1,
-                class: ObjectClass::Piano,
-                id: piano,
-                name: "Royal Grand 3D".into(),
-                location: None,
-            }],
-        );
-        assert_eq!(named(&open).as_deref(), Some("Royal Grand 3D"));
-
-        open.device
-            .pretend_deps(class, Location { bank: 0, slot: 0 }, Vec::new());
-        assert_eq!(
-            named(&open).as_deref(),
-            Some("Royal Grand 3D"),
-            "the name survives another slot's read"
-        );
-    }
-
-    /// The instrument refuses the dependency read for live slots, so a live slot's
-    /// document shows its piano by id and never asks.
-    #[test]
-    fn a_live_slot_document_never_asks_what_it_plays() {
-        let at = Location { bank: 0, slot: 0 };
-        let mut open = Open::empty();
-        open.device.pretend_attached();
-        let fresh = open
-            .workspace
-            .create(Fresh::Program, &mut open.log)
-            .expect("a fresh default");
-        let bytes = open.workspace.get(fresh).expect("just made").bytes.to_vec();
-        let (_, plays) = fields::apply(&bytes, &[("piano_panel.id".into(), "16909060".into())])
-            .expect("a live slot can name a piano");
-        open.id = open.workspace.ingest(
-            "Live-1.ne5l".into(),
             Origin::Device {
-                class: ObjectClass::Live,
+                class: ObjectClass::Program,
                 at,
             },
             plays,
@@ -3170,7 +3122,7 @@ mod tests {
         let asked = open
             .device
             .queued()
-            .iter()
+            .into_iter()
             .filter(|cmd| matches!(cmd, crate::device::DeviceCmd::Deps { .. }))
             .count();
         assert_eq!(asked, 0);
@@ -3179,8 +3131,6 @@ mod tests {
     /// Without a scan, the dial stays numeric and never shows a guessed name.
     #[test]
     fn the_model_dial_lists_the_scanned_pianos_of_the_current_category() {
-        use nord_usb::ObjectClass;
-
         let Bench {
             mut workspace,
             mut device,
@@ -3192,13 +3142,12 @@ mod tests {
         let bytes = workspace.get(id).unwrap().bytes.to_vec();
         let fields = fields::apply(&bytes, &[]).unwrap().0;
 
-        // Nothing scanned: the dial stays numeric.
-        let unscanned = piano_lookup(workspace.get(id).unwrap(), Some(&fields), &device);
+        let unscanned = piano_lookup(Some(&fields), &workspace, &device);
         assert!(unscanned.models.is_empty());
 
         // A fresh program's category sits at stored position 0, so its bank is 1.
         device.pretend_scanned(ObjectClass::Piano, 1, &["Royal Grand", "", "White Grand"]);
-        let scanned = piano_lookup(workspace.get(id).unwrap(), Some(&fields), &device);
+        let scanned = piano_lookup(Some(&fields), &workspace, &device);
         assert_eq!(
             scanned.models,
             vec![
@@ -3207,70 +3156,95 @@ mod tests {
             ],
             "empty slots keep their positions"
         );
-        // No dependency name is in hand, so there is nothing to disagree with.
-        assert!(scanned.scan_disagrees.is_none());
+        assert!(scanned.scan_disagrees.is_none(), "the id is 0");
 
-        // Another bank belongs to another category.
         let mut other = Device::new(egui::Context::default());
         other.pretend_scanned(ObjectClass::Piano, 3, &["Clav D6"]);
-        let elsewhere = piano_lookup(workspace.get(id).unwrap(), Some(&fields), &other);
-        assert!(elsewhere.models.is_empty());
+        let elsewhere = piano_lookup(Some(&fields), &workspace, &other);
+        assert!(
+            elsewhere.models.is_empty(),
+            "another bank, another category"
+        );
     }
 
-    /// The instrument plays the piano at the dials where the id is 0, and its
-    /// dependency reply gives that piano's id, which a bundle names it by.
     #[test]
-    fn a_zero_id_shows_the_dialed_piano_and_asks_for_its_id() {
-        use nord_usb::wire::Dependency;
-
+    fn dials_pointing_away_from_the_piano_the_id_names_are_called_out() {
         let Bench {
-            mut workspace,
+            workspace,
             mut device,
-            mut log,
             ..
         } = Bench::new();
-        let at = Location { bank: 6, slot: 3 };
+        let white = crate::plays::slot_key(ObjectClass::Piano, "White Grand").1;
+        let sets = [
+            (panel::PIANO_ID.into(), white.to_string()),
+            (panel::PIANO_MODEL.into(), "0".into()),
+        ];
+        let fields = fields::apply(&Fresh::Program.bytes().unwrap(), &sets)
+            .unwrap()
+            .0;
+        device.pretend_scanned(ObjectClass::Piano, 1, &["Royal Grand", "", "White Grand"]);
+
+        let lookup = piano_lookup(Some(&fields), &workspace, &device);
+        assert_eq!(lookup.name.as_deref(), Some("White Grand"));
+        assert_eq!(lookup.scan_disagrees.as_deref(), Some("Royal Grand"));
+    }
+
+    #[test]
+    fn a_sample_id_shows_the_name_of_the_sample_it_names() {
+        let Bench {
+            workspace,
+            mut device,
+            ..
+        } = Bench::new();
+        let marimba = crate::plays::slot_key(ObjectClass::Sample, "Marimba").1;
+        let sets = [(panel::SAMPLE_ID.into(), marimba.to_string())];
+        let fields = fields::apply(&Fresh::Program.bytes().unwrap(), &sets)
+            .unwrap()
+            .0;
+        let stored = fields
+            .iter()
+            .find(|field| field.path == panel::SAMPLE_ID)
+            .unwrap();
+        assert_eq!(
+            piano_lookup(Some(&fields), &workspace, &device).names(stored),
+            None,
+            "nothing goes by it yet"
+        );
+
+        device.pretend_lengths(ObjectClass::Sample, 1, &[Some(("Marimba", 1000))]);
+        let lookup = piano_lookup(Some(&fields), &workspace, &device);
+        assert_eq!(lookup.names(stored), Some("Marimba"));
+    }
+
+    #[test]
+    fn a_zero_id_shows_the_dialed_piano() {
+        let Bench {
+            workspace,
+            mut device,
+            ..
+        } = Bench::new();
         let bytes = Fresh::Program.bytes().unwrap();
         let fields = fields::apply(&bytes, &[(panel::PIANO_ID.into(), "0".into())])
             .unwrap()
             .0;
-        let origin = Origin::Device {
-            class: ObjectClass::Program,
-            at,
-        };
-        let id = workspace.ingest("Dialed.ne5p".into(), origin, bytes, &mut log);
         let stored = fields
             .iter()
             .find(|field| field.path == panel::PIANO_ID)
             .unwrap();
-        device.pretend_scanned(ObjectClass::Piano, 1, &["Royal Grand"]);
-
-        let lookup = piano_lookup(workspace.get(id).unwrap(), Some(&fields), &device);
-        assert_eq!(lookup.names(stored), Some("Royal Grand"));
-        assert!(
-            lookup.wants_a_name(),
-            "the instrument has not given it an id"
+        assert_eq!(
+            piano_lookup(Some(&fields), &workspace, &device).names(stored),
+            None,
+            "no instrument to dial"
         );
 
-        let royal = Dependency {
-            flag: 1,
-            class: ObjectClass::Piano,
-            id: 0x0102_0304,
-            name: "Royal Grand".into(),
-            location: None,
-        };
-        device.pretend_deps(ObjectClass::Program, at, vec![royal]);
-        let lookup = piano_lookup(workspace.get(id).unwrap(), Some(&fields), &device);
+        device.pretend_scanned(ObjectClass::Piano, 1, &["Royal Grand"]);
+        let lookup = piano_lookup(Some(&fields), &workspace, &device);
         assert_eq!(lookup.names(stored), Some("Royal Grand"));
-        assert!(!lookup.wants_a_name());
     }
 
-    /// The Electro 5 plays the piano the id names, so a dial moved under an old id would
-    /// keep playing the old piano.
+    /// 0x92e0cba2 is the `library_id` of `drawbar-tine`.
     #[test]
     fn moving_the_piano_dials_points_the_id_at_the_piano_now_there() {
-        use nord_usb::wire::Dependency;
-
         let Bench {
             mut workspace,
             mut device,
@@ -3282,18 +3256,7 @@ mod tests {
         let plays_royal = [(panel::PIANO_ID.to_string(), "0x01020304".to_string())];
         let fields = fields::apply(&bytes, &plays_royal).unwrap().0;
 
-        device.pretend_scanned(ObjectClass::Piano, 1, &["Royal Grand", "", "White Grand"]);
-        device.pretend_deps(
-            ObjectClass::Program,
-            Location { bank: 6, slot: 3 },
-            vec![Dependency {
-                flag: 1,
-                class: ObjectClass::Piano,
-                id: 0x0a0b_0c0d,
-                name: "White Grand".into(),
-                location: None,
-            }],
-        );
+        device.pretend_scanned(ObjectClass::Piano, 1, &["Royal Grand", "", "drawbar-tine"]);
         let follows = |device: &Device, sets: &[(&str, &str)]| {
             let sets: Sets = sets
                 .iter()
@@ -3301,26 +3264,16 @@ mod tests {
                 .collect();
             piano_follows(&sets, &fields, device).map(|(_, id)| id)
         };
-        let names = |device: &mut Device, slot, id, name: &str| {
-            let dep = Dependency {
-                flag: 1,
-                class: ObjectClass::Piano,
-                id,
-                name: name.into(),
-                location: None,
-            };
-            device.pretend_deps(ObjectClass::Program, Location { bank: 6, slot }, vec![dep]);
-        };
 
         assert_eq!(
             follows(&device, &[(panel::PIANO_MODEL, "2")]),
-            Some(0x0a0b_0c0d.to_string()),
-            "a piano the instrument has named"
+            Some(0x92e0_cba2_u32.to_string()),
+            "the id of the name the scan read there"
         );
         assert_eq!(
-            follows(&device, &[(panel::PIANO_MODEL, "0")]),
+            follows(&device, &[(panel::PIANO_MODEL, "1")]),
             Some("0".to_string()),
-            "a piano with no id in hand is left for the instrument to find by position"
+            "an empty position"
         );
         assert_eq!(
             follows(&device, &[(panel::PIANO_CATEGORY, "Upright")]),
@@ -3337,19 +3290,11 @@ mod tests {
         );
         assert_eq!(follows(&device, &[("piano_panel.touch", "2")]), None);
 
-        device.pretend_scanned(ObjectClass::Piano, 2, &["Upright U1"]);
-        names(&mut device, 4, 0x0b0c_0d0e, "Upright U1");
+        device.pretend_scanned(ObjectClass::Piano, 2, &["drawbar-tine"]);
         assert_eq!(
             follows(&device, &[(panel::PIANO_CATEGORY, "Upright")]),
-            Some(0x0b0c_0d0e.to_string()),
+            Some(0x92e0_cba2_u32.to_string()),
             "the Type dial counts in its own bank"
-        );
-
-        names(&mut device, 5, 0x0c0d_0e0f, "White Grand");
-        assert_eq!(
-            follows(&device, &[(panel::PIANO_MODEL, "2")]),
-            Some("0".to_string()),
-            "two pianos the instrument calls White Grand"
         );
     }
 
@@ -3383,9 +3328,9 @@ mod tests {
                         &mut device,
                         &mut log,
                         &Around {
+                            sync: &Rows::default(),
                             queue: &queue,
                             tags: &tags,
-                            played: &Played::default(),
                             builds: &crate::builds::Builds::default(),
                             folders: &crate::folders::Folders::default(),
                         },
@@ -4205,64 +4150,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_zone_decodes_on_request_and_exports_under_the_instruments_name() {
-        let source = nord_format::wav::read_pcm16(&wav_bytes()).unwrap();
-        let options = nord_format::formats::nsmp::encode::Options::new("Marimba").root_key(48);
-        let bytes = nord_format::formats::nsmp::encode::instrument(&source.samples, &options)
-            .unwrap()
-            .to_bytes()
-            .unwrap();
-        let mut open = Open::file("whatever-it-was-called.nsmp", bytes);
-        let id = open.id;
-        let stamp = open.entity().stamp;
-        open.document.audio.follow(id, stamp);
-
-        assert!(
-            open.document.audio.get(0).is_none(),
-            "nothing decodes until asked"
-        );
-        for _ in 0..2 {
-            open.document.zone_audio(
-                id,
-                sample::Ask::Decode(0),
-                &mut open.workspace,
-                &mut open.log,
-            );
-        }
-        {
-            let decoded = open.document.audio.get(0).expect("asked for");
-            let decoded = decoded.as_ref().unwrap();
-            assert!(decoded.audio.seconds() > 0.5);
-            assert_eq!(decoded.audio.channels, 1);
-            assert!(!decoded.envelope.is_empty());
-        }
-        // A frame with a decoded zone is the only path that paints its envelope.
-        open.frame(Vec::new());
-
-        assert_eq!(
-            open.document.instrument_name(id, &open.workspace),
-            "Marimba"
-        );
-        assert_eq!(
-            crate::workspace::zone_wav_name(&open.document.instrument_name(id, &open.workspace), 1),
-            "Marimba-zone1.wav",
-        );
-
-        // Bytes replaced from outside the editor may hold other strokes, so audio
-        // decoded from the old bytes is dropped.
-        let edited =
-            sample::apply(&open.entity().bytes, &[("name".into(), "Vibes".into())]).unwrap();
-        open.workspace.replace_bytes(id, edited, &mut open.log);
-        let stamp = open.entity().stamp;
-        open.document.audio.follow(id, stamp);
-        assert!(
-            open.document.audio.get(0).is_none(),
-            "audio decoded from stale bytes is dropped"
-        );
-        assert_eq!(open.document.instrument_name(id, &open.workspace), "Vibes");
-    }
-
     /// A three-zone project from the `nord-format` fixtures, written by this project's
     /// tools.
     fn project_bytes() -> Vec<u8> {
@@ -4345,87 +4232,8 @@ mod tests {
         );
     }
 
-    /// An open row asks for its zone's decode: one frame says it is reading, the next
-    /// decodes. Nothing decodes while every row is closed, and the cache keeps later
-    /// frames from decoding again.
-    #[test]
-    fn an_open_zone_draws_its_own_waveform() {
-        let mut open = Open::file("Marimba.nsmp", sample_bytes());
-        let said = open.twice();
-        assert!(
-            open.document.audio.get(0).is_none(),
-            "a closed row decodes nothing: {said:?}"
-        );
-
-        sample::pick_row(&mut open.state().sample, 0);
-        let said = open.frame(Vec::new());
-        assert!(
-            said.iter().any(|word| word == "reading the zone…"),
-            "the row says what it is waiting on: {said:?}"
-        );
-        assert!(open.document.audio.get(0).is_none(), "{said:?}");
-        open.frame(Vec::new());
-        let decoded = open
-            .document
-            .audio
-            .get(0)
-            .expect("the open row asked for the decode")
-            .as_ref()
-            .expect("the zone decodes");
-        assert!(!decoded.envelope.is_empty());
-        let said = open.frame(Vec::new());
-        assert!(
-            said.iter().any(|word| word == "Save WAV…"),
-            "the frame after the decode draws the audio: {said:?}"
-        );
-    }
-
-    /// Moving a zone's keys does not change its stroke, so dragging across the key map
-    /// or stepping the root note keeps the open row's waveform without decoding again.
-    #[test]
-    fn an_edit_that_leaves_the_strokes_alone_keeps_the_zones_audio() {
-        let mut open = Open::file("Marimba.nsmp", sample_bytes());
-        open.frame(Vec::new());
-        sample::pick_row(&mut open.state().sample, 0);
-        open.twice();
-        let before: *const sample::Decoded = open
-            .document
-            .audio
-            .get(0)
-            .expect("the open row decoded")
-            .as_ref()
-            .expect("the zone decodes");
-
-        let stamp = open.entity().stamp;
-        let id = open.id;
-        for root in ["D4", "E4"] {
-            open.document
-                .apply(
-                    id,
-                    vec![("zone1.root_key".into(), root.into())],
-                    &mut open.workspace,
-                    &mut open.log,
-                )
-                .expect("the root key is settable");
-            let said = open.frame(Vec::new());
-            assert!(
-                !said.iter().any(|word| word == "reading the zone…"),
-                "root {root}: {said:?}"
-            );
-        }
-        assert_ne!(open.entity().stamp, stamp, "the edits made new bytes");
-        let after: *const sample::Decoded = open
-            .document
-            .audio
-            .get(0)
-            .expect("the audio outlived the edits")
-            .as_ref()
-            .expect("the zone decodes");
-        assert!(std::ptr::eq(before, after), "the zone was decoded again");
-    }
-
     /// ⚠️ A zone index belongs to the instrument it was opened on. Leaving the tab drops
-    /// the selection, the open rows, and the struck key. Edits are already on the
+    /// the selection and the open rows. Edits are already on the
     /// working copy and stay.
     #[test]
     fn leaving_a_document_forgets_the_open_zone_and_keeps_the_edit() {
@@ -4439,7 +4247,8 @@ mod tests {
             &[("zone1.top_note".into(), "C6".into())],
         )
         .unwrap();
-        open.workspace.replace_bytes(open.id, edited, &mut open.log);
+        open.workspace
+            .replace_bytes(open.id, edited, Cause::User, &mut open.log);
 
         // Switch to another document and back, as the tab strip does.
         let elsewhere = open.workspace.ingest(
@@ -4525,7 +4334,7 @@ mod tests {
         open.frame(vec![egui::Event::Text("X".to_string())]);
         open.frame(vec![testing::key(egui::Key::Enter)]);
 
-        assert!(open.document.pends(open.id), "the rename is a plan");
+        assert!(open.pends(), "the rename is a plan");
         assert_eq!(
             open.entity().bytes,
             *open.entity().saved.bytes(),
@@ -4538,18 +4347,18 @@ mod tests {
             &ctx,
             vec![crate::browser::Act::SaveDoc(open.id)],
             &mut open.workspace,
-            &open.queue,
+            &[],
             &mut open.log,
         );
         assert!(
-            acts.is_empty() || !open.document.pends(open.id),
+            acts.is_empty() || !open.pends(),
             "the save waits for the apply",
         );
         if acts.is_empty() {
             let applied = open
                 .document
                 .piano
-                .awaited(&ctx, &open.workspace)
+                .awaited(&ctx, &mut open.workspace, &mut open.log)
                 .expect("the apply the save waits on is in flight");
             acts = open
                 .document
@@ -4561,13 +4370,543 @@ mod tests {
         );
         assert!(named(&open).contains('X'), "{}", named(&open));
         assert!(open.entity().is_unsaved(), "only the save clears unsaved");
-        assert!(!open.document.pends(open.id));
+        assert!(!open.pends());
 
         open.workspace.mark_saved(open.id);
         assert!(
             !open.entity().is_unsaved(),
             "the saved bytes include the plan",
         );
+    }
+
+    /// Type `X` in front of the piano library's name.
+    fn rename_with_an_x(open: &mut Open) {
+        open.frame(Vec::new());
+        open.frame(vec![open.on_name_box("Test Piano")]);
+        open.frame(vec![egui::Event::Text("X".to_string())]);
+        open.frame(vec![testing::key(egui::Key::Enter)]);
+        assert!(open.pends(), "the rename is a plan");
+    }
+
+    /// Lay the piano library's plan out as a save does, without saving, and return the
+    /// name its body then stores.
+    fn lay_out(open: &mut Open) -> String {
+        let ctx = open.ctx.clone();
+        let acts = open.document.settle(
+            &ctx,
+            vec![crate::browser::Act::SaveDoc(open.id)],
+            &mut open.workspace,
+            &[],
+            &mut open.log,
+        );
+        if acts.is_empty() {
+            let applied = open
+                .document
+                .piano
+                .awaited(&ctx, &mut open.workspace, &mut open.log)
+                .expect("the lay-out the save waits on is in flight");
+            open.document
+                .put_back(applied, &mut open.workspace, &mut open.log);
+        }
+        assert!(!open.pends(), "the plan is laid out");
+        stored_name(open)
+    }
+
+    /// The name the piano library's body stores.
+    fn stored_name(open: &Open) -> String {
+        piano::snapshot(open.entity().entity.as_deref().unwrap())
+            .unwrap()
+            .unwrap()
+            .name
+    }
+
+    /// [`piano_bytes`] with a third root.
+    fn three_root_piano() -> Vec<u8> {
+        use nord_format::formats::npno::synthetic::{take, Build};
+        use nord_format::formats::npno::Bank;
+
+        let mut library = Build::new();
+        library.takes.push(take(84, Bank::Attack, 0, 3));
+        library.map.push((84, 84));
+        library.bytes().unwrap()
+    }
+
+    /// The counts of roots among the words a frame painted.
+    fn roots(words: &[String]) -> Vec<&str> {
+        words
+            .iter()
+            .filter(|word| word.ends_with(" roots"))
+            .map(String::as_str)
+            .collect()
+    }
+
+    #[test]
+    fn a_piano_body_unlike_its_file_shows_the_roots_the_body_holds() {
+        let mut open = Open::file("Test Piano.npno", three_root_piano());
+        open.twice();
+        open.workspace
+            .replace_bytes(open.id, piano_bytes(), Cause::Follow, &mut open.log);
+        let words = open.twice();
+        assert_eq!(
+            roots(&words),
+            ["2 roots"],
+            "the file holds 3 and the body 2"
+        );
+    }
+
+    #[test]
+    fn a_piano_plan_typed_back_after_a_lay_out_leaves_nothing_unsaved() {
+        let mut open = Open::file("Test Piano.npno", piano_bytes());
+        rename_with_an_x(&mut open);
+        assert_eq!(lay_out(&mut open), "XTest Piano");
+
+        open.frame(Vec::new());
+        open.frame(vec![open.on_name_box("XTest Piano")]);
+        open.frame(vec![testing::key(egui::Key::Delete)]);
+        open.frame(vec![testing::key(egui::Key::Enter)]);
+        open.twice();
+        assert!(!open.entity().is_unsaved(), "pends {}", open.pends());
+        assert!(open.entity().bytes == *open.entity().saved.bytes());
+    }
+
+    #[test]
+    fn a_piano_plan_outlives_a_change_to_its_file_from_outside() {
+        let mut open = Open::file("Test Piano.npno", piano_bytes());
+        rename_with_an_x(&mut open);
+        open.workspace
+            .rebase(open.id, three_root_piano(), &mut open.log);
+        open.twice();
+
+        let (renamed, _) = open.document.piano.renaming(open.entity());
+        assert_eq!(renamed.as_deref(), Some("XTest Piano"));
+        assert_eq!(
+            lay_out(&mut open),
+            "XTest Piano",
+            "keeping mine keeps the rename"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_piano_body_restored_over_a_lay_out_shows_what_it_holds() {
+        let mut open = Open::file("Test Piano.npno", piano_bytes());
+        rename_with_an_x(&mut open);
+        assert_eq!(lay_out(&mut open), "XTest Piano");
+        let id = open.id;
+        open.act(vec![crate::browser::Act::Restore {
+            id,
+            bytes: three_root_piano(),
+        }]);
+        let words = open.twice();
+
+        assert_eq!(
+            roots(&words),
+            ["3 roots"],
+            "the rows show the restored body"
+        );
+        let (renamed, _) = open.document.piano.renaming(open.entity());
+        assert_eq!(renamed, None, "a save writes the restored name");
+        assert!(!open.pends());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn restoring_a_pianos_saved_body_over_a_lay_out_drops_the_plan() {
+        let mut open = Open::file("Test Piano.npno", piano_bytes());
+        rename_with_an_x(&mut open);
+        assert_eq!(lay_out(&mut open), "XTest Piano");
+        let id = open.id;
+        open.act(vec![crate::browser::Act::Restore {
+            id,
+            bytes: piano_bytes(),
+        }]);
+        open.twice();
+
+        let (renamed, _) = open.document.piano.renaming(open.entity());
+        assert_eq!(renamed, None, "a save writes the restored name");
+        assert!(!open.pends());
+        assert!(!open.entity().is_unsaved());
+    }
+
+    /// Keep both over a piano library whose saved body is in memory, as a slot that
+    /// changed since its edit was kept asks: the copy takes the edit, and the original
+    /// is left as it was saved.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn keep_both_over_a_saved_body(laid: bool) {
+        let mut open = Open::file("Test Piano.npno", piano_bytes());
+        open.place();
+        open.workspace.take_file_asks();
+        rename_with_an_x(&mut open);
+        if laid {
+            assert_eq!(lay_out(&mut open), "XTest Piano");
+        }
+        let id = open.id;
+        open.act(vec![crate::browser::Act::KeepBoth(id)]);
+        let ctx = open.ctx.clone();
+        if let Some(applied) = open
+            .document
+            .piano
+            .awaited(&ctx, &mut open.workspace, &mut open.log)
+        {
+            let acts = open
+                .document
+                .put_back(applied, &mut open.workspace, &mut open.log);
+            open.act(acts);
+        }
+        open.twice();
+
+        assert_eq!(copies(&open), ["XTest Piano"], "the copy holds the rename");
+        let (renamed, _) = open.document.piano.renaming(open.entity());
+        assert_eq!(renamed, None, "the original keeps its saved name");
+        assert!(!open.pends());
+        assert!(!open.entity().is_unsaved());
+        assert_eq!(stored_name(&open), "Test Piano");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn keeping_both_lets_go_of_a_pending_piano_plan_on_the_original() {
+        keep_both_over_a_saved_body(false);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn keeping_both_lets_go_of_a_laid_out_piano_plan_on_the_original() {
+        keep_both_over_a_saved_body(true);
+    }
+
+    /// The names of the piano libraries the workspace holds besides the open one.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn copies(open: &Open) -> Vec<String> {
+        open.workspace
+            .entities()
+            .iter()
+            .filter(|entity| entity.id != open.id)
+            .filter_map(|entity| piano::snapshot(entity.entity.as_deref()?)?.ok())
+            .map(|snapshot| snapshot.name)
+            .collect()
+    }
+
+    /// Record the piano library's working bytes as written to a slot.
+    fn sent(open: &mut Open, bytes: Vec<u8>) {
+        open.workspace.landed(open.id, bytes);
+        open.twice();
+    }
+
+    #[test]
+    fn a_piano_lay_out_that_lands_in_a_slot_ends_its_plan() {
+        let mut open = Open::file("Test Piano.npno", piano_bytes());
+        rename_with_an_x(&mut open);
+        assert_eq!(lay_out(&mut open), "XTest Piano");
+        let bytes = open.entity().bytes.to_vec();
+        sent(&mut open, bytes);
+
+        assert_eq!(open.document.piano.renaming(open.entity()).0, None);
+        assert!(!open.pends());
+        assert!(!open.entity().is_unsaved());
+    }
+
+    #[test]
+    fn a_piano_edit_made_while_a_send_is_in_flight_outlives_the_send() {
+        let mut open = Open::file("Test Piano.npno", piano_bytes());
+        rename_with_an_x(&mut open);
+        assert_eq!(lay_out(&mut open), "XTest Piano");
+        let bytes = open.entity().bytes.to_vec();
+        open.frame(Vec::new());
+        open.frame(vec![open.on_name_box("XTest Piano")]);
+        open.frame(vec![egui::Event::Text("Y".to_string())]);
+        open.frame(vec![testing::key(egui::Key::Enter)]);
+        sent(&mut open, bytes);
+
+        let (renamed, _) = open.document.piano.renaming(open.entity());
+        assert_eq!(renamed.as_deref(), Some("YXTest Piano"));
+        assert!(open.pends() && open.entity().is_unsaved());
+        assert_eq!(lay_out(&mut open), "YXTest Piano", "a save writes it");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_piano_lay_out_over_a_body_since_replaced_leaves_the_newer_body() {
+        let mut open = Open::file("Test Piano.npno", piano_bytes());
+        rename_with_an_x(&mut open);
+        let (ctx, id) = (open.ctx.clone(), open.id);
+        // ⚠️ Not through `settle`, which polls the lay-out and may take its answer
+        // before the body is replaced.
+        let export = crate::browser::Act::Export(id);
+        let held = open.document.piano.hold(&ctx, export, &open.workspace);
+        assert_eq!(held, None, "the export waits for the lay-out");
+        open.workspace
+            .replace_bytes(id, three_root_piano(), Cause::Follow, &mut open.log);
+        let applied = open
+            .document
+            .piano
+            .awaited(&ctx, &mut open.workspace, &mut open.log)
+            .expect("the lay-out answers");
+        assert!(applied.made.is_none(), "what it made is dropped");
+        let acts = open
+            .document
+            .put_back(applied, &mut open.workspace, &mut open.log);
+
+        assert!(open.entity().bytes[..] == three_root_piano()[..]);
+        assert!(
+            matches!(acts.as_slice(), [crate::browser::Act::Export(at)] if *at == id),
+            "the export carries the body the document holds"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_duplicate_of_a_piano_holds_its_pending_plan() {
+        let mut open = Open::file("Test Piano.npno", piano_bytes());
+        open.place();
+        open.workspace.take_file_asks();
+        rename_with_an_x(&mut open);
+        let id = open.id;
+        open.act(vec![crate::browser::Act::DuplicateLocal(id)]);
+        let ctx = open.ctx.clone();
+        // The lay-out may have answered inside that settle, which polls it.
+        if let Some(applied) = open
+            .document
+            .piano
+            .awaited(&ctx, &mut open.workspace, &mut open.log)
+        {
+            let acts = open
+                .document
+                .put_back(applied, &mut open.workspace, &mut open.log);
+            open.act(acts);
+        }
+
+        assert_eq!(copies(&open), ["XTest Piano"]);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn removing_or_restoring_a_piano_leaves_a_library_switch_waiting_on_its_lay_out_to_run() {
+        use crate::browser::Act;
+
+        let switch = || Act::OpenLibrary("/elsewhere".into());
+        let lets_go = [
+            |id| Act::Remove(id),
+            |id| Act::Restore {
+                id,
+                bytes: piano_bytes(),
+            },
+        ];
+        for act in lets_go {
+            let mut open = Open::file("Test Piano.npno", piano_bytes());
+            rename_with_an_x(&mut open);
+            let Open {
+                ctx,
+                document,
+                workspace,
+                log,
+                id,
+                ..
+            } = &mut open;
+            let held = document.piano.hold(ctx, switch(), workspace);
+            assert_eq!(held, None, "the switch waits for the lay-out");
+
+            let mut ran = document.settle(ctx, vec![act(*id)], workspace, &[], log);
+            if let Some(applied) = document.piano.awaited(ctx, workspace, log) {
+                ran.extend(document.put_back(applied, workspace, log));
+            }
+            assert!(ran.contains(&switch()), "the switch runs: {ran:?}");
+            assert!(ran.contains(&act(*id)), "and so does the act: {ran:?}");
+        }
+    }
+
+    /// The library folder a piano library held in memory is saved into, as the store
+    /// writes it and finds it changed.
+    #[cfg(not(target_arch = "wasm32"))]
+    struct Library {
+        store: crate::store::Store,
+        browser: crate::browser::Browser,
+        timeline: crate::timeline::Timeline,
+        root: testing::Temp,
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    impl Library {
+        /// A library holding "Test Piano.npno", saved from [`piano_bytes`] held in memory.
+        fn with_a_held_piano() -> (Open, Library) {
+            let mut open = Open::empty();
+            let root = testing::Temp::new();
+            let store = crate::store::Store::start(testing::backend(&open.ctx, &root));
+            let browser = crate::browser::Browser::default();
+            let mut library = Library {
+                store,
+                browser,
+                timeline: crate::timeline::Timeline::default(),
+                root,
+            };
+            assert!(library.next(&mut open), "the library opens");
+            while library.store.listing() || library.store.scanning() {
+                assert!(library.next(&mut open), "the listing answers");
+            }
+            open.id = open.workspace.ingest(
+                "Test Piano.npno".into(),
+                Origin::File("Test Piano.npno".into()),
+                piano_bytes(),
+                &mut open.log,
+            );
+            crate::folders::place_new(&mut open.workspace, &library.browser.folders);
+            library.sync(&mut open);
+            assert!(library.file() == piano_bytes());
+            assert!(open.entity().rests().is_none(), "held in memory");
+            (open, library)
+        }
+
+        fn next(&mut self, open: &mut Open) -> bool {
+            let (workspace, log) = (&mut open.workspace, &mut open.log);
+            self.store.next(
+                workspace,
+                &mut self.browser,
+                &open.queue,
+                &mut self.timeline,
+                log,
+            )
+        }
+
+        /// Write everything, and wait until the disk has it.
+        fn sync(&mut self, open: &mut Open) {
+            let pass = crate::store::Pass::Last;
+            assert!(self
+                .store
+                .sync(&mut open.workspace, &mut self.browser, pass));
+            self.store.rescan();
+            while self.store.scanning() {
+                assert!(self.next(open), "the rescan answers");
+            }
+        }
+
+        /// Another program saves a three-root library over the file, and the window gets
+        /// the focus back.
+        fn saved_over_outside(&mut self, open: &mut Open) {
+            std::fs::write(self.root.at("Test Piano.npno"), three_root_piano()).unwrap();
+            self.store.focus(false);
+            self.store.focus(true);
+            while self.store.scanning() {
+                assert!(self.next(open), "the rescan answers");
+            }
+            let (title, _) = self.browser.asking().expect("a question");
+            assert_eq!(title, "“Test Piano.npno” changed on disk");
+        }
+
+        /// Answer the question, and run what the answer asks as the app runs a frame's
+        /// acts, through every lay-out they wait on.
+        fn answer(&mut self, open: &mut Open, answer: &str) {
+            let acts = self.browser.answer(answer);
+            self.act(open, acts);
+        }
+
+        fn act(&mut self, open: &mut Open, acts: Vec<crate::browser::Act>) {
+            let ctx = open.ctx.clone();
+            let mut acts = acts;
+            loop {
+                let sync = crate::bring::writes(&open.device);
+                let ran =
+                    open.document
+                        .settle(&ctx, acts, &mut open.workspace, &sync, &mut open.log);
+                crate::browser::apply(
+                    &mut self.browser,
+                    &mut crate::shell::Shell::default(),
+                    ran,
+                    &mut open.workspace,
+                    &mut open.device,
+                    &mut crate::tabs::Tabs::default(),
+                    &mut open.queue,
+                    &mut open.builds,
+                    &mut open.log,
+                );
+                let piano = &mut open.document.piano;
+                let Some(applied) = piano.awaited(&ctx, &mut open.workspace, &mut open.log) else {
+                    return;
+                };
+                acts = open
+                    .document
+                    .put_back(applied, &mut open.workspace, &mut open.log);
+            }
+        }
+
+        fn file(&self) -> Vec<u8> {
+            self.root.read("Test Piano.npno")
+        }
+
+        /// The files in the library folder, without its own state.
+        fn files(&self) -> Vec<String> {
+            let mut names = self.root.names("");
+            names.retain(|name| !name.starts_with('.'));
+            names
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn name_in(bytes: &[u8]) -> String {
+        nord_format::formats::npno::Library::borrow(bytes)
+            .unwrap()
+            .name()
+            .0
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn keeping_mine_after_a_change_outside_saves_my_piano_plan(laid: bool) {
+        let (mut open, mut library) = Library::with_a_held_piano();
+        rename_with_an_x(&mut open);
+        if laid {
+            assert_eq!(lay_out(&mut open), "XTest Piano");
+        }
+        library.saved_over_outside(&mut open);
+        let words = open.twice();
+        assert_eq!(roots(&words), ["2 roots"], "the rows show mine");
+        let (renamed, _) = open.document.piano.renaming(open.entity());
+        assert_eq!(renamed.as_deref(), Some("XTest Piano"));
+
+        library.answer(&mut open, "Keep mine");
+        let id = open.id;
+        library.act(&mut open, vec![crate::browser::Act::SaveDoc(id)]);
+        library.sync(&mut open);
+        assert_eq!(
+            name_in(&library.file()),
+            "XTest Piano",
+            "the save writes mine"
+        );
+        assert!(!open.entity().is_unsaved());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn keeping_mine_after_a_change_outside_saves_a_pending_piano_plan() {
+        keeping_mine_after_a_change_outside_saves_my_piano_plan(false);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn keeping_mine_after_a_change_outside_saves_a_laid_out_piano_plan() {
+        keeping_mine_after_a_change_outside_saves_my_piano_plan(true);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn keeping_both_after_a_change_outside_writes_a_pending_piano_plan_beside_theirs() {
+        let (mut open, mut library) = Library::with_a_held_piano();
+        rename_with_an_x(&mut open);
+        library.saved_over_outside(&mut open);
+        open.twice();
+
+        library.answer(&mut open, "Keep both");
+        library.sync(&mut open);
+        assert_eq!(library.files(), ["Test Piano 2.npno", "Test Piano.npno"]);
+        assert_eq!(
+            name_in(&library.root.read("Test Piano 2.npno")),
+            "XTest Piano"
+        );
+        assert!(
+            library.file() == three_root_piano(),
+            "theirs is left as it is"
+        );
+        let words = open.twice();
+        assert_eq!(roots(&words), ["3 roots"], "the original shows theirs");
+        assert!(!open.entity().is_unsaved());
     }
 
     /// A plan over a piano library resting in its file is saved through that file: the
@@ -4589,7 +4928,7 @@ mod tests {
         open.frame(vec![egui::Event::Text("X".to_string())]);
         open.frame(vec![testing::key(egui::Key::Enter)]);
 
-        assert!(open.document.pends(id), "the rename is a plan");
+        assert!(open.pends(), "the rename is a plan");
         assert!(open.workspace.edit_of(id).is_some(), "held as a rewrite");
         assert!(open.entity().rests().is_some() && open.entity().held_whole() == 0);
         assert_eq!(file.take_reads(), [], "nothing was read to plan it");
@@ -4598,11 +4937,10 @@ mod tests {
         let Open {
             document,
             workspace,
-            queue,
             log,
             ..
         } = &mut open;
-        let ran = document.settle(&ctx, vec![Act::SaveDoc(id)], workspace, queue, log);
+        let ran = document.settle(&ctx, vec![Act::SaveDoc(id)], workspace, &[], log);
         assert_eq!(ran, [], "the save waits for the file");
         assert!(!document.piano.applying(), "nothing lays it out in memory");
 
@@ -4612,7 +4950,7 @@ mod tests {
         let saved = std::fs::File::open(dir.at("Saved.npno")).unwrap();
         let saved = crate::ondisk::OnDisk::open(saved, None).unwrap().unwrap();
         workspace.edit_saved(id, std::sync::Arc::new(saved));
-        let ran = document.settle(&ctx, Vec::new(), workspace, queue, log);
+        let ran = document.settle(&ctx, Vec::new(), workspace, &[], log);
         assert_eq!(ran, [Act::SaveDoc(id)]);
 
         let renamed = piano::snapshot(
@@ -4620,7 +4958,7 @@ mod tests {
         );
         assert!(renamed.unwrap().unwrap().name.contains('X'));
         open.frame(Vec::new());
-        assert!(!open.document.pends(id), "the plan went with the save");
+        assert!(!open.pends(), "the plan went with the save");
         assert!(!open.entity().is_unsaved());
     }
 
@@ -4650,7 +4988,7 @@ mod tests {
             std::sync::Arc::ptr_eq(over, &theirs),
             "made over their file"
         );
-        assert!(open.document.pends(id) && open.entity().is_unsaved());
+        assert!(open.pends() && open.entity().is_unsaved());
         let (renamed, _) = open.document.piano.renaming(open.entity());
         assert!(
             renamed.is_some_and(|name| name.contains('X')),
@@ -4668,7 +5006,7 @@ mod tests {
         open.frame(vec![open.on_name_box("Test Piano")]);
         open.frame(vec![egui::Event::Text("X".to_string())]);
         open.frame(vec![testing::key(egui::Key::Enter)]);
-        assert!(open.document.pends(open.id));
+        assert!(open.pends());
         assert!(
             open.entity().is_unsaved(),
             "which offers Revert in the menu",
@@ -4684,26 +5022,11 @@ mod tests {
             &ctx,
             vec![crate::browser::Act::Revert(open.id)],
             &mut open.workspace,
-            &open.queue,
+            &[],
             &mut open.log,
         );
-        assert!(
-            matches!(acts.as_slice(), [crate::browser::Act::Revert(id)] if *id == open.id),
-            "the revert itself still runs",
-        );
-        assert!(!open.document.pends(open.id), "the revert drops the plan");
-
-        crate::browser::apply(
-            &mut crate::browser::Browser::default(),
-            &mut crate::shell::Shell::default(),
-            acts,
-            &mut open.workspace,
-            &mut open.device,
-            &mut crate::tabs::Tabs::default(),
-            &mut open.queue,
-            &mut open.builds,
-            &mut open.log,
-        );
+        assert!(acts.is_empty(), "the document reverts it");
+        assert!(!open.pends(), "the revert drops the plan");
         assert!(
             !open.entity().is_unsaved(),
             "the asset is back to its saved bytes",
@@ -4712,6 +5035,1295 @@ mod tests {
             open.log.status().1.contains("back as it was last saved"),
             "{}",
             open.log.status().1,
+        );
+    }
+
+    /// What one recorded working copy is, without dumping its body.
+    fn told(working: &Working) -> String {
+        match working {
+            Working::Body(bytes) => format!("a body of {} bytes", bytes.len()),
+            Working::Edit { over, edit } => format!("an edit over {over}: {edit:?}"),
+        }
+    }
+
+    impl Open {
+        fn working(&self) -> Working {
+            self.document
+                .working(&self.workspace, self.id)
+                .expect("it is read")
+        }
+
+        fn hold(&mut self, working: &Working) -> bool {
+            let Open {
+                document,
+                workspace,
+                log,
+                ..
+            } = self;
+            document.hold(self.id, working, workspace, log)
+        }
+
+        fn apply(&mut self, sets: &[(&str, &str)]) {
+            let sets = sets
+                .iter()
+                .map(|(path, value)| ((*path).to_string(), (*value).to_string()))
+                .collect();
+            let Open {
+                document,
+                workspace,
+                log,
+                ..
+            } = self;
+            document.apply(self.id, sets, workspace, log).unwrap();
+        }
+
+        /// Hold `working`, and check it is held exactly, and that holding what is held
+        /// then changes nothing.
+        fn holds(&mut self, working: &Working) {
+            assert!(self.hold(working), "{} is held", told(working));
+            let now = self.working();
+            assert!(
+                now == *working,
+                "{} reads back as {}",
+                told(working),
+                told(&now)
+            );
+            let (stamp, pending) = (
+                self.entity().stamp,
+                self.document.pends(self.id, &self.workspace),
+            );
+            assert!(self.hold(&now));
+            assert_eq!(
+                (
+                    self.entity().stamp,
+                    self.document.pends(self.id, &self.workspace)
+                ),
+                (stamp, pending),
+                "holding what it holds changes nothing"
+            );
+        }
+    }
+
+    #[test]
+    fn a_program_held_back_holds_the_bytes_it_held() {
+        let mut open = Open::fresh(Fresh::Program);
+        open.frame(Vec::new());
+        let (before, unsaved) = (open.working(), open.entity().is_unsaved());
+        open.set(&[("center_panel.gain", "96")]);
+        let after = open.working();
+        assert!(after != before, "the edit is a working copy of its own");
+
+        open.holds(&before);
+        assert!(open.entity().bytes == *body_of(&before));
+        assert_eq!(open.entity().is_unsaved(), unsaved);
+        open.holds(&after);
+        assert!(open.entity().is_unsaved());
+    }
+
+    fn body_of(working: &Working) -> &crate::workspace::Bytes {
+        match working {
+            Working::Body(bytes) => bytes,
+            Working::Edit { .. } => panic!("{} is no body", told(working)),
+        }
+    }
+
+    #[test]
+    fn a_note_held_back_shows_the_words_it_held() {
+        let mut open = Open::file("Set 1.txt", b"Set 1\n".to_vec());
+        open.frame(Vec::new());
+        let before = open.working();
+        open.apply(&[("text", "Set 2\n")]);
+        let after = open.working();
+
+        open.holds(&before);
+        assert!(open.twice().iter().any(|word| word == "Set 1\n"));
+        assert!(!open.entity().is_unsaved(), "it holds what it was saved as");
+        open.holds(&after);
+        assert!(open.twice().iter().any(|word| word == "Set 2\n"));
+        assert!(open.entity().is_unsaved());
+    }
+
+    #[test]
+    fn a_name_box_shows_the_name_held_back() {
+        let mut open = Open::file("whatever.nsmp", sample_bytes());
+        open.frame(Vec::new());
+        let before = open.working();
+        open.apply(&[("name", "Vibes")]);
+        open.frame(Vec::new());
+        assert_eq!(open.state().name, "Vibes");
+        let after = open.working();
+
+        open.holds(&before);
+        open.frame(Vec::new());
+        assert_eq!(open.state().name, "Marimba");
+        assert!(!open.entity().is_unsaved());
+        open.holds(&after);
+        open.frame(Vec::new());
+        assert_eq!(open.state().name, "Vibes");
+    }
+
+    #[test]
+    fn a_path_box_shows_the_path_held_back() {
+        let mut open = Open::file("clarinet.nsmpproj", project_bytes());
+        open.frame(Vec::new());
+        let decoded = open.entity().entity.as_deref().unwrap();
+        let file = project::snapshot(decoded).unwrap().unwrap().files[0].id;
+        let before = open.working();
+        let path = format!("file{file}.path");
+        open.apply(&[(&path, "audio/elsewhere.wav")]);
+        open.frame(Vec::new());
+        open.state()
+            .paths
+            .insert(file, "audio/elsewhere.wav".to_string());
+
+        open.holds(&before);
+        open.frame(Vec::new());
+        assert_ne!(
+            open.state().paths.get(&file).map(String::as_str),
+            Some("audio/elsewhere.wav")
+        );
+    }
+
+    impl Open {
+        /// The gain the open take's control reads, and whether the bytes the next gain
+        /// is applied to are `original`.
+        fn gain_over(&mut self, original: &[u8]) -> (f64, bool) {
+            self.frame(Vec::new());
+            let state = self.state().wav.as_ref().expect("a WAV state");
+            (state.gain, state.original() == original)
+        }
+    }
+
+    /// A take's gain is measured against the bytes it was saved as, wherever that
+    /// baseline moves: a save, its undo and redo, a refused save, and a change made
+    /// outside kept under the user's own.
+    #[test]
+    fn a_takes_gain_follows_its_saved_baseline_moving() {
+        let mut open = Open::file("take.wav", wav_bytes());
+        let path = crate::store::LibPath::parse("take.wav").unwrap();
+        open.workspace.place(open.id, path);
+        open.workspace.take_file_asks();
+        open.frame(Vec::new());
+        let (id, filed, first) = (open.id, wav_bytes(), open.entity().saved.clone());
+        open.apply(&[(wav::GAIN, "6.0")]);
+        let louder = open.entity().bytes.to_vec();
+        assert_eq!(open.gain_over(&filed), (6.0, true));
+
+        open.workspace.mark_saved(id);
+        assert_eq!(open.gain_over(&louder), (0.0, true), "saved");
+        let second = open.entity().saved.clone();
+        open.workspace.take_file_asks();
+        open.workspace.send_save(id, true);
+        open.workspace.save_landed(id);
+        open.workspace.refile(id, first);
+        assert!(open.entity().is_unsaved());
+        assert_eq!(open.gain_over(&filed), (6.0, true), "the save undone");
+        open.workspace.refile(id, second);
+        assert_eq!(open.gain_over(&louder), (0.0, true), "and redone");
+
+        open.apply(&[(wav::GAIN, "3.0")]);
+        open.workspace.mark_saved(id);
+        open.frame(Vec::new());
+        open.workspace.take_file_asks();
+        open.workspace.send_save(id, true);
+        assert!(!open.workspace.unsave(id));
+        assert_eq!(open.gain_over(&louder), (3.0, true), "the save refused");
+
+        let theirs = marked_take(&["069-b0-v22"]);
+        open.workspace.rebase(id, theirs, &mut open.log);
+        let mine = open.entity().bytes.to_vec();
+        assert_eq!(open.gain_over(&mine), (0.0, true), "theirs kept under mine");
+    }
+
+    /// A take with two hits, both of key 69.
+    fn marked_take(labels: &[&str]) -> Vec<u8> {
+        use nord_format::wav as prep;
+        let audio = prep::Audio {
+            rate: 44_100,
+            channels: 1,
+            samples: (0..44_100 * 3)
+                .map(|i| 0.3 * (i as f32 * 0.06).sin())
+                .collect(),
+        };
+        let regions = labels
+            .iter()
+            .enumerate()
+            .map(|(at, label)| prep::Region {
+                start: 10_000 + 60_000 * at as u32,
+                frames: 30_000,
+                label: (*label).into(),
+            })
+            .collect();
+        let marks = prep::Marks {
+            regions,
+            loops: Vec::new(),
+        };
+        let bytes = prep::write(&audio, prep::Encoding::Int { bits: 16 }).unwrap();
+        prep::with_marks(&bytes, &marks).unwrap()
+    }
+
+    #[test]
+    fn a_wav_held_back_drops_a_pick_it_does_not_mark_and_a_search_of_other_bytes() {
+        use nord_format::formats::npno::encode::LayerTag;
+        let mut open = Open::file("take.wav", marked_take(&["069-b0-v22", "069-b0-v60"]));
+        open.frame(Vec::new());
+        let ctx = open.ctx.clone();
+        let state = open.state().wav.as_mut().unwrap();
+        state.view.picked = Some((69, LayerTag::Value(60)));
+        let audio = state.audio().unwrap().clone();
+        state.detect.start(&ctx, &audio);
+
+        let fewer = Working::Body(marked_take(&["069-b0-v22"]).into());
+        assert!(open.hold(&fewer));
+        assert!(!open.state().wav.as_ref().unwrap().detect.running());
+        open.frame(Vec::new());
+        assert_eq!(open.state().wav.as_ref().unwrap().view.picked, None);
+    }
+
+    #[test]
+    fn a_wav_held_back_keeps_a_pick_it_still_marks() {
+        use nord_format::formats::npno::encode::LayerTag;
+        let mut open = Open::file("take.wav", marked_take(&["069-b0-v22", "069-b0-v60"]));
+        open.frame(Vec::new());
+        let before = open.working();
+        let picked = Some((69, LayerTag::Value(22)));
+        open.state().wav.as_mut().unwrap().view.picked = picked;
+        open.apply(&[(&format!("{}069-b0-v60", wav::RENAMED), "069-b0-v90")]);
+        let after = open.working();
+
+        open.holds(&before);
+        open.frame(Vec::new());
+        assert_eq!(open.state().wav.as_ref().unwrap().view.picked, picked);
+        open.holds(&after);
+    }
+
+    /// A sample instrument resting in its file, with the edit `sets` make of it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn resting_sample(dir: &testing::Temp, sets: &[(&str, &str)]) -> Open {
+        let file = testing::on_disk(dir, "Marimba.nsmp", &sample_bytes());
+        let mut open = Open::empty();
+        open.id = testing::rest(&mut open.workspace, "Marimba.nsmp", file);
+        open.twice();
+        open.apply(sets);
+        open
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_resting_sample_held_back_shows_the_edit_held() {
+        let dir = testing::Temp::new();
+        let mut open = resting_sample(&dir, &[]);
+        let before = open.working();
+        open.apply(&[("name", "Vibes")]);
+        let after = open.working();
+        assert!(
+            matches!(
+                &after,
+                Working::Edit {
+                    edit: Some(Edit::Sample(_)),
+                    ..
+                }
+            ),
+            "{}",
+            told(&after)
+        );
+
+        open.holds(&before);
+        assert_eq!(
+            open.document.instrument_name(open.id, &open.workspace),
+            "Marimba"
+        );
+        assert!(!open.document.pends(open.id, &open.workspace) && !open.entity().is_unsaved());
+        open.holds(&after);
+        open.frame(Vec::new());
+        assert_eq!(
+            open.document.instrument_name(open.id, &open.workspace),
+            "Vibes"
+        );
+        assert_eq!(open.state().name, "Vibes");
+        assert!(open.entity().is_unsaved());
+    }
+
+    /// A save asked of a document waits on the store while Undo waits on it. Where a
+    /// hold comes anyway, as a Save and an Undo picked in one frame, the save writes the
+    /// edit the document holds after it, which is the one it shows, and the act that
+    /// waited runs once that is saved.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_hold_while_a_save_waits_saves_the_edit_it_puts_back() {
+        let dir = testing::Temp::new();
+        let mut open = resting_sample(&dir, &[("name", "Vibes")]);
+        let vibes = open.working();
+        open.apply(&[("name", "Bells")]);
+        let id = open.id;
+        assert!(!open.document.awaits_save(id, &open.workspace));
+        let export = || crate::browser::Act::Export(id);
+        assert_eq!(open.settled(vec![export()]), []);
+        assert!(open.document.awaits_save(id, &open.workspace), "Undo waits");
+
+        assert!(open.hold(&vibes));
+        open.frame(Vec::new());
+        assert_eq!(open.document.instrument_name(id, &open.workspace), "Vibes");
+        let (from, edit) = open.workspace.send_edit(id).expect("the save goes on");
+        let (out, _) = testing::streamed(&edit.pieces(&from).unwrap(), &sample_bytes());
+        let saved = sample::apply(&sample_bytes(), &[("name".into(), "Vibes".into())]);
+        assert!(out.unwrap() == saved.unwrap(), "it writes the edit shown");
+        std::fs::write(
+            dir.at("Saved.nsmp"),
+            sample::apply(&sample_bytes(), &[("name".into(), "Vibes".into())]).unwrap(),
+        )
+        .unwrap();
+        let file = std::fs::File::open(dir.at("Saved.nsmp")).unwrap();
+        let file = crate::ondisk::OnDisk::open(file, None).unwrap().unwrap();
+        open.workspace.edit_saved(id, std::sync::Arc::new(file));
+        assert_eq!(open.settled(Vec::new()), [export()], "what waited runs");
+        assert!(!open.document.awaits_save(id, &open.workspace));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_resting_sample_set_there_and_back_holds_what_it_held() {
+        let dir = testing::Temp::new();
+        let mut open = resting_sample(&dir, &[("name", "Vibes")]);
+        let before = open.working();
+
+        open.apply(&[("name", "Bells")]);
+        open.apply(&[("name", "Vibes")]);
+
+        assert!(open.working() == before, "{}", told(&open.working()));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn undo_waits_for_each_document_an_act_waiting_on_a_save_carries() {
+        let dir = testing::Temp::new();
+        let mut open = resting_sample(&dir, &[("name", "Vibes")]);
+        let mut fresh = || open.workspace.create(Fresh::Program, &mut open.log);
+        let (carried, other) = (fresh().unwrap(), fresh().unwrap());
+        let bundle = crate::browser::Act::ExportBundle {
+            ids: vec![open.id, carried],
+            slots: Vec::new(),
+            reading: Vec::new(),
+        };
+
+        assert_eq!(open.settled(vec![bundle]), []);
+
+        let waits = |id: u64| open.document.awaits_save(id, &open.workspace);
+        assert!(waits(open.id) && waits(carried));
+        assert!(!waits(other), "one the act does not carry goes on");
+    }
+
+    /// The plan a resting piano's edit holds names no baseline: the edit's working copy
+    /// does. A file read again unchanged, which marks the editor's plan afresh, leaves a
+    /// plan edited there and back holding what it held.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_resting_pianos_plan_edited_there_and_back_over_its_file_read_again_is_no_change() {
+        let dir = testing::Temp::new();
+        let file = testing::on_disk(&dir, "Test Piano.npno", &piano_bytes());
+        let mut open = Open::empty();
+        open.id = testing::rest(&mut open.workspace, "Test Piano.npno", file);
+        open.frame(Vec::new());
+        renamed_piano(&mut open);
+        let again = testing::on_disk(&dir, "Test Piano.npno", &piano_bytes());
+        open.workspace.rest_again(open.id, again);
+        open.twice();
+        let renamed = open.document.piano.shown().clone();
+        open.workspace.take_notes();
+
+        for plan in [piano::Plan::trimmed("B", 72, 0), renamed] {
+            open.document.piano.redraft(plan);
+            let Open {
+                document,
+                workspace,
+                log,
+                id,
+                ..
+            } = &mut open;
+            document.replan(*id, workspace, log);
+        }
+        let noted = open.workspace.take_notes();
+        let [note] = noted.as_slice() else {
+            panic!("{} notes", noted.len());
+        };
+        assert!(
+            note.before == open.working(),
+            "{} came back as {}",
+            told(&note.before),
+            told(&open.working())
+        );
+    }
+
+    /// A frame that moves no baseline allocates nothing to follow the plans it keeps.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_idle_settle_allocates_nothing_for_a_piano_it_keeps() {
+        let mut open = Open::file("Test Piano.npno", piano_bytes());
+        renamed_piano(&mut open);
+        open.settled(Vec::new());
+        let ctx = open.ctx.clone();
+        let Open {
+            document,
+            workspace,
+            log,
+            ..
+        } = &mut open;
+        let (ran, largest) =
+            testing::largest_allocation(|| document.settle(&ctx, Vec::new(), workspace, &[], log));
+        assert_eq!((ran, largest), (Vec::new(), 0));
+    }
+
+    /// A piano library held whole over the file it was read from, as a kept draft of its
+    /// bytes leaves it, renamed in its editor.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn drafted_piano(dir: &testing::Temp) -> Open {
+        let file = testing::on_disk(dir, "Test Piano.npno", &piano_bytes());
+        let mut open = Open::empty();
+        open.id = testing::rest(&mut open.workspace, "Test Piano.npno", file);
+        open.frame(Vec::new());
+        let draft =
+            piano::rebuild(&piano_bytes(), &piano::Plan::trimmed("Test Piano", 60, 0)).unwrap();
+        open.workspace
+            .replace_bytes(open.id, draft, Cause::Follow, &mut open.log);
+        open.frame(Vec::new());
+        assert!(piano::held_whole(open.entity()));
+        renamed_piano(&mut open);
+        open
+    }
+
+    /// A document with no working copy has no step to take back, so reverting it notes
+    /// nothing, though the revert leaves it resting in its file.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_revert_of_a_piano_held_whole_notes_nothing() {
+        let dir = testing::Temp::new();
+        let mut open = drafted_piano(&dir);
+        open.workspace.take_notes();
+        let Open {
+            document,
+            workspace,
+            log,
+            id,
+            ..
+        } = &mut open;
+        document.revert(*id, workspace, log);
+        let noted = open.workspace.take_notes().len();
+        assert_eq!(noted, 0, "the revert noted {noted}");
+        assert!(open.entity().rests().is_some() && !renames(&open));
+    }
+
+    impl Open {
+        /// What a hold could change: the bytes and their stamp, the baseline, the edit
+        /// held over the file, and what the editors hold.
+        fn held_state(&self) -> String {
+            let entity = self.entity();
+            format!(
+                "bytes {} crc {:08x} stamp {}, saved {}, resting {}, edit {:?}, pending {}, \
+                 renaming {:?}",
+                entity.bytes.len(),
+                nord_format::crc::crc32(&entity.bytes),
+                entity.stamp,
+                entity.saved.stamp(),
+                entity.rests().is_some(),
+                self.workspace.edit(self.id),
+                self.document.pends(self.id, &self.workspace),
+                self.document.renaming(entity),
+            )
+        }
+
+        /// Check `hold` refuses `working` and leaves everything as it was.
+        fn refuses(&mut self, working: Working, said: &str) {
+            let was = self.held_state();
+            assert!(!self.hold(&working), "{said}: it is held");
+            assert_eq!(self.held_state(), was, "{said}: a refused hold changed it");
+            self.frame(Vec::new());
+            assert_eq!(self.held_state(), was, "{said}: and the next frame");
+        }
+    }
+
+    /// A hold is all or nothing: a working copy the document cannot hold exactly changes
+    /// nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_hold_the_document_cannot_take_changes_nothing() {
+        let dir = testing::Temp::new();
+        let mut open = drafted_piano(&dir);
+        let over = open.entity().saved.stamp();
+        let edit = Working::Edit { over, edit: None };
+        open.refuses(edit, "an edit of a piano held whole");
+        let body = Working::Body(open.entity().saved.bytes().clone());
+        open.refuses(body, "a body of a piano held whole");
+
+        let mut open = Open::empty();
+        let file = testing::on_disk(&dir, "Test Piano.npno", &piano_bytes());
+        open.id = testing::rest(&mut open.workspace, "Test Piano.npno", file);
+        open.twice();
+        let draft = piano::rebuild(&piano_bytes(), &piano::Plan::trimmed("A", 60, 0)).unwrap();
+        open.refuses(Working::Body(draft.into()), "a body of a resting piano");
+
+        let mut open = resting_sample(&dir, &[("name", "Vibes")]);
+        let over = open.entity().saved.stamp();
+        let moved = Working::Edit {
+            over: over + 1,
+            edit: None,
+        };
+        open.refuses(moved, "an edit over another baseline");
+        let nothing = Edit::Sample(vec![("name".into(), "Marimba".into())]);
+        let nothing = Working::Edit {
+            over,
+            edit: Some(nothing),
+        };
+        open.refuses(nothing, "an edit that changes nothing over the file");
+
+        let mut open = Open::empty();
+        std::fs::write(dir.at("Checked.nsmp"), sample_bytes()).unwrap();
+        let checked = std::fs::File::open(dir.at("Checked.nsmp")).unwrap();
+        let crc = nord_format::crc::crc32(&sample_bytes());
+        let checked = crate::ondisk::OnDisk::open(checked, Some(crc))
+            .unwrap()
+            .unwrap();
+        open.id = testing::rest(&mut open.workspace, "Checked.nsmp", checked.into());
+        open.twice();
+        open.refuses(
+            Working::Body(sample_bytes().into()),
+            "a body the checked file it rests in holds",
+        );
+
+        let mut open = Open::fresh(Fresh::Program);
+        open.frame(Vec::new());
+        let over = open.entity().saved.stamp();
+        let edit = Working::Edit { over, edit: None };
+        open.refuses(edit, "an edit of a document with no file");
+    }
+
+    /// A piano library the user renamed by typing `X` into its name box.
+    fn renamed_piano(open: &mut Open) {
+        open.frame(Vec::new());
+        open.frame(vec![open.on_name_box("Test Piano")]);
+        open.frame(vec![egui::Event::Text("X".to_string())]);
+        open.frame(vec![testing::key(egui::Key::Enter)]);
+    }
+
+    fn renames(open: &Open) -> bool {
+        let (name, _) = open.document.piano.renaming(open.entity());
+        name.is_some_and(|name| name.contains('X'))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_resting_piano_held_back_takes_up_the_plan_held() {
+        let dir = testing::Temp::new();
+        let file = testing::on_disk(&dir, "Test Piano.npno", &piano_bytes());
+        let mut open = Open::empty();
+        open.id = testing::rest(&mut open.workspace, "Test Piano.npno", file);
+        open.frame(Vec::new());
+        let before = open.working();
+        renamed_piano(&mut open);
+        let after = open.working();
+
+        open.holds(&before);
+        open.frame(Vec::new());
+        assert!(!renames(&open) && !open.document.pends(open.id, &open.workspace));
+        assert!(!open.entity().is_unsaved());
+        open.holds(&after);
+        open.frame(Vec::new());
+        assert!(renames(&open) && open.entity().is_unsaved());
+    }
+
+    /// The plan of a piano library held whole is the editor's alone, laid out into the
+    /// body only when something needs it, so its edits are no steps Undo takes back.
+    #[test]
+    fn a_piano_held_whole_has_no_working_copy() {
+        let mut open = Open::file("Test Piano.npno", piano_bytes());
+        open.frame(Vec::new());
+        open.workspace.take_notes();
+        renamed_piano(&mut open);
+        let id = open.id;
+        assert_eq!(open.document.working(&open.workspace, id), None);
+        assert_eq!(open.workspace.take_notes(), [], "a plan edit notes nothing");
+        let saved = Working::Body(open.entity().saved.bytes().clone());
+        assert!(!open.hold(&saved), "and nothing is put back");
+        open.frame(Vec::new());
+        assert!(renames(&open) && open.document.pends(id, &open.workspace));
+    }
+
+    #[test]
+    fn a_piano_that_is_gone_is_looked_for_once() {
+        let mut open = Open::file("Test Piano.npno", piano_bytes());
+        open.frame(Vec::new());
+        open.workspace.forget(open.id);
+        open.settled(Vec::new());
+        let searched = open.workspace.searched.get();
+
+        open.settled(Vec::new());
+
+        assert_eq!(open.workspace.searched.get(), searched);
+    }
+
+    /// A small deterministic walk, so a failing seed replays.
+    struct Walk(u64);
+
+    impl Walk {
+        fn below(&mut self, sides: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % sides
+        }
+    }
+
+    impl Open {
+        /// Lay the plan in hand out, as an act that carries the bytes would.
+        fn lay_out(&mut self) {
+            let ctx = self.ctx.clone();
+            self.document.piano.start(&ctx, self.id, &self.workspace);
+            let Open {
+                document,
+                workspace,
+                log,
+                ..
+            } = self;
+            if let Some(applied) = document.piano.awaited(&ctx, workspace, log) {
+                document.put_back(applied, workspace, log);
+            }
+        }
+
+        /// A save of what the library holds, laid out first, as the store makes it: the
+        /// baseline moves, a frame runs, and the library answers whether it `landed`.
+        /// Refused, the baseline the file holds comes back.
+        fn save(&mut self, landed: bool) {
+            self.lay_out();
+            if !self.entity().is_unsaved() {
+                return;
+            }
+            self.workspace.mark_saved(self.id);
+            self.frame(Vec::new());
+            self.workspace.take_file_asks();
+            self.workspace.send_save(self.id, true);
+            match landed {
+                true => self.workspace.save_landed(self.id),
+                false => assert!(!self.workspace.unsave(self.id), "no newer save waits"),
+            }
+        }
+
+        /// Check the piano editor shows, its saved facts under its plan, what its body
+        /// holds once that plan is laid out.
+        fn shows_its_body(&mut self, said: &str) {
+            self.lay_out();
+            let saved = self.entity().saved.bytes();
+            let shown = piano::rebuild(saved, self.document.piano.shown()).expect("it lays out");
+            assert!(
+                shown == *self.entity().bytes,
+                "{said}: it shows other content than its body holds"
+            );
+        }
+    }
+
+    /// A library held whole, named by a path, so a save of it keeps what its file holds.
+    fn filed_piano() -> Open {
+        let mut open = Open::file("Test Piano.npno", piano_bytes());
+        let path = crate::store::LibPath::parse("Test Piano.npno").unwrap();
+        open.workspace.place(open.id, path);
+        open.workspace.take_file_asks();
+        open.frame(Vec::new());
+        open
+    }
+
+    #[test]
+    fn a_refused_save_of_a_piano_held_whole_gives_back_the_plan_it_folded() {
+        let mut open = filed_piano();
+        renamed_piano(&mut open);
+        open.save(false);
+        open.frame(Vec::new());
+        assert!(renames(&open) && open.entity().is_unsaved());
+        assert!(
+            !open.document.pends(open.id, &open.workspace),
+            "its body holds the plan already"
+        );
+        open.shows_its_body("after the refused save");
+    }
+
+    /// A save folds the plan into the baseline, and a refused one gives that plan back, so
+    /// a plan edit made while the save is unanswered would be lost: it is refused, and
+    /// says so.
+    #[test]
+    fn a_piano_held_whole_takes_no_plan_edit_while_its_save_is_unanswered() {
+        let mut open = filed_piano();
+        renamed_piano(&mut open);
+        open.lay_out();
+        open.workspace.mark_saved(open.id);
+        open.frame(Vec::new());
+        assert!(open.workspace.saves_asked(open.id));
+
+        open.document
+            .piano
+            .redraft(piano::Plan::trimmed("B", 72, 0));
+        let Open {
+            document,
+            workspace,
+            log,
+            id,
+            ..
+        } = &mut open;
+        document.replan(*id, workspace, log);
+        assert!(open.document.refusal().is_some(), "the edit is refused");
+        assert!(
+            !open.document.pends(open.id, &open.workspace),
+            "and not taken"
+        );
+
+        open.workspace.take_file_asks();
+        open.workspace.send_save(open.id, true);
+        assert!(!open.workspace.unsave(open.id));
+        open.frame(Vec::new());
+        assert!(renames(&open));
+        open.shows_its_body("after the refused save");
+    }
+
+    #[test]
+    fn a_piano_held_whole_read_back_as_its_old_bytes_holds_no_plan() {
+        let mut open = filed_piano();
+        let old = open.entity().bytes.to_vec();
+        renamed_piano(&mut open);
+        open.save(true);
+        open.workspace.adopt(open.id, old.clone(), &mut open.log);
+        open.act(Vec::new());
+        open.frame(Vec::new());
+        assert!(*open.entity().bytes == *old);
+        assert!(!renames(&open) && !open.entity().is_unsaved());
+        open.shows_its_body("after the old bytes were read back");
+    }
+
+    /// The library reading a piano's file again and finding the bytes it was saved as,
+    /// as a copy or a browser's move does, moves nothing the user holds: an unsaved plan,
+    /// laid out or not, is still held and shown.
+    #[test]
+    fn a_piano_held_whole_keeps_its_plan_over_its_file_read_again() {
+        for (laid, unsaved) in [(false, false), (false, true), (true, true)] {
+            let mut open = filed_piano();
+            let saved = open.entity().saved.bytes().to_vec();
+            renamed_piano(&mut open);
+            if laid {
+                open.lay_out();
+            }
+            let said = format!("laid {laid}, read as unsaved {unsaved}");
+            match unsaved {
+                true => open.workspace.rebase(open.id, saved, &mut open.log),
+                false => open.workspace.adopt(open.id, saved, &mut open.log),
+            }
+            open.act(Vec::new());
+            open.frame(Vec::new());
+            assert!(renames(&open) && open.entity().is_unsaved(), "{said}");
+            open.shows_its_body(&said);
+        }
+    }
+
+    /// An act waiting for a plan to be laid out is asked of that plan: a revert drops it,
+    /// so it never runs on content nobody asked to carry.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_revert_drops_an_act_waiting_on_the_lay_out() {
+        let mut open = Open::file("Test Piano.npno", piano_bytes());
+        renamed_piano(&mut open);
+        let (ctx, id) = (open.ctx.clone(), open.id);
+        let export = crate::browser::Act::Export(id);
+        assert_eq!(
+            open.document.piano.hold(&ctx, export, &open.workspace),
+            None
+        );
+        assert!(open.document.waits_for_lay_out(id));
+        let ran = open.settled(vec![crate::browser::Act::Revert(id)]);
+        assert_eq!(ran, [], "nothing waited runs");
+        assert!(!open.document.waits_for_lay_out(id));
+    }
+
+    impl Open {
+        /// Run `acts` through the document's frames until no lay-out is in flight, and
+        /// return what was let through.
+        fn settled(&mut self, mut acts: Vec<crate::browser::Act>) -> Vec<crate::browser::Act> {
+            let ctx = self.ctx.clone();
+            let mut ran = Vec::new();
+            loop {
+                let Open {
+                    document,
+                    workspace,
+                    log,
+                    ..
+                } = self;
+                ran.extend(document.settle(&ctx, std::mem::take(&mut acts), workspace, &[], log));
+                if !self.document.piano.applying() {
+                    return ran;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+
+    /// Opening another library waits for a piano's plan to be laid out, but does not
+    /// carry that piano: a revert of the plan leaves the switch to run.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_revert_leaves_a_library_switch_waiting_on_the_lay_out_to_run() {
+        let mut open = filed_piano();
+        renamed_piano(&mut open);
+        let (ctx, id) = (open.ctx.clone(), open.id);
+        let switch = || crate::browser::Act::OpenLibrary("/elsewhere".into());
+        assert_eq!(
+            open.document.piano.hold(&ctx, switch(), &open.workspace),
+            None
+        );
+        assert!(open.document.waits_for_lay_out(id), "the switch waits");
+        let ran = open.settled(vec![crate::browser::Act::Revert(id)]);
+        assert_eq!(ran, [switch()], "the switch the user asked for runs");
+    }
+
+    #[test]
+    fn a_piano_held_whole_shows_what_its_body_holds_across_saves() {
+        let plans = [
+            piano::Plan::default(),
+            piano::Plan::trimmed("A", 60, 0),
+            piano::Plan::trimmed("B", 72, 0),
+            piano::Plan::trimmed("A", 72, 0),
+        ];
+        for seed in 1..=24 {
+            let mut walk = Walk(seed);
+            let mut open = filed_piano();
+            for step in 0..16 {
+                match walk.below(4) {
+                    0 => {
+                        let plan = plans[walk.below(plans.len() as u64) as usize].clone();
+                        open.document.piano.redraft(plan);
+                        let Open {
+                            document,
+                            workspace,
+                            log,
+                            id,
+                            ..
+                        } = &mut open;
+                        document.replan(*id, workspace, log);
+                    }
+                    1 => open.lay_out(),
+                    2 => open.save(true),
+                    _ => open.save(false),
+                }
+                open.frame(Vec::new());
+                open.shows_its_body(&format!("seed {seed} step {step}"));
+            }
+        }
+    }
+
+    /// Each revert drops the edit from the editor and the bytes alike, and notes, once,
+    /// what the document held before it.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_revert_from_the_document_or_the_menu_notes_what_the_document_held() {
+        for from_menu in [false, true] {
+            let dir = testing::Temp::new();
+            let mut open = resting_sample(&dir, &[("name", "Vibes")]);
+            let edited = open.working();
+            open.workspace.take_notes();
+            let ctx = open.ctx.clone();
+            let id = open.id;
+            let Open {
+                document,
+                workspace,
+                log,
+                ..
+            } = &mut open;
+            match from_menu {
+                true => {
+                    let acts = vec![crate::browser::Act::Revert(id)];
+                    assert_eq!(document.settle(&ctx, acts, workspace, &[], log), []);
+                }
+                false => document.revert(id, workspace, log),
+            }
+            let noted = workspace.take_notes();
+            assert!(
+                matches!(noted.as_slice(), [note] if note.before == edited && note.revert),
+                "{noted:?}"
+            );
+            assert!(!open.document.pends(id, &open.workspace) && !open.entity().is_unsaved());
+            open.frame(Vec::new());
+            assert_eq!(
+                open.document.instrument_name(id, &open.workspace),
+                "Marimba"
+            );
+            assert_eq!(open.state().name, "Marimba");
+        }
+    }
+
+    #[test]
+    fn a_revert_of_a_piano_held_whole_drops_its_plan() {
+        let mut open = Open::file("Test Piano.npno", piano_bytes());
+        renamed_piano(&mut open);
+        let Open {
+            document,
+            workspace,
+            log,
+            id,
+            ..
+        } = &mut open;
+        document.revert(*id, workspace, log);
+        open.frame(Vec::new());
+        assert!(!renames(&open) && !open.document.pends(open.id, &open.workspace));
+        assert!(!open.entity().is_unsaved());
+        open.shows_its_body("after the revert");
+    }
+
+    /// Keep both moves the edit to a copy: the asset takes its file as it is, which no
+    /// undo takes back, and no editor goes on holding the edit.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn keep_both_leaves_the_asset_at_its_file_and_notes_nothing() {
+        let dir = testing::Temp::new();
+        let mut open = resting_sample(&dir, &[("name", "Vibes")]);
+        open.workspace.take_notes();
+        open.act(vec![crate::browser::Act::KeepBoth(open.id)]);
+        assert_eq!(open.workspace.take_notes(), []);
+        assert!(open.workspace.edit(open.id).is_none());
+        assert!(!open.document.pends(open.id, &open.workspace) && !open.entity().is_unsaved());
+        assert_eq!(
+            open.workspace.arrivals().count(),
+            1,
+            "the copy is on its way"
+        );
+        open.frame(Vec::new());
+        assert_eq!(open.state().name, "Marimba");
+    }
+
+    /// A copy of a piano library held whole waits for its plan to be laid out, so the
+    /// copy holds the edit the asset lets go of.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn keep_both_of_a_piano_held_whole_copies_its_plan() {
+        let mut open = Open::file("Test Piano.npno", piano_bytes());
+        renamed_piano(&mut open);
+        let ctx = open.ctx.clone();
+        let mut acts = vec![crate::browser::Act::KeepBoth(open.id)];
+        let released = loop {
+            let Open {
+                document,
+                workspace,
+                log,
+                ..
+            } = &mut open;
+            let out = document.settle(&ctx, std::mem::take(&mut acts), workspace, &[], log);
+            if !out.is_empty() {
+                break out;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        let Open {
+            workspace,
+            device,
+            queue,
+            builds,
+            log,
+            ..
+        } = &mut open;
+        crate::browser::apply(
+            &mut crate::browser::Browser::default(),
+            &mut crate::shell::Shell::default(),
+            released,
+            workspace,
+            device,
+            &mut crate::tabs::Tabs::default(),
+            queue,
+            builds,
+            log,
+        );
+        let copy = open
+            .workspace
+            .listed()
+            .find(|entity| entity.id != open.id)
+            .expect("the copy");
+        let named = piano::snapshot(copy.entity.as_deref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(named.name.contains('X'), "{}", named.name);
+        open.frame(Vec::new());
+        assert!(!renames(&open) && !open.entity().is_unsaved());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_resting_sample_renamed_back_while_its_save_is_in_flight_keeps_the_last_name() {
+        use crate::browser::Act;
+
+        let bytes = sample_bytes();
+        let dir = testing::Temp::new();
+        let file = testing::on_disk(&dir, "Marimba.nsmp", &bytes);
+        let mut open = Open::empty();
+        let id = testing::rest(&mut open.workspace, "Marimba.nsmp", file.clone());
+        open.id = id;
+        open.twice();
+
+        open.rename_sample("Vibes");
+        let ctx = open.ctx.clone();
+        let Open {
+            document,
+            workspace,
+            log,
+            ..
+        } = &mut open;
+        let ran = document.settle(&ctx, vec![Act::SaveDoc(id)], workspace, &[], log);
+        assert_eq!(ran, [], "the save waits for the file");
+        let (from, edit) = workspace.send_edit(id).expect("the store sends it");
+
+        open.rename_sample("Marimba");
+        let during = open.document.instrument_name(id, &open.workspace);
+        assert_eq!(during, "Marimba", "the box keeps the name typed");
+
+        let (out, _) = testing::streamed(&edit.pieces(&from).unwrap(), &bytes);
+        std::fs::write(dir.at("Saved.nsmp"), out.unwrap()).unwrap();
+        let saved = testing::on_disk(&dir, "Saved.nsmp", &dir.read("Saved.nsmp"));
+        open.workspace.edit_saved(id, saved);
+        open.twice();
+
+        let after = open.document.instrument_name(id, &open.workspace);
+        assert_eq!(after, "Marimba", "the name typed during the save stands");
+        assert!(
+            open.entity().is_unsaved(),
+            "as an edit of the file the save wrote"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_sync_asked_during_the_save_of_an_edit_back_runs_once_that_edit_is_saved() {
+        use crate::bring::Rows;
+        use crate::browser::Act;
+        use crate::device::DeviceCmd;
+
+        let bytes = sample_bytes();
+        let dir = testing::Temp::new();
+        let file = testing::on_disk(&dir, "Marimba.nsmp", &bytes);
+        let mut open = Open::empty();
+        let id = testing::rest(&mut open.workspace, "Marimba.nsmp", file.clone());
+        open.id = id;
+        open.workspace.settle_files(&mut open.log);
+        open.twice();
+        let (class, at) = (ObjectClass::Sample, Location::from_user(1, 1));
+        open.device.pretend_scanned(class, 1, &[""]);
+        open.act(vec![Act::Send { id, class, at }]);
+
+        open.rename_sample("Vibes");
+        open.act(vec![Act::SaveDoc(id)]);
+        let (from, edit) = open.workspace.send_edit(id).expect("the store sends it");
+        open.rename_sample("Marimba");
+
+        let sent = |open: &Open| {
+            let mut queued = open.device.queued().into_iter();
+            queued.any(|cmd| matches!(cmd, DeviceCmd::SendAll { .. }))
+        };
+        open.act(vec![Act::Sync(None)]);
+        while let Some(class) = open.device.state.scan.take() {
+            open.device.state.scan.finished(class);
+        }
+        let sync = Rows::of(&open.device.state, &open.workspace, &open.queue);
+        crate::bring::accept(&mut open.device, &sync, &open.workspace);
+        open.act(vec![Act::SyncAll]);
+        let (_, status) = open.log.status();
+        assert!(
+            !sent(&open) && !status.starts_with("Nothing was synced"),
+            "the Sync waits for the save in flight: {status}"
+        );
+
+        let (out, _) = testing::streamed(&edit.pieces(&from).unwrap(), &bytes);
+        std::fs::write(dir.at("Saved.nsmp"), out.unwrap()).unwrap();
+        let saved = testing::on_disk(&dir, "Saved.nsmp", &dir.read("Saved.nsmp"));
+        open.workspace.edit_saved(id, saved);
+        open.act(Vec::new());
+        assert!(!sent(&open), "the edit back is not saved yet");
+
+        let (from, edit) = open.workspace.send_edit(id).expect("the edit back is sent");
+        let vibes = dir.read("Saved.nsmp");
+        let (out, _) = testing::streamed(&edit.pieces(&from).unwrap(), &vibes);
+        std::fs::write(dir.at("Again.nsmp"), out.unwrap()).unwrap();
+        let again = testing::on_disk(&dir, "Again.nsmp", &dir.read("Again.nsmp"));
+        open.workspace.edit_saved(id, again);
+        open.workspace.settle_files(&mut open.log);
+        open.act(Vec::new());
+
+        assert!(sent(&open), "the Sync runs once the edit back is saved");
+        assert!(dir.read("Again.nsmp") == bytes, "and the file is as it was");
+    }
+
+    /// A resting `Marimba` renamed `Vibes` and saved, `during` typed while the save is
+    /// out, Save pressed then where `save`, and the save landing.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn renamed_during_a_save(during: &[&str], save: bool) -> (testing::Temp, Open) {
+        use crate::browser::Act;
+
+        let dir = testing::Temp::new();
+        let file = testing::on_disk(&dir, "Marimba.nsmp", &sample_bytes());
+        let mut open = Open::empty();
+        let id = testing::rest(&mut open.workspace, "Marimba.nsmp", file);
+        open.id = id;
+        open.twice();
+        open.rename_sample("Vibes");
+        open.act(vec![Act::SaveDoc(id)]);
+        let (from, edit) = open.workspace.send_edit(id).expect("the store sends it");
+        for name in during {
+            open.rename_sample(name);
+        }
+        open.act(save.then_some(Act::SaveDoc(id)).into_iter().collect());
+        let (out, _) = testing::streamed(&edit.pieces(&from).unwrap(), &sample_bytes());
+        std::fs::write(dir.at("Saved.nsmp"), out.unwrap()).unwrap();
+        let saved = testing::on_disk(&dir, "Saved.nsmp", &dir.read("Saved.nsmp"));
+        open.workspace.edit_saved(id, saved);
+        open.act(Vec::new());
+        open.twice();
+        (dir, open)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_last_name_typed_during_a_save_stands_once_it_lands() {
+        let cases: [(&[&str], &str, bool); 4] = [
+            (&["Marimba", "Vibes", "Marimba"], "Marimba", true),
+            (&["Marimba", "Bells"], "Bells", true),
+            (&["Marimba", "Vibes"], "Vibes", false),
+            (&["Bells", "Marimba"], "Marimba", true),
+        ];
+        for (during, name, unsaved) in cases {
+            let (_dir, open) = renamed_during_a_save(during, false);
+            let shown = open.document.instrument_name(open.id, &open.workspace);
+            let now = open.entity().is_unsaved();
+            assert_eq!(
+                (shown.as_str(), now),
+                (name, unsaved),
+                "typed {during:?} during the save: shows {shown:?}, unsaved {now}"
+            );
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_save_asked_during_a_save_saves_the_edit_made_since_once_the_first_lands() {
+        for back in ["Marimba", "Bells"] {
+            let (dir, mut open) = renamed_during_a_save(&[back], true);
+            let id = open.id;
+            let vibes = dir.read("Saved.nsmp");
+            let asked = open.workspace.edits_to_save();
+            assert_eq!(asked, [id], "the save asked of {back:?} goes to the store");
+            let (from, edit) = open.workspace.send_edit(id).unwrap();
+            let (out, _) = testing::streamed(&edit.pieces(&from).unwrap(), &vibes);
+            std::fs::write(dir.at("Again.nsmp"), out.unwrap()).unwrap();
+            let again = testing::on_disk(&dir, "Again.nsmp", &dir.read("Again.nsmp"));
+            open.workspace.edit_saved(id, again);
+            open.act(Vec::new());
+            open.twice();
+
+            let shown = open.document.instrument_name(id, &open.workspace);
+            assert_eq!(shown, back);
+            assert!(!open.entity().is_unsaved(), "{back:?} is saved");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_resting_sample_renamed_back_then_edited_again_while_its_save_is_in_flight_keeps_both() {
+        use crate::browser::Act;
+
+        let bytes = sample_bytes();
+        let dir = testing::Temp::new();
+        let file = testing::on_disk(&dir, "Marimba.nsmp", &bytes);
+        let mut open = Open::empty();
+        let id = testing::rest(&mut open.workspace, "Marimba.nsmp", file);
+        open.id = id;
+        open.twice();
+
+        open.rename_sample("Vibes");
+        open.act(vec![Act::SaveDoc(id)]);
+        let (from, edit) = open.workspace.send_edit(id).expect("the store sends it");
+        open.rename_sample("Marimba");
+        let sets = vec![("zone1.top_note".to_string(), "C6".to_string())];
+        let (document, workspace) = (&mut open.document, &mut open.workspace);
+        document.apply(id, sets, workspace, &mut open.log).unwrap();
+        open.twice();
+
+        let (out, _) = testing::streamed(&edit.pieces(&from).unwrap(), &bytes);
+        std::fs::write(dir.at("Saved.nsmp"), out.unwrap()).unwrap();
+        let saved = testing::on_disk(&dir, "Saved.nsmp", &dir.read("Saved.nsmp"));
+        open.workspace.edit_saved(id, saved);
+        open.act(Vec::new());
+        open.twice();
+
+        let sets = match open.workspace.edit(id) {
+            Some(Edit::Sample(sets)) => sets.clone(),
+            other => panic!("an edit is held: {other:?}"),
+        };
+        let last = |path: &str| {
+            let set = sets.iter().rev().find(|(at, _)| at == path);
+            set.map(|(_, value)| value.as_str())
+        };
+        assert_eq!(
+            (last("name"), last("zone1.top_note")),
+            (Some("Marimba"), Some("C6")),
+            "the name typed back and the note set after it are both held: {sets:?}"
+        );
+        assert!(open.entity().is_unsaved());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_edit_made_again_replaces_one_that_no_longer_applies_to_its_file() {
+        let zoned = testing::zoned_sample(nord_format::formats::nsmp::codec::Layout::V2, 92);
+        let dir = testing::Temp::new();
+        let file = testing::on_disk(&dir, "Zoned.nsmp", &zoned);
+        let mut open = Open::empty();
+        let id = testing::rest(&mut open.workspace, "Zoned.nsmp", file);
+        open.id = id;
+        open.twice();
+        let sets = vec![("zone3.root_key".to_string(), "C5".to_string())];
+        let (document, workspace) = (&mut open.document, &mut open.workspace);
+        document.apply(id, sets, workspace, &mut open.log).unwrap();
+        open.twice();
+
+        let theirs = testing::on_disk(&dir, "Theirs.nsmp", &sample_bytes());
+        open.workspace.rebase_file(id, theirs);
+        open.twice();
+        assert!(
+            open.workspace.unapplied(id).is_some(),
+            "their file has one zone"
+        );
+
+        open.rename_sample("Vibes");
+
+        let renamed = Edit::Sample(vec![("name".to_string(), "Vibes".to_string())]);
+        assert_eq!(open.workspace.edit(id), Some(&renamed));
+        assert_eq!(open.workspace.unapplied(id), None);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_edit_made_while_a_save_is_out_over_a_file_changed_outside_is_taken() {
+        use crate::browser::Act;
+
+        let zoned = testing::zoned_sample(nord_format::formats::nsmp::codec::Layout::V2, 92);
+        let dir = testing::Temp::new();
+        let file = testing::on_disk(&dir, "Zoned.nsmp", &zoned);
+        let mut open = Open::empty();
+        let id = testing::rest(&mut open.workspace, "Zoned.nsmp", file);
+        open.id = id;
+        open.twice();
+        let sets = vec![("zone3.root_key".to_string(), "C5".to_string())];
+        let (document, workspace) = (&mut open.document, &mut open.workspace);
+        document.apply(id, sets, workspace, &mut open.log).unwrap();
+        open.act(vec![Act::SaveDoc(id)]);
+        open.workspace.send_edit(id).expect("the store sends it");
+
+        let theirs = testing::on_disk(&dir, "Theirs.nsmp", &sample_bytes());
+        open.workspace.rebase_file(id, theirs);
+        open.twice();
+        open.rename_sample("Vibes");
+
+        let renamed = Edit::Sample(vec![("name".to_string(), "Vibes".to_string())]);
+        assert_eq!(
+            open.workspace.edit(id),
+            Some(&renamed),
+            "their file has one zone, so the rename alone is the edit"
         );
     }
 }

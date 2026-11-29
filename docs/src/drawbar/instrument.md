@@ -19,7 +19,8 @@ Sound Manager. [Check support for your keyboard](../getting-started/support.md#u
 If your instrument doesn't appear, check [browser USB support](../getting-started/support.md#usb)
 or [USB permissions on Linux](../getting-started/install.md#connecting-on-linux).
 
-![drawbar's whole window with an instrument attached. On the left, This computer holds the demo sounds, and the instrument's Pianos folder is open below it. In the center, the demo piano drawbar-tine is open on its Key map, Trim to fit, Playback, Velocity layers and Roots. On the right, the inspector shows Selection, Tags and Room.](../assets/screenshot.png)
+![drawbar's whole window with an instrument attached. On the left, This computer holds the Demo sounds folder and three programs with Sunday Organ selected, and the instrument's Pianos folder is open below it. In the center, the program Sunday Organ is open on Keyboard & split and Organ, with the split on at C3, the lower part playing piano and the B3 drawbars of Preset 1 at 88 8600 035. On the right, the inspector shows Selection, Tags, Plays and Room.](../assets/screenshot-light.png#gh-light-mode-only)
+![drawbar's whole window with an instrument attached. On the left, This computer holds the Demo sounds folder and three programs with Sunday Organ selected, and the instrument's Pianos folder is open below it. In the center, the program Sunday Organ is open on Keyboard & split and Organ, with the split on at C3, the lower part playing piano and the B3 drawbars of Preset 1 at 88 8600 035. On the right, the inspector shows Selection, Tags, Plays and Room.](../assets/screenshot.png#gh-dark-mode-only)
 
 ## Folders and slots
 
@@ -45,17 +46,18 @@ choose them.
 | **Delete…** | Removes the sound after you confirm. There is no undo. | At once |
 | Drag onto another slot in the same folder | Swaps the two slots | At once |
 
-Everything else waits in the [send queue](sending.md#sending) until you choose
-**Send all**. That includes a sound dragged from **This computer** onto a slot,
-and saving a library file that came from a slot.
+Everything else waits until you [sync](sending.md#sync). That includes a sound
+dragged from **This computer** onto a slot, and a saved change to a file linked
+to a slot.
 
 <details>
 <summary>Names of samples and pianos</summary>
 
-A file's name, without its extension, becomes the slot name. The instrument
-keeps one sample or piano of each name in a folder, so if the name is already
-in use, drawbar queues the file to replace that slot. Rename your file first
-to keep both.
+A file's name, without its extension, becomes the slot name. A recovery copy
+with a name in parentheses, such as `nord-rescued-1-4 (Grand).npno`, gives the
+slot that name. The instrument keeps one sample or piano of each name in a
+folder, so if the name is already in use, the file goes on Sync to replace that
+slot. Rename your file first to keep both.
 
 Samples and pianos cannot be renamed or duplicated on the instrument. Copy one
 to this computer, rename the copy and send it.
@@ -69,7 +71,7 @@ copy of the old sound. If the transfer fails, it tries to put that sound back.
 If it can't, the activity log tells you where to find the copy. [Recover a sound after an interrupted write](recovery.md#a-change-was-interrupted).
 
 If a browser tab was open during a drawbar update, reload it before replacing
-a sound. Until it can keep a recovery copy, drawbar sends only to empty slots.
+a sound. Until it can keep a recovery copy, drawbar writes only to empty slots.
 
 A damaged piano or sample fails verification and cannot be sent. If a piano is
 too large for the free memory, [trim it to fit](pianos.md#trim-to-fit).

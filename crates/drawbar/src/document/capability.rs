@@ -56,7 +56,7 @@ impl State {
 
 /// The capabilities of the instrument editor, in the order every format's table lists
 /// them.
-pub const NAMES: [&str; 19] = [
+pub const NAMES: [&str; 18] = [
     "name",
     "category / sub",
     "key zones: root / top / low",
@@ -72,7 +72,6 @@ pub const NAMES: [&str; 19] = [
     "stereo / channels",
     "replace / add a stroke",
     "cut / move / drop strokes",
-    "decode / audition",
     "size trim",
     "write to the instrument",
     "byte-exact round trip",
@@ -80,7 +79,7 @@ pub const NAMES: [&str; 19] = [
 
 /// How one format stands on each of [`NAMES`], in the same order, with the format's own
 /// note.
-pub type Stands = [(State, &'static str); 19];
+pub type Stands = [(State, &'static str); 18];
 
 /// Each of [`NAMES`] with how `stands` has it.
 pub fn rows(stands: &Stands) -> impl Iterator<Item = Row> + '_ {
@@ -312,16 +311,16 @@ mod tests {
 
     #[test]
     fn the_badge_counts_and_the_note_names_what_is_absent() {
-        let mut stands: Stands = [(State::Editable, ""); 19];
+        let mut stands: Stands = [(State::Editable, ""); 18];
         stands[7] = (State::ReadOnly, "baked");
         stands[9] = (State::Absent, "");
-        stands[18] = (State::Verified, "");
+        stands[17] = (State::Verified, "");
         let output = testing::run(&context(), egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| table(ui, &stands));
         });
         let painted = words(&output);
         assert!(
-            painted.contains(&"17 live · 1 read · 1 absent".to_string()),
+            painted.contains(&"16 live · 1 read · 1 absent".to_string()),
             "{painted:?}"
         );
         assert!(

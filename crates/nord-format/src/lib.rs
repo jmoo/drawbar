@@ -325,7 +325,7 @@ roles! {
 pub enum Sample {
     V2(Cbin<nsmp::Sample>),
     /// The nsmp3 and nsmp4 generations: the section chain decodes, and the strokes are
-    /// kept as stored and decode through [`nsmp::codec`].
+    /// kept as stored in the format [`nsmp::codec`] describes.
     V3(Cbin<nsmp::SampleV3>),
 }
 
@@ -447,8 +447,8 @@ impl Sample {
 
     /// Every zone in stored order, paired with the stream that plays it.
     ///
-    /// One codec reads all three generations. Only the accessors that reach the zones
-    /// and their streams differ.
+    /// One stream format serves all three generations. Only the accessors that reach the
+    /// zones and their streams differ.
     pub fn zones(&self) -> Result<Vec<nsmp::ZoneAudio<'_>>, Error> {
         match self {
             Sample::V2(s) => {
@@ -490,8 +490,8 @@ impl Sample {
         }
     }
 
-    /// The [`nsmp::codec::file_peak`] of every stroke, which [`nsmp::codec::decode`]
-    /// takes for each of them.
+    /// The [`nsmp::codec::file_peak`] of every stroke, which each stroke's
+    /// [`nsmp::codec::shift_against`] reads against.
     pub fn file_peak(&self) -> Result<u32, Error> {
         let streams = self.stroke_streams();
         Ok(nsmp::codec::file_peak(
@@ -684,15 +684,9 @@ fn read_zip(reader: &mut (impl Read + Seek)) -> Result<Entity, Error> {
         // An archive with nothing in it would satisfy the all-members checks below
         // vacuously and read as a drum bank holding no programs.
         if names.is_empty() {
-            return Err(ParseError::AssertFail("the archive holds no members".into()).into());
+            return Err(bundle::archive::ArchiveError::Empty.into());
         }
-        // ⚠️ `meta.xml` is shared across product families; only `.ne5*` members identify
-        // an Electro 5 bundle.
-        if names.iter().any(|n| {
-            std::path::Path::new(n.as_ref())
-                .extension()
-                .is_some_and(|e| e.to_string_lossy().starts_with("ne5"))
-        }) {
+        if bundle::manifest::required(names.iter().map(|n| n.as_ref())) {
             ZipKind::Electro5
         } else if names.iter().all(|n| n.ends_with(".nd2p")) {
             ZipKind::Drum2
@@ -856,11 +850,19 @@ mod bundle_tests {
     }
 
     /// An empty archive would pass every all-members check and read as a drum bank
-    /// holding no programs.
+    /// holding no programs. It starts with its end record, and is still an archive.
     #[test]
-    fn an_empty_zip_is_refused() {
+    fn an_empty_zip_is_refused_as_holding_no_members() {
         let bytes = archive(&[]);
-        assert!(from_stream(&mut Cursor::new(bytes)).is_err());
+        assert_eq!(&bytes[..4], b"PK\x05\x06");
+        let err = from_stream(&mut Cursor::new(bytes)).unwrap_err();
+        assert_eq!(err.to_string(), "the archive holds no members");
+    }
+
+    #[test]
+    fn an_empty_file_is_refused_as_empty() {
+        let err = from_stream(&mut Cursor::new(Vec::new())).unwrap_err();
+        assert_eq!(err.to_string(), "the file is empty");
     }
 
     /// Directory entries and a manifest are not members, so an archive of only those is

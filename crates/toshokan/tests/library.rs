@@ -636,6 +636,13 @@ through_both!(
     a_file_change_is_taken_only_while_the_folder_holds_that_file,
     a_run_counts_and_spans_its_entries_whether_or_not_its_branch_compacted,
     a_run_that_would_change_nothing_is_shown_until_dismissed,
+    a_forgotten_basis_shows_only_while_its_entity_does,
+    a_forgotten_file_row_whose_record_another_writer_replaced_is_settled,
+    a_forgotten_file_row_naming_a_file_another_record_holds_is_hidden_and_the_rest_taken,
+    a_run_that_makes_a_record_whose_file_is_gone_lists_it_and_refuses_its_take,
+    a_forgotten_file_shows_only_while_the_folder_holds_it,
+    a_gap_shows_only_while_a_take_of_it_can_land,
+    a_gap_that_makes_a_record_with_no_file_is_taken,
     a_restored_folder_makes_the_writer_rekey,
     two_saves_undo_and_redo_one_after_the_other,
     saves_of_one_length_within_the_volumes_time_resolution_stay_in_sync,
@@ -649,6 +656,9 @@ through_both!(
     a_file_two_writers_adopted_unseen_is_the_lower_entitys,
     a_join_gives_the_lower_entity_what_both_held_and_no_undo_takes_it_back,
     writers_joining_one_entity_at_once_converge,
+    what_names_an_entity_a_scan_joined_names_the_one_bound_to_the_file,
+    a_join_taken_from_a_forked_branch_still_says_what_the_entity_was_joined_into,
+    an_entity_joined_into_one_a_scan_joins_names_the_one_bound_to_the_file,
     a_move_keeps_its_tags_and_is_pinned_by_the_next_commit,
     undoing_a_delete_binds_the_file_moved_while_deleted,
     undoing_a_delete_puts_a_file_moved_outside_back_where_it_was,
@@ -693,6 +703,10 @@ through_both!(
     orphans_are_held_back_while_a_pending_record_cannot_be_read,
     a_writer_whose_own_pending_record_cannot_be_read_does_not_open,
     a_file_no_entity_is_bound_to_is_saved_renamed_and_trashed_and_each_undone,
+    a_commit_reports_the_fact_it_logged_of_each_file_it_placed,
+    a_commit_reports_its_files_as_they_were_before_another_program_wrote_one,
+    each_kind_of_file_effect_reports_the_file_where_it_leaves_it,
+    finishing_another_writers_change_reports_the_file_where_it_leaves_it,
     an_effect_by_path_on_an_entitys_file_is_refused,
     a_tree_moved_with_files_no_entity_is_bound_to_is_moved_back_by_undo,
     a_folder_holding_no_file_is_renamed_and_named_back_by_undo,
@@ -2047,6 +2061,51 @@ fn a_clone_forks_into_items_taken_or_dismissed<F: Facade>() {
     );
 }
 
+fn a_join_taken_from_a_forked_branch_still_says_what_the_entity_was_joined_into<F: Facade>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    let here = machine(&folder);
+    let (mut a, _) = F::open(Probe::new(&here), env("a", 1, &clock)).unwrap();
+    let made = [
+        create(&mut a, "song.npno", b"song"),
+        create(&mut a, "other.npno", b"other"),
+    ];
+    let (low, high) = (made[0].min(made[1]), made[0].max(made[1]));
+    let built = a.commit("Build", |i| {
+        let (i, _) = i.create(|e| {
+            e.set(PLAYS, high);
+        });
+        i
+    });
+    let program = built.unwrap().created[0];
+    a.close().unwrap();
+    let [mut original, mut copy] = fork::<F>(&here, "a", 2, &clock, |library, side| {
+        let done = match side {
+            "there" => library.commit("Join", |i| i.join(high, low)),
+            _ => library.commit("Tag", |i| i.add(low, TAGS, tag(side))),
+        };
+        done.unwrap();
+    });
+    original.refresh().unwrap();
+    copy.refresh().unwrap();
+    let view = original.view();
+    assert_eq!(view.resolve(high), Some(high), "neither branch is merged");
+    let joined = FactChange::Delete {
+        entity: high,
+        into: Some(low),
+    };
+    let item = item_making(&view, &joined);
+    original
+        .commit("Keep there", |i| i.take(item.run, joined))
+        .unwrap();
+    copy.refresh().unwrap();
+    for view in [original.view(), copy.view()] {
+        assert!(view.entity(high).is_none());
+        assert_eq!(view.resolve(high), Some(low));
+        assert_eq!(view.referrers(PLAYS, low), [program]);
+    }
+}
+
 /// Forks the writer whose local root `here` holds: it resumes on `here` and on a
 /// copy of that root, and each instance commits what `branch` makes of its
 /// library and the name of its side, `"here"` or `"there"`. Both stay open.
@@ -2318,6 +2377,378 @@ fn a_run_that_would_change_nothing_is_shown_until_dismissed<F: Facade>() {
     };
     assert_ne!(left.run, run);
     assert_eq!(left.changes.len(), 1, "the other branch is still to review");
+}
+
+/// Takes every change of every item that can be taken, then dismisses every item
+/// but a gap, which drawbar offers no dismissal of, until a pass settles nothing
+/// more.
+fn settle_everything<F: Facade>(library: &mut F) {
+    for _ in 0..8 {
+        let before = library.view().items().to_vec();
+        for item in &before {
+            for change in item.changes.iter().filter_map(|c| c.change.clone()) {
+                let _ = library.commit("Take", |i| i.take(item.run, change));
+            }
+        }
+        let items = library.view().items().to_vec();
+        let dismissible = items.iter().filter(|i| i.kind != ItemKind::Gap);
+        let runs: Vec<Run> = dismissible.map(|i| i.run).collect();
+        for run in runs {
+            let _ = library.commit("Dismiss", |i| i.dismiss(run));
+        }
+        if library.view().items() == before {
+            return;
+        }
+    }
+}
+
+/// A writer that made `song` and tagged it, copied twice and opened on both
+/// copies: one untags it, tags it and untags it again, and closes, which compacts
+/// it; then the other untags it and closes. The first copy's compaction forgets
+/// the tag its untag replaced. Before it closes, the first copy also does what
+/// `then` does to `song`.
+fn untagged_on_both_copies<F: Facade>(
+    folder: &MemDisk,
+    clock: &TestClock,
+    then: impl FnOnce(&mut F, EntityId),
+) -> EntityId {
+    let here = machine(folder);
+    let (mut a, _) = F::open(Probe::new(&here), env("a", 1, clock)).unwrap();
+    let song = create(&mut a, "song.npno", b"song");
+    a.commit("Tag", |i| i.add(song, TAGS, tag("t"))).unwrap();
+    a.close().unwrap();
+    let there = here.cloned();
+    let untag = |library: &mut F| {
+        clock.advance(10);
+        library
+            .commit("Untag", |i| i.remove(song, TAGS, &tag("t")))
+            .unwrap();
+    };
+    let (mut original, _) = F::open(Probe::new(&here), env("a", 10, clock)).unwrap();
+    let (mut copy, _) = F::open(Probe::new(&there), env("a", 11, clock)).unwrap();
+    untag(&mut original);
+    original
+        .commit("Tag", |i| i.add(song, TAGS, tag("t")))
+        .unwrap();
+    untag(&mut original);
+    then(&mut original, song);
+    original.close().unwrap();
+    untag(&mut copy);
+    copy.close().unwrap();
+    song
+}
+
+/// The fields `view`'s items show as a forgotten basis.
+fn forgotten(view: &View) -> Vec<(EntityId, What)> {
+    let changes = view.items().iter().flat_map(|item| &item.changes);
+    let forgotten = changes.filter(|change| change.forgotten);
+    forgotten.map(|c| (c.entity, c.what.clone())).collect()
+}
+
+fn a_forgotten_basis_shows_only_while_its_entity_does<F: Facade>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    let song = untagged_on_both_copies::<F>(&folder, &clock, |_, _| {});
+    let tags_of = (song, What::Field("tags".into()));
+    let (mut c, _) = F::open(Probe::new(&machine(&folder)), env("c", 3, &clock)).unwrap();
+    assert_eq!(forgotten(&c.view()), std::slice::from_ref(&tags_of));
+    c.commit("Delete", |i| i.delete(song)).unwrap();
+    let (mut d, _) = F::open(Probe::new(&machine(&folder)), env("d", 4, &clock)).unwrap();
+    settle_everything(&mut d);
+    assert_eq!(
+        d.view().items(),
+        [],
+        "every item settled once the song is gone"
+    );
+    c.refresh().unwrap();
+    assert_eq!(c.view().items(), [], "settled for every reader");
+    c.undo().unwrap();
+    d.refresh().unwrap();
+    for view in [c.view(), d.view()] {
+        assert_eq!(
+            forgotten(&view),
+            std::slice::from_ref(&tags_of),
+            "shown again with the song"
+        );
+    }
+    settle_everything(&mut d);
+    assert_eq!(d.view().items(), [], "every item settled by taking");
+}
+
+fn a_forgotten_file_row_whose_record_another_writer_replaced_is_settled<F: Facade>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    let song = untagged_on_both_copies::<F>(&folder, &clock, |original, song| {
+        let held = Expect::Holds(identity(b"song"));
+        original
+            .commit("Rename", |i| i.rename(song, &path("moved.npno"), held))
+            .unwrap();
+    });
+    let (mut c, _) = F::open(Probe::new(&machine(&folder)), env("c", 3, &clock)).unwrap();
+    c.rescan().unwrap();
+    assert_eq!(
+        forgotten(&c.view()),
+        [(song, What::Field("tags".into())), (song, What::File)]
+    );
+    c.commit("Replace", |i| {
+        let (i, _) = i.delete(song).create(|e| {
+            e.adopt(&path("moved.npno"), Expect::Holds(identity(b"song")));
+        });
+        i
+    })
+    .unwrap();
+    let (mut d, _) = F::open(Probe::new(&machine(&folder)), env("d", 4, &clock)).unwrap();
+    d.rescan().unwrap();
+    settle_everything(&mut d);
+    assert_eq!(d.view().items(), [], "every item settled");
+}
+
+fn a_forgotten_file_row_naming_a_file_another_record_holds_is_hidden_and_the_rest_taken<
+    F: Facade,
+>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    let song = untagged_on_both_copies::<F>(&folder, &clock, |original, song| {
+        let held = Expect::Holds(identity(b"song"));
+        original
+            .commit("Rename", |i| i.rename(song, &path("moved.npno"), held))
+            .unwrap();
+    });
+    put(&folder, "song.npno", b"song");
+    let (mut c, _) = F::open(Probe::new(&machine(&folder)), env("c", 3, &clock)).unwrap();
+    c.rescan().unwrap();
+    let held = Expect::Holds(identity(b"song"));
+    let copy = c
+        .commit("Adopt", |i| {
+            i.create(|e| _ = e.adopt(&path("moved.npno"), held)).0
+        })
+        .unwrap()
+        .created[0];
+    assert_eq!(c.view().at(&path("moved.npno")).map(|e| e.id()), Some(copy));
+    let tags_of = (song, What::Field("tags".into()));
+    assert_eq!(forgotten(&c.view()), [tags_of], "the file row is hidden");
+    settle_everything(&mut c);
+    assert_eq!(c.view().items(), [], "every item settled");
+    assert_eq!(tags(&c.view(), song), ["new"], "the untag taken");
+}
+
+fn a_run_that_makes_a_record_whose_file_is_gone_lists_it_and_refuses_its_take<F: Facade>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    let root = machine(&folder);
+    let (mut a, _) = F::open(Probe::new(&root), env("a", 1, &clock)).unwrap();
+    create(&mut a, "song.npno", b"song");
+    a.close().unwrap();
+    let mut made = None;
+    close_all(fork::<F>(&root, "a", 10, &clock, |library, side| {
+        clock.advance(10);
+        match side {
+            "here" => made = Some(create(library, "other.npno", b"other")),
+            _ => _ = create(library, "third.npno", b"third"),
+        }
+    }));
+    let other = made.unwrap();
+    let (mut c, _) = F::open(Probe::new(&machine(&folder)), env("c", 3, &clock)).unwrap();
+    c.rescan().unwrap();
+    let held = Expect::Holds(identity(b"other"));
+    c.commit("Trash", |i| i.trash_file(&path("other.npno"), held))
+        .unwrap();
+    let view = c.view();
+    let revive = FactChange::Revive { entity: other };
+    let item = item_making(&view, &revive);
+    let mut rows = item.changes.iter().filter(|change| change.entity == other);
+    assert!(rows.clone().all(|change| !change.forgotten), "{item:?}");
+    let file = rows.find_map(|change| match &change.change {
+        Some(file @ FactChange::File { .. }) => Some(file.clone()),
+        _ => None,
+    });
+    let file = file.unwrap_or_else(|| panic!("the run places the file: {item:?}"));
+    let taken = c.commit("Keep", |i| i.take(item.run, revive).take(item.run, file));
+    assert!(
+        matches!(
+            taken,
+            Err(Error::Refused(Refusal::Invalid(Invalid::Unbindable { .. })))
+        ),
+        "{taken:?}"
+    );
+    assert!(
+        c.view().entity(other).is_none(),
+        "no record without its file"
+    );
+}
+
+fn a_forgotten_file_shows_only_while_the_folder_holds_it<F: Facade>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    let song = untagged_on_both_copies::<F>(&folder, &clock, |original, song| {
+        original.commit("Delete", |i| i.delete(song)).unwrap();
+        original.undo().unwrap();
+    });
+    let (mut c, _) = F::open(Probe::new(&machine(&folder)), env("c", 3, &clock)).unwrap();
+    c.rescan().unwrap();
+    assert!(
+        c.view().entity(song).is_none(),
+        "the merge forgot its create"
+    );
+    assert!(
+        forgotten(&c.view()).contains(&(song, What::File)),
+        "{:?}",
+        c.view().items()
+    );
+    let (mut e, _) = F::open(Probe::new(&machine(&folder)), env("e", 5, &clock)).unwrap();
+    e.rescan().unwrap();
+    let held = Expect::Holds(identity(b"song"));
+    e.commit("Trash", |i| i.trash_file(&path("song.npno"), held))
+        .unwrap();
+    c.rescan().unwrap();
+    settle_everything(&mut c);
+    assert!(
+        c.view().entity(song).is_none(),
+        "not brought back without its file"
+    );
+    assert_eq!(
+        c.view().items(),
+        [],
+        "every item settled while the file is gone"
+    );
+    e.undo().unwrap();
+    c.rescan().unwrap();
+    if !folder.capabilities(Root::Folder).rename_file {
+        // Where moves copy, the file put back has a new modification time and no
+        // fact has the scan read its identity, so it is not found as that file.
+        assert_eq!(c.view().items(), []);
+        return;
+    }
+    assert!(
+        forgotten(&c.view()).contains(&(song, What::File)),
+        "shown again with the file: {:?}",
+        c.view().items()
+    );
+    settle_everything(&mut c);
+    assert_eq!(c.view().items(), [], "every item settled by taking");
+    let file = c.view().entity(song).and_then(|song| song.file());
+    assert_eq!(file.map(|file| file.path), Some(path("song.npno")));
+}
+
+/// [`after_a_lost_snapshot`], tagging `song` “g”.
+fn tagged_after_a_lost_snapshot<F: Facade>(folder: &MemDisk, clock: &TestClock) -> (F, EntityId) {
+    after_a_lost_snapshot(folder, clock, |b: &mut F, song| {
+        b.commit("Tag", |i| i.add(song, TAGS, tag("g"))).unwrap();
+    })
+}
+
+/// `a`, which made `song`, and another writer that tagged it “b”, closed, which
+/// compacts it, and did what `then` does, whose snapshot is then lost: what
+/// `then` did waits in a gap.
+fn after_a_lost_snapshot<F: Facade>(
+    folder: &MemDisk,
+    clock: &TestClock,
+    then: impl FnOnce(&mut F, EntityId),
+) -> (F, EntityId) {
+    let (mut a, _) = F::open(Probe::new(&machine(folder)), env("a", 1, clock)).unwrap();
+    let song = create(&mut a, "song.npno", b"song");
+    let b_root = machine(folder);
+    let (mut b, _) = F::open(Probe::new(&b_root), env("b", 2, clock)).unwrap();
+    b.commit("Tag", |i| i.add(song, TAGS, tag("b"))).unwrap();
+    b.close().unwrap();
+    let (mut b, _) = F::open(Probe::new(&b_root), env("b", 3, clock)).unwrap();
+    then(&mut b, song);
+    let writers = b.view().writers().to_vec();
+    let own = writers.iter().find(|w| w.here == Presence::This);
+    let dir = layout().writer(own.unwrap().writer);
+    drop(b);
+    let snapshots = folder
+        .files(Root::Folder)
+        .into_keys()
+        .filter(|path| path.parent().as_ref() == Some(&dir) && path.as_str().contains("snapshot-"));
+    for path in snapshots.collect::<Vec<_>>() {
+        folder
+            .perform(Io::Remove {
+                root: Root::Folder,
+                path,
+            })
+            .unwrap();
+    }
+    a.refresh().unwrap();
+    (a, song)
+}
+
+/// The changes of `view`'s gaps.
+fn gap_rows(view: &View) -> Vec<Option<FactChange>> {
+    let gaps = view.items().iter().filter(|i| i.kind == ItemKind::Gap);
+    gaps.flat_map(|i| i.changes.iter().map(|c| c.change.clone()))
+        .collect()
+}
+
+fn a_gap_that_makes_a_record_with_no_file_is_taken<F: Facade>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    let mut made = None;
+    let (mut a, _) = after_a_lost_snapshot(&folder, &clock, |b: &mut F, _| {
+        let committed = b.commit("List", |i| i.create(|e| _ = e.add(TAGS, tag("list"))).0);
+        made = Some(committed.unwrap().created[0]);
+    });
+    let list = made.unwrap();
+    let revive = Some(FactChange::Revive { entity: list });
+    assert!(
+        gap_rows(&a.view()).contains(&revive),
+        "{:?}",
+        a.view().items()
+    );
+    settle_everything(&mut a);
+    assert_eq!(a.view().items(), [], "every item settled");
+    assert_eq!(tags(&a.view(), list), ["list"]);
+}
+
+fn a_gap_shows_only_while_a_take_of_it_can_land<F: Facade>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    let (mut a, song) = tagged_after_a_lost_snapshot::<F>(&folder, &clock);
+    assert_eq!(gap_rows(&a.view()), [Some(added(song, "g"))]);
+    a.commit("Delete", |i| i.delete(song)).unwrap();
+    settle_everything(&mut a);
+    assert_eq!(
+        a.view().items(),
+        [],
+        "every item settled once the song is gone"
+    );
+    a.undo().unwrap();
+    assert_eq!(
+        gap_rows(&a.view()),
+        [Some(added(song, "g"))],
+        "shown again with the song"
+    );
+    settle_everything(&mut a);
+    assert_eq!(a.view().items(), [], "every item settled by taking");
+}
+
+#[test]
+fn a_change_only_a_take_settles_under_a_key_the_reader_does_not_declare_is_not_shown() {
+    let clock = TestClock::at(1_000);
+    let (in_gap, forgotten_basis) = (disk(), disk());
+    tagged_after_a_lost_snapshot::<Blocking>(&in_gap, &clock);
+    untagged_on_both_copies::<Blocking>(&forgotten_basis, &clock, |_, _| {});
+    let only_taken = |view: &View| [gap_rows(view).len(), forgotten(view).len()];
+    let without_tags = Schema::of(&[ORIGIN.key(), PLAYS.key()]).unwrap();
+    for (folder, shown) in [(&in_gap, [1, 0]), (&forgotten_basis, [0, 1])] {
+        let probe = Probe::new(&machine(folder));
+        let older_env = env("d", 4, &clock);
+        let (older, _) =
+            blocking::Library::open(probe, layout(), &without_tags, older_env).unwrap();
+        assert_eq!(
+            only_taken(&older.view()),
+            [0, 0],
+            "{:?}",
+            older.view().items()
+        );
+        let (newer, _) = Blocking::open(Probe::new(&machine(folder)), env("e", 5, &clock)).unwrap();
+        assert_eq!(
+            only_taken(&newer.view()),
+            shown,
+            "{:?}",
+            newer.view().items()
+        );
+    }
 }
 
 fn copy_folder(folder: &MemDisk) -> MemDisk {
@@ -2866,6 +3297,90 @@ fn a_join_gives_the_lower_entity_what_both_held_and_no_undo_takes_it_back<F: Fac
         let into = view.at(&path(NOTES)).unwrap();
         assert_eq!(into.members(TAGS).values, ["Live", "Studio"]);
     }
+}
+
+fn what_names_an_entity_a_scan_joined_names_the_one_bound_to_the_file<F: Facade>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    let (mut a, mut b, made) = adopted_by_both::<F>(&folder, &clock, [None, None]);
+    let (low, high) = (made[0].min(made[1]), made[0].max(made[1]));
+    let naming = match made[0] == high {
+        true => &mut a,
+        false => &mut b,
+    };
+    let built = naming.commit("Build", |i| {
+        let (i, _) = i.create(|e| {
+            e.set(PLAYS, high);
+        });
+        i
+    });
+    let program = built.unwrap().created[0];
+    let named = |writer: &F, when: &str| {
+        let view = writer.view();
+        assert_eq!(view.resolve(high), Some(low), "{when}");
+        assert_eq!(view.referrers(PLAYS, low), [program], "{when}");
+        assert_eq!(view.referrers(PLAYS, high), [program], "{when}");
+        let played = view.entity(program).unwrap().get(PLAYS);
+        assert_eq!(played, Field::Value(high), "{when}");
+        let [related] = &view.relations(PLAYS).related[..] else {
+            panic!("{when}: one value");
+        };
+        assert_eq!((related.from, related.to), (program, Some(low)), "{when}");
+        let file = view.entity(low).unwrap().file().unwrap();
+        assert_eq!(
+            (file.path, file.state),
+            (path(NOTES), FileState::InSync),
+            "{when}"
+        );
+    };
+    a.refresh().unwrap();
+    b.refresh().unwrap();
+    named(&a, "before any join is logged");
+    named(&b, "before any join is logged");
+
+    a.commit("Join", |i| i.join(high, low)).unwrap();
+    b.refresh().unwrap();
+    assert!(a.view().entity(high).is_none());
+    named(&a, "joined");
+    named(&b, "joined, as another writer reads it");
+}
+
+fn an_entity_joined_into_one_a_scan_joins_names_the_one_bound_to_the_file<F: Facade>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    let (mut a, mut b, made) = adopted_by_both::<F>(&folder, &clock, [None, None]);
+    let (low, high) = (made[0].min(made[1]), made[0].max(made[1]));
+    let naming = match made[0] == high {
+        true => &mut a,
+        false => &mut b,
+    };
+    let built = naming.commit("Build", |i| {
+        let (i, extra) = i.create(|e| {
+            e.set(ORIGIN, "extra".to_owned());
+        });
+        let (i, _) = i.create(|e| {
+            e.set(PLAYS, extra);
+        });
+        i
+    });
+    let [extra, program] = built.unwrap().created[..] else {
+        panic!("two entities");
+    };
+    naming.commit("Join", |i| i.join(extra, high)).unwrap();
+    a.refresh().unwrap();
+    b.refresh().unwrap();
+    let named = |writer: &F, when: &str| {
+        let view = writer.view();
+        assert_eq!(view.resolve(extra), Some(low), "{when}");
+        assert_eq!(view.referrers(PLAYS, low), [program], "{when}");
+    };
+    named(&a, "before the scan's join is logged");
+    named(&b, "before the scan's join is logged");
+
+    a.commit("Join", |i| i.join(high, low)).unwrap();
+    b.refresh().unwrap();
+    named(&a, "joined");
+    named(&b, "joined, as another writer reads it");
 }
 
 fn writers_joining_one_entity_at_once_converge<F: Facade>() {
@@ -4739,6 +5254,197 @@ fn a_view_lists_no_file_before_a_scan_of_every_file_though_identities_are_kept<F
     assert_eq!(a.view().listed(&path("moved.npno")), None);
     a.rescan().unwrap();
     assert_eq!(a.view().listed(&path("same.npno")).map(|l| l.len), Some(4));
+}
+
+/// The fact a commit logs of the file at `at` holding `bytes`, at the time the folder
+/// reports for it now.
+fn fact(folder: &MemDisk, at: &str, bytes: &[u8]) -> FileFact {
+    let modified = match folder.perform(Io::Stat {
+        root: Root::Folder,
+        path: path(at),
+    }) {
+        Ok(Reply::Stat(Some(meta))) => meta.modified,
+        other => panic!("{at}: {other:?}"),
+    };
+    FileFact {
+        path: path(at),
+        identity: identity(bytes),
+        len: bytes.len() as u64,
+        modified,
+    }
+}
+
+fn a_commit_reports_the_fact_it_logged_of_each_file_it_placed<F: Facade>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    let (mut a, _) = F::open(Probe::new(&machine(&folder)), env("a", 1, &clock)).unwrap();
+
+    let saved = a
+        .commit("Save", |i| {
+            let (i, _) = i.create(|e| {
+                e.save(&path("song.npno"), b"song".to_vec(), Expect::Absent);
+            });
+            i.save_file(&path("a.wav"), b"wave".to_vec(), Expect::Absent)
+        })
+        .unwrap();
+    let tagged = a
+        .commit("Tag", |i| {
+            let (i, _) = i.create(|e| {
+                e.add(TAGS, tag("new"));
+            });
+            i
+        })
+        .unwrap();
+
+    let expected = [
+        fact(&folder, "song.npno", b"song"),
+        fact(&folder, "a.wav", b"wave"),
+    ];
+    assert_eq!(saved.files, expected, "the files the save placed");
+    assert_eq!(tagged.files, [], "a commit that places no file");
+}
+
+fn a_commit_reports_its_files_as_they_were_before_another_program_wrote_one<F: Facade>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    let probe = Probe::new(&machine(&folder));
+    let (mut a, _) = F::open(probe.clone(), env("a", 1, &clock)).unwrap();
+    let song = create(&mut a, "song.npno", b"one");
+    let placed: Rc<RefCell<Option<FileFact>>> = Rc::default();
+    let (outside, seen) = (folder.clone(), Rc::clone(&placed));
+    fail(&probe, move |io| {
+        let logging = io.mutates() && io.path().as_str().ends_with(".txt");
+        let put_in_place = read(&outside, "song.npno").as_deref() == Some(b"two");
+        if logging && put_in_place && seen.borrow().is_none() {
+            *seen.borrow_mut() = Some(fact(&outside, "song.npno", b"two"));
+            put(&outside, "song.npno", b"TWO");
+        }
+        false
+    });
+
+    clock.advance(1_000);
+    let saved = a
+        .commit("Save", |i| {
+            i.save(
+                song,
+                &path("song.npno"),
+                b"two".to_vec(),
+                Expect::Holds(identity(b"one")),
+            )
+        })
+        .unwrap();
+    heal(&probe);
+
+    let placed = placed
+        .borrow()
+        .clone()
+        .expect("the other program wrote as it was logged");
+    assert_ne!(
+        fact(&folder, "song.npno", b"TWO"),
+        placed,
+        "their write moved the time"
+    );
+    assert_eq!(saved.files, [placed], "the file as the save left it");
+}
+
+fn each_kind_of_file_effect_reports_the_file_where_it_leaves_it<F: Facade>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    put(&folder, "copy.npno", b"copy");
+    let (mut a, _) = F::open(Probe::new(&machine(&folder)), env("a", 1, &clock)).unwrap();
+    a.rescan().unwrap();
+    let song = create(&mut a, "song.npno", b"one");
+
+    let saved = a.commit("Save", |i| {
+        let two = b"two".to_vec();
+        i.save(
+            song,
+            &path("song.npno"),
+            two,
+            Expect::Holds(identity(b"one")),
+        )
+    });
+    assert_eq!(
+        saved.unwrap().files,
+        [fact(&folder, "song.npno", b"two")],
+        "save"
+    );
+    clock.advance(1_000);
+    let undone = a.undo().unwrap();
+    assert_eq!(undone.files, [fact(&folder, "song.npno", b"one")], "undo");
+    clock.advance(1_000);
+    let redone = a.redo().unwrap();
+    assert_eq!(redone.files, [fact(&folder, "song.npno", b"two")], "redo");
+    clock.advance(1_000);
+    let moved = a.commit("Save as", |i| {
+        let three = b"three".to_vec();
+        i.save(song, &path("Dir/moved.npno"), three, Expect::Absent)
+    });
+    let moved = moved.unwrap().files;
+    assert_eq!(
+        moved,
+        [fact(&folder, "Dir/moved.npno", b"three")],
+        "save to another path"
+    );
+    clock.advance(1_000);
+    let tree = a.commit("Rename", |i| i.move_tree(&path("Dir"), &path("Other")));
+    let tree = tree.unwrap().files;
+    assert_eq!(
+        tree,
+        [fact(&folder, "Other/moved.npno", b"three")],
+        "folder rename"
+    );
+    clock.advance(1_000);
+    let trashed = a.commit("Delete", |i| {
+        i.trash(song, Expect::Holds(identity(b"three")))
+            .delete(song)
+    });
+    assert_eq!(trashed.unwrap().files, [], "trash");
+    clock.advance(1_000);
+    let restored = a.undo().unwrap().files;
+    assert_eq!(
+        restored,
+        [fact(&folder, "Other/moved.npno", b"three")],
+        "restore from trash"
+    );
+    clock.advance(1_000);
+    let adopted = a.commit("Adopt", |i| {
+        let (i, _) = i.create(|e| {
+            e.adopt(&path("copy.npno"), Expect::Holds(identity(b"copy")));
+        });
+        i
+    });
+    assert_eq!(
+        adopted.unwrap().files,
+        [fact(&folder, "copy.npno", b"copy")],
+        "adopt"
+    );
+}
+
+fn finishing_another_writers_change_reports_the_file_where_it_leaves_it<F: Facade>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    let probe = Probe::new(&machine(&folder));
+    let (mut theirs, _) = F::open(probe.clone(), env("a", 1, &clock)).unwrap();
+    let song = create(&mut theirs, "song.npno", b"song");
+    let logging = |io: &Io| io.root() == Root::Folder && io.path().as_str().ends_with(".txt");
+    fail(&probe, move |io| io.mutates() && logging(io));
+    let stopped = theirs.commit("Rename", |i| {
+        i.rename(
+            song,
+            &path("renamed.npno"),
+            Expect::Holds(identity(b"song")),
+        )
+    });
+    heal(&probe);
+    assert!(stopped.is_err(), "{stopped:?}");
+    drop(theirs);
+    let (mut ours, _) = F::open(Probe::new(&machine(&folder)), env("b", 2, &clock)).unwrap();
+    let orphan = ours.refresh().unwrap().orphaned.remove(0);
+
+    let finished = ours.settle(orphan, Settlement::Finished).unwrap();
+
+    assert_eq!(finished.files, [fact(&folder, "renamed.npno", b"song")]);
 }
 
 fn a_file_no_entity_is_bound_to_is_saved_renamed_and_trashed_and_each_undone<F: Facade>() {

@@ -2,10 +2,9 @@
 //! a plan over the bytes the asset was last saved as, and the working bytes are what that
 //! plan makes of them.
 //!
-//! ⚠️ An edit never makes those bytes, and nothing decodes to draw a frame. [`planned`]
-//! applies a plan over the borrowed baseline, the facts the sections read are read from
-//! it once, and a stroke's audio is decoded only when asked for. [`materialize`], the only
-//! whole-body copy, runs off the frame when the library is saved, sent, or exported.
+//! ⚠️ An edit never makes those bytes. [`planned`] applies a plan over the borrowed
+//! baseline, and the facts the sections read are read from it once. [`materialize`], the
+//! only whole-body copy, runs off the frame when the library is saved, sent, or exported.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::RangeInclusive;
@@ -21,23 +20,22 @@ use serde::{Deserialize, Serialize};
 
 use super::capability::{self, Fact, Offset, Stands, State as Cap};
 use super::controls::{self, Sets};
-use super::keys::{self, Audition, Scale, SizeCell, Span, Struck};
+use super::keys::{self, Scale, SizeCell, Span};
 use super::{sample, table};
 use super::{Click, Extras, Ink, Loud, SizeLine, StateLine, Tone};
 use crate::app;
-use crate::audio::Finger;
 use crate::browser::Act;
 use crate::device::DeviceState;
 use crate::icon::{icon, painted, Glyph};
 use crate::led;
-use crate::midi;
+use crate::log::Log;
 use crate::ondisk::{self, OnDisk};
 use crate::panel::cut;
 use crate::rewrite::Rewrite;
 use crate::room;
 use crate::strings;
 use crate::work;
-use crate::workspace::{LocalEntity, Workspace};
+use crate::workspace::{Bytes, LocalEntity, Workspace};
 
 fn piano(entity: &Entity) -> Option<&npno::Piano> {
     match entity {
@@ -70,9 +68,14 @@ pub fn named(entity: &LocalEntity) -> Option<Result<Snapshot, String>> {
 
 /// Whether an asset is a piano library this document reads, decoded or resting in its
 /// file.
-fn is_piano(entity: &LocalEntity) -> bool {
+pub fn is_piano(entity: &LocalEntity) -> bool {
     entity.entity.as_deref().and_then(piano).is_some()
         || matches!(entity.indexed(), Some(ondisk::Index::Piano(_)))
+}
+
+/// Whether an asset is a piano library held whole, whose plan only this editor holds.
+pub fn held_whole(entity: &LocalEntity) -> bool {
+    entity.rests().is_none() && is_piano(entity)
 }
 
 fn read(piano: &npno::Piano) -> Result<Snapshot, String> {
@@ -83,30 +86,20 @@ fn read(piano: &npno::Piano) -> Result<Snapshot, String> {
 /// The stretch of keyboard the map draws: a full piano, A0 to C8.
 const SPAN: Span = Span { low: 21, high: 108 };
 
-/// What tells two baselines apart. A save changes it.
+/// What a plan edits.
 ///
 /// ⚠️ A baseline resting in its file is marked by the indexing of the file, which a rescan
 /// replaces whenever the file changed, and not by a checksum, which is known only once
 /// the file is checked: a mark that moved when the check answered would discard the plan.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Mark {
-    /// Bytes held whole: their length, and the checksum a slot holding them reports.
-    Held(u64, Option<u32>),
+    /// Against no baseline: the plan a working copy holds.
+    #[default]
+    Unmarked,
+    /// Bytes held whole, by the [`LocalEntity::stamp`] of the body the plan was begun on.
+    Held(u64),
     /// A file left on disk, by its [`crate::ondisk::OnDisk::serial`].
     Resting(u64),
-}
-
-impl Default for Mark {
-    fn default() -> Mark {
-        Mark::Held(0, None)
-    }
-}
-
-fn mark(entity: &LocalEntity) -> Mark {
-    match entity.saved.file() {
-        Some(file) => Mark::Resting(file.serial),
-        None => Mark::Held(entity.saved.bytes().len() as u64, entity.saved.crc32()),
-    }
 }
 
 /// Where a document's strokes are read from: bytes held whole, or a file left on disk and
@@ -118,19 +111,6 @@ enum Source<'a> {
 }
 
 impl<'a> Source<'a> {
-    /// The bytes the asset holds now.
-    fn of(entity: &'a LocalEntity) -> Source<'a> {
-        Source::from(entity.rests().map(|file| &**file), &entity.bytes)
-    }
-
-    /// The bytes the asset was last saved as.
-    fn saved(entity: &'a LocalEntity) -> Source<'a> {
-        Source::from(
-            entity.saved.file().map(|file| &**file),
-            entity.saved.bytes(),
-        )
-    }
-
     fn from(file: Option<&'a OnDisk>, bytes: &'a [u8]) -> Source<'a> {
         match file.map(|file| (file, &file.index)) {
             Some((file, ondisk::Index::Piano(index))) => Source::File(file, index),
@@ -139,68 +119,11 @@ impl<'a> Source<'a> {
     }
 
     /// Run `f` over the stroke directory. Held bytes carry each stroke's audio; a file's
-    /// index carries none, and [`Source::decode`] reads it.
+    /// index carries none.
     fn with<T>(&self, f: impl FnOnce(&npno::Library<'_>) -> T) -> Result<T, String> {
         match self {
             Source::Held(bytes) => Ok(f(&npno::Library::borrow(bytes).map_err(|e| e.to_string())?)),
             Source::File(_, index) => Ok(f(index.library())),
-        }
-    }
-
-    /// Decode the `at`-th stroke of the directory, reading only its own range of a file.
-    fn decode(&self, at: usize) -> Result<Played, Unheard> {
-        let error = |e: nord_format::error::Error| Unheard::Refused(e.to_string());
-        let (audio, channels) = match self {
-            Source::Held(bytes) => {
-                let library = npno::Library::borrow(bytes).map_err(error)?;
-                let stroke = library.strokes().get(at).ok_or_else(Unheard::none)?;
-                (
-                    npno::codec::decode(stroke, library.channels()),
-                    library.channels(),
-                )
-            }
-            Source::File(file, index) => {
-                let range = index.audio_ranges().get(at).ok_or_else(Unheard::none)?;
-                let read = file.read(range.clone()).map_err(Unheard::of)?;
-                let stroke = index.stroke(at, &read).map_err(error)?;
-                let channels = index.library().channels();
-                (npno::codec::decode(&stroke, channels), channels)
-            }
-        };
-        audio.map_err(error).map(|audio| Played {
-            samples: audio.interleaved(),
-            channels,
-        })
-    }
-}
-
-/// Why a stroke gave no audio.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Unheard {
-    /// Its range is still being read from the file. A repaint follows once it lands, and
-    /// asking again then decodes it.
-    Reading,
-    Refused(String),
-}
-
-impl std::fmt::Display for Unheard {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Unheard::Reading => f.write_str("its audio is still being read from the file"),
-            Unheard::Refused(why) => f.write_str(why),
-        }
-    }
-}
-
-impl Unheard {
-    fn none() -> Unheard {
-        Unheard::Refused("no such stroke".to_string())
-    }
-
-    fn of(e: std::io::Error) -> Unheard {
-        match e.kind() {
-            std::io::ErrorKind::WouldBlock => Unheard::Reading,
-            _ => Unheard::Refused(e.to_string()),
         }
     }
 }
@@ -308,6 +231,31 @@ impl Plan {
                 against: self.against,
                 ..Plan::default()
             }
+    }
+
+    /// The edit alone, as the workspace holds it: an edit's working copy names its
+    /// baseline, so the plan in it names none.
+    pub fn unmarked(&self) -> Plan {
+        Plan {
+            against: Mark::default(),
+            ..self.clone()
+        }
+    }
+
+    /// About how many bytes it holds.
+    pub fn size(&self) -> usize {
+        fn entries<T>(len: usize) -> usize {
+            len * std::mem::size_of::<T>()
+        }
+        let names = [&self.name, &self.variant].into_iter().flatten();
+        std::mem::size_of::<Plan>()
+            + names.map(String::len).sum::<usize>()
+            + entries::<Bank>(self.banks.len())
+            + entries::<u8>(self.layers.len())
+            + entries::<((u8, u8), bool)>(self.roots.len())
+            + entries::<(u8, i8)>(self.fine_tune.len())
+            + entries::<((u8, u8, u8), i16)>(self.trims.len())
+            + entries::<(u8, Option<u8>)>(self.key_roots.len())
     }
 
     /// Whether one root keeps one layer: its own exception, or what the switch says.
@@ -436,16 +384,10 @@ pub fn planned<'a>(saved: &'a [u8], plan: &Plan) -> Result<npno::Library<'a>, St
     )
 }
 
-/// Whether the library the asset was last saved as takes `plan`, checked as [`planned`]
-/// checks it. No audio is read, so a library resting in its file is checked through its
-/// index alone.
-pub fn check(entity: &LocalEntity, plan: &Plan) -> Result<(), String> {
-    Source::saved(entity).with(|library| replanned(library.clone(), plan).map(|_| ()))?
-}
-
 /// The rewrite that saves `plan` into the library `index` read, laid out from the index,
 /// which reads no audio: `None` where it leaves the library as the index read it, as
-/// over a file that already holds the plan. The plan is checked as [`check`] checks it.
+/// over a file that already holds the plan. The plan is checked as [`State::check`]
+/// checks it.
 pub fn rewrite_over(index: &npno::Index, plan: &Plan) -> Result<Option<Rewrite>, String> {
     let library = replanned(index.library().clone(), plan)?;
     Ok((library != *index.library()).then_some(Rewrite::Piano(library)))
@@ -588,7 +530,7 @@ fn decay_rate(ladder: &[u32; npno::DECAYS]) -> Option<f32> {
         .then_some((below * npno::DECAY_PER_UNIT) as f32)
 }
 
-/// Everything the piano editor draws from, read once out of the saved baseline.
+/// Everything the piano editor draws from, read once out of the baseline the plan edits.
 ///
 /// ⚠️ Read from the baseline, not the working bytes: the plan drops strokes, and every
 /// row must still offer what turning its switch back on would restore.
@@ -626,9 +568,8 @@ struct Facts {
 }
 
 impl Facts {
-    /// The facts of what the asset was last saved as.
-    fn saved(entity: &LocalEntity) -> Result<Facts, String> {
-        match Source::saved(entity) {
+    fn from(source: Source<'_>) -> Result<Facts, String> {
+        match source {
             Source::Held(bytes) => Facts::of(bytes),
             Source::File(file, index) => {
                 let sizes: Vec<u64> = index
@@ -995,239 +936,12 @@ fn default_range(facts: &Facts) -> RangeInclusive<u8> {
     (*MIDDLE.start()).max(low)..=(*MIDDLE.end()).min(high)
 }
 
-/// One stroke, decoded.
-struct Played {
-    /// Frames interleaved by channel at [`npno::codec::RATE`], which is what both the
-    /// speakers and a WAV take.
-    samples: Vec<i16>,
-    channels: u16,
-}
-
-/// The stroke a decode names: `(root, bank code, layer value)`.
-type Pick = (u8, u8, u8);
-
-/// How many decoded strokes are kept. A vendor stroke is seconds of audio, so the cache
-/// is small and the least recently heard one goes.
-const KEPT_STROKES: usize = 8;
-
-/// The strokes decoded for an open row or a struck key, most recently used first, and
-/// the waveform of each root an open row has shown.
-///
-/// ⚠️ Keyed by the asset's [`stamp`](LocalEntity::stamp) as well as its id, like the
-/// sample editor's cache: a trim re-lays the file, and audio decoded from the old bytes
-/// came from another library.
-#[derive(Default)]
-struct Cache {
-    of: Option<(u64, u64)>,
-    strokes: Vec<(Pick, Result<Played, String>)>,
-    /// One waveform per root, kept whether the decode answered or refused, so an open
-    /// row asks for it once. A picture is four kilobytes, so it outlives the strokes
-    /// themselves.
-    shapes: HashMap<u8, Drawn>,
-    /// The plan the waveforms were last checked against.
-    under: Plan,
-    /// The root an open row has already spent one frame showing as being read.
-    wanted: Option<u8>,
-}
-
-/// One root's waveform, and the stroke it is the picture of.
-struct Drawn {
-    /// `None` where the plan left the root no stroke to draw.
-    from: Option<Pick>,
-    shape: Result<Vec<(f32, f32)>, String>,
-}
-
-impl Cache {
-    fn follow(&mut self, id: u64, stamp: u64) {
-        if self.of != Some((id, stamp)) {
-            self.of = Some((id, stamp));
-            self.strokes.clear();
-            self.shapes.clear();
-            self.wanted = None;
-        }
-    }
-
-    /// Drop the waveform of each root whose loudest kept stroke a changed plan has
-    /// moved. A rename, a tune, or a trim leaves every waveform as it was.
-    fn replan(&mut self, source: Source<'_>, plan: &Plan) {
-        if self.under == *plan {
-            return;
-        }
-        self.under = plan.clone();
-        if self.shapes.is_empty() {
-            return;
-        }
-        let shapes = &mut self.shapes;
-        let read = source.with(|library| {
-            shapes.retain(|root, drawn| drawn.from == pick(library, plan, *root));
-        });
-        if read.is_err() {
-            self.shapes.retain(|_, drawn| drawn.from.is_none());
-        }
-    }
-
-    /// Whether the row asking for `root` has already been drawn showing that it is
-    /// reading. The decode blocks the frame it runs in, so the first frame that asks only
-    /// paints.
-    fn due(&mut self, root: u8) -> bool {
-        let due = self.wanted == Some(root);
-        self.wanted = Some(root);
-        due
-    }
-
-    /// The waveform of this root's loudest kept stroke, where one was asked for.
-    fn shape(&self, root: u8) -> Option<&Result<Vec<(f32, f32)>, String>> {
-        self.shapes.get(&root).map(|drawn| &drawn.shape)
-    }
-
-    /// The newest decode of this root, which is the one a decode of it just made or
-    /// reached for.
-    fn newest(&self, root: u8) -> Option<(Pick, &Played)> {
-        self.strokes
-            .iter()
-            .find(|(stroke, _)| stroke.0 == root)
-            .and_then(|(stroke, played)| Some((*stroke, played.as_ref().ok()?)))
-    }
-
-    /// Move one stroke to the front, where it is held.
-    fn touch(&mut self, stroke: Pick) -> Option<&Result<Played, String>> {
-        let at = self.strokes.iter().position(|(held, _)| *held == stroke)?;
-        let held = self.strokes.remove(at);
-        self.strokes.insert(0, held);
-        self.strokes.first().map(|(_, played)| played)
-    }
-
-    /// Decode one root's loudest kept attack stroke and draw its waveform, once. A
-    /// refusal is remembered like a success: asking again would only produce it a
-    /// second time. A stroke still being read from its file is not remembered.
-    fn decode(&mut self, source: Source<'_>, plan: &Plan, root: u8) -> Result<(), Unheard> {
-        self.wanted = None;
-        let answer = self.stroke(source, plan, root);
-        if answer == Err(Unheard::Reading) || self.shapes.contains_key(&root) {
-            return answer;
-        }
-        let shape = match (&answer, self.newest(root)) {
-            (Ok(()), Some((_, played))) => Ok(sample::envelope(
-                &played.samples,
-                played.channels,
-                sample::COLUMNS,
-            )),
-            (Ok(()), None) => Err("the stroke decoded into nothing".to_string()),
-            (Err(why), _) => Err(why.to_string()),
-        };
-        let from = source
-            .with(|library| pick(library, plan, root))
-            .ok()
-            .flatten();
-        self.shapes.insert(root, Drawn { from, shape });
-        answer
-    }
-
-    /// The decode itself: the audio the player takes and the WAV is written from.
-    ///
-    /// ⚠️ One stroke, whatever else the library holds: the audio of a whole root is more
-    /// than this app ever needs at once.
-    fn stroke(&mut self, source: Source<'_>, plan: &Plan, root: u8) -> Result<(), Unheard> {
-        let (at, key) = source
-            .with(|library| {
-                let at = loudest(library, plan, root)?;
-                Ok::<_, String>((at, picked(root, &library.strokes()[at])))
-            })
-            .and_then(|found| found)
-            .map_err(Unheard::Refused)?;
-        if let Some(held) = self.touch(key) {
-            return held
-                .as_ref()
-                .map(|_| ())
-                .map_err(|why| Unheard::Refused(why.clone()));
-        }
-        let made = match source.decode(at) {
-            Err(Unheard::Reading) => return Err(Unheard::Reading),
-            made => made.map_err(|why| why.to_string()),
-        };
-        let answer = made
-            .as_ref()
-            .map(|_| ())
-            .map_err(|why| Unheard::Refused(why.clone()));
-        self.strokes.insert(0, (key, made));
-        self.strokes.truncate(KEPT_STROKES);
-        answer
-    }
-}
-
-/// Where in the directory the root's loudest [`Bank::Attack`] stroke the plan keeps sits:
-/// the recording a key on it plays at the top of the velocity range, by
-/// [`Stroke::layer`](npno::Stroke::layer)'s law. Confirmed on hardware.
-fn loudest(library: &npno::Library<'_>, plan: &Plan, root: u8) -> Result<usize, String> {
-    library
-        .strokes()
-        .iter()
-        .enumerate()
-        .filter(|(_, stroke)| stroke.root == root && stroke.bank() == Some(Bank::Attack))
-        .filter(|(_, stroke)| plan.keeps_layer(root, stroke.layer()))
-        .min_by_key(|(_, stroke)| stroke.layer())
-        .map(|(at, _)| at)
-        .ok_or_else(|| {
-            format!(
-                "root {} has no attack stroke left to play",
-                note::name(root)
-            )
-        })
-}
-
-/// The stroke [`loudest`] names, where the plan leaves the root one.
-fn pick(library: &npno::Library<'_>, plan: &Plan, root: u8) -> Option<Pick> {
-    loudest(library, plan, root)
-        .ok()
-        .map(|at| picked(root, &library.strokes()[at]))
-}
-
-fn picked(root: u8, stroke: &npno::Stroke<'_>) -> Pick {
-    (root, Bank::Attack.code(), stroke.layer())
-}
-
-/// What a piano document's frame asked the app to do about one root's audio. Every
-/// variant needs the root decoded, which is all that `Show` asks for.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Ask {
-    /// Draw this root, because an open row is showing its waveform.
-    Show(u8),
-    /// Start this root, or stop it where it is sounding.
-    Play(u8),
-    /// Sound this root for a struck key, `semitones` from the root it was recorded at,
-    /// on `finger`'s voice.
-    Strike {
-        root: u8,
-        semitones: i16,
-        finger: Finger,
-    },
-    Save(u8),
-}
-
-impl Ask {
-    pub fn root(self) -> u8 {
-        match self {
-            Ask::Show(root) | Ask::Play(root) | Ask::Save(root) | Ask::Strike { root, .. } => root,
-        }
-    }
-}
-
-/// One root's decoded stroke, ready to play or to write.
-pub struct Sound<'a> {
-    pub samples: &'a [i16],
-    pub channels: u16,
-    pub rate: u32,
-    /// The WAV's file name, spelled as `nord piano decode` writes it.
-    pub name: String,
-}
-
-/// The row the map and the rows agree on, and what the keyboard is sounding. A tab
-/// switch resets all of it, but never the plan, which is the edit.
+/// The row the map and the rows agree on. A tab switch resets all of it, but never the
+/// plan, which is the edit.
 #[derive(Default)]
 struct View {
     rows: sample::Rows,
     key_table: bool,
-    audition: Option<Audition>,
 }
 
 /// The document being drawn: its baseline, and the facts read out of it.
@@ -1242,7 +956,18 @@ struct Laying {
     id: u64,
     /// What it is laying out, so an answer over a plan that has since moved is dropped.
     plan: Plan,
+    /// The body it is laid out over.
+    over: Bytes,
     job: work::Job<Result<Vec<u8>, String>>,
+}
+
+/// A plan laid out into a document's working bytes.
+struct Laid {
+    plan: Plan,
+    /// The body it was laid out over.
+    over: Bytes,
+    /// The [`LocalEntity::stamp`] of the body the lay-out made.
+    made: u64,
 }
 
 /// Where a document's plan stands between a switch being thrown and the bytes it makes.
@@ -1256,16 +981,46 @@ enum Standing {
     Applying,
 }
 
+/// A plan against a baseline the document left, with the lay-out of it the working bytes
+/// held then.
+struct Folded {
+    plan: Plan,
+    laid: Option<Laid>,
+}
+
+impl Folded {
+    /// Whether the plan edits what `entity` holds again.
+    fn stands(&self, entity: &LocalEntity) -> bool {
+        edits(entity, Some(&self.plan), self.laid.as_ref()) == self.plan.against
+    }
+}
+
+/// What `plan` edits, with `laid` the lay-out of it the working bytes may hold; see
+/// [`State::baseline`].
+fn edits(entity: &LocalEntity, plan: Option<&Plan>, laid: Option<&Laid>) -> Mark {
+    if let Some(file) = entity.rests() {
+        return Mark::Resting(file.serial);
+    }
+    let Some(Mark::Held(begun)) = plan.map(|plan| plan.against) else {
+        return Mark::Held(entity.stamp);
+    };
+    let holds = match laid.filter(|laid| laid.made == entity.stamp) {
+        Some(laid) => entity.stamp != entity.saved.stamp() || plan != Some(&laid.plan),
+        None => begun == entity.stamp,
+    };
+    Mark::Held(if holds { begun } else { entity.stamp })
+}
+
 /// One act waiting on a document's apply.
 type Held = (u64, Act);
 
-/// What a finished apply left: the bytes it made of one document's plan, and the acts
-/// that have nothing left to wait for.
+/// What a finished apply left: whether one document's working bytes now hold its plan,
+/// and the acts that have nothing left to wait for.
 pub struct Applied {
     pub id: u64,
     /// `None` where the plan changed while the apply ran, so the bytes it made are of a
-    /// library nobody wants anymore.
-    pub made: Option<Result<Vec<u8>, String>>,
+    /// library nobody wants anymore, and were dropped.
+    pub made: Option<Result<(), String>>,
     pub acts: Vec<Act>,
 }
 
@@ -1276,9 +1031,12 @@ pub struct State {
     /// ⚠️ Not dropped when the tab changes. The plan is the only record of what the
     /// working bytes were trimmed from, so leaving the tab must not throw it away.
     plans: HashMap<u64, Plan>,
-    /// The plan each document's working bytes were laid out from. A plan they already
+    /// The plan each document's working bytes were last laid out from. A plan they still
     /// hold is not pending, and laying it again would copy the body for nothing.
-    laid: HashMap<u64, Plan>,
+    laid: HashMap<u64, Laid>,
+    /// The plan each document held against a baseline it has since left, taken up again
+    /// where that baseline comes back, as a refused save puts it back.
+    folded: HashMap<u64, Folded>,
     /// The apply in flight, and the acts held until it answers.
     job: Option<Laying>,
     held: Vec<Held>,
@@ -1288,7 +1046,6 @@ pub struct State {
     /// What the sections read off that plan, recomputed when it changes.
     summary: Option<Summary>,
     view: View,
-    audio: Cache,
     /// What the attached instrument has free for pianos. It is read in `begin`, where
     /// the device is at hand, because the sections are drawn where it is not.
     free: Option<u64>,
@@ -1312,7 +1069,8 @@ impl State {
             self.open = None;
             return Extras::default();
         }
-        let baseline = mark(entity);
+        self.follow(entity, held);
+        let baseline = self.baseline(entity);
         let moved = self
             .open
             .as_ref()
@@ -1321,33 +1079,87 @@ impl State {
             self.open = Some(Open {
                 id,
                 baseline,
-                facts: Facts::saved(entity),
+                facts: Facts::from(self.base(entity)),
             });
             self.view = View::default();
             // The figures go with the facts they were worked out from.
             self.summary = None;
         }
-        let plan = self.plans.entry(id).or_default();
-        // A save makes the drops permanent: the rows show the file as it now is, and
-        // there is nothing left to put back but a plan the workspace made again over it.
-        if plan.against != baseline {
-            *plan = Plan {
-                against: baseline,
-                ..held.cloned().unwrap_or_default()
-            };
-            self.laid.remove(&id);
-        }
+        let plan = &self.plans[&id];
         self.draft = plan.clone();
-        self.audio.follow(id, entity.stamp);
-        self.audio.replan(Source::of(entity), plan);
         self.free = room::free_bytes(ObjectClass::Piano, device);
         self.summarize();
-        let standing = self.standing(id);
+        let standing = self.standing(entity);
 
         let (Some(facts), Some(summary)) = (self.facts(), self.summary.as_ref()) else {
             return Extras::default();
         };
         extras(facts, summary.kept, self.free, standing)
+    }
+
+    /// Keep the plan of `entity` against what it edits. A save of a lay-out makes the drops
+    /// permanent: the rows show the body as it now is, and the plan is folded away, to be
+    /// taken up again where it edits what the document holds again, as after a refused
+    /// save. Otherwise the plan is `held`, the one the workspace holds of a library resting
+    /// in its file, or none.
+    pub fn follow(&mut self, entity: &LocalEntity, held: Option<&Plan>) {
+        let id = entity.id;
+        let back = self.returns(entity);
+        let baseline = self.baseline(entity);
+        let stands = self.plan(entity).is_some();
+        if stands && !back {
+            return;
+        }
+        let left = self.plans.remove(&id).map(|plan| Folded {
+            plan,
+            laid: self.laid.remove(&id),
+        });
+        let back = back.then(|| self.folded.remove(&id)).flatten();
+        if let Some(left) = left.filter(|left| !left.plan.is_empty()) {
+            self.folded.insert(id, left);
+        }
+        let plan = match back {
+            Some(Folded { plan, laid }) => {
+                self.laid.extend(laid.map(|laid| (id, laid)));
+                plan
+            }
+            None => Plan {
+                against: baseline,
+                ..held.cloned().unwrap_or_default()
+            },
+        };
+        self.plans.insert(id, plan);
+    }
+
+    /// Whether the plan folded away from `entity` edits what it holds again, where no
+    /// plan of its own does.
+    fn returns(&self, entity: &LocalEntity) -> bool {
+        self.plan(entity).is_none_or(Plan::is_empty)
+            && (self.folded.get(&entity.id)).is_some_and(|folded| folded.stands(entity))
+    }
+
+    /// The documents [`State::follow`] would change: each whose plan edits something else
+    /// than it holds, and each whose folded plan [`State::returns`]. One that is gone is
+    /// among them, for [`State::unplan`].
+    pub fn moved(&self, workspace: &Workspace) -> Vec<u64> {
+        let stale = |id: &u64| {
+            workspace
+                .get(*id)
+                .is_none_or(|entity| self.plan(entity).is_none() || self.returns(entity))
+        };
+        let mut ids: Vec<u64> = (self.plans.keys().chain(self.folded.keys()))
+            .copied()
+            .filter(stale)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    /// Whether an act waits for the plan of `id` to be laid out.
+    #[cfg(test)]
+    pub fn holds_for(&self, id: u64) -> bool {
+        self.held.iter().any(|(held, _)| *held == id)
     }
 
     /// Recompute the figures where the plan or the free space it must fit in has
@@ -1373,29 +1185,96 @@ impl State {
     }
 
     /// Where this document's plan stands.
-    fn standing(&self, id: u64) -> Standing {
+    fn standing(&self, entity: &LocalEntity) -> Standing {
         match &self.job {
-            Some(job) if job.id == id => Standing::Applying,
-            _ => match self.pending(id) {
+            Some(job) if job.id == entity.id => Standing::Applying,
+            _ => match self.pending(entity) {
                 true => Standing::Pending,
                 false => Standing::Laid,
             },
         }
     }
 
+    /// What this document's plan edits: the file the library rests in, or the body in
+    /// memory the plan was begun on. That body stays the plan's while the working bytes
+    /// are it or the plan's lay-out of it, until that lay-out is saved with the plan
+    /// unchanged since.
+    fn baseline(&self, entity: &LocalEntity) -> Mark {
+        edits(
+            entity,
+            self.plans.get(&entity.id),
+            self.laid.get(&entity.id),
+        )
+    }
+
+    /// This document's plan, while it edits what the document holds.
+    fn plan(&self, entity: &LocalEntity) -> Option<&Plan> {
+        self.plans
+            .get(&entity.id)
+            .filter(|plan| plan.against == self.baseline(entity))
+    }
+
+    /// The lay-out the working bytes hold, while they hold it.
+    fn laid(&self, entity: &LocalEntity) -> Option<&Laid> {
+        self.laid
+            .get(&entity.id)
+            .filter(|laid| laid.made == entity.stamp)
+    }
+
+    /// The body this document's plan edits: the working bytes, or what its lay-out was
+    /// laid over while they hold that lay-out.
+    fn body<'a>(&'a self, entity: &'a LocalEntity) -> &'a Bytes {
+        self.laid(entity).map_or(&entity.bytes, |laid| &laid.over)
+    }
+
+    /// The bytes this document's plan edits.
+    fn base<'a>(&'a self, entity: &'a LocalEntity) -> Source<'a> {
+        Source::from(entity.rests().map(|file| &**file), self.body(entity))
+    }
+
+    /// Whether the library this document's plan edits takes `plan`, checked as
+    /// [`planned`] checks it. No audio is read, so a library resting in its file is
+    /// checked through its index alone.
+    pub fn check(&self, entity: &LocalEntity, plan: &Plan) -> Result<(), String> {
+        self.base(entity)
+            .with(|library| replanned(library.clone(), plan).map(|_| ()))?
+    }
+
     /// Whether this document's plan has yet to reach its working bytes.
-    pub fn pending(&self, id: u64) -> bool {
-        let Some(plan) = self.plans.get(&id) else {
+    pub fn pending(&self, entity: &LocalEntity) -> bool {
+        let Some(plan) = self.plan(entity) else {
             return false;
         };
-        match self.laid.get(&id) {
-            Some(laid) => plan != laid,
+        match self.laid(entity) {
+            Some(laid) => *plan != laid.plan,
             None => !plan.is_empty(),
         }
     }
 
     fn facts(&self) -> Option<&Facts> {
         self.open.as_ref()?.facts.as_ref().ok()
+    }
+
+    /// Take `plan` up as the plan of `entity`, or none, as an undo or a revert leaves it.
+    /// An apply in flight for another plan is dropped when it answers, and so is every act
+    /// waiting for one that carries the document: it was asked of content the document no
+    /// longer holds. Any other act runs once nothing holds it.
+    pub fn adopt(&mut self, entity: &LocalEntity, plan: Option<&Plan>) {
+        let id = entity.id;
+        self.held.retain(|(_, act)| waits_on(act) != Some(id));
+        match plan.filter(|plan| !plan.is_empty()) {
+            Some(plan) => {
+                let against = edits(entity, None, None);
+                self.plans.insert(
+                    id,
+                    Plan {
+                        against,
+                        ..plan.clone()
+                    },
+                );
+            }
+            None => self.unplan(id),
+        }
     }
 
     /// Take one of the header's `path = value` sets into the plan.
@@ -1421,10 +1300,7 @@ impl State {
     /// ⚠️ Nothing for a plan against another baseline: a save discards that plan, and
     /// [`State::begin`] starts a new one.
     pub fn renaming(&self, entity: &LocalEntity) -> (Option<String>, Option<String>) {
-        let plan = self
-            .plans
-            .get(&entity.id)
-            .filter(|plan| plan.against == mark(entity));
+        let plan = self.plan(entity);
         (
             plan.and_then(|plan| plan.name.clone()),
             plan.and_then(|plan| plan.variant.clone()),
@@ -1440,11 +1316,37 @@ impl State {
         (*held != self.draft).then(|| self.draft.clone())
     }
 
-    /// Keep a plan the library accepted.
-    pub fn commit(&mut self, plan: Plan) {
-        if let Some(open) = &self.open {
-            self.plans.insert(open.id, plan);
-        }
+    /// Keep a plan the library accepted. An empty plan needs no lay-out: where one has
+    /// reached the working bytes, this returns the body the plan edits for them to hold
+    /// again.
+    #[must_use]
+    pub fn commit(&mut self, entity: &LocalEntity, plan: Plan) -> Option<Bytes> {
+        let id = self.open.as_ref()?.id;
+        let over = match plan.is_empty() {
+            true => self
+                .laid
+                .remove(&id)
+                .filter(|laid| laid.made == entity.stamp)
+                .map(|laid| laid.over),
+            false => None,
+        };
+        self.plans.insert(id, plan);
+        over
+    }
+
+    /// The plan the open library shows, as this frame's controls drafted it.
+    #[cfg(test)]
+    pub fn shown(&self) -> &Plan {
+        &self.draft
+    }
+
+    /// Leave `plan` as this frame's controls' draft of the open library's plan.
+    #[cfg(test)]
+    pub fn redraft(&mut self, plan: Plan) {
+        self.draft = Plan {
+            against: self.draft.against,
+            ..plan
+        };
     }
 
     /// Put back the plan in hand, because the library refused the drafted one.
@@ -1454,15 +1356,25 @@ impl State {
         }
     }
 
-    /// Forget this document's plan, and anything waiting on it.
+    /// Let go of the plans of a document that is gone. An act waiting on its lay-out is
+    /// freed as [`State::freed`] finds it gone.
+    pub fn unplan(&mut self, id: u64) {
+        self.plans.remove(&id);
+        self.laid.remove(&id);
+        self.folded.remove(&id);
+    }
+
+    /// Forget this document's plan, and every act waiting for its lay-out that carries
+    /// it. Any other act waiting for that lay-out runs once it answers.
     ///
     /// ⚠️ Only the document being drawn loses its draft and its facts: forgetting
     /// another document's plan must not close the open one.
     pub fn forget(&mut self, id: u64) {
-        self.plans.remove(&id);
-        self.laid.remove(&id);
-        self.held.retain(|(held, _)| *held != id);
-        if self.job.as_ref().is_some_and(|job| job.id == id) {
+        self.unplan(id);
+        self.held
+            .retain(|(held, act)| *held != id || waits_on(act) != Some(id));
+        let awaited = self.held.iter().any(|(held, _)| *held == id);
+        if !awaited && self.job.as_ref().is_some_and(|job| job.id == id) {
             self.job = None;
         }
         if self.open.as_ref().is_some_and(|open| open.id == id) {
@@ -1472,8 +1384,28 @@ impl State {
         }
     }
 
-    /// Nothing is open anymore: the selection, the open rows, the key table, and the
-    /// audition go. The plans stay, and so does an apply in flight.
+    /// Let go of each body a lay-out kept once the working bytes no longer hold that
+    /// lay-out or its plan has ended, whether or not the document is drawn again, and of
+    /// each folded plan once no save that could be refused can bring it back.
+    pub fn let_go(&mut self, workspace: &Workspace) {
+        let spent: Vec<u64> = (self.laid.keys().copied())
+            .filter(|id| {
+                workspace
+                    .get(*id)
+                    .is_none_or(|entity| self.laid(entity).is_none() || self.plan(entity).is_none())
+            })
+            .collect();
+        for id in spent {
+            self.laid.remove(&id);
+        }
+        self.folded.retain(|id, folded| {
+            workspace
+                .get(*id)
+                .is_some_and(|entity| workspace.saves_asked(*id) || folded.stands(entity))
+        });
+    }
+
+    /// Nothing is open anymore: the selection, the open rows, and the key table go. The plans stay, and so does an apply in flight.
     pub fn leave(&mut self) {
         self.view = View::default();
         self.summary = None;
@@ -1494,10 +1426,9 @@ impl State {
     /// library asks before it lets one go.
     pub fn hold(&mut self, ctx: &egui::Context, act: Act, workspace: &Workspace) -> Option<Act> {
         let laid = |id: &u64| {
-            self.pending(*id)
-                && workspace
-                    .get(*id)
-                    .is_some_and(|entity| entity.saved.file().is_none())
+            workspace
+                .get(*id)
+                .is_some_and(|entity| entity.rests().is_none() && self.pending(entity))
         };
         let waits = match &act {
             // Every asset on this computer leaves with its library, so each plan over one
@@ -1521,50 +1452,64 @@ impl State {
 
     /// Lay one document's plan out, unless something else is already being laid.
     pub fn start(&mut self, ctx: &egui::Context, id: u64, workspace: &Workspace) {
-        if self.job.is_some() || !self.pending(id) {
+        let Some(entity) = workspace.get(id) else {
+            return;
+        };
+        if self.job.is_some() || entity.rests().is_some() || !self.pending(entity) {
             return;
         }
         let Some(plan) = self.plans.get(&id).cloned() else {
             return;
         };
-        let Some(entity) = workspace.get(id) else {
-            return;
-        };
-        if entity.saved.file().is_some() {
-            return;
-        }
-        let laying = plan.clone();
-        let held = entity.saved.bytes().clone();
+        let over = self.body(entity).clone();
+        let (laying, held) = (plan.clone(), over.clone());
         let job = work::run(ctx, move |progress| {
             let library = planned(&held, &laying)?;
             progress.say(format!("laying out {} strokes", library.strokes().len()));
             materialize(&library)
         });
-        self.job = Some(Laying { id, plan, job });
+        self.job = Some(Laying {
+            id,
+            plan,
+            over,
+            job,
+        });
     }
 
-    /// The apply that has answered, where one has.
+    /// The apply that has answered, where one has, with the bytes it made put under its
+    /// document.
     ///
-    /// ⚠️ An answer over a plan that has since changed, or over a document the workspace
-    /// no longer holds, is dropped, not written. Whatever waited on that document then
+    /// ⚠️ An answer over a plan or a body that has since changed, or over a document the
+    /// workspace no longer holds, is dropped, not written. Whatever waited on that document then
     /// waits on the apply of the plan in hand, unless nothing is left to wait for.
-    pub fn answered(&mut self, ctx: &egui::Context, workspace: &Workspace) -> Option<Applied> {
+    pub fn answered(
+        &mut self,
+        ctx: &egui::Context,
+        workspace: &mut Workspace,
+        log: &mut Log,
+    ) -> Option<Applied> {
         let answer = self.job.as_ref()?.job.poll();
-        self.finished(answer, ctx, workspace)
+        self.finished(answer, ctx, workspace, log)
     }
 
     /// [`Self::answered`], waiting for the apply in flight instead of polling it.
     #[cfg(test)]
-    pub fn awaited(&mut self, ctx: &egui::Context, workspace: &Workspace) -> Option<Applied> {
+    pub fn awaited(
+        &mut self,
+        ctx: &egui::Context,
+        workspace: &mut Workspace,
+        log: &mut Log,
+    ) -> Option<Applied> {
         let answer = self.job.as_ref()?.job.wait();
-        self.finished(answer, ctx, workspace)
+        self.finished(answer, ctx, workspace, log)
     }
 
     fn finished(
         &mut self,
         answer: work::Answer<Result<Vec<u8>, String>>,
         ctx: &egui::Context,
-        workspace: &Workspace,
+        workspace: &mut Workspace,
+        log: &mut Log,
     ) -> Option<Applied> {
         let made = match answer {
             work::Answer::Running => return None,
@@ -1573,21 +1518,30 @@ impl State {
                 Err("laying out the library stopped without an answer".to_string())
             }
         };
-        let laying = self.job.take()?;
-        let fresh =
-            workspace.get(laying.id).is_some() && self.plans.get(&laying.id) == Some(&laying.plan);
-        match (fresh, made.is_ok()) {
-            (true, true) => {
-                self.laid.insert(laying.id, laying.plan);
+        let Laying { id, plan, over, .. } = self.job.take()?;
+        let fresh = workspace.get(id).is_some_and(|entity| {
+            self.plan(entity) == Some(&plan) && self.body(entity).shares(&over)
+        });
+        let made = match (fresh, made) {
+            (true, Ok(bytes)) => {
+                workspace.lay_out(id, bytes, log);
+                if let Some(entity) = workspace.get(id) {
+                    let made = entity.stamp;
+                    self.laid.insert(id, Laid { plan, over, made });
+                }
+                Some(Ok(()))
             }
             // A refusal is the end of the wait: nothing can carry bytes the format
             // would not make, and asking again would only produce it a second time.
-            (true, false) => self.held.retain(|(id, _)| *id != laying.id),
-            (false, _) => {}
-        }
+            (true, Err(why)) => {
+                self.held.retain(|(held, _)| *held != id);
+                Some(Err(why))
+            }
+            (false, _) => None,
+        };
         let applied = Applied {
-            id: laying.id,
-            made: fresh.then_some(made),
+            id,
+            made,
             acts: self.freed(workspace),
         };
         self.next(ctx, workspace);
@@ -1599,7 +1553,7 @@ impl State {
     fn freed(&mut self, workspace: &Workspace) -> Vec<Act> {
         let (free, waiting): (Vec<Held>, Vec<Held>) = std::mem::take(&mut self.held)
             .into_iter()
-            .partition(|(id, _)| !self.pending(*id) || workspace.get(*id).is_none());
+            .partition(|(id, _)| !workspace.get(*id).is_some_and(|e| self.pending(e)));
         self.held = waiting;
         free.into_iter().map(|(_, act)| act).collect()
     }
@@ -1611,32 +1565,6 @@ impl State {
         };
         self.start(ctx, *id, workspace);
     }
-
-    /// Decode one root's loudest kept attack stroke, once, returning the codec's own
-    /// error where it fails.
-    pub fn decode(&mut self, entity: &LocalEntity, root: u8) -> Result<(), Unheard> {
-        let held = self.plans.get(&entity.id);
-        self.audio
-            .decode(Source::of(entity), held.unwrap_or(&Plan::default()), root)
-    }
-
-    /// Whether an open row asking for `root` has already spent a frame showing that it
-    /// is reading (see [`Cache::due`]).
-    pub fn due(&mut self, root: u8) -> bool {
-        self.audio.due(root)
-    }
-
-    /// What the newest decode of this root holds.
-    pub fn sound(&self, root: u8) -> Option<Sound<'_>> {
-        let facts = self.facts()?;
-        let ((root, bank, layer), played) = self.audio.newest(root)?;
-        Some(Sound {
-            samples: &played.samples,
-            channels: played.channels,
-            rate: npno::codec::RATE,
-            name: crate::workspace::stroke_wav_name(&facts.name, root, bank, layer),
-        })
-    }
 }
 
 /// A typed half of the name field as the plan holds it: `None` where it matches what
@@ -1646,10 +1574,15 @@ fn renamed(typed: &str, stored: Option<&str>) -> Option<String> {
 }
 
 /// The document an act must wait for, where the act would carry that document's bytes
-/// out of this app.
+/// out of this app or copy them into a new file.
 pub(super) fn waits_on(act: &Act) -> Option<u64> {
     match act {
-        Act::SaveDoc(id) | Act::WriteBack(id) | Act::Export(id) | Act::Send { id, .. } => Some(*id),
+        Act::SaveDoc(id)
+        | Act::WriteBack(id)
+        | Act::Export(id)
+        | Act::Send { id, .. }
+        | Act::KeepBoth(id)
+        | Act::DuplicateLocal(id) => Some(*id),
         _ => None,
     }
 }
@@ -1966,49 +1899,6 @@ fn mb(bytes: u64) -> f32 {
     bytes as f32 / (1024.0 * 1024.0)
 }
 
-/// What the keyboard last played, as the line under it reads: whether it sounded, and
-/// the sentence.
-///
-/// A strike sounds the loudest kept attack layer however hard the key was played, so
-/// the line names no velocity.
-fn status(facts: &Facts, plan: &Plan, key: u8) -> (bool, String) {
-    let silent = |why: &str| (false, format!("{} — {why}", note::name(key)));
-    let answers = plan
-        .answers(facts, key)
-        .filter(|index| plan.in_range(facts, *index))
-        .filter(|_| plan.range.as_ref().is_none_or(|range| range.contains(&key)));
-    let Some(index) = answers else {
-        return silent("no root answers this key; silence.");
-    };
-    let root = &facts.roots[index];
-    let mut attack: Vec<u8> = facts
-        .cells
-        .iter()
-        .filter(|cell| cell.root == index && cell.bank == Some(Bank::Attack))
-        .map(|cell| cell.layer)
-        .collect();
-    attack.sort_unstable();
-    let kept: Vec<u8> = attack
-        .iter()
-        .copied()
-        .filter(|layer| plan.keeps_layer(root.note, *layer))
-        .collect();
-    let said = format!(
-        "{} → root {} · {}",
-        note::name(key),
-        note::name(root.note),
-        keys::shifted(key, root.note),
-    );
-    match (attack.first(), kept.first()) {
-        (_, None) => silent("every layer of this root is dropped; silence."),
-        (Some(loudest), Some(playing)) if playing != loudest => (
-            true,
-            format!("{said} — the loudest layer is dropped, so the next kept layer plays"),
-        ),
-        _ => (true, said),
-    }
-}
-
 /// The damper limit over the keyboard: a marker at the boundary above the highest
 /// damped key, and the keys past it, which ring on at note-off, drawn dimmer. Nothing
 /// is drawn where every key is damped.
@@ -2059,11 +1949,8 @@ fn reroute(facts: &Facts, plan: &mut Plan, of_root: &[usize], was: &[(u8, u8)], 
 }
 
 impl State {
-    /// The key map, pinned above the body: one cell per root over a clickable keyboard,
-    /// and a line saying what the last key played.
-    ///
-    /// A key `played` on a controller is answered the same as a click on it.
-    pub fn map(&mut self, ui: &mut egui::Ui, played: &midi::Played) -> Vec<Ask> {
+    /// The key map, pinned above the body: one cell per root over the keyboard.
+    pub fn map(&mut self, ui: &mut egui::Ui) {
         self.summarize();
         let State {
             open,
@@ -2073,35 +1960,18 @@ impl State {
             ..
         } = self;
         let Some(open) = open else {
-            return Vec::new();
+            return;
         };
         let facts = match &open.facts {
             Ok(facts) => facts,
             Err(why) => {
                 ui.label(egui::RichText::new(why).color(app::bad(ui.visuals())));
-                return Vec::new();
+                return;
             }
         };
         let Some(summary) = summary else {
-            return Vec::new();
+            return;
         };
-        let now = ui.input(|input| input.time);
-        if view
-            .audition
-            .as_ref()
-            .is_some_and(|held| !held.live(now, &played.down))
-        {
-            view.audition = None;
-        }
-        let mut asks: Vec<Ask> = played
-            .struck
-            .iter()
-            .filter(|struck| SPAN.contains(struck.note))
-            .filter_map(|struck| {
-                let finger = Finger::Key(struck.note);
-                strike(facts, draft, view, *struck, finger, now)
-            })
-            .collect();
 
         let ink = match summary.silent.is_empty() {
             true => app::good(ui.visuals()),
@@ -2116,12 +1986,10 @@ impl State {
         controls::heading(
             ui,
             "Key map",
-            "click a key to hear which root answers it",
+            "drag a boundary to move keys to another root",
             Some((&reading, ink)),
         );
 
-        let last = view.audition.as_ref().map(|held| held.struck);
-        let answering = last.and_then(|struck| draft.answers(facts, struck.note));
         let of_root = &summary.of_root;
         let marks: Vec<keys::Mark> = facts
             .roots
@@ -2144,30 +2012,16 @@ impl State {
             .rows
             .selected
             .and_then(|root| of_root.iter().position(|held| *held == root));
-        let cell_lit = answering.and_then(|root| of_root.iter().position(|held| *held == root));
-        let acted = keys::size_cells(&mut inner, SPAN, &summary.cells, picked, cell_lit);
+        let acted = keys::size_cells(&mut inner, SPAN, &summary.cells, picked);
         let keyboard = egui::Rect::from_min_size(
             inner.next_widget_position(),
             egui::vec2(inner.available_width().max(1.0), keys::KEYBOARD_H),
         );
-        // The chip names no velocity, for the same reason the line under it names none.
-        let chip = last.map(|struck| (struck.note, note::name(struck.note)));
-        let clicked = keys::keyboard(
-            &mut inner,
-            SPAN,
-            &keys::lit(view.audition.as_ref(), &played.down),
-            chip.as_ref().map(|(note, said)| (*note, said.as_str())),
-            &marks,
-        );
+        keys::keyboard(&mut inner, SPAN, &marks);
         damper_mark(
             &inner,
             keyboard,
             draft.damper_top.unwrap_or(facts.damper_top),
-        );
-        let said = last.map(|struck| status(facts, draft, struck.note));
-        keys::line(
-            &mut inner,
-            said.as_ref().map(|(good, said)| (*good, said.as_str())),
         );
         let drawn = inner.min_rect();
         ui.advance_cursor_after_rect(drawn);
@@ -2188,38 +2042,7 @@ impl State {
             }
             None => {}
         }
-        if let Some(struck) = clicked {
-            asks.extend(strike(facts, draft, view, struck, Finger::Pointer, now));
-        }
-        if let Some(left) = view.audition.as_ref().and_then(|held| held.left(now)) {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_secs_f64(left));
-        }
-        asks
     }
-}
-
-/// Answer a struck key: describe it, and sound the root that answers it where one does.
-///
-/// Only a key that sounds makes an ask. A root with nothing left to play would only get
-/// the codec's refusal, and the line under the keyboard explains the silence.
-fn strike(
-    facts: &Facts,
-    plan: &Plan,
-    view: &mut View,
-    struck: Struck,
-    finger: Finger,
-    now: f64,
-) -> Option<Ask> {
-    view.audition = Some(Audition::new(struck, finger, now));
-    let (sounds, _) = status(facts, plan, struck.note);
-    let root = plan.answers(facts, struck.note).filter(|_| sounds)?;
-    let root = facts.roots[root].note;
-    Some(Ask::Strike {
-        root,
-        semitones: i16::from(struck.note) - i16::from(root),
-        finger,
-    })
 }
 
 /// What throwing one switch row of the trim section does. The range is a separate
@@ -2979,15 +2802,7 @@ fn trim_unit(version: npno::Version) -> String {
 
 /// One row per root: what it answers, which of its layers it keeps, what it costs, and
 /// the facts and actions under it when it is open.
-fn roots(
-    ui: &mut egui::Ui,
-    facts: &Facts,
-    plan: &mut Plan,
-    summary: &Summary,
-    view: &mut View,
-    audio: &Cache,
-    sounding: &[u8],
-) -> Option<Ask> {
+fn roots(ui: &mut egui::Ui, facts: &Facts, plan: &mut Plan, summary: &Summary, view: &mut View) {
     table::heads(
         ui,
         table::GRID,
@@ -2995,7 +2810,6 @@ fn roots(
         &[3],
     );
 
-    let mut ask = None;
     let mut clicked: Option<usize> = None;
     let mut excepted: Option<(u8, u8, bool)> = None;
     let mut dropped: Option<usize> = None;
@@ -3141,13 +2955,8 @@ fn roots(
             ui.scroll_to_rect(rect, Some(egui::Align::TOP));
         }
 
-        if open {
-            if let Some(asked) = open_row(ui, facts, plan, index, &line.runs, audio, sounding) {
-                match asked {
-                    Opened::Audio(asked) => ask = Some(asked),
-                    Opened::Drop => dropped = Some(index),
-                }
-            }
+        if open && open_row(ui, facts, plan, index, &line.runs) {
+            dropped = Some(index);
         }
     }
     view.rows.reveal = None;
@@ -3160,28 +2969,18 @@ fn roots(
     if let Some(index) = dropped {
         drop_root(facts, plan, index);
     }
-    ask
 }
 
-/// What an open root's row asked for.
-enum Opened {
-    Audio(Ask),
-    Drop,
-}
-
-/// The facts, the waveform and the actions under an open root: what the file says about
-/// it, what its loudest kept stroke looks like, and the three things that can be done to
-/// it.
+/// The facts and the stroke trims under an open root, and its Drop. Returns whether
+/// Drop was clicked.
 fn open_row(
     ui: &mut egui::Ui,
     facts: &Facts,
     plan: &mut Plan,
     index: usize,
     runs: &[(u8, u8)],
-    audio: &Cache,
-    sounding: &[u8],
-) -> Option<Opened> {
-    let mut asked = None;
+) -> bool {
+    let mut dropped = false;
     let root = &facts.roots[index];
     let (low, top) = (
         runs.first().map_or(root.note, |(low, _)| *low),
@@ -3289,52 +3088,10 @@ fn open_row(
             }
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
             ui.horizontal_wrapped(|ui| {
-                let playing = sounding.contains(&root.note);
-                let (glyph, label) = match playing {
-                    true => (Glyph::X, "Stop"),
-                    false => (Glyph::AudioLines, "Audition"),
-                };
-                if sample::action(ui, label, glyph, app::accent(ui.visuals())) {
-                    asked = Some(Opened::Audio(Ask::Play(root.note)));
-                }
-                if sample::action(ui, "Save WAV…", Glyph::Waves, app::caption(ui.visuals())) {
-                    asked = Some(Opened::Audio(Ask::Save(root.note)));
-                }
-                if sample::action(ui, "Drop this root", Glyph::X, app::warn(ui.visuals())) {
-                    asked = Some(Opened::Drop);
-                }
+                dropped = sample::action(ui, "Drop this root", Glyph::X, app::warn(ui.visuals()));
             });
-            let shown = wave(ui, audio, root.note, sounding.contains(&root.note));
-            asked = asked.take().or(shown.map(Opened::Audio));
         });
-    asked
-}
-
-/// The waveform of an open root's loudest kept stroke. An open row shows one, so opening
-/// it asks for the decode, and because the cache remembers a refusal it asks once per
-/// stroke.
-fn wave(ui: &mut egui::Ui, audio: &Cache, root: u8, playing: bool) -> Option<Ask> {
-    match audio.shape(root) {
-        Some(Ok(envelope)) => {
-            sample::waveform(ui, envelope, playing);
-            None
-        }
-        Some(Err(why)) => {
-            ui.label(
-                egui::RichText::new(format!("not decoded: {why}"))
-                    .size(NAME)
-                    .color(app::bad(ui.visuals())),
-            );
-            None
-        }
-        None => {
-            // The decode lands after this frame, and nothing else would request the frame
-            // that draws it.
-            ui.ctx().request_repaint();
-            sample::reading(ui, "reading the stroke…");
-            Some(Ask::Show(root))
-        }
-    }
+    dropped
 }
 
 /// The tune, in cents, that the lane draws at full deflection.
@@ -3423,9 +3180,11 @@ fn per_key(ui: &mut egui::Ui, facts: &Facts, plan: &mut Plan, view: &mut View) {
 impl State {
     /// The Basic face under the key map: what is kept, which layers, which roots, and
     /// the per-key tune.
-    pub fn ui(&mut self, ui: &mut egui::Ui, sounding: &[u8]) -> Option<Ask> {
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
         self.summarize();
-        let id = self.open.as_ref()?.id;
+        let Some(id) = self.open.as_ref().map(|open| open.id) else {
+            return;
+        };
         let saying =
             self.job
                 .as_ref()
@@ -3439,18 +3198,22 @@ impl State {
             draft,
             summary,
             view,
-            audio,
             free,
             ..
         } = self;
-        let facts = match &open.as_ref()?.facts {
+        let Some(open) = open.as_ref() else {
+            return;
+        };
+        let facts = match &open.facts {
             Ok(facts) => facts,
             Err(why) => {
                 ui.label(egui::RichText::new(why).color(app::bad(ui.visuals())));
-                return None;
+                return;
             }
         };
-        let summary = summary.as_ref()?;
+        let Some(summary) = summary.as_ref() else {
+            return;
+        };
         let free = *free;
 
         let kept = summary.kept;
@@ -3542,7 +3305,7 @@ impl State {
                 app::caption(ui.visuals()),
             )),
         );
-        let ask = roots(ui, facts, draft, summary, view, audio, sounding);
+        roots(ui, facts, draft, summary, view);
         ui.add_space(12.0);
 
         controls::heading(
@@ -3556,7 +3319,6 @@ impl State {
             column(ui, width - PAD * 2.0, |ui| per_key(ui, facts, draft, view));
         });
         ui.add_space(12.0);
-        ask
     }
 
     /// What the file says about itself, above the container record every document has.
@@ -3663,7 +3425,6 @@ const CAPABILITIES: Stands = [
         "File › New › Piano library (.npno)… builds one from WAVs; a template is optional",
     ),
     (Cap::Editable, "strokes are self-contained"),
-    (Cap::Editable, "one stroke at a time, on request"),
     (Cap::Editable, "banks, layers, range"),
     (Cap::Editable, "into the instrument's piano library"),
     (
@@ -4119,7 +3880,7 @@ mod tests {
     }
 
     /// Dragging the boundary between two roots moves the keys across it, and the map,
-    /// the coverage and what a struck key sounds all read the plan rather than the file.
+    /// the coverage and the root a key answers to all read the plan rather than the file.
     #[test]
     fn a_dragged_root_boundary_moves_the_keys_across_it() {
         let facts = facts();
@@ -4135,8 +3896,11 @@ mod tests {
         let now = keys::boundary(&was, SPAN, 0, keys::Edge::Top, 57);
         reroute(&facts, &mut moved, &[0, 1, 2], &was, &now);
         assert_eq!(spread(&moved), [(SPAN.low, 57), (58, 66), (67, SPAN.high)]);
-        assert!(
-            status(&facts, &moved, 56).1.contains("root C3"),
+        assert_eq!(
+            moved
+                .answers(&facts, 56)
+                .map(|index| facts.roots[index].note),
+            Some(48),
             "the keys moved with the boundary"
         );
         assert!(
@@ -4154,7 +3918,6 @@ mod tests {
         let now = keys::boundary(&was, SPAN, 2, keys::Edge::Top, 100);
         reroute(&facts, &mut cut, &[0, 1, 2], &was, &now);
         assert_eq!(Summary::of(&facts, &cut, None).silent, [(101, SPAN.high)]);
-        assert!(!status(&facts, &cut, 105).0);
     }
 
     /// A 6.x key sounds the softest layer whose threshold its velocity reaches, and
@@ -4497,41 +4260,6 @@ mod tests {
         assert!(said.contains("has not reported"), "{said}");
     }
 
-    /// What a struck key says: which root answered it, how far it was shifted, and why
-    /// it was silent where it was.
-    #[test]
-    fn a_struck_key_says_which_root_answered_it() {
-        let facts = facts();
-        let mut plan = plan();
-        let (good, said) = status(&facts, &plan, 61);
-        assert!(good);
-        assert_eq!(said, "C#4 → root C4 · shifted +1 st");
-
-        // With the loudest layer of that root dropped, the next kept one plays.
-        plan.roots.insert((60, LAYERS[0]), false);
-        let (good, said) = status(&facts, &plan, 60);
-        assert!(good, "{said}");
-        assert!(said.ends_with("the loudest layer is dropped, so the next kept layer plays"));
-
-        // With every layer of it dropped, nothing does.
-        for layer in LAYERS {
-            plan.roots.insert((60, layer), false);
-        }
-        let (good, said) = status(&facts, &plan, 60);
-        assert!(!good);
-        assert!(
-            said.contains("every layer of this root is dropped"),
-            "{said}"
-        );
-
-        // A key the trim has cut away answers nothing at all.
-        let mut cut = plan.clone();
-        cut.range = Some(21..=53);
-        let (good, said) = status(&facts, &cut, 72);
-        assert!(!good);
-        assert!(said.contains("no root answers this key"), "{said}");
-    }
-
     #[test]
     fn the_coverage_reading_counts_the_silent_stretches() {
         let facts = facts();
@@ -4567,7 +4295,6 @@ mod tests {
         for row in capability::rows(&CAPABILITIES).filter(|row| row.state == Cap::Editable) {
             let Some(edit) = plan_for(row.name) else {
                 match row.name {
-                    "decode / audition" => {}
                     "replace / add a stroke" => assert!(crate::newproject::Making::FROM_WAVS
                         .contains(&crate::newproject::Making::Piano)),
                     "write to the instrument" => {
@@ -4625,11 +4352,9 @@ mod tests {
         log: Log,
         state: State,
         id: u64,
-        /// What a MIDI controller plays in each frame from here on.
-        played: midi::Played,
     }
 
-    /// What one frame put on screen, and what it asked for.
+    /// What one frame put on screen.
     struct Painted {
         words: Vec<String>,
         /// Where each of `words` was painted.
@@ -4639,18 +4364,9 @@ mod tests {
         /// Every lamp, in the order they were drawn: the trim switches, then one per
         /// lane, then the ones on each root's row.
         lamps: Vec<egui::Rect>,
-        asked: Vec<Ask>,
     }
 
     impl Painted {
-        /// Where `word` was first painted.
-        fn at(&self, word: &str) -> egui::Rect {
-            let found = self.words.iter().position(|said| said == word);
-            let found =
-                found.unwrap_or_else(|| panic!("{word} was never painted: {:?}", self.words));
-            self.rects[found]
-        }
-
         fn said(&self, wanted: &str) -> bool {
             self.words.iter().any(|word| word.contains(wanted))
         }
@@ -4684,7 +4400,6 @@ mod tests {
                 log,
                 state: State::default(),
                 id,
-                played: midi::Played::default(),
             }
         }
 
@@ -4699,7 +4414,15 @@ mod tests {
                 .take(&vec![(path.to_string(), value.to_string())])
                 .expect("the piano knows the field");
             if let Some(plan) = self.state.drafted() {
-                self.state.commit(plan);
+                self.commit(plan);
+            }
+        }
+
+        /// What [`super::super::Document::replan`] does with a plan the library takes.
+        fn commit(&mut self, plan: Plan) {
+            let entity = self.workspace.get(self.id).expect("it is open");
+            if let Some(body) = self.state.commit(entity, plan) {
+                self.workspace.lay_out(self.id, body, &mut self.log);
             }
         }
 
@@ -4711,7 +4434,7 @@ mod tests {
 
         fn awaited(&mut self) -> Applied {
             self.state
-                .awaited(&self.ctx, &self.workspace)
+                .awaited(&self.ctx, &mut self.workspace, &mut self.log)
                 .expect("an apply is in flight")
         }
 
@@ -4720,21 +4443,17 @@ mod tests {
         fn apply(&mut self) -> Applied {
             self.state.start(&self.ctx, self.id, &self.workspace);
             let applied = self.awaited();
-            let made = applied
+            applied
                 .made
-                .as_ref()
+                .clone()
                 .expect("the plan stood")
-                .as_ref()
-                .expect("the library lays out")
-                .clone();
-            self.workspace.replace_bytes(self.id, made, &mut self.log);
+                .expect("the library lays out");
             applied
         }
 
         /// One frame, with `edit` throwing whatever switch a click on its lamp would.
         fn driven(&mut self, events: Vec<egui::Event>, edit: impl FnOnce(&mut Plan)) -> Painted {
             let input = testing::screen(egui::vec2(1100.0, 900.0), events);
-            let mut asked = Vec::new();
             let mut edit = Some(edit);
             let output = testing::run(&self.ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
@@ -4743,15 +4462,18 @@ mod tests {
                     if let Some(edit) = edit.take() {
                         edit(&mut self.state.draft);
                     }
-                    asked = self.state.map(ui, &self.played);
-                    asked.extend(self.state.ui(ui, &[]));
+                    self.state.map(ui);
+                    self.state.ui(ui);
                 });
             });
             // What [`Document::replan`] does with the plan a frame left behind: try it
             // over the baseline, and keep it where the library takes it.
             if let Some(plan) = self.state.drafted() {
-                match check(self.workspace.get(self.id).unwrap(), &plan) {
-                    Ok(()) => self.state.commit(plan),
+                match self
+                    .state
+                    .check(self.workspace.get(self.id).unwrap(), &plan)
+                {
+                    Ok(()) => self.commit(plan),
                     Err(_) => self.state.discard(),
                 }
             }
@@ -4760,7 +4482,6 @@ mod tests {
                 rects: Vec::new(),
                 whites: Vec::new(),
                 lamps: Vec::new(),
-                asked,
             };
             for (shape, _) in testing::shapes(&output) {
                 match shape {
@@ -4815,86 +4536,8 @@ mod tests {
         assert_eq!(painted.whites.len(), 52, "a full piano's white keys");
     }
 
-    /// Clicking a key auditions it: the root that answers it is asked for, and the line
-    /// under the keyboard says what played.
-    #[test]
-    fn a_key_click_asks_for_the_root_that_answers_it_and_says_so() {
-        let mut editor = Editor::new(facts().total * 2);
-        let laid = editor.frame(Vec::new());
-        let at = laid.white(62);
-
-        let struck = editor.frame(testing::click(at));
-        assert_eq!(
-            struck.asked,
-            [Ask::Strike {
-                root: 60,
-                semitones: 2,
-                finger: Finger::Pointer,
-            }],
-            "root C4 answers D4, two semitones up"
-        );
-
-        let after = editor.frame(Vec::new());
-        assert!(
-            after.said("D4 → root C4 · shifted +2 st"),
-            "{:?}",
-            after.words
-        );
-    }
-
-    #[test]
-    fn a_played_chord_asks_for_the_roots_clicks_on_it_would() {
-        let mut editor = Editor::new(facts().total * 2);
-        editor.frame(Vec::new());
-
-        let struck = |note, velocity| Struck { note, velocity };
-        editor.played = midi::Played {
-            struck: vec![struck(60, 118), struck(62, 20)],
-            released: Vec::new(),
-            down: vec![60, 62],
-        };
-        let chord = editor.frame(Vec::new());
-        assert_eq!(
-            chord.asked,
-            [
-                Ask::Strike {
-                    root: 60,
-                    semitones: 0,
-                    finger: Finger::Key(60),
-                },
-                Ask::Strike {
-                    root: 60,
-                    semitones: 2,
-                    finger: Finger::Key(62),
-                },
-            ]
-        );
-
-        editor.played.struck.clear();
-        let held = editor.frame(Vec::new());
-        assert!(held.asked.is_empty(), "a held key strikes once");
-        assert!(
-            held.said("D4 → root C4 · shifted +2 st"),
-            "the line describes the last key struck: {:?}",
-            held.words
-        );
-        assert!(
-            !held.words.iter().any(|word| word.contains("vel")),
-            "a piano strike plays its loudest kept layer whatever the velocity: {:?}",
-            held.words
-        );
-
-        editor.played.down = vec![60];
-        let let_go = editor.frame(Vec::new());
-        assert!(
-            !let_go.said("D4 → root C4 · shifted +2 st"),
-            "a key let go is no longer described: {:?}",
-            let_go.words
-        );
-    }
-
-    /// Clicking a root's cell in the map opens that root's row, with its facts and
-    /// actions.
+    /// Clicking a root's cell in the map opens that root's row, with its facts and its
+    /// Drop.
     #[test]
     fn a_size_cell_click_opens_that_roots_row() {
         let mut editor = Editor::new(facts().total * 2);
@@ -4907,7 +4550,7 @@ mod tests {
         editor.frame(testing::click(at));
         let opened = editor.frame(Vec::new());
         assert!(opened.said("ANSWERS FROM"), "{:?}", opened.words);
-        assert!(opened.said("Audition") && opened.said("Drop this root"));
+        assert!(opened.said("Drop this root"));
         assert_eq!(
             editor.state.view.rows.selected,
             Some(2),
@@ -4986,7 +4629,9 @@ mod tests {
         editor.driven(Vec::new(), |plan| plan.switch_bank(Bank::Release, false));
         let held = editor.workspace.get(editor.id).unwrap();
         assert_eq!(held.bytes, saved, "no body was copied for a switch");
-        assert!(editor.state.pending(editor.id));
+        assert!(editor
+            .state
+            .pending(editor.workspace.get(editor.id).unwrap()));
 
         let said = editor
             .state
@@ -4998,7 +4643,9 @@ mod tests {
 
         // And throwing it back is no edit at all.
         editor.driven(Vec::new(), |plan| plan.switch_bank(Bank::Release, true));
-        assert!(!editor.state.pending(editor.id));
+        assert!(!editor
+            .state
+            .pending(editor.workspace.get(editor.id).unwrap()));
     }
 
     /// The name box holds what a save will write, so typing the stored name back into
@@ -5015,7 +4662,9 @@ mod tests {
             (Some("Wurly 200A".to_string()), None),
             "the box shows what a save would write",
         );
-        assert!(editor.state.pending(editor.id));
+        assert!(editor
+            .state
+            .pending(editor.workspace.get(editor.id).unwrap()));
 
         editor.typed("name", &stored);
         assert_eq!(editor.boxes(), (None, None), "the box is back on the bytes");
@@ -5025,7 +4674,9 @@ mod tests {
             editor.state.plans[&editor.id],
         );
         assert!(
-            !editor.state.pending(editor.id),
+            !editor
+                .state
+                .pending(editor.workspace.get(editor.id).unwrap()),
             "so nothing is left to apply"
         );
     }
@@ -5120,8 +4771,9 @@ mod tests {
 
         let applied = editor.awaited();
         assert_eq!(applied.id, editor.id);
+        assert_eq!(applied.made, Some(Ok(())), "the plan stood and laid out");
         assert_eq!(
-            applied.made.expect("the plan stood").expect("it lays out"),
+            editor.workspace.get(editor.id).unwrap().bytes,
             rebuild(&saved, &editor.state.plans[&editor.id]).unwrap(),
             "what the apply made is what a rebuild from the baseline makes",
         );
@@ -5130,7 +4782,9 @@ mod tests {
             "and the save is let go once the plan is laid out",
         );
         assert!(
-            !editor.state.pending(editor.id),
+            !editor
+                .state
+                .pending(editor.workspace.get(editor.id).unwrap()),
             "the bytes hold the plan now",
         );
     }
@@ -5207,11 +4861,9 @@ mod tests {
         assert!(dropped.acts.is_empty(), "so the save is still waiting");
 
         let applied = editor.awaited();
+        assert_eq!(applied.made, Some(Ok(())), "the second apply lays out");
         assert_eq!(
-            applied
-                .made
-                .expect("the plan stood")
-                .expect("the second apply lays out"),
+            editor.workspace.get(editor.id).unwrap().bytes,
             rebuild(&saved, &wanted).unwrap(),
             "the bytes are of the plan in hand, not the one the job started on",
         );
@@ -5231,7 +4883,12 @@ mod tests {
             .is_none());
 
         editor.driven(Vec::new(), |plan| plan.switch_bank(Bank::Release, true));
-        assert!(!editor.state.pending(editor.id), "the edit is undone");
+        assert!(
+            !editor
+                .state
+                .pending(editor.workspace.get(editor.id).unwrap()),
+            "the edit is undone"
+        );
 
         let applied = editor.awaited();
         assert!(applied.made.is_none(), "the bytes it made are discarded");
@@ -5300,7 +4957,12 @@ mod tests {
 
         editor.state.forget(editor.id);
         assert!(!editor.state.applying(), "nothing is still being laid out");
-        assert!(!editor.state.pending(editor.id), "no plan is left standing");
+        assert!(
+            !editor
+                .state
+                .pending(editor.workspace.get(editor.id).unwrap()),
+            "no plan is left standing"
+        );
         assert!(editor.state.held.is_empty(), "nor anything waiting on one");
     }
 
@@ -5348,139 +5010,45 @@ mod tests {
         assert!(!editor.workspace.get(editor.id).unwrap().is_unsaved());
     }
 
-    /// A library whose audio the codec can read: the same three roots of three attack
-    /// layers, each a short tone.
-    ///
-    /// ⚠️ [`synthetic::Build`] fills its audio spans without coding them, and
-    /// [`npno::codec::decode`] refuses that, so a test about hearing a stroke has to
-    /// code its own.
-    fn coded() -> Vec<u8> {
-        use nord_format::formats::npno::encode::{self, Donor, Options, Recording, Rules};
-
-        let recordings: Vec<Recording> = ROOTS
-            .into_iter()
-            .flat_map(|root| {
-                LAYERS.into_iter().map(move |layer| Recording {
-                    root,
-                    bank: Bank::Attack,
-                    layer,
-                    channels: vec![(0..1024)
-                        .map(|frame| {
-                            let hz = f32::from(root) + f32::from(layer);
-                            ((frame as f32 / hz).sin() * 8_000.0) as i16
-                        })
-                        .collect()],
-                    sustain: None,
-                    under_attack: None,
-                })
-            })
-            .collect();
-        let library = encode::build(
-            &Donor::Rules(Rules::default()),
-            &Options::new("Test Piano"),
-            &recordings,
-        )
-        .expect("the encoder codes the takes");
-        materialize(&library).expect("it lays out")
-    }
-
-    /// Every decode is one stroke: the loudest attack layer of that root the plan keeps,
-    /// and the least recently heard goes once nine of them have been asked for.
     #[test]
-    fn one_root_decodes_one_stroke_and_the_cache_keeps_the_last_eight() {
-        let ctx = egui::Context::default();
-        let mut workspace = Workspace::new(ctx.clone());
-        let mut log = Log::default();
-        let id = workspace.ingest(
-            "Test Piano.npno".into(),
-            Origin::File("Test Piano.npno".into()),
-            coded(),
-            &mut log,
-        );
-        let entity = workspace.get(id).expect("it is open");
-        let mut state = State::default();
-        state.begin(id, entity, &Device::new(ctx).state, None);
+    fn a_saved_lay_out_lets_go_of_the_body_it_was_laid_over_while_another_tab_shows() {
+        let mut editor = Editor::new(facts().total * 2);
+        editor.driven(Vec::new(), |plan| plan.switch_bank(Bank::Release, false));
+        editor.apply();
+        editor.state.leave();
 
-        state.decode(entity, ROOTS[0]).expect("it decodes");
+        editor.state.let_go(&editor.workspace);
         assert_eq!(
-            state.audio.strokes.len(),
+            editor.state.laid.len(),
             1,
-            "one stroke, not one root's worth",
+            "an unsaved lay-out can be taken back"
         );
-        let loudest = state.audio.newest(ROOTS[0]).expect("it is held").0;
-        assert_eq!(loudest, (ROOTS[0], Bank::Attack.code(), LAYERS[0]));
-        assert_eq!(
-            state.sound(ROOTS[0]).expect("it is ready").name,
-            crate::workspace::stroke_wav_name(
-                "Test Piano",
-                ROOTS[0],
-                Bank::Attack.code(),
-                LAYERS[0]
-            ),
-        );
-
-        state.decode(entity, ROOTS[1]).expect("it decodes");
-        assert_eq!(
-            state.audio.newest(ROOTS[0]).map(|held| held.0),
-            Some(loudest),
-            "another root's decode left this one where it was",
-        );
-
-        // Nine strokes: every root's three attack layers, reached by dropping the
-        // louder ones on that root as it goes.
-        let mut plan = state.plans[&id].clone();
-        for root in ROOTS {
-            for layer in LAYERS {
-                state.plans.insert(id, plan.clone());
-                let asked = state.decode(entity, root);
-                assert!(asked.is_ok(), "{root} at layer {layer}: {asked:?}");
-                assert_eq!(
-                    state.audio.newest(root).expect("it is held").0,
-                    (root, Bank::Attack.code(), layer),
-                    "the loudest layer the plan keeps is what plays",
-                );
-                plan.roots.insert((root, layer), false);
-            }
-        }
-        assert_eq!(state.audio.strokes.len(), KEPT_STROKES);
-        assert!(
-            !state.audio.strokes.iter().any(|(held, _)| *held == loudest),
-            "the first stroke asked for is the first to go",
-        );
+        editor.workspace.mark_saved(editor.id);
+        editor.state.let_go(&editor.workspace);
+        assert_eq!(editor.state.laid.len(), 0, "a saved one cannot");
     }
 
-    /// Auditioning a library resting in its file reads that one stroke's range and
-    /// nothing else, and hears what the whole file holds there. Drawing the document
-    /// reads no audio at all.
+    /// A library resting in its file reads its facts from the index, and drawing it reads
+    /// no audio.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn an_audition_of_a_resting_library_reads_exactly_its_strokes_range() {
+    fn a_resting_library_draws_from_its_index_and_reads_no_audio() {
         let dir = testing::Temp::new();
-        let saved = coded();
-        let file = testing::on_disk(&dir, "Test Piano.npno", &saved);
-        let ctx = egui::Context::default();
-        let mut workspace = Workspace::new(ctx.clone());
-        let id = testing::rest(&mut workspace, "Test Piano.npno", file.clone());
-        let entity = workspace.get(id).expect("it is open");
+        let file = testing::on_disk(&dir, "Test Piano.npno", &bytes());
+        let mut editor = Editor::new(facts().total * 2);
+        editor.id = testing::rest(&mut editor.workspace, "Test Piano.npno", file.clone());
+        let entity = editor.workspace.get(editor.id).expect("it is open");
         assert!(entity.bytes.is_empty(), "the library is not held");
 
-        let mut state = State::default();
-        state.begin(id, entity, &Device::new(ctx).state, None);
-        assert!(state.facts().is_some(), "the facts read from the index");
-        assert_eq!(file.take_reads(), [], "drawing it read no audio");
-
-        state.decode(entity, ROOTS[1]).expect("it decodes");
-        let ondisk::Index::Piano(index) = &file.index else {
-            panic!("a piano's index");
-        };
-        let at = loudest(index.library(), &Plan::default(), ROOTS[1]).expect("a stroke");
-        assert_eq!(file.take_reads(), [index.audio_ranges()[at].clone()]);
-        let whole = Source::Held(&saved).decode(at).expect("it decodes whole");
-        assert_eq!(
-            state.sound(ROOTS[1]).expect("it is ready").samples,
-            whole.samples,
-            "the range holds the stroke a whole read finds",
+        editor.frame(Vec::new());
+        editor.state.view.rows.pick(0, false);
+        let drawn = editor.frame(Vec::new());
+        assert!(
+            editor.state.facts().is_some(),
+            "the facts read from the index"
         );
+        assert!(drawn.said("ANSWERS FROM"), "{:?}", drawn.words);
+        assert_eq!(file.take_reads(), [], "drawing it read no audio");
     }
 
     /// A plan over a library resting in its file is checked through the index and never
@@ -5521,73 +5089,6 @@ mod tests {
         let reverted = editor.workspace.get(editor.id).expect("it is open");
         assert!(reverted.rests().is_some(), "it rests in its file still");
         assert!(reverted.bytes.is_empty() && !reverted.is_unsaved());
-    }
-
-    /// An open row draws the waveform of the root's loudest kept stroke and asks for
-    /// the decode itself, once. An edit that leaves the root that stroke keeps the
-    /// waveform; one that removes the stroke asks for the next.
-    #[test]
-    fn an_open_root_asks_for_its_waveform_once_and_again_when_its_stroke_changes() {
-        let mut editor = Editor::of(coded(), u64::from(u32::MAX));
-        editor.frame(Vec::new());
-        editor.state.view.rows.pick(0, false);
-        assert_eq!(
-            editor.frame(Vec::new()).asked,
-            [Ask::Show(ROOTS[0])],
-            "the open row asks for its own stroke",
-        );
-
-        let entity = editor.workspace.get(editor.id).expect("it is open");
-        editor.state.decode(entity, ROOTS[0]).expect("it decodes");
-        let drawn = editor
-            .state
-            .audio
-            .shape(ROOTS[0])
-            .expect("the decode drew it")
-            .as_ref()
-            .expect("the stroke decoded");
-        assert_eq!(drawn.len(), sample::COLUMNS);
-        assert!(
-            editor.frame(Vec::new()).asked.is_empty(),
-            "the waveform is drawn from the cache, not asked for again",
-        );
-
-        editor.driven(Vec::new(), |plan| {
-            plan.name = Some("Renamed".to_string());
-            plan.fine_tune.insert(ROOTS[0], 4);
-            plan.trims
-                .insert((ROOTS[0], Bank::Attack.code(), LAYERS[0]), 6);
-        });
-        let kept = editor.frame(Vec::new());
-        assert!(
-            kept.asked.is_empty() && !kept.said("reading the stroke…"),
-            "a rename, a retune and a trim leave the stroke it was drawn from: {:?}",
-            kept.asked,
-        );
-
-        editor.driven(Vec::new(), |plan| {
-            plan.roots.insert((ROOTS[0], LAYERS[0]), false);
-        });
-        assert_eq!(
-            editor.frame(Vec::new()).asked,
-            [Ask::Show(ROOTS[0])],
-            "the loudest layer it was drawn from is gone",
-        );
-    }
-
-    /// A click on an open row's action wins over the row's pending request for its
-    /// waveform.
-    #[test]
-    fn an_open_rows_action_goes_before_its_request_for_a_waveform() {
-        let mut editor = Editor::of(coded(), u64::from(u32::MAX));
-        editor.frame(Vec::new());
-        editor.state.view.rows.pick(0, false);
-        let waiting = editor.frame(Vec::new());
-        assert!(waiting.said("reading the stroke…"), "{:?}", waiting.words);
-        assert_eq!(waiting.asked, [Ask::Show(ROOTS[0])]);
-
-        let clicked = editor.frame(testing::click(waiting.at("Audition").center()));
-        assert_eq!(clicked.asked, [Ask::Play(ROOTS[0])]);
     }
 
     /// Checking a plan and laying it out are the same edit: the body the borrowed

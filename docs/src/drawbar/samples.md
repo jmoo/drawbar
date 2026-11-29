@@ -15,9 +15,8 @@ recorded, where the sample plays at its original pitch.
    its WAVs. Keep them together.
 4. Open the project and shape the zones (see below).
 5. Choose **Build → .nsmp** at the top. The instrument opens in its own tab.
-   Click keys on either side of a zone boundary to hear where the sound
-   changes.
-6. [Send the instrument](sending.md#sending) when you're ready.
+6. [Send the instrument](sending.md#sync), and play keys on either side of a
+   zone boundary to hear where the sound changes.
 
 The build writes a v2 instrument beside the project and uses the project as it
 is in drawbar, unsaved edits included. A later build gets a numbered name.
@@ -65,13 +64,10 @@ A `.nsmp`, `.nsmp3` or `.nsmp4` file carries its own audio, so you can change
 it without the original WAVs. To keep the original, right-click it and choose
 **Duplicate**, then open the copy.
 
-- **Hear a zone.** Click a key or
-  [play a MIDI controller](overview.md#midi-controllers). The line below the
-  keys names the zone and its pitch shift, or says why a key is silent.
 - **Move a boundary.** Drag the edge of a band above the keys. A hatched range
   has no zone.
-- **Work on one recording.** Open its zone row for the waveform, root, top
-  note, playback and **Save WAV…**.
+- **Work on one recording.** Open its zone row for the root, top note and
+  level.
 - **Balance keys.** In a v2 instrument, the **Per key** section sets level and
   tuning. Drag across a lane, or use its table for one key.
 
@@ -85,8 +81,8 @@ In v2, moving one zone's top also moves the start of the next zone. In v3 and
 v4 you can leave a gap between zones. The **Per key** section is for v2.
 
 Velocity windows are read-only in a finished instrument; change them in the
-source project. When a zone has a velocity window, how hard you strike a MIDI
-key decides whether it plays.
+source project. When a zone has a velocity window, how hard you strike a key
+decides whether it plays.
 
 </details>
 

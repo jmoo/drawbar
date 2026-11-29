@@ -16,9 +16,8 @@ it uses. Use `--raw` for the full decoded values. If any input fails to parse,
 `inspect` exits with a nonzero status.
 
 `verify` checks a round trip in memory and reports the first differing byte
-if the check fails. Use `nord piano verify --deep grand.npno` or
-`nord sample verify --deep pad.nsmp` to check the encoded recordings too.
-The general `verify` command can't round-trip ZIP bundles or backups.
+if the check fails. The general `verify` command can't round-trip ZIP bundles
+or backups.
 
 ## Find the piano or sample a program needs
 
@@ -55,7 +54,9 @@ nord bundle unpack gig.ne5pbundle -o gig
 nord bundle pack gig -o revised.ne5pbundle
 ```
 
-Without a manifest, `pack` makes one listing which songs use which programs.
+Without a manifest, `pack` makes one listing which songs use which programs and
+which programs use which pianos and samples.
 `inspect` and `unpack` read the uncompressed bundles Nord Sound Manager writes.
-A compressed or damaged entry, repeated name or path outside the folder is
-refused. [Supported bundle formats](../getting-started/support.md#files).
+A compressed or damaged entry, repeated name, path outside the folder, or
+missing or unreadable `meta.xml` is refused, and `unpack` then writes nothing.
+[Supported bundle formats](../getting-started/support.md#files).

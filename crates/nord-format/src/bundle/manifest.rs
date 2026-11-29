@@ -7,7 +7,9 @@
 //! fixed down to the whitespace, and anything else is refused, so a read manifest
 //! writes back byte for byte.
 
-use crate::error::ParseError;
+use crate::bundle::archive::{copy_member, ArchiveError, Directory};
+use crate::error::{try_with_capacity, Error, ParseError};
+use std::io::{Read, Seek};
 
 /// The manifest's archive path.
 pub const PATH: &str = "meta.xml";
@@ -106,12 +108,79 @@ impl Manifest {
     }
 }
 
+/// Whether an archive holding members named `names` must carry a manifest: it holds an
+/// Electro 5 file, by its `.ne5*` extension. A drum bank, or another model's bundle or
+/// backup, is read without one.
+///
+/// ⚠️ `meta.xml` is shared across product families; only `.ne5*` members identify an
+/// Electro 5 archive.
+pub fn required<'a>(mut names: impl Iterator<Item = &'a str>) -> bool {
+    names.any(|name| {
+        std::path::Path::new(name)
+            .extension()
+            .is_some_and(|e| e.to_string_lossy().starts_with("ne5"))
+    })
+}
+
+/// Refuses an archive with no member but its manifest, and an archive whose manifest is
+/// [`required`] and missing, or is neither one [`Manifest::parse`] reads nor a
+/// [backup's](is_backup). A member the manifest does not name is let be: a bundle's
+/// names only the members with dependencies, and what they depend on.
+pub fn check(r: &mut (impl Read + Seek), directory: &Directory) -> Result<(), Error> {
+    let names = directory
+        .members
+        .iter()
+        .map(|member| member.entry.name.as_str());
+    if names.clone().all(|name| name == PATH) {
+        return Err(ArchiveError::Empty.into());
+    }
+    if !required(names) {
+        return Ok(());
+    }
+    let member = directory
+        .get(PATH)
+        .ok_or_else(|| ParseError::AssertFail(format!("the archive has no {PATH}")))?;
+    let mut bytes = try_with_capacity(member.entry.size as usize, "bytes")?;
+    copy_member(r, member, &mut bytes)?;
+    if !is_backup(&bytes) {
+        Manifest::parse(&bytes)?;
+    }
+    Ok(())
+}
+
+/// Whether `bytes` is the manifest a backup carries in place of a bundle's: an XML 1.0
+/// declaration, UTF-8 if it names an encoding, then one empty `<backup>` element, each
+/// on a line of its own. The element's attributes are parsed as a bundle's are, each
+/// name at most once, and their values are not read.
+///
+/// Inferred from specimens; not confirmed on hardware.
+pub fn is_backup(bytes: &[u8]) -> bool {
+    let Ok(mut rest) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let declared = match element(&mut rest, "<?xml", "?>\n").as_deref() {
+        Ok([("version", version)]) => version == "1.0",
+        Ok([("version", version), ("encoding", encoding)]) => {
+            version == "1.0" && encoding.eq_ignore_ascii_case("UTF-8")
+        }
+        _ => false,
+    };
+    let Ok(attributes) = element(&mut rest, "<backup", "/>\n") else {
+        return false;
+    };
+    let mut names: Vec<_> = attributes.iter().map(|(name, _)| *name).collect();
+    names.sort_unstable();
+    let distinct = names.windows(2).all(|pair| pair[0] != pair[1]);
+    declared && distinct && rest.is_empty()
+}
+
 fn malformed(what: &str) -> ParseError {
     ParseError::AssertFail(format!("meta.xml: {what}"))
 }
 
 /// The `(name, value)` attributes of the element `rest` starts with, after `open`, up to
-/// `close`. Each attribute is one space, a name, `="`, a value and `"`.
+/// `close`. Each attribute is one space, a name of ASCII letters, digits and `_`, `="`, a
+/// value and `"`.
 fn element<'a>(
     rest: &mut &'a str,
     open: &str,
@@ -125,6 +194,9 @@ fn element<'a>(
         let (name, after) = after
             .split_once("=\"")
             .ok_or_else(|| malformed("an attribute without a quoted value"))?;
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return Err(malformed("a malformed attribute name"));
+        }
         let (value, after) = after
             .split_once('"')
             .ok_or_else(|| malformed("an unterminated attribute"))?;

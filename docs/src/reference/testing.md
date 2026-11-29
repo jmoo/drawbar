@@ -84,6 +84,22 @@ Each test writes only to the last vacant slots of bank 1 and deletes only names
 it gave, and the last test checks that every class holds what it held when the
 run started.
 
+A second suite, `crates/drawbar/src/device/links_on_hardware.rs`, checks links
+between library files and program slots on an Electro 5: copies, sends, saves,
+moves, slots changed or emptied on the panel, files whose header names
+their slot, and the piano and sample a program plays. Run it the same way:
+
+```sh
+DRAWBAR_HARDWARE=1 cargo test -p drawbar --lib device::links_on_hardware -- --ignored --test-threads=1 --nocapture
+```
+
+It writes to programs 7:6 and 7:44, which must be empty when it starts, to
+programs 8:1 to 8:12, which it reads first with nord-cli and puts back, and to
+one empty sample slot under a name starting `drawbar-hw-`. Every test restores
+them when it ends. `DRAWBAR_HARDWARE_NORD` names nord-cli's binary as for the
+first suite, and `DRAWBAR_HARDWARE_SMALL_SAMPLE` names the sample file it sends; it
+defaults to the demo `drawbar-pad.nsmp` fixture.
+
 ## In the browser
 
 `crates/drawbar/tests/web.rs` runs the browser's library through its worker: in
@@ -141,6 +157,23 @@ with `DRAWBAR_TEST_FOLDER` giving the test folders what a browser's can do:
 `browser` renames files but no folder and flushes nothing, as a browser's own
 storage or a folder picked in Chrome, and `copying` renames nothing, as a folder
 picked in Brave. The default, `desktop`, does what the disk reports.
+
+drawbar's walks put two or three drawbars on one library folder, or on copies that a
+simulated sync keeps in step, and take seeded random steps. After each step they
+check that an edit not yet saved stays with its asset, that another drawbar's save
+under an unsaved edit asks whose to keep, that Take theirs and Keep both do what
+they say, and that questions end and an answered one is not asked again. About one
+change in three is undone and redone at once, to check that Undo and Redo of it are
+offered. When a walk chooses Undo or Redo, it checks that the Edit menu offers and
+names the step its history holds, and that Undo stops once every step is undone. On
+copies, they also check that sync settles and that only a log's writer changes it.
+Each test fails if its own seeds never evaluate one of those checks. `UNHELD` in
+`crates/drawbar/src/store/tests/walk.rs` lists the checks the library does not pass
+yet: a walk notes their failures and goes on, and `--nocapture` prints the first
+failure of each. A failed walk ends with the command that walks it again.
+`DRAWBAR_WALK_SEEDS=1..=500` runs the walks from each seed in the range, and the
+ignored test `every_unheld_check_still_fails_in_some_walk` names a listed check that
+no walk fails.
 
 `nix build .#nord.all-corpus` runs every suite against the pinned private corpus,
 and `.#nord.<crate>-corpus` runs one crate's. `.#nord.all-corpus-full` uses the
