@@ -5096,14 +5096,11 @@ mod tests {
         let mut open = Open::file("Test Piano.npno", piano_bytes());
         rename_with_an_x(&mut open);
         let (ctx, id) = (open.ctx.clone(), open.id);
-        let waiting = open.document.settle(
-            &ctx,
-            vec![crate::browser::Act::Export(id)],
-            &mut open.workspace,
-            &open.queue,
-            &mut open.log,
-        );
-        assert!(waiting.is_empty(), "the export waits for the lay-out");
+        // ⚠️ Not through `settle`, which polls the lay-out and may take its answer
+        // before the body is replaced.
+        let export = crate::browser::Act::Export(id);
+        let held = open.document.piano.hold(&ctx, export, &open.workspace);
+        assert_eq!(held, None, "the export waits for the lay-out");
         open.workspace
             .replace_bytes(id, three_root_piano(), Cause::Follow, &mut open.log);
         let applied = open
@@ -5133,17 +5130,56 @@ mod tests {
         let id = open.id;
         open.act(vec![crate::browser::Act::DuplicateLocal(id)]);
         let ctx = open.ctx.clone();
-        let applied = open
+        // The lay-out may have answered inside that settle, which polls it.
+        if let Some(applied) = open
             .document
             .piano
             .awaited(&ctx, &mut open.workspace, &mut open.log)
-            .expect("the duplicate waits for the lay-out");
-        let acts = open
-            .document
-            .put_back(applied, &mut open.workspace, &mut open.log);
-        open.act(acts);
+        {
+            let acts = open
+                .document
+                .put_back(applied, &mut open.workspace, &mut open.log);
+            open.act(acts);
+        }
 
         assert_eq!(copies(&open), ["XTest Piano"]);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn removing_or_restoring_a_piano_leaves_a_library_switch_waiting_on_its_lay_out_to_run() {
+        use crate::browser::Act;
+
+        let switch = || Act::OpenLibrary("/elsewhere".into());
+        let lets_go = [
+            |id| Act::Remove(id),
+            |id| Act::Restore {
+                id,
+                bytes: piano_bytes(),
+            },
+        ];
+        for act in lets_go {
+            let mut open = Open::file("Test Piano.npno", piano_bytes());
+            rename_with_an_x(&mut open);
+            let Open {
+                ctx,
+                document,
+                workspace,
+                queue,
+                log,
+                id,
+                ..
+            } = &mut open;
+            let held = document.piano.hold(ctx, switch(), workspace);
+            assert_eq!(held, None, "the switch waits for the lay-out");
+
+            let mut ran = document.settle(ctx, vec![act(*id)], workspace, queue, log);
+            if let Some(applied) = document.piano.awaited(ctx, workspace, log) {
+                ran.extend(document.put_back(applied, workspace, log));
+            }
+            assert!(ran.contains(&switch()), "the switch runs: {ran:?}");
+            assert!(ran.contains(&act(*id)), "and so does the act: {ran:?}");
+        }
     }
 
     /// The library folder a piano library held in memory is saved into, as the store

@@ -1659,14 +1659,17 @@ impl State {
         self.folded.remove(&id);
     }
 
-    /// Forget this document's plan, and anything waiting on it.
+    /// Forget this document's plan, and every act waiting for its lay-out that carries
+    /// it. Any other act waiting for that lay-out runs once it answers.
     ///
     /// ⚠️ Only the document being drawn loses its draft and its facts: forgetting
     /// another document's plan must not close the open one.
     pub fn forget(&mut self, id: u64) {
         self.unplan(id);
-        self.held.retain(|(held, _)| *held != id);
-        if self.job.as_ref().is_some_and(|job| job.id == id) {
+        self.held
+            .retain(|(held, act)| *held != id || waits_on(act) != Some(id));
+        let awaited = self.held.iter().any(|(held, _)| *held == id);
+        if !awaited && self.job.as_ref().is_some_and(|job| job.id == id) {
             self.job = None;
         }
         if self.open.as_ref().is_some_and(|open| open.id == id) {
