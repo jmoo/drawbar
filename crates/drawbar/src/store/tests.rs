@@ -1184,6 +1184,21 @@ fn a_rescue_a_read_only_library_cannot_take_stays_and_is_offered() {
 }
 
 #[test]
+fn a_rescue_that_names_its_occupant_still_says_which_slot_it_came_off() {
+    let (root, _later) = newer_drawbar_wrote();
+    fs::create_dir_all(rescued(&root)).unwrap();
+    let name = "nord-rescued-1-4 (Grand).npno";
+    fs::write(rescued(&root).join(name), a_rescue()).unwrap();
+    let mut second = Session::open(&root);
+    let acts = second.bench.browser.answer("Discard");
+    let [crate::browser::Act::Rescue(rescue, _)] = acts.as_slice() else {
+        panic!("{acts:?} is not one rescue's act")
+    };
+    assert_eq!(rescue.name, name);
+    assert_eq!(rescue.slot, Some(Location::from_user(1, 4)));
+}
+
+#[test]
 fn a_copy_off_a_slot_still_says_which_once_reopened() {
     let (root, fetched) = (Temp::new(), Temp::new());
     let program = Fresh::Program.bytes().unwrap();

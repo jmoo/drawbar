@@ -1089,23 +1089,20 @@ fn matchable(entity: &LocalEntity) -> Option<(ObjectClass, u32)> {
     Some((home(entity)?, entity.saved.crc32()?))
 }
 
-/// The name a write gives its slot: an asset's name without its format suffix, and
-/// `None` for a blank name.
+/// The name a write gives its slot, as `nord put` names it: the name a rescue's file name
+/// carries, else an asset's name without its format suffix, and `None` for a blank name.
 pub(crate) fn slot_label(name: &str) -> Option<String> {
     // Application bound; the instrument's maximum is unknown.
     const LONGEST: usize = 64;
 
-    let mut label = name.trim();
-    if let Some((stem, tag)) = label.rsplit_once('.') {
-        // A format tag, not a name that happens to hold a dot: `Bass 2.0` keeps its `0`.
-        let is_tag = (2..=5).contains(&tag.len())
-            && tag.chars().all(|c| c.is_ascii_alphanumeric())
-            && tag.chars().any(|c| c.is_ascii_alphabetic());
-        if is_tag && !stem.trim().is_empty() {
-            label = stem;
-        }
-    }
-    let label = label.trim();
+    let name = name.trim();
+    let rescued = nord_usb::envelope::Rescued::parse(name)
+        .map(|rescued| rescued.name)
+        .filter(|carried| !carried.is_empty());
+    let label = rescued
+        .as_deref()
+        .unwrap_or_else(|| without_tag(name))
+        .trim();
     if label.is_empty() {
         return None;
     }
@@ -1114,6 +1111,21 @@ pub(crate) fn slot_label(name: &str) -> Option<String> {
         .rev()
         .find(|end| label.is_char_boundary(*end))?;
     Some(label[..end].trim_end().to_string())
+}
+
+fn without_tag(name: &str) -> &str {
+    match name.rsplit_once('.') {
+        // A format tag, not a name that happens to hold a dot: `Bass 2.0` keeps its `0`.
+        Some((stem, tag))
+            if (2..=5).contains(&tag.len())
+                && tag.chars().all(|c| c.is_ascii_alphanumeric())
+                && tag.chars().any(|c| c.is_ascii_alphabetic())
+                && !stem.trim().is_empty() =>
+        {
+            stem
+        }
+        _ => name,
+    }
 }
 
 /// The slot a class whose slots report no checksum is matched to.
@@ -2049,6 +2061,27 @@ mod tests {
             label(".ne5p").as_deref(),
             Some(".ne5p"),
             "a bare tag is kept as the name"
+        );
+    }
+
+    #[test]
+    fn a_rescue_names_its_slot_as_nord_put_does() {
+        let label = |name: &str| slot_label(name);
+        assert_eq!(
+            label("nord-rescued-1-4 (Grand).ne5p").as_deref(),
+            Some("Grand")
+        );
+        assert_eq!(
+            label("nord-rescued-1-4 (Grand) 2.npno").as_deref(),
+            Some("Grand")
+        );
+        assert_eq!(
+            label("nord-rescued-1-4 (Mix.v2).ne5p").as_deref(),
+            Some("Mix.v2")
+        );
+        assert_eq!(
+            label("nord-rescued-1-4.ne5p").as_deref(),
+            Some("nord-rescued-1-4")
         );
     }
 
