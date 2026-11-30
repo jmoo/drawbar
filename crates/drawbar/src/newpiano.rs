@@ -327,12 +327,53 @@ impl Found {
 pub struct Row {
     pub said: String,
     pub bad: bool,
+    /// Whether its hit stood too little over the noise to be kept, so it is copied in
+    /// unmarked.
+    #[serde(default)]
+    pub quiet: bool,
 }
 
 impl Row {
     fn good(said: String) -> Row {
-        Row { said, bad: false }
+        Row {
+            said,
+            bad: false,
+            quiet: false,
+        }
     }
+
+    /// The row of a file whose loudest hit stood `over_db` over the noise, too little.
+    fn quiet(over_db: f64) -> Row {
+        Row {
+            said: format!("too quiet, only {over_db:.0} dB over noise: {UNMARKED}"),
+            bad: false,
+            quiet: true,
+        }
+    }
+}
+
+/// How far over the noise the loudest of `plan`'s hits left out as too quiet stood,
+/// where one was.
+fn loudest_too_quiet(plan: &Plan) -> Option<f64> {
+    (plan.hits.iter())
+        .filter_map(|p| match p.fate {
+            Fate::TooQuiet { over_db } => Some(over_db),
+            _ => None,
+        })
+        .reduce(f64::max)
+}
+
+/// The line above Create where `quiet` of the `count` files were too quiet to mark, and
+/// how Detect in the project's tab finds more at a lower limit.
+fn quiet_said(quiet: usize, count: usize) -> Option<String> {
+    (quiet > 0).then(|| {
+        format!(
+            "{quiet} of {count} hits have insufficient gain above a default {:.0} dB noise \
+             threshold; run Detect again in the project's tab at a lower limit to find more \
+             hits.",
+            plan::MIN_SNR_DB
+        )
+    })
 }
 
 impl Work for ReadSet {
@@ -502,6 +543,7 @@ fn found_each(files: &[(String, Vec<u8>)], have: Option<Have>, progress: &Progre
     let unread = |why: &str| Row {
         said: format!("did not read: {why}"),
         bad: true,
+        quiet: false,
     };
     let is_stroke = |i: usize| {
         let (path, bytes) = &files[i];
@@ -753,11 +795,10 @@ fn taken(plan: &Plan, layer: Option<(usize, usize)>) -> Row {
     let (Some((&low, _)), Some((&high, _))) =
         (per_note.first_key_value(), per_note.last_key_value())
     else {
-        let quiet = (plan.hits.iter()).any(|p| matches!(p.fate, Fate::TooQuiet { .. }));
-        return Row::good(match quiet {
-            true => format!("too quiet: {UNMARKED}"),
-            false => format!("no note found: {UNMARKED}"),
-        });
+        return match loudest_too_quiet(plan) {
+            Some(over_db) => Row::quiet(over_db),
+            None => Row::good(format!("no note found: {UNMARKED}")),
+        };
     };
     let mut said = format!("detected {}", notes_span(per_note.len(), low, high));
     said.push_str(&layers_each(per_note.values().copied()));
@@ -803,14 +844,10 @@ fn struck(planned: &set::Planned, files: &[(String, Vec<u8>)]) -> Row {
             unmarked(format!("{}, more takes than layers", note::name(*note)))
         }
         Some(Placed::NoPitch) => unmarked("no note found".to_string()),
-        None => {
-            let quiet = (set::loudest(&planned.plan))
-                .is_some_and(|p| matches!(p.fate, Fate::TooQuiet { .. }));
-            match quiet {
-                true => unmarked("too quiet".to_string()),
-                false => unmarked("no note found".to_string()),
-            }
-        }
+        None => match set::loudest(&planned.plan).map(|p| &p.fate) {
+            Some(Fate::TooQuiet { over_db }) => Row::quiet(*over_db),
+            _ => unmarked("no note found".to_string()),
+        },
     }
 }
 
@@ -942,6 +979,16 @@ pub fn dialog(
         if let (Some(why), false) = (&refusal, reading) {
             ui.add_space(4.0);
             ui.label(egui::RichText::new(why).color(crate::app::bad(ui.visuals())));
+        }
+        let quiet = (setup.found.as_ref())
+            .filter(|_| !reading && refusal.is_none())
+            .and_then(|found| {
+                let quiet = found.rows.iter().filter(|row| row.quiet).count();
+                quiet_said(quiet, found.rows.len())
+            });
+        if let Some(said) = quiet {
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(said).small().weak());
         }
         ui.add_space(8.0);
         ui.separator();
@@ -1140,8 +1187,31 @@ pub(crate) mod tests {
             ("Organ-02.wav", take(&[(55, -70.0)])),
         ]);
         let found = super::found(&files, Some(Have::PerNote), &Progress::default());
-        assert_eq!(said(&found)[1], "too quiet: left unmarked");
+        let quiet = &found.rows[1];
+        assert!(quiet.quiet && !found.rows[0].quiet);
+        let over = (quiet.said.strip_prefix("too quiet, only "))
+            .and_then(|rest| rest.strip_suffix(" dB over noise: left unmarked"))
+            .and_then(|db| db.parse::<f64>().ok());
+        assert!(
+            over.is_some_and(|db| db < plan::MIN_SNR_DB),
+            "says how far over the noise: {}",
+            quiet.said
+        );
         assert_eq!(found.notes, [None, Some(55)]);
+    }
+
+    /// The line above Create counts the WAVs too quiet to mark, says they are copied in
+    /// all the same, and where to find them; none where every one is marked.
+    #[test]
+    fn the_line_above_create_counts_the_wavs_too_quiet_to_mark() {
+        assert_eq!(
+            quiet_said(45, 69).as_deref(),
+            Some(
+                "45 of 69 hits have insufficient gain above a default 54 dB noise threshold; \
+                 run Detect again in the project's tab at a lower limit to find more hits."
+            )
+        );
+        assert_eq!(quiet_said(0, 69), None);
     }
 
     /// ⚠️ A take of the same level is kept as a layer where the names show one series.
