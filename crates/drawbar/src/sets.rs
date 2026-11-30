@@ -132,6 +132,9 @@ struct Open {
     reading: BTreeMap<u64, Outline>,
     /// Why a WAV did not read.
     failed: Option<String>,
+    /// The WAVs that did not read, each by the stamp of the bytes that did not: left out
+    /// of the overview until they change.
+    unreadable: BTreeMap<u64, u64>,
     /// A hit standing this little over the floor is skipped, in dB.
     limit: f64,
     /// Whether Detect waits for the user to confirm it may replace the set's hits.
@@ -148,6 +151,7 @@ impl Default for Open {
             overview: None,
             reading: BTreeMap::new(),
             failed: None,
+            unreadable: BTreeMap::new(),
             limit: drawbar_format::take::plan::MIN_SNR_DB,
             asking: false,
             detecting: None,
@@ -184,50 +188,13 @@ impl Sets {
         let wavs = wavs_in(&dir, workspace);
         ui.add_space(8.0);
         open.row(ui, &dir, &wavs, workspace, log, acts);
-        let stamp = |id: &u64| workspace.get(*id).map(|entity| entity.stamp);
-        let current = |outline: &Outline| {
-            wavs.contains(&outline.id) && stamp(&outline.id) == Some(outline.stamp)
-        };
-        if let Some(overview) = open.overview.take() {
-            let fresh =
-                overview.outlines().len() == wavs.len() && overview.outlines().iter().all(current);
-            match fresh {
-                true => open.overview = Some(overview),
-                false => {
-                    open.reading = (overview.into_outlines().into_iter())
-                        .map(|outline| (outline.id, outline))
-                        .collect()
-                }
-            }
-        }
-        if open.overview.is_none() {
-            open.reading.retain(|_, outline| current(outline));
-            let missing = wavs.iter().find(|id| !open.reading.contains_key(id));
-            match missing.and_then(|id| workspace.get(*id)) {
-                Some(entity) => {
-                    // ⚠️ Nothing reads a WAV in the background: what shows it asks.
-                    if entity.unread() {
-                        workspace.hurry(entity.id);
-                    }
-                    let entity = missing.and_then(|id| workspace.get(*id))?;
-                    match Outline::read(entity) {
-                        Some(Ok(outline)) => {
-                            open.reading.insert(outline.id, outline);
-                        }
-                        Some(Err(why)) => {
-                            open.failed = Some(format!("{} did not read: {why}", entity.name))
-                        }
-                        None => {}
-                    }
-                    ui.label(format!("Reading {} of {}", open.reading.len(), wavs.len()));
-                    ui.ctx().request_repaint();
-                    return None;
-                }
-                None => {
-                    let outlines = std::mem::take(&mut open.reading).into_values().collect();
-                    open.overview = Some(Overview::of(outlines));
-                }
-            }
+        if !open.refresh(&wavs, workspace) {
+            let read = (wavs.iter())
+                .filter(|id| open.reading.contains_key(id) || open.unreadable.contains_key(id))
+                .count();
+            ui.label(format!("Reading {read} of {}", wavs.len()));
+            ui.ctx().request_repaint();
+            return None;
         }
         if let Some(why) = &open.failed {
             ui.colored_label(crate::app::bad(ui.visuals()), why);
@@ -259,7 +226,78 @@ impl Sets {
 }
 
 impl Open {
-    /// The set's row: Detect, "Skip hits [54 dB] or less over noise", and Build piano
+    /// Bring the overview up to date with `wavs` as they are now, and say whether it is
+    /// ready to draw. A WAV whose bytes changed, as an edit or Detect changes them, is
+    /// read again at once and the overview made again with its zoom kept, so it never
+    /// leaves the screen; at first, the WAVs are read one a frame.
+    fn refresh(&mut self, wavs: &[u64], workspace: &Workspace) -> bool {
+        let stamp = |id: u64| workspace.get(id).map(|entity| entity.stamp);
+        let current = |outline: &Outline| {
+            wavs.contains(&outline.id) && stamp(outline.id) == Some(outline.stamp)
+        };
+        self.unreadable.retain(|id, at| stamp(*id) == Some(*at));
+        let fresh = |overview: &Overview, unreadable: &BTreeMap<u64, u64>| {
+            overview.outlines().iter().all(current)
+                && (wavs.iter()).all(|id| {
+                    unreadable.contains_key(id)
+                        || overview.outlines().iter().any(|outline| outline.id == *id)
+                })
+        };
+        let view = match self.overview.take() {
+            Some(overview) if fresh(&overview, &self.unreadable) => {
+                self.overview = Some(overview);
+                return true;
+            }
+            Some(overview) => {
+                let view = overview.view.clone();
+                self.reading = (overview.into_outlines().into_iter())
+                    .map(|outline| (outline.id, outline))
+                    .collect();
+                Some(view)
+            }
+            None => None,
+        };
+        self.reading.retain(|_, outline| current(outline));
+        let missing: Vec<u64> = (wavs.iter().copied())
+            .filter(|id| !self.reading.contains_key(id) && !self.unreadable.contains_key(id))
+            .collect();
+        // Made again over an overview on screen, every changed WAV is read now; at first,
+        // one a frame, so the frame keeps its pace and says how far it is.
+        let now = match view {
+            Some(_) => missing.len(),
+            None => missing.len().min(1),
+        };
+        for id in &missing[..now] {
+            let Some(entity) = workspace.get(*id) else {
+                continue;
+            };
+            match Outline::read(entity) {
+                Some(Ok(outline)) => {
+                    self.reading.insert(outline.id, outline);
+                }
+                Some(Err(why)) => {
+                    self.failed = Some(format!("{} did not read: {why}", entity.name));
+                    self.unreadable.insert(entity.id, entity.stamp);
+                }
+                // ⚠️ Nothing reads a WAV in the background: what shows it asks.
+                None => workspace.hurry(entity.id),
+            }
+        }
+        let done = (wavs.iter())
+            .all(|id| self.reading.contains_key(id) || self.unreadable.contains_key(id));
+        if !done {
+            return false;
+        }
+        let outlines = std::mem::take(&mut self.reading).into_values().collect();
+        let mut overview = Overview::of(outlines);
+        if let Some(view) = view {
+            overview.view = view;
+        }
+        self.overview = Some(overview);
+        true
+    }
+
+    /// The set's row: "Skip hits [54 dB] or less over noise", then Detect, and Build piano
     /// library…, as a take's row has them, over the set's WAVs `wavs` in `dir`; and
     /// under it what the last Detect found.
     fn row(
@@ -279,6 +317,20 @@ impl Open {
             .is_some_and(|overview| overview.outlines().iter().any(Outline::marks_a_hit));
         let quiet = crate::app::caption(ui.visuals());
         ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Skip hits").color(quiet))
+                .on_hover_text(crate::document::SKIP_HINT);
+            ui.add(
+                egui::DragValue::new(&mut self.limit)
+                    .range(0.0..=90.0)
+                    .speed(0.5)
+                    .fixed_decimals(0)
+                    .suffix(" dB"),
+            )
+            .on_hover_text(crate::document::SKIP_HINT);
+            ui.label(egui::RichText::new("or less over noise").color(quiet))
+                .on_hover_text(crate::document::SKIP_HINT);
+            // Set how quiet a hit may be, then Detect.
+            ui.add_space(8.0);
             let label = match &self.detecting {
                 Some((_, _, said)) if !said.is_empty() => format!("{said}…"),
                 Some(_) => "Detecting…".to_string(),
@@ -294,20 +346,7 @@ impl Open {
                     false => self.start(dir, wavs, workspace),
                 }
             }
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new("Skip hits").color(quiet))
-                .on_hover_text(crate::document::SKIP_HINT);
-            ui.add(
-                egui::DragValue::new(&mut self.limit)
-                    .range(0.0..=90.0)
-                    .speed(0.5)
-                    .fixed_decimals(0)
-                    .suffix(" dB"),
-            )
-            .on_hover_text(crate::document::SKIP_HINT);
-            ui.label(egui::RichText::new("or less over noise").color(quiet))
-                .on_hover_text(crate::document::SKIP_HINT);
-            ui.add_space(8.0);
+            ui.add_space(24.0);
             let why = match marked {
                 true => "opens New ▸ Piano library with the set's WAVs in it, as they are now",
                 false => "Detect first, or mark the WAVs' hits by hand",

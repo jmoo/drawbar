@@ -969,7 +969,8 @@ pub(super) fn times(ui: &mut egui::Ui, rect: egui::Rect, shown: Range<f64>, rate
     let x = |frame: f64| rect.left() + ((frame - shown.start) / span) as f32 * rect.width();
     let step = step(span / rate);
     let places = decimals(step);
-    let mut tick = (shown.start / rate / step).ceil() * step;
+    // A view running before the take shows white space there, and no time before 0:00.
+    let mut tick = (shown.start.max(0.0) / rate / step).ceil() * step;
     while tick * rate <= shown.end {
         ui.painter().text(
             egui::pos2(x(tick * rate), row.top()),

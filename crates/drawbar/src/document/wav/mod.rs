@@ -895,18 +895,18 @@ impl State {
 }
 
 impl State {
-    /// Pick the take's first hit, where it marks one and nothing is picked.
+    /// Pick the take's first hit where nothing is picked, or where it marks none, its
+    /// first frame: a WAV Detect left unmarked still shows close up, to add a hit to.
     pub(crate) fn pick_first(&mut self) {
         if self.view.picked.is_some() || self.view.place.is_some() {
             return;
         }
-        let first = self
-            .read
-            .marked
-            .as_ref()
-            .ok()
-            .and_then(|marked| marked.order().first().copied());
-        self.view.picked = first;
+        let first =
+            (self.read.marked.as_ref().ok()).and_then(|marked| marked.order().first().copied());
+        (self.view.picked, self.view.place) = match first {
+            Some(hit) => (Some(hit), None),
+            None => (None, Some(0)),
+        };
     }
 
     /// Pick a hit, or a place to add one, as a click in the set's overview asks.

@@ -85,6 +85,9 @@ pub enum ThemeChoice {
     Dark,
 }
 
+/// How far a set tab's contents sit in from the card's left edge, in points.
+const SET_INSET: i8 = 6;
+
 impl ThemeChoice {
     /// Where the choice is kept between sessions.
     pub(crate) const KEY: &'static str = "drawbar.theme";
@@ -1438,42 +1441,60 @@ impl DrawbarApp {
                         ));
                     }
                     Spot::Document(id) => self.open_document(ui_, id, acts),
-                    Spot::Set { folder, picked } => {
-                        let folders = &self.browser.folders;
-                        let chosen = self.sets.ui(
-                            ui_,
-                            folder,
-                            picked,
-                            self.document.hit_of(picked),
-                            &mut self.workspace,
-                            folders,
-                            &mut self.log,
-                            acts,
-                        );
-                        if let Some((wav, pick)) = chosen {
-                            self.tabs.open_set(folder, wav);
-                            self.document.pick(wav, pick);
-                            ui_.ctx().request_repaint();
-                        }
-                        ui_.separator();
-                        self.document.in_set = true;
-                        self.open_document(ui_, picked, acts);
-                        self.document.in_set = false;
-                        if let Some(forward) = self.document.take_step() {
-                            if let Some(wav) = self.sets.beside(folder, picked, forward) {
-                                let pick = match forward {
-                                    true => crate::document::overview::Pick::First,
-                                    false => crate::document::overview::Pick::Last,
-                                };
-                                self.tabs.open_set(folder, wav);
-                                self.document.pick(wav, pick);
-                                ui_.ctx().request_repaint();
-                            }
-                        }
-                    }
+                    Spot::Set { folder, picked } => self.set_tab(ui_, folder, picked, acts),
                 }
                 crate::shell::round_off(ui, rect);
             });
+    }
+
+    /// A set tab: the set's row and overview over the picked WAV's hit editor, a few
+    /// points in from the card's edge so nothing drawn at a lane's start is cut off.
+    fn set_tab(
+        &mut self,
+        ui: &mut egui::Ui,
+        folder: u64,
+        picked: u64,
+        acts: &mut Vec<browser::Act>,
+    ) {
+        let margin = egui::Margin {
+            left: SET_INSET,
+            right: 0,
+            top: 0,
+            bottom: 0,
+        };
+        egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+            let folders = &self.browser.folders;
+            let chosen = self.sets.ui(
+                ui,
+                folder,
+                picked,
+                self.document.hit_of(picked),
+                &mut self.workspace,
+                folders,
+                &mut self.log,
+                acts,
+            );
+            if let Some((wav, pick)) = chosen {
+                self.tabs.open_set(folder, wav);
+                self.document.pick(wav, pick);
+                ui.ctx().request_repaint();
+            }
+            ui.separator();
+            self.document.in_set = true;
+            self.open_document(ui, picked, acts);
+            self.document.in_set = false;
+            if let Some(forward) = self.document.take_step() {
+                if let Some(wav) = self.sets.beside(folder, picked, forward) {
+                    let pick = match forward {
+                        true => crate::document::overview::Pick::First,
+                        false => crate::document::overview::Pick::Last,
+                    };
+                    self.tabs.open_set(folder, wav);
+                    self.document.pick(wav, pick);
+                    ui.ctx().request_repaint();
+                }
+            }
+        });
     }
 
     /// Close the set tab whose × was clicked: at once where none of its WAVs holds an

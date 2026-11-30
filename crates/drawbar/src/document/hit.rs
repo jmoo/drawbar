@@ -385,14 +385,15 @@ impl Close {
         self.dragging.filter(|_| hit.is_some() && hit == self.hit)
     }
 
-    /// The whole hit, with a margin of 50 ms or 10% each side, within the take.
+    /// The whole hit, with a margin of 50 ms or 10% each side: past the take's ends where
+    /// the hit runs to them, so its first and last frames show clear of the edge.
     fn whole(cuts: &Cuts, total: f64, rate: f64) -> Range<f64> {
         let Some(extent) = cuts.extent() else {
             return 0.0..total;
         };
         let (from, to) = (f64::from(extent.start), f64::from(extent.end));
         let margin = ((to - from) * 0.1).max(NARROWEST * rate);
-        (from - margin).max(0.0)..(to + margin).min(total)
+        from - margin..to + margin
     }
 
     pub fn shown(&self, cuts: &Cuts, total: f64, rate: f64) -> Range<f64> {
@@ -403,16 +404,19 @@ impl Close {
     }
 
     /// The view from [`PLACE_BEFORE`] before `at`, as wide as the last view zoomed to, or
-    /// [`VIEW_SECONDS`].
-    fn from(&self, at: u32, total: f64, rate: f64) -> Range<f64> {
+    /// [`VIEW_SECONDS`]: the same scale whatever the take's length, a short one with
+    /// white space after it, and a hit at the take's start with white space before it.
+    fn from(&self, at: u32, _total: f64, rate: f64) -> Range<f64> {
         let width = self.width.unwrap_or(VIEW_SECONDS * rate);
-        let from = (f64::from(at) - PLACE_BEFORE * rate).max(0.0);
-        from..(from + width).min(total)
+        let from = f64::from(at) - PLACE_BEFORE * rate;
+        from..from + width
     }
 
-    /// Show `from` to `to`, held to the take and to the narrowest span.
+    /// Show `from` to `to`: no narrower than the narrowest span, and dragged no further
+    /// than a quarter of the view past either end of the take, so its ends can be
+    /// worked on clear of the lane's edges.
     fn show(&mut self, from: f64, to: f64, total: f64, rate: f64) {
-        self.span = Some(take::held(from, to, total, rate, NARROWEST));
+        self.span = Some(held_open(from, to, total, rate));
     }
 
     /// What the lane shows about `place`, clicked where no sample is: the frames in
@@ -441,6 +445,51 @@ impl Close {
             self.show(from - margin, to + margin, total, rate);
         }
     }
+}
+
+/// `from` to `to` held as the hit's lane holds its view: at least [`NARROWEST`] wide,
+/// and starting no more than a quarter of the view before the take, nor ending more
+/// than a quarter after it.
+fn held_open(from: f64, to: f64, total: f64, rate: f64) -> Range<f64> {
+    let span = (to - from).max(NARROWEST * rate);
+    let slack = span / 4.0;
+    let latest = (total + slack - span).max(-slack);
+    let from = from.clamp(-slack, latest);
+    from..from + span
+}
+
+/// The part of `rect`, showing frames `shown`, that holds the take's frames, and those
+/// frames: a view running past either end of the take shows white space there.
+fn within(rect: egui::Rect, shown: &Range<f64>, total: f64) -> Option<(egui::Rect, Range<usize>)> {
+    let span = (shown.end - shown.start).max(1.0);
+    let (from, to) = (shown.start.max(0.0), shown.end.min(total));
+    if to <= from {
+        return None;
+    }
+    let x = |frame: f64| rect.left() + ((frame - shown.start) / span) as f32 * rect.width();
+    let part = egui::Rect::from_x_y_ranges(x(from)..=x(to), rect.y_range());
+    Some((part, from.floor() as usize..to.ceil() as usize))
+}
+
+/// The take's levels drawn over the part of `rect` that holds its frames, and the scale's
+/// marks, as [`take::level`] gives them.
+#[allow(clippy::too_many_arguments)]
+fn level_within(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    shown: &Range<f64>,
+    total: f64,
+    pixels: f32,
+    drawn: &mut Drawn,
+    heard: &take::Heard<'_>,
+    depth: i8,
+) -> Vec<(f32, String)> {
+    let Some((part, frames)) = within(rect, shown, total) else {
+        return Vec::new();
+    };
+    let columns = (part.width() * pixels).round() as usize;
+    let lane = drawn.lane(heard, frames, columns);
+    take::level(painter, part, lane, heard.summary.loudest(), depth)
 }
 
 /// The label of the button that shows the loop, and of the one that shows the whole hit.
@@ -671,13 +720,16 @@ fn placed(
     let shown = close.about(place, total, rate);
     let painter = ui.painter_at(rect);
     let visuals = ui.visuals().clone();
-    let columns = (rect.width() * ui.ctx().pixels_per_point()).round() as usize;
-    let frames = shown.start.floor() as usize..shown.end.ceil() as usize;
-    let names = take::level(
+    let pixels = ui.ctx().pixels_per_point();
+    let heard = take::Heard { audio, summary };
+    let names = level_within(
         &painter,
         rect,
-        drawn.lane(&take::Heard { audio, summary }, frames, columns),
-        summary.loudest(),
+        &shown,
+        total,
+        pixels,
+        drawn,
+        &heard,
         close.depth,
     );
     let span = (shown.end - shown.start).max(1.0);
@@ -931,13 +983,16 @@ pub fn ui(
         spanned(fade, rect.center().y, take::ink(Part::Fade, &visuals));
     }
 
-    let columns = (rect.width() * ui.ctx().pixels_per_point()).round() as usize;
-    let frames = shown.start.floor() as usize..shown.end.ceil() as usize;
-    let names = take::level(
+    let pixels = ui.ctx().pixels_per_point();
+    let heard = take::Heard { audio, summary };
+    let names = level_within(
         &painter,
         rect,
-        drawn.lane(&take::Heard { audio, summary }, frames, columns),
-        summary.loudest(),
+        &shown,
+        total,
+        pixels,
+        drawn,
+        &heard,
         close.depth,
     );
 
@@ -976,6 +1031,47 @@ pub fn ui(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The hit's view keeps its width past the take's ends, where white space shows, and
+    /// is dragged no further than a quarter of itself before or after the take.
+    #[test]
+    fn the_hit_view_runs_a_little_past_the_take_s_ends() {
+        let (total, rate) = (1000.0, 1000.0);
+        assert_eq!(
+            held_open(-100.0, 900.0, total, rate),
+            -100.0..900.0,
+            "white space before"
+        );
+        assert_eq!(
+            held_open(-600.0, 400.0, total, rate),
+            -250.0..750.0,
+            "a quarter at most"
+        );
+        assert_eq!(
+            held_open(900.0, 1900.0, total, rate),
+            250.0..1250.0,
+            "a quarter after"
+        );
+        let short = held_open(0.0, 10_000.0, total, rate);
+        assert_eq!(
+            short.end - short.start,
+            10_000.0,
+            "a short take keeps the scale"
+        );
+
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 10.0));
+        let (part, frames) = within(rect, &(-250.0..750.0), total).unwrap();
+        assert_eq!(
+            (part.left(), part.right()),
+            (25.0, 100.0),
+            "the take starts a quarter in"
+        );
+        assert_eq!(frames, 0..750);
+        assert!(
+            within(rect, &(1000.0..2000.0), total).is_none(),
+            "nothing of the take"
+        );
+    }
 
     /// A dragged loop cut snaps to where the take rises through zero: its start onto
     /// the rise, its end cut too, so its last frame is the one before the rise; any
