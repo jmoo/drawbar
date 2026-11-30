@@ -588,3 +588,84 @@ pub fn ask_close(ctx: &egui::Context, name: &str, count: usize) -> Option<Closin
         false => answer,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::newpiano::tests::take;
+    use crate::workspace::Origin;
+
+    /// A library holding `wavs` in `Ivy/`, each marked as the take of one note it is.
+    fn library(wavs: &[(&str, u8)]) -> (Workspace, Vec<u64>, LibPath) {
+        let mut workspace = Workspace::new(crate::testing::context());
+        let mut log = Log::default();
+        let dir = LibPath::parse("Ivy").unwrap();
+        let ids = (wavs.iter())
+            .map(|(name, note)| {
+                let id = workspace.ingest(
+                    name.to_string(),
+                    Origin::Fresh,
+                    take(&[(*note, -6.0)]),
+                    &mut log,
+                );
+                workspace.place(id, dir.join(name));
+                id
+            })
+            .collect();
+        (workspace, ids, dir)
+    }
+
+    /// At first the WAVs are read one a frame; after an edit, the changed WAV is read in
+    /// the same frame and the overview keeps its view, so it never leaves the screen.
+    #[test]
+    fn an_edited_wav_is_read_again_at_once_and_the_view_kept() {
+        let (mut workspace, ids, dir) = library(&[("Ivy_C3.wav", 48), ("Ivy_D3.wav", 50)]);
+        let wavs = wavs_in(&dir, &workspace);
+        assert_eq!(wavs.len(), 2);
+        let mut open = Open::default();
+        assert!(!open.refresh(&wavs, &workspace), "one read so far");
+        assert!(open.refresh(&wavs, &workspace), "both read");
+        open.overview.as_mut().unwrap().view.depth = 3;
+
+        let edited = take(&[(48, -12.0)]);
+        workspace.replace_bytes(
+            ids[0],
+            edited,
+            crate::workspace::Cause::User,
+            &mut Log::default(),
+        );
+        assert!(open.refresh(&wavs, &workspace), "drawn in the same frame");
+        let overview = open.overview.as_ref().unwrap();
+        assert_eq!(overview.view.depth, 3, "the view is kept");
+        let stamp = workspace.get(ids[0]).unwrap().stamp;
+        assert!(overview
+            .outlines()
+            .iter()
+            .any(|o| o.id == ids[0] && o.stamp == stamp));
+    }
+
+    /// A WAV that does not read is left out, and says why, without holding the overview
+    /// from the screen.
+    #[test]
+    fn a_wav_that_does_not_read_is_left_out_and_named() {
+        let (mut workspace, ids, dir) = library(&[("Ivy_C3.wav", 48), ("Ivy_D3.wav", 50)]);
+        let wavs = wavs_in(&dir, &workspace);
+        let mut open = Open::default();
+        while !open.refresh(&wavs, &workspace) {}
+        let broken = b"RIFF\x04\0\0\0WAVE".to_vec();
+        workspace.replace_bytes(
+            ids[1],
+            broken,
+            crate::workspace::Cause::User,
+            &mut Log::default(),
+        );
+        let wavs = wavs_in(&dir, &workspace);
+        assert!(open.refresh(&wavs, &workspace), "drawn without it");
+        assert_eq!(open.overview.as_ref().unwrap().outlines().len(), 1);
+        assert!(open
+            .failed
+            .as_deref()
+            .is_some_and(|why| why.starts_with("Ivy_D3.wav")));
+        assert!(open.refresh(&wavs, &workspace), "and stays drawn");
+    }
+}
