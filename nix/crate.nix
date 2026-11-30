@@ -4,6 +4,7 @@
   cargoArtifacts,
   commonArgs,
   craneLib,
+  sources,
   workspace,
 }:
 { crate, ... }@args:
@@ -14,6 +15,7 @@ craneLib.buildPackage (
     cargoExtraArgs = "--locked -p ${crate}";
     cargoTestExtraArgs = workspace.featureArgs (workspace.testFeaturesFor crate);
     pname = crate;
+    src = sources.crates.${crate};
     inherit (workspace.manifests.${crate}) version;
   }
   // builtins.removeAttrs args [ "crate" ]
