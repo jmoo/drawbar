@@ -660,9 +660,7 @@ fn drew(
     piano: &mut PianoLookup,
     sets: &mut Sets,
 ) {
-    let quiet = app::caption(ui.visuals());
-    let reading = strings::counted(section.count, "field", "fields");
-    controls::heading(ui, &section.title, "", Some((&reading, quiet)));
+    controls::heading(ui, &section.title, "", None);
     if section.fields.iter().any(|field| field.path == PIANO_MODEL) {
         piano.ui(ui);
     }
