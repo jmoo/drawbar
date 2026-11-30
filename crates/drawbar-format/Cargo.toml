@@ -7,7 +7,7 @@ rust-version.workspace = true
 keywords = ["clavia", "electro", "nord", "parser"]
 license.workspace = true
 repository.workspace = true
-version = "0.11.0"
+version = "0.12.0"
 
 [lib]
 name = "drawbar_format"
@@ -34,7 +34,7 @@ synthetic = []
 # registry build must expand exactly the derive version this source was written
 # against. When the derive changes, publish it first, then bump this pin.
 [dependencies]
-drawbar-bits-derive = { path = "../drawbar-bits-derive", version = "=0.6.1" }
+drawbar-bits-derive = { path = "../drawbar-bits-derive", version = "=0.7.0" }
 crcxx = "0.3.1"
 thiserror = "2"
 # zip's inflater for deflated entries: miniz_oxide. drawbar-format writes only stored entries,
