@@ -6,6 +6,7 @@
   commonArgs,
   craneLib,
   lld,
+  sources,
   wasm-bindgen-cli,
   workspace,
 }:
@@ -99,5 +100,7 @@ craneLib.buildPackage (
     preBuild = ''
       find "target/wasm32-unknown-unknown/web" -maxdepth 1 -type f -delete
     '';
+
+    src = sources.crates.drawbar;
   }
 )
