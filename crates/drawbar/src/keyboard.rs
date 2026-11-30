@@ -996,7 +996,7 @@ fn gestures(
         browser.pick(ui, item, view.list);
     }
     if name.is_some() {
-        response.clone().context_menu(|ui| {
+        crate::menu::context(response, |ui| {
             browser.menu(ui, item, view.workspace, view.device, view.queue, acts)
         });
     }
