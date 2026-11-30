@@ -193,16 +193,7 @@ impl Keyboard {
         else {
             return nothing(ui, "Nothing read yet.");
         };
-        let held = slots.iter().filter(|slot| slot.is_some()).count();
-        let incoming = (0..slots.len())
-            .filter(|index| {
-                queue
-                    .waiting(class, Location::from_user(bank, *index as u32 + 1))
-                    .is_some()
-            })
-            .count();
-        let said = sentence(held, slots.len(), incoming);
-        if let Some(picked) = bank_row(ui, bank, &banks, &said) {
+        if let Some(picked) = bank_row(ui, bank, &banks) {
             self.banks.insert(class, picked);
         }
 
@@ -440,9 +431,8 @@ fn segment(
     response
 }
 
-/// The bank row: the folder's banks, and what the shown one holds. Returns the bank
-/// clicked, if any.
-fn bank_row(ui: &mut egui::Ui, on: u32, banks: &[u32], said: &str) -> Option<u32> {
+/// The bank row: the folder's banks. Returns the bank clicked, if any.
+fn bank_row(ui: &mut egui::Ui, on: u32, banks: &[u32]) -> Option<u32> {
     let mut picked = None;
     band(ui, |ui| {
         let quiet = caption(ui.visuals());
@@ -455,7 +445,6 @@ fn bank_row(ui: &mut egui::Ui, on: u32, banks: &[u32], said: &str) -> Option<u32
                 }
             }
         });
-        ui.label(egui::RichText::new(said).size(TEXT).color(quiet));
     });
     picked
 }
@@ -491,15 +480,6 @@ fn square(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
         egui::Color32::PLACEHOLDER,
     );
     response
-}
-
-/// What a bank holds and what is queued for it.
-pub fn sentence(held: usize, slots: usize, incoming: usize) -> String {
-    let said = format!("{held} of {slots} slots hold something");
-    match incoming {
-        0 => said,
-        n => format!("{said} · {n} incoming"),
-    }
 }
 
 /// A map slot's state: what it holds, and what is about to happen to it.
@@ -1309,16 +1289,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn the_bank_sentence_counts_what_is_there_and_what_is_coming() {
-        assert_eq!(sentence(12, 50, 0), "12 of 50 slots hold something");
-        assert_eq!(
-            sentence(12, 50, 4),
-            "12 of 50 slots hold something · 4 incoming"
-        );
-        assert_eq!(sentence(0, 50, 0), "0 of 50 slots hold something");
     }
 
     /// Seconds up to a minute, then minutes, and never negative if the clock steps back
