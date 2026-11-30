@@ -20,7 +20,7 @@ use crate::folders::Folders;
 use crate::log::Log;
 use crate::ondisk::OnDisk;
 use crate::store::LibPath;
-use crate::workspace::{LocalEntity, Workspace};
+use crate::workspace::{LocalEntity, VerifyState, Workspace};
 
 /// The WAVs directly in `dir`, by id, in name order; none from its subfolders.
 pub fn wavs_in(dir: &LibPath, workspace: &Workspace) -> Vec<u64> {
@@ -121,6 +121,80 @@ pub fn set_of(id: u64, workspace: &Workspace, folders: &Folders) -> Option<u64> 
     let dir = workspace.get(id)?.path.as_ref()?.parent();
     set_in(&dir, workspace)?;
     folders.id_of(&dir)
+}
+
+/// What opening an asset from the library comes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opening {
+    /// The tab of the project in this folder, by its id, on the asset.
+    Set(u64),
+    /// A tab of its own.
+    Alone,
+    /// Not known until the asset is read, which is asked for.
+    Reading,
+}
+
+/// What opening `id` comes to. A WAV is read first, since it states the project it is
+/// part of: one stating a shape opens its folder's tab, hits or none, and one stating
+/// none does where its folder's WAVs read so far make a set. One that did not read opens
+/// alone, to say why.
+pub fn opening(id: u64, workspace: &Workspace, folders: &Folders) -> Opening {
+    let Some(entity) = workspace
+        .get(id)
+        .filter(|entity| Kind::of(entity) == Kind::Wav)
+    else {
+        return Opening::Alone;
+    };
+    let Some(dir) = entity.path.as_ref().map(LibPath::parent) else {
+        return Opening::Alone;
+    };
+    if matches!(entity.verify(), VerifyState::NotRead(_)) {
+        return Opening::Alone;
+    }
+    let Some(skimmed) = skim(entity) else {
+        workspace.hurry(id);
+        return Opening::Reading;
+    };
+    let states = skimmed.is_ok_and(|skim| skim.settings.shape.is_some());
+    let folder = match states {
+        true => folders.id_of(&dir),
+        false => set_of(id, workspace, folders),
+    };
+    folder.map_or(Opening::Alone, Opening::Set)
+}
+
+/// What the status line says while the WAV `id` is read before it opens.
+pub fn opening_said(workspace: &Workspace, id: u64) -> String {
+    let name = workspace.get(id).map_or("", |entity| entity.name.as_str());
+    format!("Opening “{name}”…")
+}
+
+/// Open the WAV clicked before it was read, once it is: in its project's tab where it
+/// states one. One gone meanwhile is let go.
+pub fn open_waiting(
+    tabs: &mut crate::tabs::Tabs,
+    workspace: &Workspace,
+    folders: &Folders,
+    log: &mut Log,
+    ctx: &egui::Context,
+) {
+    let Some(id) = tabs.waiting else {
+        return;
+    };
+    let opening = match workspace.get(id) {
+        Some(_) => opening(id, workspace, folders),
+        None => Opening::Alone,
+    };
+    match opening {
+        Opening::Reading => ctx.request_repaint(),
+        Opening::Set(folder) => tabs.open_set(folder, id),
+        Opening::Alone if workspace.get(id).is_some() => tabs.open(id),
+        Opening::Alone => {}
+    }
+    if opening != Opening::Reading {
+        tabs.waiting = None;
+        log.unsay(&opening_said(workspace, id));
+    }
 }
 
 /// The overview of one set open in a tab, its outlines read a WAV at a time, and
@@ -613,6 +687,70 @@ mod tests {
             })
             .collect();
         (workspace, ids, dir)
+    }
+
+    /// The `Ivy/` folder of `workspace`, made, and its id.
+    fn ivy(workspace: &mut Workspace) -> (Folders, u64) {
+        let mut folders = Folders::default();
+        folders
+            .named_or_made(&LibPath::root(), "Ivy", workspace)
+            .unwrap();
+        let id = folders.id_of(&LibPath::parse("Ivy").unwrap()).unwrap();
+        (folders, id)
+    }
+
+    /// A WAV stating a project's shape opens the project's tab, though it marks no hit:
+    /// one left unmarked is as much the project's as one marked.
+    #[test]
+    fn a_wav_stating_a_shape_opens_its_projects_tab_hits_or_none() {
+        let (mut workspace, ids, _) = library(&[("Ivy_C3.wav", 48), ("Ivy_D3.wav", 50)]);
+        let plain = wav::with_marks(&take(&[(50, -6.0)]), &wav::Marks::default()).unwrap();
+        let settings = wav::Settings {
+            shape: Some(SetShape::PerNote),
+            ..wav::Settings::default()
+        };
+        let stated = wav::with_settings(&plain, &settings).unwrap();
+        let mut log = Log::default();
+        workspace.replace_bytes(ids[1], stated, crate::workspace::Cause::User, &mut log);
+        let (folders, ivy) = ivy(&mut workspace);
+        assert_eq!(opening(ids[1], &workspace, &folders), Opening::Set(ivy));
+    }
+
+    /// A WAV of a folder that is no project opens on its own.
+    #[test]
+    fn a_wav_of_no_project_opens_alone() {
+        let (mut workspace, ids, _) = library(&[("Ivy_C3.wav", 48)]);
+        let (folders, _) = ivy(&mut workspace);
+        assert_eq!(opening(ids[0], &workspace, &folders), Opening::Alone);
+    }
+
+    /// A WAV not read yet, as each is after a restart, waits for its read, which is
+    /// asked for, and the status line says so meanwhile.
+    #[test]
+    fn a_wav_not_read_yet_waits_for_its_read() {
+        let mut workspace = Workspace::new(crate::testing::context());
+        let mut log = Log::default();
+        let saved = crate::workspace::Saved {
+            id: 1,
+            name: "Ivy_C3.wav".into(),
+            path: Some(LibPath::parse("Ivy/Ivy_C3.wav").unwrap()),
+            origin: crate::workspace::Origin::Fresh,
+            content: crate::workspace::Content::unread(1),
+            unsaved: None,
+        };
+        workspace.restore(vec![saved], None, &mut log);
+        let (folders, _) = ivy(&mut workspace);
+        assert!(!workspace.wanted(1));
+        assert_eq!(opening(1, &workspace, &folders), Opening::Reading);
+        assert!(workspace.wanted(1), "its read is asked for");
+
+        let mut tabs = crate::tabs::Tabs::default();
+        tabs.waiting = Some(1);
+        log.show(opening_said(&workspace, 1));
+        let ctx = egui::Context::default();
+        open_waiting(&mut tabs, &workspace, &folders, &mut log, &ctx);
+        assert_eq!(tabs.waiting, Some(1), "still waiting");
+        assert_eq!(log.status().1, "Opening “Ivy_C3.wav”…");
     }
 
     /// At first the WAVs are read one a frame; after an edit, the changed WAV is read in

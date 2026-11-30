@@ -59,6 +59,9 @@ pub struct Tabs {
     /// The folder of a set tab whose × was clicked, while the app asks what becomes of
     /// its WAVs' unsaved edits.
     pub closing: Option<u64>,
+    /// A WAV clicked open before it was read: it opens once it is, in its project's tab
+    /// where it states one. See [`crate::sets::opening`].
+    pub waiting: Option<u64>,
 }
 
 impl Default for Tabs {
@@ -69,6 +72,7 @@ impl Default for Tabs {
             keyboard: None,
             seen: None,
             closing: None,
+            waiting: None,
         }
     }
 }

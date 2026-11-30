@@ -751,9 +751,15 @@ pub fn apply(
             }
             Act::Open(Item::Tag(_)) => {}
             Act::Open(Item::Local(id)) => {
-                match crate::sets::set_of(id, workspace, &browser.folders) {
-                    Some(folder) => tabs.open_set(folder, id),
-                    None => tabs.open(id),
+                use crate::sets::Opening;
+                tabs.waiting = None;
+                match crate::sets::opening(id, workspace, &browser.folders) {
+                    Opening::Set(folder) => tabs.open_set(folder, id),
+                    Opening::Alone => tabs.open(id),
+                    Opening::Reading => {
+                        tabs.waiting = Some(id);
+                        log.show(crate::sets::opening_said(workspace, id));
+                    }
                 }
             }
             // ⚠️ One view per slot prevents divergent copies queued back to one address.

@@ -1274,6 +1274,13 @@ impl eframe::App for DrawbarApp {
                 self.tabs.open_set(folder, first);
             }
         }
+        crate::sets::open_waiting(
+            &mut self.tabs,
+            &self.workspace,
+            &self.browser.folders,
+            &mut self.log,
+            ctx,
+        );
         let asked = self.splash.show(ctx, crate::splash::Usb::of(&self.device));
         if crate::about::dialog(ctx, &mut self.about) {
             self.report = Some(crate::report::Report::problem(
