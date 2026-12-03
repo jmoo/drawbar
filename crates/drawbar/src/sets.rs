@@ -5,7 +5,7 @@
 //! writes in each. A WAV's settings are [`wav::skim`]med, never its audio read, so a
 //! folder is known to be a set at little cost.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Seek, SeekFrom};
 
 use drawbar_format::formats::npno::encode::{parse_stroke_name, LayerTag, Stem};
@@ -88,6 +88,161 @@ pub fn set_in(dir: &LibPath, workspace: &Workspace) -> Option<SetShape> {
         })
         .collect::<Option<Vec<_>>>()?;
     folder::shape_of(&stated).ok().flatten()
+}
+
+/// How many WAVs [`Projects::refresh`] reads in one frame, so a library full of them
+/// does not hold the window up.
+const SKIMS_A_FRAME: usize = 16;
+
+/// The folders that are sets, as [`set_in`] finds them, kept from frame to frame so the
+/// browser can mark them on every frame: each WAV is skimmed once for each set of bytes
+/// it holds.
+///
+/// drawbar reads no WAV at start that nothing opens, so the sets each library had are
+/// remembered between sessions, by library, and stand in for a folder until its WAVs
+/// are read.
+#[derive(Default)]
+pub struct Projects {
+    /// What each WAV skimmed so far states, by id, with the stamp of the bytes skimmed.
+    stated: BTreeMap<u64, (u64, Option<SetShape>)>,
+    /// The folders that are sets, by id.
+    folders: BTreeSet<u64>,
+    /// Counts changes to `folders`.
+    revision: u64,
+    /// The library these are of, as [`Projects::refresh`] was last told.
+    library: Option<String>,
+    /// The sets each library had when last seen, by library, as folder paths.
+    known: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Projects {
+    /// Where the sets each library had are kept between sessions.
+    pub const KEY: &'static str = "drawbar.projects";
+
+    /// The sets the last session left: one line per folder, its library, a tab, then
+    /// its path. A line that does not read is left out.
+    pub fn restore(storage: &dyn eframe::Storage) -> Projects {
+        let mut known: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let text = storage.get_string(Projects::KEY).unwrap_or_default();
+        for (library, path) in text.lines().filter_map(|line| line.split_once('\t')) {
+            known
+                .entry(library.to_string())
+                .or_default()
+                .insert(path.to_string());
+        }
+        Projects {
+            known,
+            ..Projects::default()
+        }
+    }
+
+    pub fn keep(&self, storage: &mut dyn eframe::Storage) {
+        let mut text = String::new();
+        for (library, paths) in &self.known {
+            for path in paths {
+                text.push_str(&format!("{library}\t{path}\n"));
+            }
+        }
+        storage.set_string(Projects::KEY, text);
+    }
+
+    /// Bring the sets of `library` up to date with it, skimming a few WAVs not skimmed
+    /// yet. Say whether some are still to skim. A folder with a WAV not read yet stays
+    /// what it was, or what the library last had it as, so a set does not blink out while
+    /// one of its WAVs is read again, nor wait at start for a read nothing asks for.
+    pub fn refresh(
+        &mut self,
+        folders: &Folders,
+        workspace: &Workspace,
+        library: Option<&str>,
+    ) -> bool {
+        if self.library.as_deref() != library {
+            self.library = library.map(str::to_string);
+            self.stated.clear();
+            self.folders.clear();
+            self.revision += 1;
+        }
+        let mut by_dir: BTreeMap<LibPath, Vec<Option<Option<SetShape>>>> = BTreeMap::new();
+        let mut seen = BTreeSet::new();
+        let mut skims = 0;
+        let mut more = false;
+        for entity in workspace.entities() {
+            let Some(dir) = entity.path.as_ref().map(LibPath::parent) else {
+                continue;
+            };
+            if Kind::of(entity) != Kind::Wav {
+                continue;
+            }
+            seen.insert(entity.id);
+            let held = (self.stated.get(&entity.id))
+                .filter(|(at, _)| *at == entity.stamp)
+                .map(|(_, shape)| *shape);
+            let shape = match held {
+                Some(shape) => Some(shape),
+                None if entity.unread() => None,
+                None if skims < SKIMS_A_FRAME => {
+                    skims += 1;
+                    let shape = skim(entity).map(|read| read.ok().and_then(|s| s.settings.shape));
+                    if let Some(shape) = shape {
+                        self.stated.insert(entity.id, (entity.stamp, shape));
+                    }
+                    shape
+                }
+                None => {
+                    more = true;
+                    None
+                }
+            };
+            by_dir.entry(dir).or_default().push(shape);
+        }
+        self.stated.retain(|id, _| seen.contains(id));
+        let mut now = BTreeSet::new();
+        let mut known = match &self.library {
+            Some(library) => Some(self.known.entry(library.clone()).or_default()),
+            None => None,
+        };
+        for (dir, stated) in by_dir {
+            let Some(id) = folders.id_of(&dir) else {
+                continue;
+            };
+            let remembered = known
+                .as_ref()
+                .is_some_and(|known| known.contains(dir.as_str()));
+            let set = match stated.into_iter().collect::<Option<Vec<_>>>() {
+                Some(stated) => folder::shape_of(&stated).ok().flatten().is_some(),
+                None => self.folders.contains(&id) || remembered,
+            };
+            if let Some(known) = known.as_mut() {
+                match set {
+                    true => known.insert(dir.as_str().to_string()),
+                    false => known.remove(dir.as_str()),
+                };
+            }
+            if set {
+                now.insert(id);
+            }
+        }
+        if now != self.folders {
+            self.folders = now;
+            self.revision += 1;
+        }
+        more
+    }
+
+    /// Whether the folder `id` is a set.
+    pub fn holds(&self, id: u64) -> bool {
+        self.folders.contains(&id)
+    }
+
+    /// The folders that are sets, by id.
+    pub fn folders(&self) -> impl Iterator<Item = u64> + '_ {
+        self.folders.iter().copied()
+    }
+
+    /// Counts changes to which folders are sets.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
 }
 
 /// The WAV a set in `dir` opens on: the first in note and layer order, as the
@@ -1009,5 +1164,117 @@ mod tests {
             1000 * channels,
             "cut to its region"
         );
+    }
+
+    /// `id` in `workspace` stating `shape`, or none, as an unsaved edit.
+    fn state(workspace: &mut Workspace, id: u64, shape: Option<SetShape>) {
+        let bytes = workspace.get(id).unwrap().whole().unwrap().into_owned();
+        let settings = wav::Settings {
+            shape,
+            ..wav::Settings::default()
+        };
+        let stated = wav::with_settings(&bytes, &settings).unwrap();
+        let cause = crate::workspace::Cause::User;
+        workspace.replace_bytes(id, stated, cause, &mut Log::default());
+    }
+
+    /// A folder is a project once a WAV in it states a shape, and stops being one once
+    /// none does. Under Piano projects the table lists it, with its WAVs counted.
+    #[test]
+    fn a_folder_whose_wavs_state_a_shape_is_a_piano_project() {
+        use crate::browser::Item;
+        use crate::filter::Filter;
+        let (mut workspace, ids, _) = library(&[("Ivy_C3.wav", 48), ("Ivy_D3.wav", 50)]);
+        let (folders, ivy) = ivy(&mut workspace);
+        let mut projects = Projects::default();
+        assert!(!projects.refresh(&folders, &workspace, None), "all skimmed");
+        assert!(!projects.holds(ivy), "no WAV states a shape");
+
+        state(&mut workspace, ids[1], Some(SetShape::PerNote));
+        projects.refresh(&folders, &workspace, None);
+        assert!(projects.holds(ivy));
+        let asked = Filter {
+            kind: Some(Kind::PianoProject),
+            ..Filter::default()
+        };
+        let rows = crate::library::project_rows(&asked, &projects, &folders, &workspace);
+        let listed: Vec<(Item, &str, String)> = (rows.iter())
+            .map(|row| (row.item, row.name.as_str(), row.needs.text()))
+            .collect();
+        assert_eq!(listed, [(Item::Folder(ivy), "Ivy", "2 WAVs".to_string())]);
+        let all = Filter::default();
+        let rows = crate::library::project_rows(&all, &projects, &folders, &workspace);
+        assert!(rows.is_empty(), "only under Piano projects");
+
+        let revision = projects.revision();
+        projects.refresh(&folders, &workspace, None);
+        assert_eq!(projects.revision(), revision, "nothing changed");
+        state(&mut workspace, ids[1], None);
+        projects.refresh(&folders, &workspace, None);
+        assert!(!projects.holds(ivy));
+        assert_ne!(projects.revision(), revision);
+    }
+
+    /// A folder the last session found a project is one at start, before anything
+    /// reads its WAVs, in its own library only; once they read as no project, it is
+    /// forgotten.
+    #[test]
+    fn a_project_is_remembered_until_its_wavs_say_otherwise() {
+        let mut workspace = Workspace::new(crate::testing::context());
+        let saved = crate::workspace::Saved {
+            id: 1,
+            name: "Ivy_C3.wav".into(),
+            path: Some(LibPath::parse("Ivy/Ivy_C3.wav").unwrap()),
+            origin: Origin::Fresh,
+            content: crate::workspace::Content::unread(1),
+            unsaved: None,
+        };
+        workspace.restore(vec![saved], None, &mut Log::default());
+        let (folders, ivy) = ivy(&mut workspace);
+        let mut storage = crate::testing::Fake::default();
+        eframe::Storage::set_string(
+            &mut storage,
+            Projects::KEY,
+            "lib	Ivy
+"
+            .into(),
+        );
+
+        let mut projects = Projects::restore(&storage);
+        projects.refresh(&folders, &workspace, Some("other"));
+        assert!(!projects.holds(ivy), "another library's");
+        projects.refresh(&folders, &workspace, Some("lib"));
+        assert!(projects.holds(ivy), "before its WAV is read");
+        projects.keep(&mut storage);
+        let mut again = Projects::restore(&storage);
+        again.refresh(&folders, &workspace, Some("lib"));
+        assert!(again.holds(ivy), "and after another restart");
+
+        let (mut workspace, _, _) = library(&[("Ivy_C3.wav", 48)]);
+        let (folders, ivy) = super::tests::ivy(&mut workspace);
+        again.refresh(&folders, &workspace, Some("lib"));
+        assert!(!again.holds(ivy), "its WAV reads as no project");
+        again.keep(&mut storage);
+        let kept = eframe::Storage::get_string(&storage, Projects::KEY);
+        assert_eq!(kept.as_deref(), Some(""));
+    }
+
+    /// A library of many WAVs is skimmed a few a frame, and says so until it is done.
+    #[test]
+    fn many_wavs_are_skimmed_a_few_a_frame() {
+        let names: Vec<(String, u8)> = (0..=SKIMS_A_FRAME as u8)
+            .map(|at| (format!("Ivy_{at}.wav"), 40 + at))
+            .collect();
+        let named: Vec<(&str, u8)> = names.iter().map(|(n, at)| (n.as_str(), *at)).collect();
+        let (mut workspace, ids, _) = library(&named);
+        for id in &ids {
+            state(&mut workspace, *id, Some(SetShape::PerNote));
+        }
+        let (folders, ivy) = ivy(&mut workspace);
+        let mut projects = Projects::default();
+        assert!(projects.refresh(&folders, &workspace, None), "more to skim");
+        assert!(!projects.holds(ivy), "not until every WAV is skimmed");
+        assert!(!projects.refresh(&folders, &workspace, None));
+        assert!(projects.holds(ivy));
     }
 }

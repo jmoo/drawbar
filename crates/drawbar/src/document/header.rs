@@ -1242,7 +1242,9 @@ pub(super) fn badge(entity: &LocalEntity) -> (String, String) {
         | Kind::Performance
         | Kind::LeadBank
         | Kind::SampleLibrary
-        | Kind::PipeLibrary => (tag, sentence),
+        | Kind::PipeLibrary
+        // A folder, so no file is one.
+        | Kind::PianoProject => (tag, sentence),
     }
 }
 

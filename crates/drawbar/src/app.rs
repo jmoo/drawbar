@@ -353,6 +353,7 @@ impl DrawbarApp {
         if let Some(storage) = cc.storage {
             app.shell.restore(storage);
             app.library.restore(storage);
+            app.browser.projects = crate::sets::Projects::restore(storage);
             app.browser.folders.all_files =
                 storage.get_string(crate::folders::ALL_FILES_KEY).as_deref() == Some("true");
         }
@@ -932,6 +933,15 @@ impl DrawbarApp {
         self.switch_library(ctx, crate::store::Root::Private);
     }
 
+    /// What names the open library among those a session remembers things of.
+    pub(crate) fn library_key(&self) -> Option<String> {
+        let store = self.store.as_ref()?;
+        #[cfg(not(target_arch = "wasm32"))]
+        return store.root().to_str().map(str::to_string);
+        #[cfg(target_arch = "wasm32")]
+        return Some(store.root().local().to_string());
+    }
+
     /// Put the library just opened first among the recent ones.
     #[cfg(not(target_arch = "wasm32"))]
     fn opened(&mut self) {
@@ -1104,6 +1114,7 @@ impl eframe::App for DrawbarApp {
         // store.
         self.shell.keep(storage);
         self.library.keep(storage);
+        self.browser.projects.keep(storage);
     }
 
     /// eframe calls this once at exit, after `save`.

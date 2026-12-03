@@ -74,6 +74,7 @@ glyphs! {
     FileText => "file-text.svg",
     Folder => "folder.svg",
     FolderGit2 => "folder-git-2.svg",
+    FolderKanban => "folder-kanban.svg",
     FolderOpen => "folder-open.svg",
     Gauge => "gauge.svg",
     Github => "github.svg",
