@@ -77,6 +77,16 @@ impl Outline {
         Some(read())
     }
 
+    /// The hits its marks name, in its own order.
+    pub fn hits(&self) -> Vec<Hit> {
+        self.marked.order()
+    }
+
+    /// Its file name without the folders it sits in.
+    pub fn leaf(&self) -> &str {
+        self.name.rsplit(['/', '\\']).next().unwrap_or(&self.name)
+    }
+
     /// What its tile is labeled: the notes it holds, `C4 l00` or `C4 l00, l01`, or its
     /// file name where it marks none, so a WAV left out stands out.
     fn label(&self) -> String {
@@ -88,8 +98,7 @@ impl Outline {
             }
         }
         if by_note.is_empty() {
-            let leaf = self.name.rsplit(['/', '\\']).next().unwrap_or(&self.name);
-            return leaf.to_string();
+            return self.leaf().to_string();
         }
         (by_note.into_iter())
             .map(|(note, layers)| {

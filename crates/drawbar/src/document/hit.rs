@@ -749,13 +749,20 @@ fn placed(
     take::times(ui, rect, shown, rate);
 }
 
+/// What the name box says of `hit` where another WAV of the set, `wav`, marks it.
+fn already(hit: Hit, wav: &str) -> String {
+    format!("{} already exists in “{wav}”", take::named(hit))
+}
+
 /// Draw the picked hit's lane: its caption, legend, zoom and menus, the waveform with
 /// its regions and cut points over it, and the times under it. Where none is picked, the
 /// take about the place clicked, or a prompt where the take marks samples and none is
 /// clicked.
 ///
 /// `marked` holds the cut being dragged where it is now. The cut and the frame it was let
-/// go at, once a drag ends, and what the menus asked.
+/// go at, once a drag ends, and what the menus asked. `elsewhere` are the hits the set's
+/// other WAVs mark, with the WAV marking each: the name box refuses them, and says so
+/// where the picked hit is one.
 #[allow(clippy::too_many_arguments)]
 pub fn ui(
     ui: &mut egui::Ui,
@@ -766,6 +773,7 @@ pub fn ui(
     picked: Option<Hit>,
     place: Option<u32>,
     close: &mut Close,
+    elsewhere: &[(Hit, String)],
 ) -> (Option<(Cut, u32)>, Option<Wanted>) {
     let mut wanted = None;
     let Ok(marks) = marked else {
@@ -813,9 +821,12 @@ pub fn ui(
         let mut text = close.naming.clone().unwrap_or_else(|| cuts.name.clone());
         let read = named(&text).and_then(|to| {
             let taken = to != hit && marks.regions.iter().any(|mark| mark.hit == Some(to));
-            match taken {
-                true => Err(format!("the take already marks {}", take::named(to))),
-                false => Ok(to),
+            if taken {
+                return Err(format!("the take already marks {}", take::named(to)));
+            }
+            match elsewhere.iter().find(|(each, _)| *each == to && to != hit) {
+                Some((_, wav)) => Err(already(to, wav)),
+                None => Ok(to),
             }
         });
         let mut edit = egui::TextEdit::singleline(&mut text)
@@ -829,6 +840,19 @@ pub fn ui(
             Ok(_) => response.on_hover_text(RENAME_HINT),
             Err(why) => response.on_hover_text(why),
         };
+        // Said beside the box, not only on hover, so a name that is refused says why.
+        let bad = app::bad(ui.visuals());
+        match &read {
+            Err(why) if close.naming.is_some() => {
+                ui.label(egui::RichText::new(why).size(take::LEGEND_TEXT).color(bad));
+            }
+            _ => {
+                if let Some((_, wav)) = elsewhere.iter().find(|(each, _)| *each == hit) {
+                    let said = format!("{}: rename one of them", already(hit, wav));
+                    ui.label(egui::RichText::new(said).size(take::LEGEND_TEXT).color(bad));
+                }
+            }
+        }
         if response.has_focus() {
             close.naming = Some(text);
         }

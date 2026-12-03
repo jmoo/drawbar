@@ -328,6 +328,9 @@ pub struct State {
     /// Whether it is shown under its set's overview, which stands in for its lane: only
     /// its picked hit's editor is drawn, and no gain.
     pub(crate) in_set: bool,
+    /// In a set, the hits its other WAVs mark, each with the file name of the WAV that
+    /// marks it.
+    pub(crate) taken: Vec<(take::Hit, String)>,
     /// Which way ← or → stepped past the take's first or last hit, in a set: on to the
     /// set's WAV before or after it.
     pub(crate) stepped: Option<bool>,
@@ -589,6 +592,7 @@ impl State {
         };
         State {
             in_set: false,
+            taken: Vec::new(),
             stepped: None,
             gain: applied,
             applied,
@@ -1009,6 +1013,7 @@ pub fn ui(
                 picked,
                 place,
                 &mut state.close,
+                &state.taken,
             );
             if wanted.is_some() {
                 state.before_edit = Some((state.view.clone(), state.close.clone()));

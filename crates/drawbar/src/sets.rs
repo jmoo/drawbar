@@ -292,6 +292,28 @@ impl Sets {
         }
     }
 
+    /// The hits the WAVs of the set in `folder` other than `picked` mark, each with the
+    /// file name of the WAV that marks it: none until its overview is read.
+    pub fn taken(&self, folder: u64, picked: u64) -> Vec<(crate::document::overview::Hit, String)> {
+        let Some(overview) = self
+            .open
+            .get(&folder)
+            .and_then(|open| open.overview.as_ref())
+        else {
+            return Vec::new();
+        };
+        (overview.outlines().iter())
+            .filter(|outline| outline.id != picked)
+            .flat_map(|outline| {
+                let leaf = outline.leaf().to_string();
+                outline
+                    .hits()
+                    .into_iter()
+                    .map(move |hit| (hit, leaf.clone()))
+            })
+            .collect()
+    }
+
     /// Let go of the overviews of sets no tab is open on.
     pub fn keep(&mut self, open: impl Iterator<Item = u64>) {
         let open: Vec<u64> = open.collect();
@@ -885,5 +907,41 @@ mod tests {
         let held = workspace.get(ids[1]).unwrap();
         let settings = wav::read_settings(&held.whole().unwrap()).unwrap();
         assert_eq!(settings.decays, Some(true));
+    }
+
+    /// The hits a project's other WAVs mark are named with their WAV; the picked WAV's
+    /// own are not among them.
+    #[test]
+    fn a_projects_other_wavs_name_the_hits_they_mark() {
+        let (mut workspace, ids, dir) = library(&[("Ivy_C3.wav", 48), ("Ivy_D3.wav", 50)]);
+        let (_, folder) = ivy(&mut workspace);
+        let mut log = Log::default();
+        for (id, label) in [(ids[0], "048-b0-v00"), (ids[1], "050-b0-v22")] {
+            let marks = wav::Marks {
+                regions: vec![wav::Region {
+                    start: 0,
+                    frames: 1000,
+                    label: label.to_string(),
+                }],
+                loops: Vec::new(),
+            };
+            let bytes = workspace.get(id).unwrap().whole().unwrap().into_owned();
+            let marked = wav::with_marks(&bytes, &marks).unwrap();
+            workspace.replace_bytes(id, marked, crate::workspace::Cause::User, &mut log);
+        }
+        let wavs = wavs_in(&dir, &workspace);
+        let mut open = Open::default();
+        while !open.refresh(&wavs, &workspace) {}
+        let mut sets = Sets::default();
+        sets.open.insert(folder, open);
+        let taken = sets.taken(folder, ids[0]);
+        assert_eq!(
+            taken,
+            vec![((50, LayerTag::Value(22)), "Ivy_D3.wav".to_string())]
+        );
+        assert!(
+            Sets::default().taken(folder, ids[0]).is_empty(),
+            "none before read"
+        );
     }
 }

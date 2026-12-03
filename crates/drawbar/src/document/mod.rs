@@ -320,6 +320,9 @@ pub struct Document {
     /// Whether the document is a WAV shown under its set's overview: the set's own row
     /// then holds Detect and Build, and the WAV shows its picked hit's editor alone.
     pub(crate) in_set: bool,
+    /// In a set, the hits its other WAVs mark, each with the file name of the WAV that
+    /// marks it, so a hit is not named as one of them.
+    pub(crate) taken: Vec<(overview::Hit, String)>,
     /// A pick the overview asked of a WAV, applied once that WAV is open.
     picking: Option<(u64, overview::Pick)>,
 }
@@ -483,6 +486,10 @@ impl Document {
         }
         if let Some(held) = self.open.as_mut().and_then(|open| open.wav.as_mut()) {
             held.in_set = self.in_set;
+            held.taken = match self.in_set {
+                true => self.taken.clone(),
+                false => Vec::new(),
+            };
             // A set of one note per WAV finds an added hit's key-up only where a damper
             // fell, as its own shape line says.
             let per_note = held.shape() == Some(drawbar_format::take::folder::SetShape::PerNote);
