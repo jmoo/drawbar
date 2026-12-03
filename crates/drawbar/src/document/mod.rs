@@ -323,6 +323,8 @@ pub struct Document {
     /// In a set, the hits its other WAVs mark, each with the file name of the WAV that
     /// marks it, so a hit is not named as one of them.
     pub(crate) taken: Vec<(overview::Hit, String)>,
+    /// In a set, the releases its other WAVs mark, each with the WAV marking it, by id.
+    pub(crate) releases: Vec<(overview::Hit, u64)>,
     /// A pick the overview asked of a WAV, applied once that WAV is open.
     picking: Option<(u64, overview::Pick)>,
 }
@@ -490,6 +492,20 @@ impl Document {
                 true => self.taken.clone(),
                 false => Vec::new(),
             };
+            // A hit whose release another WAV of the set marks plays with it, as the
+            // build plays them: the release is read again only where it changed.
+            let lender = (held.wants_release().filter(|_| self.in_set))
+                .and_then(|hit| wav::release_for(hit, &self.releases))
+                .and_then(|(hit, id)| Some((workspace.get(id)?, hit)));
+            match lender {
+                Some((entity, hit)) => {
+                    let from = (entity.id, entity.stamp, hit);
+                    if held.borrowed.as_ref().map(|borrowed| borrowed.from) != Some(from) {
+                        held.borrowed = wav::borrow(entity, hit);
+                    }
+                }
+                None => held.borrowed = None,
+            }
             // A set of one note per WAV finds an added hit's key-up only where a damper
             // fell, as its own shape line says.
             let per_note = held.shape() == Some(drawbar_format::take::folder::SetShape::PerNote);

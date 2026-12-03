@@ -314,6 +314,19 @@ impl Sets {
             .collect()
     }
 
+    /// The releases the WAVs of the set in `folder` other than `picked` mark, each with
+    /// the WAV marking it, by id: none until its overview is read.
+    pub fn releases(&self, folder: u64, picked: u64) -> Vec<(crate::document::overview::Hit, u64)> {
+        let Some(overview) = (self.open.get(&folder)).and_then(|open| open.overview.as_ref())
+        else {
+            return Vec::new();
+        };
+        (overview.outlines().iter())
+            .filter(|outline| outline.id != picked)
+            .flat_map(|outline| (outline.releases().into_iter()).map(|hit| (hit, outline.id)))
+            .collect()
+    }
+
     /// Let go of the overviews of sets no tab is open on.
     pub fn keep(&mut self, open: impl Iterator<Item = u64>) {
         let open: Vec<u64> = open.collect();
@@ -942,6 +955,59 @@ mod tests {
         assert!(
             Sets::default().taken(folder, ids[0]).is_empty(),
             "none before read"
+        );
+    }
+
+    /// A release marked in a WAV of its own, as a sample library ships it, is not the
+    /// hit its attack's WAV marks: only the attack's WAV names the hit as taken.
+    #[test]
+    fn a_release_in_another_wav_does_not_take_its_attacks_hit() {
+        let (mut workspace, ids, dir) = library(&[("Ivy_C3.wav", 48), ("Ivy_C3_rel.wav", 48)]);
+        let (_, folder) = ivy(&mut workspace);
+        let mut log = Log::default();
+        for (id, label) in [(ids[0], "048-b0-v00"), (ids[1], "048-b2-v00")] {
+            let marks = wav::Marks {
+                regions: vec![wav::Region {
+                    start: 0,
+                    frames: 1000,
+                    label: label.to_string(),
+                }],
+                loops: Vec::new(),
+            };
+            let bytes = workspace.get(id).unwrap().whole().unwrap().into_owned();
+            let marked = wav::with_marks(&bytes, &marks).unwrap();
+            workspace.replace_bytes(id, marked, crate::workspace::Cause::User, &mut log);
+        }
+        let wavs = wavs_in(&dir, &workspace);
+        let mut open = Open::default();
+        while !open.refresh(&wavs, &workspace) {}
+        let mut sets = Sets::default();
+        sets.open.insert(folder, open);
+        assert!(
+            sets.taken(folder, ids[0]).is_empty(),
+            "the release takes nothing"
+        );
+        assert_eq!(
+            sets.taken(folder, ids[1]),
+            vec![((48, LayerTag::Value(0)), "Ivy_C3.wav".to_string())],
+            "the attack's WAV holds the hit"
+        );
+        let hit = (48, LayerTag::Value(0));
+        assert_eq!(sets.releases(folder, ids[0]), vec![(hit, ids[1])]);
+        assert!(
+            sets.releases(folder, ids[1]).is_empty(),
+            "the attack lends none"
+        );
+        let lent = crate::document::wav::borrow(workspace.get(ids[1]).unwrap(), hit).unwrap();
+        assert_eq!(
+            lent.from,
+            (ids[1], workspace.get(ids[1]).unwrap().stamp, hit)
+        );
+        let channels = usize::from(lent.audio.channels);
+        assert_eq!(
+            lent.audio.samples.len(),
+            1000 * channels,
+            "cut to its region"
         );
     }
 }

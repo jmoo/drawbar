@@ -77,9 +77,17 @@ impl Outline {
         Some(read())
     }
 
-    /// The hits its marks name, in its own order.
+    /// The hits whose attack it marks, in its own order. A hit only its release or fade
+    /// stands for here is another WAV's.
     pub fn hits(&self) -> Vec<Hit> {
-        self.marked.order()
+        let mut hits = self.marked.order();
+        hits.retain(|hit| self.marked.attacks(*hit));
+        hits
+    }
+
+    /// The hits it marks a release of.
+    pub fn releases(&self) -> Vec<Hit> {
+        self.marked.releases()
     }
 
     /// Its file name without the folders it sits in.

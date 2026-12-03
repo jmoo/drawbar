@@ -487,6 +487,11 @@ fn level_within(
     let Some((part, frames)) = within(rect, shown, total) else {
         return Vec::new();
     };
+    // ⚠️ On whole pixels: where the take starts or ends inside the lane, its edge falls
+    // between pixels, and columns off the pixel grid let the background show through as
+    // a light stripe that crawls as the view is dragged.
+    let snap = |x: f32| (x * pixels).round() / pixels;
+    let part = egui::Rect::from_x_y_ranges(snap(part.left())..=snap(part.right()), part.y_range());
     let columns = (part.width() * pixels).round() as usize;
     let lane = drawn.lane(heard, frames, columns);
     take::level(painter, part, lane, heard.summary.loudest(), depth)
@@ -760,9 +765,9 @@ fn already(hit: Hit, wav: &str) -> String {
 /// clicked.
 ///
 /// `marked` holds the cut being dragged where it is now. The cut and the frame it was let
-/// go at, once a drag ends, and what the menus asked. `elsewhere` are the hits the set's
-/// other WAVs mark, with the WAV marking each: the name box refuses them, and says so
-/// where the picked hit is one.
+/// go at, once a drag ends, and what the menus asked. `elsewhere` are the hits whose
+/// attacks the set's other WAVs mark, with the WAV marking each: the name box refuses
+/// them, and says so where the picked hit's attack is marked here too.
 #[allow(clippy::too_many_arguments)]
 pub fn ui(
     ui: &mut egui::Ui,
@@ -847,7 +852,8 @@ pub fn ui(
                 ui.label(egui::RichText::new(why).size(take::LEGEND_TEXT).color(bad));
             }
             _ => {
-                if let Some((_, wav)) = elsewhere.iter().find(|(each, _)| *each == hit) {
+                let clash = elsewhere.iter().find(|(each, _)| *each == hit);
+                if let Some((_, wav)) = clash.filter(|_| marks.attacks(hit)) {
                     let said = format!("{}: rename one of them", already(hit, wav));
                     ui.label(egui::RichText::new(said).size(take::LEGEND_TEXT).color(bad));
                 }
@@ -1381,5 +1387,61 @@ mod tests {
         };
         let shown = next.shown(&cuts, total, rate);
         assert_eq!((shown.start, shown.end - shown.start), (500.0, width));
+    }
+
+    /// With the take's start inside the lane, between two pixels, the level's columns
+    /// still sit on whole pixels, so no light stripe shows between them.
+    #[test]
+    fn the_levels_sit_on_whole_pixels_where_the_take_starts_inside_the_lane() {
+        let rate = 44_100u32;
+        let frames = rate as usize * 20;
+        let audio = Audio {
+            rate,
+            channels: 1,
+            samples: (0..frames).map(|i| 0.5 * (i as f32 * 0.05).sin()).collect(),
+        };
+        let summary = Summary::of(&audio);
+        for pixels in [1.0f32, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(pixels);
+            let mut drawn = Drawn::default();
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let rect =
+                        egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(800.0, 100.0));
+                    let shown = -0.4123 * f64::from(rate)..1.5877 * f64::from(rate);
+                    let heard = take::Heard {
+                        audio: &audio,
+                        summary: &summary,
+                    };
+                    let painter = ui.painter_at(rect);
+                    level_within(
+                        &painter,
+                        rect,
+                        &shown,
+                        frames as f64,
+                        pixels,
+                        &mut drawn,
+                        &heard,
+                        0,
+                    );
+                });
+            });
+            let ink = ctx.style().visuals.text_color();
+            let lefts: Vec<f32> = (out.shapes.iter())
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(shape) if shape.fill == ink => Some(shape.rect.left()),
+                    _ => None,
+                })
+                .collect();
+            assert!(lefts.len() > 500, "{} columns", lefts.len());
+            let off = (lefts.iter())
+                .filter(|left| (*left * pixels - (*left * pixels).round()).abs() > 0.01)
+                .count();
+            assert_eq!(
+                off, 0,
+                "columns off the pixel grid at {pixels} pixels a point"
+            );
+        }
     }
 }

@@ -892,3 +892,33 @@ fn a_detect_result_for_audio_since_changed_is_let_go() {
         "{said}"
     );
 }
+
+/// Of the releases other WAVs mark, a hit takes its note's at its own layer, or else
+/// the nearest, the louder of two as near; another note's never.
+#[test]
+fn a_hit_takes_its_notes_nearest_release() {
+    use drawbar_format::formats::npno::encode::LayerTag::{Index, Value};
+    let releases = [
+        ((60, Index(0)), 1),
+        ((60, Index(2)), 2),
+        ((62, Index(1)), 3),
+    ];
+    assert_eq!(
+        super::release_for((60, Index(0)), &releases),
+        Some(((60, Index(0)), 1))
+    );
+    assert_eq!(
+        super::release_for((60, Index(1)), &releases),
+        Some(((60, Index(0)), 1))
+    );
+    assert_eq!(
+        super::release_for((60, Index(3)), &releases),
+        Some(((60, Index(2)), 2))
+    );
+    assert_eq!(super::release_for((61, Index(0)), &releases), None);
+    let valued = [((60, Index(1)), 1), ((60, Value(20)), 2)];
+    assert_eq!(
+        super::release_for((60, Value(22)), &valued),
+        Some(((60, Value(20)), 2))
+    );
+}

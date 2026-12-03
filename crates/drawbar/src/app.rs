@@ -1489,9 +1489,11 @@ impl DrawbarApp {
             ui.separator();
             self.document.in_set = true;
             self.document.taken = self.sets.taken(folder, picked);
+            self.document.releases = self.sets.releases(folder, picked);
             self.open_document(ui, picked, acts);
             self.document.in_set = false;
             self.document.taken.clear();
+            self.document.releases.clear();
             if let Some(forward) = self.document.take_step() {
                 if let Some(wav) = self.sets.beside(folder, picked, forward) {
                     let pick = match forward {

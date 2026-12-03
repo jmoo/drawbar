@@ -323,6 +323,52 @@ fn facts(layout: &Layout) -> String {
     )
 }
 
+/// A release marked in another WAV of the set, cut to its region.
+pub(crate) struct Borrowed {
+    /// The WAV it is cut from, the stamp of the bytes cut, and the hit it is marked for.
+    pub(crate) from: (u64, u64, take::Hit),
+    pub(crate) audio: Audio,
+}
+
+/// The release `entity` marks for `hit`, cut to its region, as [`Borrowed`] from it.
+/// None where it does not read or marks none.
+///
+/// ⚠️ Reads the whole file: run when the pick or the WAV changes, not per frame.
+pub(crate) fn borrow(entity: &LocalEntity, hit: take::Hit) -> Option<Borrowed> {
+    let bytes = entity.whole().ok()?;
+    let audio = wav::read(&bytes).ok()?;
+    let marked = take::Marked::of(&bytes).ok()?;
+    let span = hit::Cuts::of(&marked, hit).release?;
+    let channels = usize::from(audio.channels.max(1));
+    let at = |frame: u32| (frame as usize * channels).min(audio.samples.len());
+    Some(Borrowed {
+        from: (entity.id, entity.stamp, hit),
+        audio: Audio {
+            rate: audio.rate,
+            channels: audio.channels,
+            samples: audio.samples[at(span.start)..at(span.end)].to_vec(),
+        },
+    })
+}
+
+/// Of `releases` marked in other WAVs, each with the WAV by id, the one for `hit`: its
+/// note's, at its layer or else the nearest, the louder of two as near.
+pub(crate) fn release_for(
+    hit: take::Hit,
+    releases: &[(take::Hit, u64)],
+) -> Option<(take::Hit, u64)> {
+    use drawbar_format::formats::npno::encode::LayerTag;
+    let step = |tag: LayerTag| match tag {
+        LayerTag::Index(at) | LayerTag::Value(at) => i32::from(at),
+    };
+    (releases.iter().copied())
+        .filter(|((root, _), _)| *root == hit.0)
+        .min_by_key(|((_, layer), _)| {
+            let same_kind = std::mem::discriminant(layer) == std::mem::discriminant(&hit.1);
+            (!same_kind, (step(*layer) - step(hit.1)).abs(), step(*layer))
+        })
+}
+
 /// What a WAV's document keeps between frames: the gain asked for, the bytes every gain
 /// is applied to, and a read of the bytes it is open on.
 ///
@@ -336,6 +382,9 @@ pub struct State {
     /// In a set, the hits its other WAVs mark, each with the file name of the WAV that
     /// marks it.
     pub(crate) taken: Vec<(take::Hit, String)>,
+    /// In a set, the release another WAV marks for the picked hit, where its own take
+    /// marks none: see [`State::wants_release`].
+    pub(crate) borrowed: Option<Borrowed>,
     /// Which way ← or → stepped past the take's first or last hit, in a set: on to the
     /// set's WAV before or after it.
     pub(crate) stepped: Option<bool>,
@@ -598,6 +647,7 @@ impl State {
         State {
             in_set: false,
             taken: Vec::new(),
+            borrowed: None,
             stepped: None,
             gain: applied,
             applied,
@@ -717,6 +767,13 @@ impl State {
         })
     }
 
+    /// The picked hit, where its take marks its attack and no release: a set may hold its
+    /// release in another WAV.
+    pub(crate) fn wants_release(&self) -> Option<take::Hit> {
+        let cuts = self.cuts()?;
+        (cuts.attack.is_some() && cuts.release.is_none()).then_some(self.view.picked?)
+    }
+
     /// The picked hit's cuts, where one is picked in marks that read.
     pub fn cuts(&self) -> Option<hit::Cuts> {
         let marked = self.read.marked.as_ref().ok()?;
@@ -739,7 +796,8 @@ impl State {
             return;
         };
         let clean = self.clean();
-        let made = (self.read.stamp, hit, self.kind(), clean);
+        let lent = self.borrowed.as_ref().map(|borrowed| borrowed.from);
+        let made = (self.read.stamp, hit, self.kind(), clean, lent);
         if self
             .audition
             .ready
@@ -810,7 +868,10 @@ impl State {
         // A release in its attack's own recording keeps its recorded balance with it: a
         // WAV is one recording.
         let balanced = true;
-        audition::Sounding::of(audio, &cuts, root, &rules, noise, loudest, balanced)
+        let borrowed = self.borrowed.as_ref().map(|borrowed| &borrowed.audio);
+        audition::Sounding::of(
+            audio, &cuts, root, &rules, noise, loudest, balanced, borrowed,
+        )
     }
 
     /// The shape of the set the take was made in, as its settings state it.

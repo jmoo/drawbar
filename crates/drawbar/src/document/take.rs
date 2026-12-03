@@ -179,6 +179,22 @@ impl Marked {
         )
     }
 
+    /// Whether it marks `hit`'s attack, which makes the hit its own: a release or a fade
+    /// may sit in another WAV of the set.
+    pub fn attacks(&self, hit: Hit) -> bool {
+        (self.regions.iter()).any(|mark| mark.hit == Some(hit) && mark.part == Part::Attack)
+    }
+
+    /// The hits it marks a release of, in take order.
+    pub fn releases(&self) -> Vec<Hit> {
+        let mut hits: Vec<Hit> = (self.regions.iter())
+            .filter(|mark| mark.part == Part::Release)
+            .filter_map(|mark| mark.hit)
+            .collect();
+        hits.dedup();
+        hits
+    }
+
     /// Its hits in take order, as the lane boxes them.
     pub fn order(&self) -> Vec<Hit> {
         self.boxes().iter().filter_map(|boxed| boxed.hit).collect()
