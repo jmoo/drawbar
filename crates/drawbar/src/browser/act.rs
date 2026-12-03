@@ -1627,12 +1627,28 @@ pub(crate) fn bound_for(entity: &LocalEntity, state: &DeviceState, queue: &Queue
 /// Where Send to… first puts an asset: a slot its header or origin names that a walk has
 /// read, unless it is the slot the asset is linked to or another asset waits for it, or
 /// else the first free slot of its folder.
+///
+/// ⚠️ Of a file that never came off a slot, a slot its header names that holds
+/// something of another name is passed over: a library built here names the first slot
+/// in its header, and Send to… offered the user's main piano there.
 pub(crate) fn first_pick(entity: &LocalEntity, state: &DeviceState, queue: &Queue) -> Bound {
     let linked = crate::device::slot_of(state, entity);
+    let came_off = matches!(
+        entity.origin,
+        Origin::Device { .. } | Origin::Rescued { .. }
+    );
+    let own = std::path::Path::new(&entity.name)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(&entity.name);
     let named = Kind::of(entity).home().and_then(|class| {
         crate::device::named_slots(entity, class)
             .map(|at| (class, at))
-            .filter(|(class, at)| state.slot(*class, *at).is_some())
+            .filter(|(class, at)| match state.slot(*class, *at) {
+                Some(None) => true,
+                Some(Some(held)) => came_off || held.name.trim() == own.trim(),
+                None => false,
+            })
             .filter(|slot| Some(*slot) != linked)
             .find(|(class, at)| {
                 queue
@@ -1662,9 +1678,51 @@ fn bound_at(
     else {
         return Bound::Nowhere;
     };
-    match spare_slot(state, class, queue) {
+    let filed = (class == ObjectClass::Piano)
+        .then(|| piano_kind(entity).and_then(category))
+        .flatten()
+        .and_then(|category| {
+            let taken = queue.waiting_in(class);
+            state.free_slots(class).find(|at| {
+                !taken.contains(at)
+                    && crate::device::user_bank(at.bank)
+                        .and_then(|bank| state.bank_name(class, bank))
+                        .is_some_and(|name| name.eq_ignore_ascii_case(category))
+            })
+        });
+    match filed.or_else(|| spare_slot(state, class, queue)) {
         Some(at) => Bound::At(class, at),
         None => Bound::Full(class),
+    }
+}
+
+/// The kind a piano library's file states ([`npno::Library::kind_code`]), from its
+/// index or its decode.
+fn piano_kind(entity: &LocalEntity) -> Option<u8> {
+    use drawbar_format::Entity;
+    if let Some(crate::ondisk::Index::Piano(index)) = entity.indexed() {
+        return Some(index.library().kind_code());
+    }
+    match entity.entity.as_deref()? {
+        Entity::Piano(piano) => piano.library().ok().map(|library| library.kind_code()),
+        _ => None,
+    }
+}
+
+/// The panel category, as an instrument names its piano bank, that Nord Sound Manager
+/// files a library of kind `code` under. Read off an Electro 7 (2026-12-03): EGrand 3
+/// (1) in Grand; Ballad EP1 (15), DigiGrand 1 and DX7 (14) in Digital; a library of 2
+/// filed in Electric and of 15 in Digital. Wurlitzer (3), Clavinet (4), Upright (6) and
+/// Harpsichord (7) by the vendor files of each kind in those banks; Grand (5) by name.
+/// None for a mallet (16) or a code not seen, which takes the first free slot.
+fn category(code: u8) -> Option<&'static str> {
+    match code {
+        1 | 5 => Some("Grand"),
+        6 => Some("Upright"),
+        2 | 3 => Some("Electric"),
+        4 | 7 => Some("Clavinet"),
+        14 | 15 => Some("Digital"),
+        _ => None,
     }
 }
 
@@ -4308,6 +4366,90 @@ mod tests {
         assert_eq!(
             first_pick(entity, &bench.device.state, &bench.queue),
             Bound::At(class, at(2))
+        );
+    }
+
+    /// Send to… never opens on a slot a file's header names that holds something else,
+    /// as a library built here names the first: it opens on the first free one, and on
+    /// the named one where that holds the file's namesake.
+    #[test]
+    fn send_to_passes_over_a_header_slot_holding_something_else() {
+        let mut bench = Bench::new();
+        let class = ObjectClass::Program;
+        bench.device.pretend_partitions(&crate::device::ELECTRO5);
+        let mut bytes = Fresh::Program.bytes().unwrap();
+        bytes[12..16].copy_from_slice(&6u32.to_le_bytes());
+        let mut ingest = |name: &str| {
+            bench.workspace.ingest(
+                name.into(),
+                Origin::File(name.into()),
+                bytes.clone(),
+                &mut bench.log,
+            )
+        };
+        let (over, home) = (ingest("Africa Split.ne5p"), ingest("Main Piano.ne5p"));
+        bench
+            .device
+            .pretend_scanned(class, 7, &["Main Piano", "", "Other"]);
+        poll(&mut bench);
+        let pick = |id| {
+            first_pick(
+                bench.workspace.get(id).unwrap(),
+                &bench.device.state,
+                &bench.queue,
+            )
+        };
+        assert_eq!(pick(over), Bound::At(class, at(1)), "the first free slot");
+        assert_eq!(pick(home), Bound::At(class, at(0)), "its namesake's slot");
+    }
+
+    /// Send to puts a piano library in the bank of its kind's category, as Nord Sound
+    /// Manager files it; a kind no category is known for takes the first free slot.
+    #[test]
+    fn send_to_files_a_piano_in_its_kinds_bank() {
+        use drawbar_format::formats::npno::{encode::Kind as Of, Piano};
+        let mut bench = Bench::new();
+        let class = ObjectClass::Piano;
+        bench.device.pretend_partitions(&crate::device::ELECTRO5);
+        let banks = [
+            "Grand", "Upright", "Electric", "Clavinet", "Digital", "Misc",
+        ];
+        let geometry: Vec<(&str, u32)> = banks.iter().map(|name| (*name, 2)).collect();
+        bench.device.pretend_geometry(class, &geometry);
+        for bank in 1..=banks.len() as u32 {
+            bench.device.pretend_scanned(class, bank, &["Taken", ""]);
+        }
+        let of = |kind: Of| {
+            let tone = include_bytes!("../../../drawbar-format/tests/fixtures/npno/tone-v6.npno");
+            let piano = Piano::read_from(&mut std::io::Cursor::new(&tone[..])).unwrap();
+            let mut library = piano.library().unwrap();
+            library.set_kind(kind);
+            let mut out = std::io::Cursor::new(Vec::new());
+            library.to_piano().unwrap().write_to(&mut out).unwrap();
+            out.into_inner()
+        };
+        let mut ingest = |kind: Of| {
+            let name = format!("{}.npno", kind.word());
+            bench
+                .workspace
+                .ingest(name, Origin::Fresh, of(kind), &mut bench.log)
+        };
+        let ids = [Of::ElectricPiano, Of::Hybrid, Of::Upright, Of::Mallet].map(&mut ingest);
+        poll(&mut bench);
+        let picks: Vec<Bound> = (ids.iter())
+            .map(|id| {
+                first_pick(
+                    bench.workspace.get(*id).unwrap(),
+                    &bench.device.state,
+                    &bench.queue,
+                )
+            })
+            .collect();
+        let at = |bank| Bound::At(class, Location::from_user(bank, 2));
+        assert_eq!(
+            picks,
+            [at(3), at(5), at(2), at(1)],
+            "Electric, Digital, Upright, first free"
         );
     }
 
