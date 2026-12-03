@@ -900,12 +900,15 @@ fn ladder(per_second: f64) -> [u32; DECAYS] {
 /// The fade [`REC_NOTE_OFF`] states for a stroke of `bank` on `root`, of an instrument
 /// of `kind`. A release stroke states 60, inside the 46 to 70 vendor libraries hold:
 /// Inferred from specimens; not confirmed on hardware. An attack or resonance stroke
-/// states its kind's [`Kind::note_off_slope`] at its root, or 32, inside the 26 to 35
-/// vendor electric pianos hold, which fades a released note without a click: Confirmed
-/// on hardware.
+/// states its kind's [`Kind::note_off_slope`] at its root. An electric piano's states 40:
+/// at 32, the value vendor electric pianos hold, a Pianet T built from samples with key-up
+/// strokes stopped too abruptly, and 40 was chosen by ear on an Electro 7. Confirmed on
+/// hardware. Every other kind's states 32, which fades a released note without a click:
+/// Confirmed on hardware.
 fn note_off_fade(bank: Bank, kind: Kind, root: u8) -> u8 {
     match (bank, kind.note_off_slope()) {
         (Bank::Release, _) => 60,
+        (Bank::Attack | Bank::Resonance, None) if kind == Kind::ElectricPiano => 40,
         (Bank::Attack | Bank::Resonance, None) => 32,
         (Bank::Attack | Bank::Resonance, Some(((low, from), (high, to)))) => {
             let at = (f64::from(root.clamp(low, high) - low)) / f64::from(high - low);
@@ -2547,7 +2550,8 @@ mod tests {
             [50, 50, 42, 35]
         );
         assert_eq!(fade(Bank::Release, 21), fade(Bank::Release, 108));
-        assert_eq!(note_off_fade(Bank::Attack, Kind::ElectricPiano, 21), 32);
+        assert_eq!(note_off_fade(Bank::Attack, Kind::ElectricPiano, 21), 40);
+        assert_eq!(note_off_fade(Bank::Attack, Kind::Clavinet, 21), 32);
     }
 
     #[test]
@@ -2571,8 +2575,8 @@ mod tests {
         assert_eq!(
             fades,
             [
-                (Some(Bank::Attack), 32),
-                (Some(Bank::Resonance), 32),
+                (Some(Bank::Attack), 40),
+                (Some(Bank::Resonance), 40),
                 (Some(Bank::Release), 60)
             ]
         );
