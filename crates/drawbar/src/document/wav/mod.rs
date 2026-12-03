@@ -255,7 +255,12 @@ pub fn edited(
 /// Refuse `marks` for the take in `current` where the build would refuse them, as
 /// [`drawbar_format::take::build::cuts`] checks, but would build the take as it is: an edit
 /// never breaks a take that builds, and a take that does not yet can still be mended.
+/// Marks naming no stroke at all are let be: the take is then a recording again, as a
+/// WAV of a project that Detect leaves unmarked is, and the build leaves it out.
 fn refused_by_build(current: &[u8], marks: &wav::Marks) -> Result<(), String> {
+    if !marks_a_stroke(marks) {
+        return Ok(());
+    }
     let frames = wav::layout(current).map_err(|e| e.to_string())?.frames();
     let builds =
         |marks: &wav::Marks| drawbar_format::take::build::cuts("", marks, frames).map(|_| ());
@@ -1065,6 +1070,9 @@ pub fn ui(
             audition = sample::action(ui, label, glyph, app::accent(ui.visuals()));
             if state.marks_hits() {
                 asked = audition::controls(ui, state, played);
+            }
+            // In a set, a WAV marking no hit still steps on to the WAV before or after it.
+            if state.marks_hits() || state.in_set {
                 steps(ui, state);
             }
         });

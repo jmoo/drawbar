@@ -569,6 +569,17 @@ fn an_edit_the_build_would_refuse_is_refused() {
     assert!(builds(&mended).is_ok());
 }
 
+/// Deleting a take's only hit leaves it unmarked, a recording again, rather than being
+/// refused as a take the build could not build.
+#[test]
+fn the_last_hit_deletes_leaving_the_take_unmarked() {
+    let bytes = marked_take(&[0.9, 0.3]);
+    let delete = [(format!("{DELETED}069-b0-v22/hit"), String::new())];
+    let (out, _) = apply(&bytes, &bytes, &delete).unwrap();
+    let marks = wav::read_marks(&out).unwrap();
+    assert!(!marks_a_stroke(&marks), "{marks:?}");
+}
+
 /// A rename relabels every region of the hit, keeps its loop, and refuses a name
 /// the take marks already or one whose layer form the note's other layers do not share.
 #[test]
