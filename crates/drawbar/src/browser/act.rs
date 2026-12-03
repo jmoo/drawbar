@@ -743,16 +743,13 @@ pub fn apply(
             }
             Act::SendChecked(ids) => queue_all(workspace, device, queue, log, &ids),
             Act::Open(Item::Folder(folder)) => {
-                let first = (browser.folders.path_of(folder))
-                    .and_then(|dir| crate::sets::first_in(dir, workspace));
-                if let Some(first) = first {
-                    tabs.open_set(folder, first);
-                }
+                crate::sets::open_folder(folder, tabs, workspace, &browser.folders, log);
             }
             Act::Open(Item::Tag(_)) => {}
             Act::Open(Item::Local(id)) => {
                 use crate::sets::Opening;
                 tabs.waiting = None;
+                tabs.waiting_folder = None;
                 match crate::sets::opening(id, workspace, &browser.folders) {
                     Opening::Set(folder) => tabs.open_set(folder, id),
                     Opening::Alone => tabs.open(id),

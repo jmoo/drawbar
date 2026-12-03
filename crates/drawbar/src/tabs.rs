@@ -62,6 +62,9 @@ pub struct Tabs {
     /// A WAV clicked open before it was read: it opens once it is, in its project's tab
     /// where it states one. See [`crate::sets::opening`].
     pub waiting: Option<u64>,
+    /// A project folder double-clicked open before its WAVs were read: it opens once
+    /// they are. See [`crate::sets::open_folder`].
+    pub waiting_folder: Option<u64>,
 }
 
 impl Default for Tabs {
@@ -73,6 +76,7 @@ impl Default for Tabs {
             seen: None,
             closing: None,
             waiting: None,
+            waiting_folder: None,
         }
     }
 }

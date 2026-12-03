@@ -324,8 +324,82 @@ pub fn opening_said(workspace: &Workspace, id: u64) -> String {
     format!("Opening “{name}”…")
 }
 
+/// The WAVs directly in `dir` still being read: none read yet and none failed.
+fn pending_in(dir: &LibPath, workspace: &Workspace) -> Vec<u64> {
+    (wavs_in(dir, workspace).into_iter())
+        .filter(|id| {
+            workspace.get(*id).is_some_and(|entity| {
+                entity.unread() && !matches!(entity.verify(), VerifyState::NotRead(_))
+            })
+        })
+        .collect()
+}
+
+/// What the status line says while the WAVs of the folder `folder` are read before it
+/// opens.
+fn folder_said(folders: &Folders, folder: u64) -> String {
+    let name = folders.name_of(folder).unwrap_or("");
+    format!("Opening “{name}”…")
+}
+
+/// Open the folder `folder` as its piano project, where it is one. Where its WAVs are
+/// not all read yet, as after a restart, their reads are asked for and it opens once
+/// they are, the status line saying so meanwhile.
+pub fn open_folder(
+    folder: u64,
+    tabs: &mut crate::tabs::Tabs,
+    workspace: &Workspace,
+    folders: &Folders,
+    log: &mut Log,
+) {
+    let Some(dir) = folders.path_of(folder) else {
+        return;
+    };
+    if let Some(first) = first_in(dir, workspace) {
+        tabs.open_set(folder, first);
+        return;
+    }
+    let pending = pending_in(dir, workspace);
+    if pending.is_empty() {
+        return;
+    }
+    for id in pending {
+        workspace.hurry(id);
+    }
+    tabs.waiting = None;
+    tabs.waiting_folder = Some(folder);
+    log.show(folder_said(folders, folder));
+}
+
+/// Open the project folder double-clicked before its WAVs were read, once they are. One
+/// that turns out no project, or whose WAVs did not all read, is let go.
+fn open_waiting_folder(
+    tabs: &mut crate::tabs::Tabs,
+    workspace: &Workspace,
+    folders: &Folders,
+    log: &mut Log,
+    ctx: &egui::Context,
+) {
+    let Some(folder) = tabs.waiting_folder else {
+        return;
+    };
+    let Some(dir) = folders.path_of(folder) else {
+        tabs.waiting_folder = None;
+        return;
+    };
+    if !pending_in(dir, workspace).is_empty() {
+        ctx.request_repaint();
+        return;
+    }
+    if let Some(first) = first_in(dir, workspace) {
+        tabs.open_set(folder, first);
+    }
+    tabs.waiting_folder = None;
+    log.unsay(&folder_said(folders, folder));
+}
+
 /// Open the WAV clicked before it was read, once it is: in its project's tab where it
-/// states one. One gone meanwhile is let go.
+/// states one. One gone meanwhile is let go. A project folder waits the same way.
 pub fn open_waiting(
     tabs: &mut crate::tabs::Tabs,
     workspace: &Workspace,
@@ -333,6 +407,7 @@ pub fn open_waiting(
     log: &mut Log,
     ctx: &egui::Context,
 ) {
+    open_waiting_folder(tabs, workspace, folders, log, ctx);
     let Some(id) = tabs.waiting else {
         return;
     };
@@ -993,6 +1068,50 @@ mod tests {
         open_waiting(&mut tabs, &workspace, &folders, &mut log, &ctx);
         assert_eq!(tabs.waiting, Some(1), "still waiting");
         assert_eq!(log.status().1, "Opening “Ivy_C3.wav”…");
+    }
+
+    /// A project folder double-clicked before its WAVs are read, as after a restart,
+    /// asks for their reads and opens as its project once they are.
+    #[test]
+    fn a_project_folder_not_read_yet_opens_once_its_wavs_are() {
+        let mut workspace = Workspace::new(crate::testing::context());
+        let mut log = Log::default();
+        let saved = crate::workspace::Saved {
+            id: 1,
+            name: "Ivy_C3.wav".into(),
+            path: Some(LibPath::parse("Ivy/Ivy_C3.wav").unwrap()),
+            origin: crate::workspace::Origin::Fresh,
+            content: crate::workspace::Content::unread(1),
+            unsaved: None,
+        };
+        workspace.restore(vec![saved], None, &mut log);
+        let (folders, ivy) = ivy(&mut workspace);
+        let mut tabs = crate::tabs::Tabs::default();
+        open_folder(ivy, &mut tabs, &workspace, &folders, &mut log);
+        assert_eq!(tabs.waiting_folder, Some(ivy));
+        assert!(workspace.wanted(1), "its WAVs' reads are asked for");
+        assert_eq!(log.status().1, "Opening “Ivy”…");
+        let ctx = egui::Context::default();
+        open_waiting(&mut tabs, &workspace, &folders, &mut log, &ctx);
+        assert_eq!(tabs.waiting_folder, Some(ivy), "still waiting");
+
+        let settings = wav::Settings {
+            shape: Some(SetShape::PerNote),
+            ..wav::Settings::default()
+        };
+        let plain = wav::with_marks(&take(&[(48, -6.0)]), &wav::Marks::default()).unwrap();
+        let stated = wav::with_settings(&plain, &settings).unwrap();
+        workspace.replace_bytes(1, stated, crate::workspace::Cause::User, &mut log);
+        open_waiting(&mut tabs, &workspace, &folders, &mut log, &ctx);
+        assert_eq!(tabs.waiting_folder, None);
+        assert_eq!(
+            tabs.showing(),
+            crate::tabs::Spot::Set {
+                folder: ivy,
+                picked: 1
+            },
+            "the project's tab opens"
+        );
     }
 
     /// At first the WAVs are read one a frame; after an edit, the changed WAV is read in
