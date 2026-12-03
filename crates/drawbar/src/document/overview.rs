@@ -39,6 +39,8 @@ pub struct Outline {
     frames: usize,
     summary: Summary,
     marked: Marked,
+    /// Whether its held notes decay from note-on, as they do unless its settings say not.
+    pub decays: bool,
 }
 
 impl Outline {
@@ -52,6 +54,7 @@ impl Outline {
             frames: audio.frames(),
             summary: Summary::of(audio),
             marked,
+            decays: true,
         }
     }
 
@@ -65,13 +68,11 @@ impl Outline {
             let bytes = entity.whole().map_err(|e| e.to_string())?;
             let audio = drawbar_format::wav::read(&bytes).map_err(|e| e.to_string())?;
             let marked = Marked::of(&bytes)?;
-            Ok(Outline::of(
-                entity.id,
-                entity.name.clone(),
-                entity.stamp,
-                &audio,
-                marked,
-            ))
+            let settings = drawbar_format::wav::read_settings(&bytes).unwrap_or_default();
+            let mut outline =
+                Outline::of(entity.id, entity.name.clone(), entity.stamp, &audio, marked);
+            outline.decays = settings.decays != Some(false);
+            Ok(outline)
         };
         Some(read())
     }

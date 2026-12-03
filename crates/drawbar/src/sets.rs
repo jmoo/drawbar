@@ -421,6 +421,29 @@ impl Open {
                 }
             }
             ui.add_space(24.0);
+            // Every WAV of the project at once, so the take editor auditions and Build
+            // builds the project one way.
+            let outlines = self.overview.as_ref().map(Overview::outlines);
+            let held = outlines
+                .unwrap_or_default()
+                .iter()
+                .filter(|o| !o.decays)
+                .count();
+            let total = outlines.map_or(0, <[Outline]>::len);
+            let mut all_held = total > 0 && held == total;
+            let decay = ui
+                .add_enabled(
+                    total > 0,
+                    egui::Checkbox::new(&mut all_held, crate::newproject::NO_DECAY)
+                        .indeterminate(held > 0 && held < total),
+                )
+                .on_hover_text(crate::newproject::NO_DECAY_HINT);
+            if decay.changed() {
+                if let Err(why) = decaying(wavs, !all_held, workspace, log) {
+                    self.found = Some(Err(why));
+                }
+            }
+            ui.add_space(24.0);
             let why = match marked {
                 true => "opens New ▸ Piano library with the set's WAVs in it, as they are now",
                 false => "Detect first, or mark the WAVs' hits by hand",
@@ -569,6 +592,35 @@ fn remark(
         }
         let out = wav::with_marks(&bytes, &marks).map_err(|e| format!("{}: {e}", held.name))?;
         changed.push((each.id, out));
+    }
+    for (id, bytes) in changed {
+        workspace.replace_bytes(id, bytes, crate::workspace::Cause::User, log);
+    }
+    Ok(())
+}
+
+/// Write into each of `wavs` whether its held notes decay, as an unsaved edit; a WAV
+/// that already says so is left as it is.
+fn decaying(
+    wavs: &[u64],
+    decays: bool,
+    workspace: &mut Workspace,
+    log: &mut Log,
+) -> Result<(), String> {
+    let mut changed = Vec::new();
+    for id in wavs {
+        let Some(held) = workspace.get(*id) else {
+            continue;
+        };
+        let bytes = (held.whole()).map_err(|e| format!("{} did not read: {e}", held.name))?;
+        let mut settings = wav::read_settings(&bytes).map_err(|e| format!("{}: {e}", held.name))?;
+        if (settings.decays != Some(false)) == decays {
+            continue;
+        }
+        settings.decays = Some(decays);
+        let out =
+            wav::with_settings(&bytes, &settings).map_err(|e| format!("{}: {e}", held.name))?;
+        changed.push((*id, out));
     }
     for (id, bytes) in changed {
         workspace.replace_bytes(id, bytes, crate::workspace::Cause::User, log);
@@ -805,5 +857,33 @@ mod tests {
             .as_deref()
             .is_some_and(|why| why.starts_with("Ivy_D3.wav")));
         assert!(open.refresh(&wavs, &workspace), "and stays drawn");
+    }
+
+    /// "Don't decay long notes" on a project writes the choice into every WAV of it, as
+    /// an unsaved edit the overview reads back, and a WAV already saying so is left be.
+    #[test]
+    fn dont_decay_is_written_into_every_wav_of_the_project() {
+        let (mut workspace, ids, dir) = library(&[("Ivy_C3.wav", 48), ("Ivy_D3.wav", 50)]);
+        let wavs = wavs_in(&dir, &workspace);
+        let mut log = Log::default();
+        decaying(&wavs, false, &mut workspace, &mut log).unwrap();
+        for id in &ids {
+            let held = workspace.get(*id).unwrap();
+            let settings = wav::read_settings(&held.whole().unwrap()).unwrap();
+            assert_eq!(settings.decays, Some(false));
+            assert!(held.is_unsaved());
+        }
+        let mut open = Open::default();
+        while !open.refresh(&wavs, &workspace) {}
+        let outlines = open.overview.as_ref().unwrap().outlines();
+        assert!(outlines.iter().all(|outline| !outline.decays));
+
+        let stamp = workspace.get(ids[0]).unwrap().stamp;
+        decaying(&wavs, false, &mut workspace, &mut log).unwrap();
+        assert_eq!(workspace.get(ids[0]).unwrap().stamp, stamp, "left be");
+        decaying(&wavs, true, &mut workspace, &mut log).unwrap();
+        let held = workspace.get(ids[1]).unwrap();
+        let settings = wav::read_settings(&held.whole().unwrap()).unwrap();
+        assert_eq!(settings.decays, Some(true));
     }
 }
