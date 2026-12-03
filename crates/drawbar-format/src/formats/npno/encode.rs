@@ -398,9 +398,14 @@ pub struct Recording {
     /// the attack stroke of its root at its layer, both measured as [`build`] measures
     /// a stroke's level, before either was raised. A [`Version::V6`] library
     /// plays such a release at that balance with its attack, as [`release_under`] lifts
-    /// it. Without it a release plays 18 dB under its root's loudest attack, and the
-    /// value is ignored on other strokes and in other libraries.
+    /// it. Without it the releases keep their recorded levels against each other, at
+    /// one trim that sets them 18 dB under their attacks on average; the value is
+    /// ignored on other strokes and in other libraries.
     pub under_attack: Option<f64>,
+    /// How many decibels its audio was raised before it reached here, as [`build`]'s
+    /// leveling raises each stroke to one peak: 0 where it was not. A release whose
+    /// balance with its attack is not known plays at its recorded level less this.
+    pub raised: f64,
 }
 
 /// The fewest frames a loop may hold. Its last [`SEEDS`] frames restate the ones before
@@ -958,13 +963,15 @@ fn layer_trim(bank: Bank, layer: u8) -> i16 {
     (decibels / Version::V5.trim_step()).round() as i16
 }
 
-/// How far a [`Version::V6`] release stroke is trimmed under its root's
-/// loudest attack stroke, in decibels, as a tester chose it by ear on a Stage 4. On an
-/// Electro 5 such a release plays about 35 dB under the note at key-up. Confirmed on
-/// hardware. Vendor 6.x libraries, whose release audio is as loud as their attacks',
-/// trim their releases about 9 dB over their attacks instead. Inferred from specimens;
-/// not confirmed on hardware.
-pub const RELEASE_UNDER_ATTACK: f64 = 18.0;
+/// How far under their roots' loudest attack strokes [`Version::V6`] releases whose
+/// balance with their attack is not known are trimmed, on average, in decibels. Chosen by
+/// ear on an Electro 7 for a Pianet set whose releases share one trim (2026-12-03): 18,
+/// once chosen on a Stage 4 when each release was set alone, left most key-offs
+/// unheard; 12 was a little quiet and 6 too loud. On an Electro 5 such a release played
+/// about 35 dB under the note at key-up. Confirmed on hardware. Vendor 6.x libraries,
+/// whose release audio is as loud as their attacks', trim their releases about 9 dB over
+/// their attacks instead. Inferred from specimens; not confirmed on hardware.
+pub const RELEASE_UNDER_ATTACK: f64 = 10.5;
 
 /// The most a release stroke's [`release_under`] lifts it over its recorded level, in
 /// decibels. Leveled all to one peak, quiet key-offs were lifted 25 to 40 dB and their
@@ -1028,6 +1035,13 @@ pub fn loudness(
 /// A stroke's playback level is its audio through the instrument's velocity curve, less
 /// its trim, plus the library gain; the layer value and threshold do not change it.
 /// Confirmed on hardware.
+///
+/// Releases whose balance with their attack is not known, as a library's releases in
+/// files of their own are, share one trim over their recorded levels: they keep the
+/// levels they were recorded at against each other, since a bass damper's key-off is
+/// louder than a treble one's and an old instrument's quirks are its own, and sit
+/// [`RELEASE_UNDER_ATTACK`] under their attacks on average. Leveling each one under its
+/// own attack instead buried the bass key-offs of a sample set. [user, 2026-12-03]
 fn level_trims(order: &[&Recording], rules: &Rules) -> Result<Vec<i16>, Error> {
     let levels = order
         .iter()
@@ -1050,6 +1064,24 @@ fn level_trims(order: &[&Recording], rules: &Rules) -> Result<Vec<i16>, Error> {
 
     let lift = f64::from(rules.kind.layer_lift()) / 10.0 / 100.0;
     let step = Version::V6.trim_step();
+    let unbalanced =
+        |recording: &Recording| recording.bank == Bank::Release && recording.under_attack.is_none();
+    // How far each such release was recorded under its root's loudest attack, as that
+    // attack plays: the one trim they share sets the mean of these where one would
+    // have set each.
+    let mut gaps = Vec::new();
+    for (recording, &level) in order.iter().zip(&levels) {
+        if let (true, Some(&(reference, _))) = (
+            unbalanced(recording),
+            loudest.get(&(recording.root, Bank::Attack.code())),
+        ) {
+            gaps.push(reference - (level - recording.raised));
+        }
+    }
+    let shared = match gaps.is_empty() {
+        true => 0.0,
+        false => LAYER_TRIM + RELEASE_UNDER_ATTACK - gaps.iter().sum::<f64>() / gaps.len() as f64,
+    };
     let mut tenths = Vec::with_capacity(order.len());
     for (recording, level) in order.iter().zip(levels) {
         let against = match recording.bank {
@@ -1066,14 +1098,14 @@ fn level_trims(order: &[&Recording], rules: &Rules) -> Result<Vec<i16>, Error> {
             })?;
         let layer_under =
             |layer: u8| LAYER_TRIM - lift * (f64::from(layer) - f64::from(loudest_layer));
-        let under = match (recording.bank, recording.under_attack) {
-            (Bank::Attack | Bank::Resonance, _) => layer_under(recording.layer),
+        let trim = match (recording.bank, recording.under_attack) {
+            (Bank::Attack | Bank::Resonance, _) => layer_under(recording.layer) + level - reference,
             (Bank::Release, Some(recorded)) => {
-                layer_under(recording.layer) + release_under(recorded)
+                layer_under(recording.layer) + release_under(recorded) + level - reference
             }
-            (Bank::Release, None) => LAYER_TRIM + RELEASE_UNDER_ATTACK,
+            (Bank::Release, None) => recording.raised + shared,
         };
-        tenths.push(((under + level - reference) / step).round());
+        tenths.push((trim / step).round());
     }
 
     // A take's release, whose balance with its attack is known, plays quieter on its own
@@ -1681,6 +1713,7 @@ mod tests {
             channels,
             sustain: None,
             under_attack: None,
+            raised: 0.0,
         }
     }
 
@@ -2138,7 +2171,7 @@ mod tests {
     /// the names a vendor version 6 library does, its trims in tenths of a decibel, and a
     /// threshold midway between each layer value and the next louder one's. Layers of
     /// one level are lifted 1.2 dB per 100 of layer value over the root's loudest, as a
-    /// grand's are, and a release of that level is trimmed 18 dB under the loudest.
+    /// grand's are, and a release of that level is trimmed 10.5 dB under the loudest.
     #[test]
     fn a_version_6_library_built_from_rules_states_its_own_scale() {
         let short = tone(6_000, 300.0, 1);
@@ -2170,7 +2203,7 @@ mod tests {
                 (60, 0, 30, 0),
                 (60, 50, 24, 25),
                 (60, 100, 18, 75),
-                (60, 0, 210, 0),
+                (60, 0, 135, 0),
                 (72, 50, 30, 25),
             ]
         );
@@ -2213,15 +2246,15 @@ mod tests {
 
     /// A 6.x library from rules trims each stroke against its root's loudest layer, so a
     /// layer recorded 12 dB softer is boosted by 12 dB and plays at the loudest's level,
-    /// and a release is trimmed 18 dB under it. A harpsichord lifts no layer above that.
+    /// and a release is trimmed 10.5 dB under it. A harpsichord lifts no layer above that.
     /// A 5.x library keeps trimming by layer value.
     #[test]
     fn a_6_x_rule_build_levels_each_stroke_against_its_roots_loudest_layer() {
         let recordings = twelve_decibels_apart();
         assert_eq!(
             trims_at(Version::V6, Kind::Harpsichord, 0, &recordings),
-            [30, -90, 90],
-            "3 dB on the loudest, 3 − 12 on the soft layer, 3 + 18 − 12 on the release"
+            [30, -90, 15],
+            "3 dB on the loudest, 3 − 12 on the soft layer, 3 + 10.5 − 12 on the release"
         );
         assert_eq!(
             trims_at(Version::V5, Kind::Harpsichord, 0, &recordings),
@@ -2241,7 +2274,7 @@ mod tests {
                 DEFAULT_GAIN,
                 &twelve_decibels_apart()
             ),
-            [62, -58, 122]
+            [62, -58, 47]
         );
     }
 
@@ -2261,9 +2294,9 @@ mod tests {
         );
     }
 
-    /// A release from a directory of WAVs, 40 dB under its attack, would need 19 dB of
-    /// boost to play 21 dB under it, 13.2 more than the 5.8 left at +5.0 dB of gain, so
-    /// every stroke gives up the 13.2 dB and the balance holds, as for an attack.
+    /// A release from a directory of WAVs, 40 dB under its attack, would need 26.5 dB of
+    /// boost to play 13.5 dB under it, 20.7 more than the 5.8 left at +5.0 dB of gain, so
+    /// every stroke gives up the 20.7 dB and the balance holds, as for an attack.
     #[test]
     fn a_directory_release_too_quiet_for_the_boost_left_moves_every_trim() {
         let recordings = [
@@ -2272,7 +2305,34 @@ mod tests {
         ];
         assert_eq!(
             trims_at(Version::V6, Kind::Harpsichord, DEFAULT_GAIN, &recordings),
-            [162, -58]
+            [237, -58]
+        );
+    }
+
+    /// Releases in files of their own keep the levels they were recorded at against each
+    /// other: recorded 10 and 30 dB under equal attacks, they share one trim, -6.5 dB, so
+    /// they play 13.5 dB under on average and 20 dB apart, where each was once set 13.5
+    /// under its own attack. One raised 20 dB before coding is trimmed those 20 dB back.
+    #[test]
+    fn directory_releases_share_one_trim_over_their_recorded_levels() {
+        let recordings = [
+            one(60, Bank::Attack, 0, steady(7_962)),
+            one(60, Bank::Release, 0, steady(2_518)),
+            one(64, Bank::Attack, 0, steady(7_962)),
+            one(64, Bank::Release, 0, steady(252)),
+        ];
+        assert_eq!(
+            trims_at(Version::V6, Kind::Harpsichord, 0, &recordings),
+            [30, -65, 30, -65]
+        );
+        let mut raised = recordings.clone();
+        raised[3] = Recording {
+            raised: 20.0,
+            ..one(64, Bank::Release, 0, steady(2_518))
+        };
+        assert_eq!(
+            trims_at(Version::V6, Kind::Harpsichord, 0, &raised),
+            [30, -65, 30, 135]
         );
     }
 

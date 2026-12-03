@@ -208,6 +208,7 @@ impl Prepared<'_> {
             self.stroke.bank,
             self.value,
             self.under_attack,
+            self.gain,
         ) {
             Ok(made) => Ok(made),
             Err(e) => malformed(format!("{}: {e}", self.stroke.whose())),
@@ -273,14 +274,16 @@ fn clash_said(clash: &LayerClash) -> String {
 }
 
 /// `pcm`, a stroke of `root` and `bank` at layer value `value`, as the encoder takes
-/// it: resampled to the instrument's rate with its loop, and released `under_attack`
-/// its attack. Also how many samples resampling clipped.
+/// it: resampled to the instrument's rate with its loop, released `under_attack` its
+/// attack, its audio raised by `gain` from the recording. Also how many samples
+/// resampling clipped.
 pub fn recording(
     pcm: &Pcm16,
     root: u8,
     bank: Bank,
     value: u8,
     under_attack: Option<f64>,
+    gain: f32,
 ) -> Result<(Recording, usize)> {
     let audio = encode::resample(&pcm.samples, usize::from(pcm.channels), pcm.rate)?;
     let sustain = pcm
@@ -295,6 +298,10 @@ pub fn recording(
             channels: audio.channels,
             sustain,
             under_attack,
+            raised: match gain > 0.0 {
+                true => 20.0 * f64::from(gain).log10(),
+                false => 0.0,
+            },
         },
         audio.clipped,
     ))

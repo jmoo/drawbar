@@ -1051,6 +1051,7 @@ fn recorded(takes: &[Recorded], progress: &Progress) -> Result<(Vec<Recording>, 
             channels: audio.channels,
             sustain,
             under_attack: None,
+            raised: 0.0,
         });
     }
     Ok((recordings, clipped))
