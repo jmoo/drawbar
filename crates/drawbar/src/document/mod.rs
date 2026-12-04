@@ -389,6 +389,12 @@ impl Document {
         let shape = asset.shape;
 
         if self.opened() != Some(id) {
+            // In a project the hit view keeps its zoom from one WAV to the next, as it
+            // does from one hit to the next in one WAV.
+            let zoom = (self.open.as_ref())
+                .and_then(|open| open.wav.as_ref())
+                .and_then(wav::State::zoom)
+                .filter(|_| self.in_set);
             self.park();
             let parked = self.parked.remove(&id);
             self.open = Some(Opened::new(
@@ -397,6 +403,10 @@ impl Document {
                 self.renaming(asset.entity),
                 parked,
             ));
+            let opened = self.open.as_mut().and_then(|open| open.wav.as_mut());
+            if let (Some(zoom), Some(state)) = (zoom, opened) {
+                state.zoom_to(zoom);
+            }
             self.advanced.leave();
             // ⚠️ Leaving the tab stops playback: a WAV still playing over another
             // document has no control on screen to stop it.

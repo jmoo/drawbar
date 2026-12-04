@@ -951,6 +951,19 @@ impl State {
         self.read.source.as_ref().ok()
     }
 
+    /// How the picked hit's lane is zoomed, where the WAV read.
+    pub(crate) fn zoom(&self) -> Option<hit::Zoom> {
+        let rate = f64::from(self.audio()?.rate);
+        Some(self.close.zoom_of(rate))
+    }
+
+    /// Zoom the picked hit's lane as `zoom` says, where the WAV read.
+    pub(crate) fn zoom_to(&mut self, zoom: hit::Zoom) {
+        if let Some(rate) = self.audio().map(|audio| f64::from(audio.rate)) {
+            self.close.zoom_to(zoom, rate);
+        }
+    }
+
     /// What a total gain of `db` would clip, in strikes, or `None` where nothing clips.
     pub fn clipping(&self, db: f64) -> Result<Option<String>, String> {
         let clipped = self.notes.clipped(factor(db)?);

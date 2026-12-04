@@ -374,7 +374,35 @@ pub struct Close {
     naming: Option<String>,
 }
 
+/// How wide a hit's lane was last zoomed to, in seconds, and how far toward log its
+/// scale is drawn: what a project carries from one WAV's hit to the next.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Zoom {
+    seconds: Option<f64>,
+    depth: i8,
+}
+
 impl Close {
+    /// The zoom this lane is at, at `rate` frames a second.
+    pub fn zoom_of(&self, rate: f64) -> Zoom {
+        let frames = (self.span.as_ref())
+            .map(|span| span.end - span.start)
+            .or(self.width);
+        Zoom {
+            seconds: frames.map(|frames| frames / rate.max(1.0)),
+            depth: self.depth,
+        }
+    }
+
+    /// Take on `zoom`, at `rate` frames a second: the next hit shows as wide as it, from
+    /// just before the hit.
+    pub fn zoom_to(&mut self, zoom: Zoom, rate: f64) {
+        if let Some(seconds) = zoom.seconds {
+            (self.width, self.span) = (Some(seconds * rate), None);
+        }
+        self.depth = zoom.depth;
+    }
+
     /// Follow the picked hit to `hit`, its new name, keeping the view.
     pub fn renamed(&mut self, hit: Hit) {
         (self.hit, self.naming) = (Some(hit), None);
@@ -1387,6 +1415,31 @@ mod tests {
         };
         let shown = next.shown(&cuts, total, rate);
         assert_eq!((shown.start, shown.end - shown.start), (500.0, width));
+    }
+
+    /// A project's next WAV shows its hit as wide as the last WAV's lane was zoomed to,
+    /// in seconds, whatever either's rate, and on the same scale.
+    #[test]
+    fn a_zoom_carries_to_another_wav_s_hit() {
+        let cuts = Cuts::of(&marked(), (60, LayerTag::Value(22)));
+        let mut close = Close {
+            depth: 2,
+            ..Close::default()
+        };
+        close.zoom(0.5, &cuts, 100_000.0, 1000.0);
+        let zoom = close.zoom_of(1000.0);
+        let mut next = Close::default();
+        next.zoom_to(zoom, 2000.0);
+        let shown = next.shown(&cuts, 200_000.0, 2000.0);
+        assert_eq!(shown.end - shown.start, VIEW_SECONDS * 2000.0 * 0.5);
+        assert_eq!(next.depth, 2);
+        let mut untouched = Close::default();
+        untouched.zoom_to(Close::default().zoom_of(1000.0), 1000.0);
+        assert_eq!(
+            untouched,
+            Close::default(),
+            "no zoom yet leaves the default"
+        );
     }
 
     /// With the take's start inside the lane, between two pixels, the level's columns
