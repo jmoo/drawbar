@@ -85,6 +85,16 @@ impl Making {
         }
     }
 
+    /// The most bytes its name field holds; none for a project, which is named by its
+    /// file.
+    fn most_name_bytes(self) -> Option<usize> {
+        match self {
+            Making::Project => None,
+            Making::Instrument => Some(MAX_NAME_LEN),
+            Making::Piano => Some(drawbar_format::formats::npno::MAX_NAME_LEN),
+        }
+    }
+
     pub fn extension(self) -> &'static str {
         match self {
             Making::Project => drawbar_format::formats::nsmpproj::FORMAT,
@@ -431,9 +441,8 @@ fn draft_name(making: Making, paths: &[String]) -> String {
         stem => stem,
     };
     let mut name = stem.to_string();
-    match making {
-        Making::Project | Making::Piano => {}
-        Making::Instrument => fits(&mut name, MAX_NAME_LEN),
+    if let Some(most) = making.most_name_bytes() {
+        fits(&mut name, most);
     }
     name
 }
@@ -509,6 +518,16 @@ impl Draft {
 
     /// Why this draft cannot be made yet, in words for the user.
     pub fn refusal(&self) -> Option<String> {
+        // A piano's name takes only printable ASCII, so its characters are its bytes;
+        // anything else is refused by the encoder with its own words.
+        let most = drawbar_format::formats::npno::MAX_NAME_LEN;
+        let length = self.name.chars().count();
+        if self.making == Making::Piano && length > most {
+            return Some(format!(
+                "Name too long: {length} characters, and a piano library's name holds at most \
+                 {most}"
+            ));
+        }
         if let Some((take, why)) = self
             .takes
             .iter()
@@ -1605,6 +1624,31 @@ mod tests {
         draft.name = "x".repeat(MAX_NAME_LEN + 1);
         let why = draft.refusal().expect("a name the field cannot hold");
         assert!(why.contains(&MAX_NAME_LEN.to_string()), "{why}");
+    }
+
+    /// A piano library's name too long for its field is refused in the dialog, before
+    /// anything is built, and one drawn from a long file name starts short enough.
+    #[test]
+    fn a_piano_name_too_long_is_refused_before_the_build() {
+        use drawbar_format::formats::npno::MAX_NAME_LEN as MOST;
+        let mut draft = piano_draft(&["Grand-060-b0-l00"]);
+        assert!(draft.refusal().is_none());
+        draft.name = "x".repeat(MOST + 1);
+        assert_eq!(
+            draft.refusal().as_deref(),
+            Some(
+                format!(
+                    "Name too long: {} characters, and a piano library's name holds at most \
+                     {MOST}",
+                    MOST + 1
+                )
+                .as_str()
+            )
+        );
+        draft.name = "x".repeat(MOST);
+        assert!(draft.refusal().is_none());
+        let long = ["NT5_Man3Quiet_131_rr1 octave down as A1.wav".to_string()];
+        assert_eq!(draft_name(Making::Piano, &long).len(), MOST);
     }
 
     /// The project lands in a folder of its own, beside a copy of each WAV under a leaf

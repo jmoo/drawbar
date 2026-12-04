@@ -2554,6 +2554,19 @@ mod tests {
         assert_eq!(note_off_fade(Bank::Attack, Kind::Clavinet, 21), 32);
     }
 
+    /// A name of [`MAX_NAME_LEN`] bytes builds; one byte more does not fit beside the
+    /// separator.
+    #[test]
+    fn a_name_of_the_most_bytes_builds_and_one_more_is_refused() {
+        use crate::formats::npno::MAX_NAME_LEN;
+        let rules = Rules::new(Version::V6, Kind::Grand);
+        let strokes = [one(60, Bank::Attack, 0, tone(6_000, 300.0, 1))];
+        let name = "x".repeat(MAX_NAME_LEN);
+        assert!(build(&rules, &Options::new(&name), &strokes).is_ok());
+        let longer = "x".repeat(MAX_NAME_LEN + 1);
+        assert!(build(&rules, &Options::new(&longer), &strokes).is_err());
+    }
+
     #[test]
     fn a_rule_written_stroke_fades_out_at_note_off() {
         let short = tone(6_000, 300.0, 1);
