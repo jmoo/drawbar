@@ -23,6 +23,8 @@ pub enum Task {
     Noise(FindNoise),
     Piano(Box<crate::newproject::Coding>),
     Detect(FindHits),
+    ReadSet(crate::newpiano::ReadSet),
+    DetectEach(crate::detecting::DetectEach),
 }
 
 /// A piece of work [`hand`] runs: a [`Task`] and what it answers.
@@ -53,6 +55,8 @@ pub(crate) fn answer(task: Task, progress: &Progress) -> Result<wire::Message, S
         Task::Noise(work) => wire::encode(&work.run(progress)),
         Task::Piano(work) => wire::encode(&work.run(progress)),
         Task::Detect(work) => wire::encode(&work.run(progress)),
+        Task::ReadSet(work) => wire::encode(&work.run(progress)),
+        Task::DetectEach(work) => wire::encode(&work.run(progress)),
     }
 }
 

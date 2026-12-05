@@ -292,7 +292,11 @@ fn check_region(region: &Region, frames: usize) -> Result<(), Error> {
 
 /// The regions and loops a WAV declares.
 pub fn read_marks(bytes: &[u8]) -> Result<Marks, Error> {
-    let frames = layout(bytes)?.frames();
+    marks_of(bytes, layout(bytes)?.frames())
+}
+
+/// The regions and loops `bytes` declares, its audio `frames` long.
+pub(super) fn marks_of(bytes: &[u8], frames: usize) -> Result<Marks, Error> {
     let chunks = chunks(bytes)?;
     let mut adtl_lists = chunks.iter().filter(|c| is_adtl(bytes, c));
     let adtl = match (adtl_lists.next(), adtl_lists.next()) {

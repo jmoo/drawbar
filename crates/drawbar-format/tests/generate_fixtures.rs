@@ -64,6 +64,7 @@ fn piano_bytes(version: Version) -> Vec<u8> {
         channels: vec![tone(1_024)],
         sustain: None,
         under_attack: None,
+        raised: 0.0,
     };
     let library = piano::build(
         &Rules::new(version, Kind::Grand),

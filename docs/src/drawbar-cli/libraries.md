@@ -117,7 +117,22 @@ drawbar-cli piano build regions/loud.wav regions/medium.wav regions/soft.wav --k
 
 **A folder of one-note recordings.** Run `drawbar-cli piano prep "Upright Piano/" -o regions/`.
 It searches subfolders, groups hits by pitch and level, and prints the build
-command for the files it prepared. Check the listing for files it left out.
+command for the files it prepared. Where the files are numbered as one series, such
+as `Piano_000.wav` to `Piano_044.wav`, and most pitches rise evenly with the number,
+a pitch that breaks the series takes the note the series puts there: a top note's
+hammer knock or a low note's missing fundamental is otherwise read as another note.
+Two files of one note close in level are both
+kept as layers where they are named as one series, such as `Grand-C5v00.wav` and
+`Grand-C5v01.wav` or a set's `_rr1` and `_rr2`: their tone can still differ.
+Otherwise the quieter is left out. Check the listing for files it left out.
+
+**One take per range.** Record each range of the keyboard as its own take, every
+note of it at every level, and add `--ranges`. Each take is prepped as a single take
+is. A note found in two takes is refused, naming both.
+
+```sh
+drawbar-cli piano prep low.wav middle.wav high.wav --ranges -o regions/
+```
 
 **Playback and cleaning.** A take saved with **Clean audio** off in drawbar
 keeps its recorded noise. Otherwise the build reduces hum and hiss where it

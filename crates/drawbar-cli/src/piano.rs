@@ -1000,7 +1000,7 @@ fn recordings(
     for (((file, layer), gain), under_attack) in files.iter().zip(values).zip(gains).zip(balances) {
         let pcm = file.pcm(gain)?;
         let (recording, clipped) =
-            build::recording(&pcm, file.root(), file.bank(), layer, under_attack)
+            build::recording(&pcm, file.root(), file.bank(), layer, under_attack, gain)
                 .map_err(|e| format!("{}: {e}", file.whose()))?;
         let sustain = recording.sustain;
         counts.looped += usize::from(sustain.is_some());

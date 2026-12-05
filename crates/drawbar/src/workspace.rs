@@ -1085,7 +1085,7 @@ impl LocalEntity {
     }
 
     /// Whether these bytes have no format to decode, so a parse error is no failure: a
-    /// note, or a WAV.
+    /// note or a WAV.
     pub fn has_no_format(&self) -> bool {
         self.is_text() || self.is_wav()
     }
@@ -1624,6 +1624,10 @@ enum Incoming {
         making: Making,
         files: Vec<(String, Vec<u8>)>,
     },
+    /// Every file a pick for New ▸ Piano project… returned.
+    PianoWavs(Vec<(String, Vec<u8>)>),
+    /// Every file a pick for the open New ▸ Piano project… dialog's Add WAVs… returned.
+    MorePianoWavs(Vec<(String, Vec<u8>)>),
     /// Every demo file, fetched; see [`crate::demo`].
     Demos(Vec<(String, Vec<u8>)>),
     Note(String),
@@ -1747,6 +1751,8 @@ pub struct Workspace {
     /// The WAVs a New pick came back with, waiting on their root keys. See
     /// [`crate::newproject`].
     draft: Option<Draft>,
+    /// The WAVs a New ▸ Piano project… pick came back with. See [`crate::newpiano`].
+    piano_setup: Option<crate::newpiano::Setup>,
     /// Demo files fetched and waiting to be filed, which takes the folders this list
     /// does not hold.
     demos: Option<Vec<(String, Vec<u8>)>>,
@@ -1899,6 +1905,7 @@ impl Workspace {
             tx,
             rx,
             draft: None,
+            piano_setup: None,
             demos: None,
             checks: VecDeque::new(),
             checking: None,
@@ -3620,6 +3627,12 @@ impl Workspace {
                 Incoming::Picked(from) => self.picked.push(from),
                 Incoming::Unbundled(read) => self.unbundled.push(read),
                 Incoming::Wavs { making, files } => self.draft = Draft::plan(making, files),
+                Incoming::PianoWavs(files) => self.piano_setup = crate::newpiano::Setup::of(files),
+                Incoming::MorePianoWavs(files) => {
+                    if let Some(setup) = self.piano_setup.as_mut() {
+                        setup.add(files);
+                    }
+                }
                 Incoming::Demos(files) => self.demos = Some(files),
                 Incoming::Note(text) => log.say(text),
                 Incoming::Failed(text) => log.trouble(text),
@@ -3704,11 +3717,32 @@ impl Workspace {
 
     /// Pick the WAVs a new project or instrument is laid out from.
     pub fn pick_wavs(&self, making: Making) {
+        self.pick_wavs_for(making.label(), move |files| Incoming::Wavs {
+            making,
+            files,
+        });
+    }
+
+    /// Ask for the WAVs of a new piano project.
+    pub fn pick_piano_wavs(&self) {
+        self.pick_wavs_for("piano project", Incoming::PianoWavs);
+    }
+
+    /// Ask for more WAVs for the open New ▸ Piano project… dialog, from any folder.
+    pub fn pick_more_piano_wavs(&self) {
+        self.pick_wavs_for("piano project", Incoming::MorePianoWavs);
+    }
+
+    fn pick_wavs_for(
+        &self,
+        what: &'static str,
+        into: impl FnOnce(Vec<(String, Vec<u8>)>) -> Incoming + Send + 'static,
+    ) {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         spawn(async move {
             let picked = rfd::AsyncFileDialog::new()
-                .set_title(format!("Pick the WAVs for a {}", making.label()))
+                .set_title(format!("Pick the WAVs for a {what}"))
                 .add_filter("WAV", &["wav"])
                 .pick_files()
                 .await;
@@ -3717,7 +3751,7 @@ impl Workspace {
                 let bytes = handle.read().await;
                 files.push((handle.file_name(), bytes));
             }
-            let _ = tx.send(Incoming::Wavs { making, files });
+            let _ = tx.send(into(files));
             ctx.request_repaint();
         });
     }
@@ -3735,6 +3769,21 @@ impl Workspace {
     /// Take the draft away, whether it is about to be made or abandoned.
     pub fn take_draft(&mut self) -> Option<Draft> {
         self.draft.take()
+    }
+
+    /// Start a New ▸ Piano project… dialog over `files` held already, as if picked.
+    pub fn piano_setup_from(&mut self, files: Vec<(String, Vec<u8>)>) {
+        self.piano_setup = crate::newpiano::Setup::of(files);
+    }
+
+    /// The open New ▸ Piano project… dialog's WAVs.
+    pub fn piano_setup_mut(&mut self) -> Option<&mut crate::newpiano::Setup> {
+        self.piano_setup.as_mut()
+    }
+
+    /// Take the dialog's WAVs away, whether they are about to be made or abandoned.
+    pub fn take_piano_setup(&mut self) -> Option<crate::newpiano::Setup> {
+        self.piano_setup.take()
     }
 
     /// The filename an export suggests.

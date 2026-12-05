@@ -38,19 +38,26 @@ A hit standing less than the
 floor is left out: leveled with the others, its hiss would come up with it. Each kept
 hit becomes an attack, from its strike to its key-up, and a release from the key-up.
 A key-off that stands clear of neither the quiet before its hit nor the floor gets no
-release.
+release. In a file holding one note, which may simply ring on into the floor, a fall
+is a key-up only where it is twice as steep as the note's own decay, starts 20 dB over
+the floor, and stays down: a beating note's dip and a high note dying into the floor
+are not.
 
 ## Sustain
 
 Each attack's sustain is found on the attack as the build cleans it. A note still
-sounding at its key-up is looped. The loop is about half a second, a whole number of
-the note's periods, ending 150 ms before the key-up or where the note sinks to 30 dB
-over the floor. It is tuned within a period for the best match between its end and
-its start, and the listing warns where the match is under 0.5.
+sounding at its key-up is looped. The loop is half a second to 5 seconds, a whole
+number of the note's periods, ending within a quarter-second of the latest it may: 150
+ms before the key-up, or where the note sinks to 20 dB over the floor. Of those, it is
+the one whose end best matches its start, with the least jump in level at the join,
+starting as late as it can, where the note has decayed and the join is heard least.
+The listing warns where the match is under 0.5.
 
 A note that dies into the floor before its key-up, and would finish fading before
 it, gets a fade region instead. The fade starts where the note came within 20 dB of
-the floor, and the attack ends where the fade reaches silence. A loop in the noise of
+the floor, and the attack ends where the fade reaches silence. An attack too short to
+hold a loop fades out before its key-up, from the same point, or from halfway along
+where the note never gets that close. A loop in the noise of
 a dying note clicked, so a dying note is never looped.
 
 ## Regions
@@ -78,7 +85,7 @@ the note stands over the hiss.
 
 Each attack fades in over 0.3 ms, and each release over 5 ms, fading out over its
 last 40 ms. A loop has the decay across it evened out, so its end meets its start,
-and its last 30 ms are crossfaded into the audio before its start. A fade follows
+and its last 150 ms are crossfaded into the audio before its start. A fade follows
 the note's own decay as it slows, down to 70 dB under its peak, and the attack then
 loops on 100 ms of silence.
 

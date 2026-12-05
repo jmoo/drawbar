@@ -10,10 +10,16 @@ use crate::wav::Loop;
 /// How [`find`] places a loop or a fade, and how the build shapes them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SustainOptions {
-    /// About how long a loop is, in seconds. 100 ms loops repeated the hiss audibly and
-    /// beat against the note. Confirmed on hardware.
-    pub loop_seconds: f64,
-    /// How long the crossfade at a loop's end is, in seconds.
+    /// The shortest a loop is, in seconds. 100 ms loops repeated the hiss audibly and
+    /// beat against the note. Confirmed on hardware. Loops under half a second bumped
+    /// more often, heard on sample sets; not confirmed on hardware.
+    pub shortest_loop_seconds: f64,
+    /// The longest a loop is, in seconds.
+    pub longest_loop_seconds: f64,
+    /// How far before the latest it may end a loop ends, in seconds.
+    pub loop_reach_seconds: f64,
+    /// How long the crossfade at a loop's end is, in seconds. 150 ms softened the bump
+    /// at the join over 30 ms, heard on sample sets; not confirmed on hardware.
     pub crossfade_seconds: f64,
     /// A note that falls within this of the floor before its key-up dies, in dB.
     pub die_margin_db: f64,
@@ -23,7 +29,10 @@ pub struct SustainOptions {
     pub tail_depth_db: f64,
     /// How long before it dies a note's decay rate is measured over, in seconds.
     pub tail_fit_seconds: f64,
-    /// A loop ends where the note sinks to this over the floor, in dB.
+    /// A loop ends no later than where the note sinks to this over the floor, in dB.
+    /// Loops placed in the noise of a dying note clicked, with a 30 ms crossfade.
+    /// Confirmed on hardware. 20 dB, with the longer crossfade, was heard as better than
+    /// 30 on sample sets; not confirmed on hardware.
     pub loop_snr_db: f64,
     /// The least time from the peak to a loop's search, in seconds.
     pub settle_seconds: f64,
@@ -34,12 +43,14 @@ pub struct SustainOptions {
 impl Default for SustainOptions {
     fn default() -> SustainOptions {
         SustainOptions {
-            loop_seconds: 0.5,
-            crossfade_seconds: 0.03,
+            shortest_loop_seconds: 0.5,
+            longest_loop_seconds: 5.0,
+            loop_reach_seconds: 0.25,
+            crossfade_seconds: 0.15,
             die_margin_db: 20.0,
             tail_depth_db: 70.0,
             tail_fit_seconds: 0.4,
-            loop_snr_db: 30.0,
+            loop_snr_db: 20.0,
             settle_seconds: 0.05,
             damper_seconds: 0.15,
         }
@@ -78,6 +89,22 @@ fn peak(db: &[f64]) -> usize {
     (0..db.len()).fold(0, |best, i| if db[i] > db[best] { i } else { best })
 }
 
+/// The envelope frame of the strike: the first within [`STRUCK_DB`] of the peak.
+///
+/// ⚠️ Not the peak itself. A steady sound whose level swells and sinks, such as an organ
+/// pipe beating or a tremulant, can be loudest anywhere, even at its end; a strike
+/// settling there would leave no room for a loop. A struck note's peak is its strike, so
+/// for it the two are the same.
+fn struck(db: &[f64]) -> usize {
+    let Some(top) = db.get(peak(db)) else {
+        return 0;
+    };
+    db.iter().position(|&d| d >= top - STRUCK_DB).unwrap_or(0)
+}
+
+/// How near the peak, in dB, the strike's frame comes. See [`struck`].
+const STRUCK_DB: f64 = 3.0;
+
 /// Where the fade of a note dying at envelope frame `dies` starts, and in which frame
 /// it reaches its depth, if it does: it falls at the rate the note fell over the
 /// [`SustainOptions::tail_fit_seconds`] before, at least 1 dB/s, slowing to a third
@@ -99,13 +126,10 @@ fn fade_line(db: &[f64], dies: usize, options: &SustainOptions) -> (f64, f64, f6
 /// floor is `floor_db`.
 ///
 /// A note that falls within [`SustainOptions::die_margin_db`] of the floor before the
-/// damper, and would finish its fade before then, dies. Any other is looped, about
-/// [`SustainOptions::loop_seconds`] long and a whole number of the note's periods,
-/// ending clear of the damper or where it sinks to [`SustainOptions::loop_snr_db`]
-/// over the floor, tuned within a period for the best match. A loop placed in a dying
-/// note sat in the noise and clicked. Confirmed on hardware. A hit too short to hold such
-/// a loop clear of the damper dies too, fading from just after its peak to silence
-/// before the damper.
+/// damper, and would finish its fade before then, dies. Any other is looped where
+/// [`find_loop`] places it. A hit too short to hold such a loop clear of the damper dies
+/// too, fading to silence before the damper from where it came within the die margin of
+/// the floor, or else from halfway between its strike settling and the damper.
 pub fn find(
     attack: &[f64],
     rate: u32,
@@ -113,71 +137,277 @@ pub fn find(
     floor_db: f64,
     options: &SustainOptions,
 ) -> Sustain {
-    let sr = f64::from(rate);
-    let period = sr / (440.0 * 2f64.powf((f64::from(note) - 69.0) / 12.0));
-    let env = Envelope::of(attack, rate);
-    let w = env.width;
-    let clear = attack
-        .len()
-        .saturating_sub(1 + detect::samples(options.damper_seconds, rate));
-    let mut end = clear;
-    let top = peak(&env.db);
-    let last = (end / w).min(env.db.len());
-    let first_under = |over: f64| {
-        (top..last)
-            .find(|&i| env.db[i] < floor_db + over)
-            .filter(|_| top < last)
-    };
-    if let Some(dies) = first_under(options.die_margin_db) {
-        let (start, target, slope) = fade_line(&env.db, dies, options);
+    let held = Held::of(attack, rate, floor_db, options);
+    if let Some(dies) = held.first_under(options.die_margin_db) {
+        let (start, target, slope) = fade_line(&held.env.db, dies, options);
         let n = (2.0 * (target - start) / (slope * 3f64.ln())).ceil() as usize;
-        if dies + n <= last {
+        if dies + n <= held.last {
+            let w = held.env.width;
             return Sustain::Dies {
                 fade: dies * w,
                 end: (dies + n.max(1)) * w,
             };
         }
     }
-    if let Some(weak) = first_under(options.loop_snr_db) {
-        end = weak * w;
-    }
-    let want = (options.loop_seconds * sr / period)
-        .round_ties_even()
-        .max(1.0)
-        * period;
-    let crossfade = detect::samples(options.crossfade_seconds, rate).min(want as usize / 2);
-    let settled = top * w + detect::samples(options.settle_seconds, rate);
-    let shortest = settled + (want + period) as usize + crossfade;
-    if shortest > clear {
-        let fade = settled.min(attack.len().saturating_sub(1));
-        return Sustain::Dies {
-            fade,
-            end: clear.max(fade + 1).min(attack.len().max(1)),
-        };
-    }
-    end = end.max(shortest);
-    let width = (2.0 * period).max(0.01 * sr) as usize;
-    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
-    let reference = &attack[end.saturating_sub(width)..end];
-    let (mut best, mut len) = (-2.0, want.round() as usize);
-    for n in (want - period) as usize..=(want + period) as usize {
-        let Some(from) = end.checked_sub(n + width) else {
-            break;
-        };
-        let other = &attack[from..from + width];
-        let score =
-            dot(reference, other) / (dot(reference, reference) * dot(other, other) + 1e-12).sqrt();
-        if score > best {
-            (best, len) = (score, n);
-        }
-    }
-    let len = len.min(end);
-    Sustain::Loop {
-        start: end - len,
-        len,
-        score: best,
+    held.looped(note).unwrap_or_else(|| held.dying())
+}
+
+/// Where a fade added by hand to `attack` starts, in frames from its start: where
+/// [`find`] fades the note, or, where it loops it, where it would fade a hit too short
+/// for a loop.
+pub fn find_fade(
+    attack: &[f64],
+    rate: u32,
+    note: u8,
+    floor_db: f64,
+    options: &SustainOptions,
+) -> usize {
+    match find(attack, rate, note, floor_db, options) {
+        Sustain::Dies { fade, .. } => fade,
+        Sustain::Loop { .. } => match Held::of(attack, rate, floor_db, options).dying() {
+            Sustain::Dies { fade, .. } => fade,
+            Sustain::Loop { start, .. } => start,
+        },
     }
 }
+
+/// The loop [`find`] would give `attack` were it held, whether or not the note dies;
+/// none where the attack is too short to hold one clear of the damper.
+///
+/// A loop is a whole number of the note's periods, as read off the audio, from
+/// [`SustainOptions::shortest_loop_seconds`] to [`SustainOptions::longest_loop_seconds`].
+/// Its end sits clear of the damper, no later than where the note sinks to
+/// [`SustainOptions::loop_snr_db`] over the floor and at most
+/// [`SustainOptions::loop_reach_seconds`] before that. Of those, it is the one whose
+/// waveform before its end best matches that before its start, with the least step in
+/// level at the join and the least lift, starting as late as it can: a later loop
+/// repeats a quieter stretch, where its faults are heard less.
+pub fn find_loop(
+    attack: &[f64],
+    rate: u32,
+    note: u8,
+    floor_db: f64,
+    options: &SustainOptions,
+) -> Option<Sustain> {
+    Held::of(attack, rate, floor_db, options).looped(note)
+}
+
+/// An attack's envelope, and the bounds of where it may sustain.
+struct Held<'a> {
+    x: &'a [f64],
+    rate: u32,
+    env: Envelope,
+    floor_db: f64,
+    options: &'a SustainOptions,
+    /// The envelope frame of the strike: see [`struck`].
+    top: usize,
+    /// The envelope frame the damper's margin starts in.
+    last: usize,
+    /// The frame a loop's audio stays before, clear of the damper.
+    clear: usize,
+    /// The frame the strike has settled by.
+    settled: usize,
+}
+
+impl Held<'_> {
+    fn of<'a>(x: &'a [f64], rate: u32, floor_db: f64, options: &'a SustainOptions) -> Held<'a> {
+        let env = Envelope::of(x, rate);
+        let clear = x
+            .len()
+            .saturating_sub(1 + detect::samples(options.damper_seconds, rate));
+        let top = struck(&env.db);
+        let last = (clear / env.width).min(env.db.len());
+        let settled = top * env.width + detect::samples(options.settle_seconds, rate);
+        Held {
+            x,
+            rate,
+            env,
+            floor_db,
+            options,
+            top,
+            last,
+            clear,
+            settled,
+        }
+    }
+
+    /// The first envelope frame after the peak, before the damper, under `over` dB
+    /// over the floor.
+    fn first_under(&self, over: f64) -> Option<usize> {
+        (self.top..self.last).find(|&i| self.env.db[i] < self.floor_db + over)
+    }
+
+    /// How a hit too short for a loop dies: fading to silence before the damper from
+    /// where it came within the die margin of the floor, or else from halfway between
+    /// its strike settling and the damper.
+    fn dying(&self) -> Sustain {
+        let len = self.x.len();
+        let w = self.env.width;
+        let halfway = (self.settled + self.clear) / 2;
+        let fade = (self
+            .first_under(self.options.die_margin_db)
+            .map(|at| at * w))
+        .filter(|&at| at < self.clear)
+        .unwrap_or(halfway)
+        .max(self.settled)
+        .min(len.saturating_sub(1));
+        Sustain::Dies {
+            fade,
+            end: self.clear.max(fade + 1).min(len.max(1)),
+        }
+    }
+
+    fn looped(&self, note: u8) -> Option<Sustain> {
+        let sr = f64::from(self.rate);
+        let nominal = sr / (440.0 * 2f64.powf((f64::from(note) - 69.0) / 12.0));
+        let window = (4.0 * nominal).max(MATCH_LEAST_SECONDS * sr) as usize;
+        let level = detect::samples(LEVEL_SECONDS, self.rate);
+        let earliest = self.settled + window.max(level);
+        let weak = self.first_under(self.options.loop_snr_db);
+        let latest = weak.map_or(self.clear, |i| i * self.env.width);
+        let period = read_period(self.x, latest.min(self.clear), nominal, window, sr);
+        let span = |k: usize| (k as f64 * period).round() as usize;
+        let shortest = ((self.options.shortest_loop_seconds * sr / period).ceil() as usize).max(1);
+        let longest = ((self.options.longest_loop_seconds * sr / period) as usize).max(shortest);
+        let latest = latest.max(earliest + span(shortest)).min(self.clear);
+        let scorer = Scorer {
+            x: self.x,
+            env: &self.env,
+            sr,
+            window,
+            level,
+            latest,
+        };
+        let fits = |end: usize, len: usize| end >= earliest + len;
+        let step = detect::samples(SEARCH_STEP_SECONDS, self.rate).max(1);
+        let k_step = ((SEARCH_STEP_SECONDS * sr / period).round() as usize).max(1);
+        let reach = detect::samples(self.options.loop_reach_seconds, self.rate);
+        let mut coarse = Vec::new();
+        let mut end = latest;
+        while fits(end, span(shortest)) && end + reach >= latest {
+            for k in (shortest..=longest).step_by(k_step) {
+                if !fits(end, span(k)) {
+                    break;
+                }
+                coarse.push((scorer.score(end - span(k), span(k)).0, end, k));
+            }
+            end -= step;
+        }
+        coarse.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut best: Option<(f64, usize, usize, f64)> = None;
+        for &(_, end, k) in coarse.iter().take(REFINED) {
+            let ks = k.saturating_sub(k_step).max(shortest)..=k + k_step;
+            for len in ks.flat_map(|k| span(k).saturating_sub(2)..=span(k) + 2) {
+                if !fits(end, len) {
+                    continue;
+                }
+                let (total, matched) = scorer.score(end - len, len);
+                if best.is_none_or(|b| total > b.0) {
+                    best = Some((total, end - len, len, matched));
+                }
+            }
+        }
+        best.map(|(_, start, len, score)| Sustain::Loop { start, len, score })
+    }
+}
+
+/// The least audio compared before a loop's start and end, in seconds; else four of the
+/// note's periods.
+const MATCH_LEAST_SECONDS: f64 = 0.04;
+
+/// How much audio before a loop's start and end is leveled, in seconds.
+const LEVEL_SECONDS: f64 = 0.02;
+
+/// How far apart the loop search tries ends and lengths, in seconds, before it refines
+/// the best [`REFINED`] of them to the sample.
+const SEARCH_STEP_SECONDS: f64 = 0.02;
+const REFINED: usize = 8;
+
+// The weights of a loop's score, against the match of its join, 1 at best. Chosen by
+// ear on piano, Wurlitzer and organ sets; not confirmed on hardware.
+/// What each dB of level step left at the join costs.
+const STEP_COST: f64 = 0.03;
+/// What each dB the loop's end is lifted by costs: its hiss comes up with it.
+const LIFT_COST: f64 = 0.01;
+/// What starting at the latest end, rather than at the attack's start, is worth.
+const LATE_WORTH: f64 = 0.1;
+
+/// Scores loops in an attack.
+struct Scorer<'a> {
+    x: &'a [f64],
+    env: &'a Envelope,
+    sr: f64,
+    window: usize,
+    level: usize,
+    latest: usize,
+}
+
+impl Scorer<'_> {
+    /// The score of a loop over `start..start + len`, and the normalized correlation of
+    /// the audio before its end with that before its start.
+    fn score(&self, start: usize, len: usize) -> (f64, f64) {
+        let (x, end) = (self.x, start + len);
+        let matched = correlation(&x[end - self.window..end], &x[start - self.window..start]);
+        let w = self.env.width;
+        let (a, b) = (start / w, (end / w).min(self.env.db.len()));
+        let falling = match b >= a + 3 {
+            true => -detect::line(a, &self.env.db[a..b]).0 / FRAME,
+            false => 0.0,
+        };
+        let lift = falling.max(0.0) * len as f64 / self.sr;
+        let step = (rms_db(&x[end - self.level..end]) + lift
+            - rms_db(&x[start - self.level..start]))
+        .abs();
+        let late = start as f64 / self.latest.max(1) as f64;
+        let total = matched - STEP_COST * step - LIFT_COST * lift + LATE_WORTH * late;
+        (total, matched)
+    }
+}
+
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+fn correlation(a: &[f64], b: &[f64]) -> f64 {
+    dot(a, b) / (dot(a, a) * dot(b, b) + 1e-12).sqrt()
+}
+
+fn rms_db(a: &[f64]) -> f64 {
+    10.0 * (dot(a, a) / a.len().max(1) as f64 + 1e-20).log10()
+}
+
+/// The note's period in samples, read off `x` before `at`, near `nominal`: the lag
+/// nearest a quarter-second of periods that best matches, over that many periods. A
+/// read more than [`PERIOD_TOLERANCE`] off `nominal`, or one with too little audio
+/// before `at`, gives `nominal`.
+fn read_period(x: &[f64], at: usize, nominal: f64, window: usize, sr: f64) -> f64 {
+    let m = (0.25 * sr / nominal).round().max(1.0);
+    let middle = (m * nominal) as usize;
+    let half = (nominal / 2.0) as usize;
+    if at > x.len() || at < middle + half + window {
+        return nominal;
+    }
+    let scores: Vec<f64> = (middle - half..=middle + half)
+        .map(|lag| correlation(&x[at - window..at], &x[at - lag - window..at - lag]))
+        .collect();
+    let i = (0..scores.len()).fold(0, |b, i| if scores[i] > scores[b] { i } else { b });
+    let mut lag = (middle - half + i) as f64;
+    if i > 0 && i + 1 < scores.len() {
+        let (l, c, r) = (scores[i - 1], scores[i], scores[i + 1]);
+        let bend = l - 2.0 * c + r;
+        if bend.abs() > 1e-12 {
+            lag += 0.5 * (l - r) / bend;
+        }
+    }
+    let read = lag / m;
+    match (read / nominal - 1.0).abs() < PERIOD_TOLERANCE {
+        true => read,
+        false => nominal,
+    }
+}
+
+/// How far a period read off the audio may stray from the note's own.
+const PERIOD_TOLERANCE: f64 = 0.03;
 
 /// The 10 ms envelope of `frames`, `channels` interleaved, on their mean.
 fn envelope(frames: &[f32], channels: usize, rate: u32) -> Envelope {
@@ -420,6 +650,20 @@ mod tests {
         assert!(score > 0.99, "match {score}");
     }
 
+    /// ⚠️ A steady sound loudest near its end, as an organ pipe whose level swells, loops:
+    /// its strike is where it first comes near its peak, not the peak itself.
+    #[test]
+    fn a_steady_note_loudest_at_its_end_still_loops() {
+        let rate = 35_002;
+        let x = tone(rate, 36, 6.0, -14.0, -0.5, -100.0);
+        let found = find(&x, rate, 36, -100.0, &SustainOptions::default());
+        let Sustain::Loop { len, score, .. } = found else {
+            panic!("loops: {found:?}");
+        };
+        assert!(len as f64 / f64::from(rate) >= 0.5, "{len}");
+        assert!(score > 0.9, "match {score}");
+    }
+
     /// A note that falls into the floor long before its key-up dies, and its fade
     /// starts where it came within 20 dB of the floor.
     #[test]
@@ -433,6 +677,24 @@ mod tests {
         let fade_s = fade as f64 / f64::from(rate);
         assert!((fade_s - 1.2).abs() < 0.1, "fades from {fade_s:.2} s");
         assert!(end > fade && end < x.len(), "{end}");
+    }
+
+    /// A note that dies still has a loop to place by hand: at least half a second,
+    /// ending before it sinks to 20 dB over the floor.
+    #[test]
+    fn a_dying_note_has_a_loop_before_it_sinks_into_the_floor() {
+        let rate = 35_002;
+        let x = tone(rate, 84, 6.0, -12.0, 40.0, -80.0);
+        let found = find_loop(&x, rate, 84, -80.0, &SustainOptions::default());
+        let Some(Sustain::Loop { start, len, .. }) = found else {
+            panic!("loops: {found:?}");
+        };
+        let (end_s, len_s) = (
+            (start + len) as f64 / f64::from(rate),
+            len as f64 / f64::from(rate),
+        );
+        assert!(end_s <= 1.21, "ends at {end_s:.2} s");
+        assert!(len_s >= 0.5, "{len_s:.2} s long");
     }
 
     /// A hit too short to hold a loop clear of its damper, here 0.4 s of a note still
