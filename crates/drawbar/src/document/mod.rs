@@ -4061,9 +4061,13 @@ mod tests {
         }
         assert_eq!(
             said.iter().filter(|word| *word == "G4 v00").count(),
-            2,
-            "named in the take and over the hit: {said:?}"
+            1,
+            "named in the take: {said:?}"
         );
+        // And over the hit, its note and its layer in a box each.
+        for shown in ["Note", "G4", "Layer", "00"] {
+            assert!(said.iter().any(|word| word == shown), "{shown}: {said:?}");
+        }
         let picked = open.state().wav.as_ref().unwrap().view.picked;
         assert_eq!(
             picked,

@@ -603,21 +603,14 @@ fn a_hit_is_renamed_every_region_of_it() {
     assert!(why.starts_with("the build would refuse this"), "{why}");
     assert!(why.contains("some by value"), "{why}");
 
+    use drawbar_format::formats::npno::encode::LayerTag;
+    let b4 = (71, LayerTag::Value(30));
+    assert_eq!(hit::noted(b4, "c4"), Ok((60, LayerTag::Value(30))));
     assert_eq!(
-        hit::named("B4 v30"),
-        Ok((
-            71,
-            drawbar_format::formats::npno::encode::LayerTag::Value(30)
-        ))
+        hit::layered((60, LayerTag::Index(0)), "01"),
+        Ok((60, LayerTag::Index(1)))
     );
-    assert_eq!(
-        hit::named("c4 l01"),
-        Ok((
-            60,
-            drawbar_format::formats::npno::encode::LayerTag::Index(1)
-        ))
-    );
-    assert!(hit::named("B4").is_err() && hit::named("H4 v30").is_err());
+    assert!(hit::noted(b4, "H4").is_err() && hit::layered(b4, "x").is_err());
 }
 
 /// A refused add or rename puts the pick back where it was, so it names no hit the take

@@ -370,8 +370,8 @@ pub struct Close {
     /// How far from linear toward log the lane's scale is drawn, in steps; kept from one
     /// hit to the next.
     depth: i8,
-    /// The name being typed in the name box, while it is.
-    naming: Option<String>,
+    /// The name box being typed in, and what it holds, while it is.
+    naming: Option<(Naming, String)>,
 }
 
 /// How wide a hit's lane was last zoomed to, in seconds, and how far toward log its
@@ -581,28 +581,51 @@ pub enum Wanted {
     Rename(Hit),
 }
 
-/// What the name box says, on hover.
-pub const RENAME_HINT: &str = "Rename the hit: its note and layer, such as C4 v22";
+/// Which of a hit's two name boxes is being typed in. A hit is named by its note and
+/// its layer in a box each, not as one `C4 v22`, which was awkward to type. [user,
+/// 2026-12-05]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Naming {
+    Note,
+    Layer,
+}
 
-/// The sample `text` names, as the name box reads it: a note and a layer, `C4 v22` or
-/// `C4 l01`.
-pub fn named(text: &str) -> Result<Hit, String> {
-    let bad = || "write a note and a layer, such as C4 v22".to_string();
-    let mut words = text.split_whitespace();
-    let (Some(root), Some(tag)) = (words.next(), words.next()) else {
-        return Err(bad());
-    };
-    let root = drawbar_format::note::parse(root).map_err(|_| bad())?;
-    let tag = match (tag.get(..1), tag.get(1..).map(str::parse::<u8>)) {
-        (Some("v" | "V"), Some(Ok(value))) => LayerTag::Value(value),
-        (Some("l" | "L"), Some(Ok(index))) => LayerTag::Index(index),
-        _ => return Err(bad()),
-    };
-    let hit = (root, tag);
-    match take::mark(&super::adding::attack_label(hit), 0..0).hit == Some(hit) {
-        true => Ok(hit),
-        false => Err(bad()),
+/// What the note box says, on hover.
+pub const NOTE_HINT: &str = "The hit's note, such as C4";
+
+/// What the layer box says, on hover.
+pub const LAYER_HINT: &str = "The hit's layer: 00 is the loudest";
+
+/// The number in a hit's layer, as the layer box shows it.
+fn layer_number(tag: LayerTag) -> u8 {
+    match tag {
+        LayerTag::Value(number) | LayerTag::Index(number) => number,
     }
+}
+
+/// `hit`, where a stroke label can name it.
+fn nameable(hit: Hit) -> Option<Hit> {
+    (take::mark(&super::adding::attack_label(hit), 0..0).hit == Some(hit)).then_some(hit)
+}
+
+/// What `hit` becomes with the note `text`, as the note box reads it.
+pub fn noted(hit: Hit, text: &str) -> Result<Hit, String> {
+    let bad = || "write a note, such as C4".to_string();
+    let root = drawbar_format::note::parse(text).map_err(|_| bad())?;
+    nameable((root, hit.1)).ok_or_else(bad)
+}
+
+/// What `hit` becomes with the layer `text`, as the layer box reads it: a number, such
+/// as 00, of the kind of layer `hit` has. A `v` or `l` typed before it is let be.
+pub fn layered(hit: Hit, text: &str) -> Result<Hit, String> {
+    let bad = || "write a layer number, such as 00".to_string();
+    let digits = text.trim().trim_start_matches(['v', 'V', 'l', 'L']);
+    let number = digits.parse::<u8>().map_err(|_| bad())?;
+    let tag = match hit.1 {
+        LayerTag::Value(_) => LayerTag::Value(number),
+        LayerTag::Index(_) => LayerTag::Index(number),
+    };
+    nameable((hit.0, tag)).ok_or_else(bad)
 }
 
 /// The labels of the close lane's menus and their items.
@@ -850,9 +873,9 @@ pub fn ui(
 
     ui.horizontal_wrapped(|ui| {
         ui.label(crate::panel::caps("Hit"));
-        // The name box: the sample is renamed when it is left, unless by Escape.
-        let mut text = close.naming.clone().unwrap_or_else(|| cuts.name.clone());
-        let read = named(&text).and_then(|to| {
+        // The note and layer boxes: the sample is renamed when one is left, unless by
+        // Escape.
+        let free = |to: Hit| -> Result<Hit, String> {
             let taken = to != hit && marks.regions.iter().any(|mark| mark.hit == Some(to));
             if taken {
                 return Err(format!("the take already marks {}", take::named(to)));
@@ -861,43 +884,72 @@ pub fn ui(
                 Some((_, wav)) => Err(already(to, wav)),
                 None => Ok(to),
             }
-        });
-        let mut edit = egui::TextEdit::singleline(&mut text)
-            .font(egui::TextStyle::Monospace)
-            .desired_width(72.0);
-        if read.is_err() {
-            edit = edit.text_color(app::bad(ui.visuals()));
-        }
-        let response = ui.add(edit);
-        let response = match &read {
-            Ok(_) => response.on_hover_text(RENAME_HINT),
-            Err(why) => response.on_hover_text(why),
         };
-        // Said beside the box, not only on hover, so a name that is refused says why.
         let bad = app::bad(ui.visuals());
-        match &read {
-            Err(why) if close.naming.is_some() => {
+        let mut refused = None;
+        for (which, caption, shown, width, hint) in [
+            (
+                Naming::Note,
+                "Note",
+                drawbar_format::note::name(hit.0),
+                40.0,
+                NOTE_HINT,
+            ),
+            (
+                Naming::Layer,
+                "Layer",
+                format!("{:02}", layer_number(hit.1)),
+                28.0,
+                LAYER_HINT,
+            ),
+        ] {
+            ui.label(caption);
+            let typing = (close.naming.as_ref()).filter(|(at, _)| *at == which);
+            let mut text = typing.map_or(shown, |(_, text)| text.clone());
+            let read = match which {
+                Naming::Note => noted(hit, &text),
+                Naming::Layer => layered(hit, &text),
+            }
+            .and_then(free);
+            let mut edit = egui::TextEdit::singleline(&mut text)
+                .font(egui::TextStyle::Monospace)
+                .desired_width(width);
+            if read.is_err() {
+                edit = edit.text_color(bad);
+            }
+            let response = ui.add(edit);
+            let response = match &read {
+                Ok(_) => response.on_hover_text(hint),
+                Err(why) => response.on_hover_text(why),
+            };
+            if let (Some(_), Err(why)) = (typing, &read) {
+                refused = Some(why.clone());
+            }
+            if response.has_focus() {
+                close.naming = Some((which, text));
+            }
+            if response.lost_focus() {
+                let escaped = ui.input(|input| input.key_pressed(egui::Key::Escape));
+                if let (false, Ok(to)) = (escaped, read) {
+                    if to != hit {
+                        wanted = Some(Wanted::Rename(to));
+                    }
+                }
+                close.naming = None;
+            }
+        }
+        // Said beside the boxes, not only on hover, so a name that is refused says why.
+        match refused {
+            Some(why) => {
                 ui.label(egui::RichText::new(why).size(take::LEGEND_TEXT).color(bad));
             }
-            _ => {
+            None => {
                 let clash = elsewhere.iter().find(|(each, _)| *each == hit);
                 if let Some((_, wav)) = clash.filter(|_| marks.attacks(hit)) {
                     let said = format!("{}: rename one of them", already(hit, wav));
                     ui.label(egui::RichText::new(said).size(take::LEGEND_TEXT).color(bad));
                 }
             }
-        }
-        if response.has_focus() {
-            close.naming = Some(text);
-        }
-        if response.lost_focus() {
-            let escaped = ui.input(|input| input.key_pressed(egui::Key::Escape));
-            if let (false, Ok(to)) = (escaped, read) {
-                if to != hit {
-                    wanted = Some(Wanted::Rename(to));
-                }
-            }
-            close.naming = None;
         }
         let places = take::decimals(take::step((shown.end - shown.start) / rate)) + 1;
         ui.label(
@@ -1180,6 +1232,25 @@ mod tests {
             ],
             loops: vec![5000..7000, 25_000..25_100],
         }
+    }
+
+    /// The note box and the layer box each rename their half of a hit and keep the
+    /// other; the layer keeps its kind, and a `v` typed out of habit is let be.
+    #[test]
+    fn the_note_and_layer_boxes_each_rename_half_of_a_hit() {
+        let hit = (60, LayerTag::Value(22));
+        assert_eq!(noted(hit, "A2"), Ok((45, LayerTag::Value(22))));
+        assert_eq!(noted(hit, " c#4 "), Ok((61, LayerTag::Value(22))));
+        assert!(noted(hit, "v22").is_err());
+        assert!(noted(hit, "").is_err());
+        assert_eq!(layered(hit, "05"), Ok((60, LayerTag::Value(5))));
+        assert_eq!(layered(hit, "v7"), Ok((60, LayerTag::Value(7))));
+        assert_eq!(
+            layered((61, LayerTag::Index(1)), "0"),
+            Ok((61, LayerTag::Index(0)))
+        );
+        assert!(layered(hit, "A2").is_err());
+        assert!(layered(hit, "").is_err());
     }
 
     #[test]
