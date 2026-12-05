@@ -1,6 +1,8 @@
 //! The piano section's header chunk of an Electro 7 program: 17 bytes.
 
-use crate::components::{Level, OctaveShiftNibble, PianoRef, Selector};
+use super::OctaveShift;
+use crate::components::{Level, PianoRef, Selector};
+use crate::types::RangedU8;
 
 #[drawbar_bits_derive::bitbody(17)]
 pub struct PianoHeader {
@@ -13,7 +15,7 @@ pub struct PianoHeader {
     // Confirmed on hardware for the upper three bits; the low bit is inferred from
     // specimens. A controller reaches -6..=6; librarian exports hold -1..=1.
     #[bits(20..=23)]
-    pub octave_shift: OctaveShiftNibble,
+    pub octave_shift: OctaveShift,
     // Confirmed on hardware.
     #[bits(24..=24)]
     pub sustain_pedal_enabled: bool,
@@ -28,7 +30,7 @@ pub struct PianoHeader {
     pub string_res_enabled: bool,
     // Confirmed on hardware.
     #[bits(69..=70)]
-    pub touch: Selector<2>,
+    pub touch: RangedU8<2>,
     // Confirmed on hardware.
     #[bits(71..=72)]
     pub unison_level: Selector<2>,
@@ -40,7 +42,9 @@ pub struct PianoHeader {
     pub timbre: Selector<4>,
 }
 
+// Binary literals are grouped at field boundaries.
 #[cfg(test)]
+#[allow(clippy::unusual_byte_groupings)]
 mod tests {
     use super::*;
 
@@ -91,10 +95,23 @@ mod tests {
     }
 
     #[test]
+    fn touch_3_and_an_octave_shift_of_7_are_refused() {
+        let mut raw = [0u8; 17];
+        raw[8] = 0b0000_0110;
+        assert!(PianoHeader::try_from(raw).is_err(), "touch 3");
+        let mut raw = [0u8; 17];
+        raw[2] = 0x07;
+        assert!(PianoHeader::try_from(raw).is_err(), "+7 octaves");
+    }
+
+    #[test]
     fn an_edit_changes_only_its_own_bits() {
-        let mut piano = PianoHeader::try_from([0xff; 17]).unwrap();
+        // Every bit set but touch, which holds its highest position.
+        let mut raw = [0xff; 17];
+        raw[8] = 0b11111_10_1;
+        let mut piano = PianoHeader::try_from(raw).unwrap();
         piano.level = Level::new(0).unwrap();
-        let mut expected = [0xff; 17];
+        let mut expected = raw;
         expected[1] = 0x80;
         assert_eq!(<[u8; 17]>::from(&piano), expected);
     }

@@ -1,7 +1,7 @@
 //! The synth section of an Electro 7 program: its header chunk and its data chunk.
 
-use super::TwosComplement;
-use crate::components::{Frequency, Level, OctaveShiftNibble, Rate, SampleRef, Selector, Time};
+use super::{OctaveShift, TwosComplement};
+use crate::components::{Frequency, Level, Rate, SampleRef, Selector, Time};
 use crate::fields::Unit;
 use crate::types::{RangedU16, RangedU8};
 
@@ -18,7 +18,7 @@ pub struct SynthHeader {
     pub kb_zone: Selector<2>,
     // Confirmed on hardware: the controller's ends store -6 and +6.
     #[bits(20..=23)]
-    pub octave_shift: OctaveShiftNibble,
+    pub octave_shift: OctaveShift,
     // Confirmed on hardware.
     #[bits(24..=24)]
     pub sustain_pedal_enabled: bool,
@@ -35,7 +35,7 @@ pub struct SynthData {
     pub mode: Selector<2>,
     // Confirmed on hardware.
     #[bits(10..=11)]
-    pub voice_mode: Selector<2>,
+    pub voice_mode: RangedU8<2>,
     // Confirmed on hardware.
     #[bits(12..=13)]
     pub glide: RangedU8<3>,
@@ -47,10 +47,10 @@ pub struct SynthData {
     pub vibrato_rate: Rate,
     // Confirmed on hardware: the control's full scale stores 50.
     #[bits(23..=28)]
-    pub vibrato_amount: RangedU8<63>,
+    pub vibrato_amount: RangedU8<50>,
     // Confirmed on hardware: the control's full scale stores 30.
     #[bits(31..=35)]
-    pub vibrato_delay: RangedU8<31>,
+    pub vibrato_delay: RangedU8<30>,
     // Confirmed on hardware.
     #[bits(36..=37)]
     pub unison: RangedU8<3>,
@@ -69,10 +69,10 @@ pub struct SynthData {
     pub analog_a_waveform: Selector<3>,
     // Confirmed on hardware: the control's full scale stores 30.
     #[bits(94..=98)]
-    pub analog_b_detune: RangedU8<31>,
+    pub analog_b_detune: RangedU8<30>,
     // Confirmed on hardware at the control's ends and center, -24 and +24.
     #[bits(99..=105)]
-    pub analog_b_semi: TwosComplement<7, { Unit::Semitones.code() }>,
+    pub analog_b_semi: TwosComplement<7, { Unit::Semitones.code() }, -24, 24>,
     // Confirmed on hardware for the middle bit; the other two are inferred from specimens.
     #[bits(109..=111)]
     pub analog_b_waveform: Selector<3>,
@@ -93,13 +93,13 @@ pub struct SynthData {
     pub filter_drive: Selector<2>,
     // Confirmed on hardware. The control's ends are -15 and +15.
     #[bits(152..=156)]
-    pub fm_balance: TwosComplement<5, { Unit::None.code() }>,
+    pub fm_balance: TwosComplement<5, { Unit::None.code() }, -15, 15>,
     // Confirmed on hardware.
     #[bits(164..=170)]
     pub fm_body_env_amount: Level,
     // Confirmed on hardware: the control's full scale stores 14.
     #[bits(187..=190)]
-    pub fm_feedback: RangedU8<15>,
+    pub fm_feedback: RangedU8<14>,
     // Confirmed on hardware.
     #[bits(196..=202)]
     pub amp_env_attack: Time,
@@ -141,7 +141,7 @@ pub struct SynthData {
     pub fm_spectra_partial: Selector<6>,
     // Confirmed on hardware at the control's ends and center, -20 and +20.
     #[bits(304..=310)]
-    pub analog_b_level: TwosComplement<7, { Unit::None.code() }>,
+    pub analog_b_level: TwosComplement<7, { Unit::None.code() }, -20, 20>,
 }
 
 // Binary literals are grouped at field boundaries.
@@ -154,14 +154,14 @@ mod tests {
         let mut raw = [0u8; 17];
         raw[0] = 16;
         edit(&mut raw);
-        SynthHeader::try_from(raw).expect("every header field decodes any stored value")
+        SynthHeader::try_from(raw).expect("every header field holds a value in its range")
     }
 
     fn data(edit: impl FnOnce(&mut [u8; 67])) -> SynthData {
         let mut raw = [0u8; 67];
         raw[0] = 66;
         edit(&mut raw);
-        SynthData::try_from(raw).expect("every data field decodes any stored value")
+        SynthData::try_from(raw).expect("every data field holds a value in its range")
     }
 
     #[test]
@@ -251,6 +251,32 @@ mod tests {
     }
 
     #[test]
+    fn a_value_past_the_controls_full_scale_is_refused() {
+        let refused = |edit: fn(&mut [u8; 67])| {
+            let mut raw = [0u8; 67];
+            edit(&mut raw);
+            SynthData::try_from(raw).is_err()
+        };
+        assert!(refused(|raw| raw[1] = 0b00_11_00_0_0), "voice mode 3");
+        assert!(
+            refused(|raw| raw[2..4].copy_from_slice(&[0b0000000_1, 0b10011_000])),
+            "vibrato amount 51"
+        );
+        assert!(
+            refused(|raw| raw[3..5].copy_from_slice(&[0b0000000_1, 0b1111_0000])),
+            "vibrato delay 31"
+        );
+        assert!(
+            refused(|raw| raw[11..13].copy_from_slice(&[0b000000_11, 0b111_00000])),
+            "B detune 31"
+        );
+        assert!(refused(|raw| raw[19] = 0b10000_000), "FM balance -16");
+        assert!(refused(|raw| raw[23] = 0b000_1111_0), "FM feedback 15");
+        assert!(refused(|raw| raw[38] = 0b0010101_0), "B level 21");
+        assert!(TwosComplement::<7, { Unit::Semitones.code() }, -24, 24>::new(25).is_err());
+    }
+
+    #[test]
     fn the_filter_switch_leads_its_frequency() {
         let synth =
             data(|raw| raw[14..17].copy_from_slice(&[0b0000000_1, 0b1000010_0, 0b0_1111111]));
@@ -299,12 +325,15 @@ mod tests {
 
     #[test]
     fn writing_a_field_leaves_the_bits_around_it_alone() {
-        let mut raw = [0xffu8; 67];
+        // Feedback 14 in bits 187..=190, between unclaimed bits that are all set.
+        let mut raw = [0u8; 67];
         raw[0] = 66;
+        raw[22] = 0xff;
+        raw[23] = 0b111_1110_1;
+        raw[24] = 0b1111_0000;
         let mut synth = SynthData::try_from(raw).unwrap();
         synth.fm_feedback = RangedU8::new(0).unwrap();
         let mut expected = raw;
-        // Bits 187..=190.
         expected[23] = 0b111_0000_1;
         assert_eq!(<[u8; 67]>::from(&synth), expected);
     }

@@ -3,9 +3,10 @@
 use super::TwosComplement;
 use crate::components::{Frequency, Level, Rate, Selector, Time};
 use crate::fields::Unit;
+use crate::types::RangedU8;
 
 /// An equalizer band's gain, in the control's own steps.
-pub type EqGain = TwosComplement<7, { Unit::None.code() }>;
+pub type EqGain = TwosComplement<7, { Unit::None.code() }, -60, 60>;
 
 /// The effects of one section: two modulations, amp and equalizer, delay, compressor and
 /// the section's reverb amount.
@@ -29,7 +30,7 @@ pub struct Effects {
     pub mod_1_amount: Level,
     // Confirmed on hardware for the upper two bits; the low bit is inferred from specimens.
     #[bits(27..=29)]
-    pub mod_1_type: Selector<3>,
+    pub mod_1_type: RangedU8<4>,
     // Confirmed on hardware.
     #[bits(31..=31)]
     pub mod_2_enabled: bool,
@@ -41,7 +42,7 @@ pub struct Effects {
     pub mod_2_amount: Level,
     // Confirmed on hardware for the upper two bits; the low bit is inferred from specimens.
     #[bits(50..=52)]
-    pub mod_2_type: Selector<3>,
+    pub mod_2_type: RangedU8<4>,
     // Confirmed on hardware.
     #[bits(53..=53)]
     pub mod_2_wide_enabled: bool,
@@ -53,7 +54,7 @@ pub struct Effects {
     pub amp_sim_eq_drive: Level,
     // Confirmed on hardware.
     #[bits(64..=66)]
-    pub amp_sim_eq_type: Selector<3>,
+    pub amp_sim_eq_type: RangedU8<5>,
     // Confirmed on hardware. The control's ends are -60 and +60.
     #[bits(67..=73)]
     pub amp_sim_eq_treb: EqGain,
@@ -98,7 +99,9 @@ pub struct Effects {
     pub reverb_amount: Level,
 }
 
+// Binary literals are grouped at field boundaries.
 #[cfg(test)]
+#[allow(clippy::unusual_byte_groupings)]
 mod tests {
     use super::*;
 
@@ -144,6 +147,25 @@ mod tests {
     }
 
     #[test]
+    fn values_past_the_controllers_ends_are_refused() {
+        // Treble -61 as 0b100_0011 in bits 67..=73.
+        let mut bytes = [0u8; 41];
+        bytes[8] = 0b0001_0000;
+        bytes[9] = 0b1100_0000;
+        assert!(Effects::try_from(bytes).is_err(), "treble -61");
+        // Modulation 1 type 5 in bits 27..=29.
+        let mut bytes = [0u8; 41];
+        bytes[3] = 0b0001_0100;
+        assert!(Effects::try_from(bytes).is_err(), "mod 1 type 5");
+        // Amp type 6 in bits 64..=66.
+        let mut bytes = [0u8; 41];
+        bytes[8] = 0b1100_0000;
+        assert!(Effects::try_from(bytes).is_err(), "amp type 6");
+        assert!(EqGain::new(60).is_ok());
+        assert!(EqGain::new(61).is_err());
+    }
+
+    #[test]
     fn a_selector_reads_its_position_number() {
         // Bits 27..=29 holding 4, and bits 121..=122 holding 3.
         let fx = chunk(&[(3, 0b0001_0000), (15, 0b0110_0000)]);
@@ -154,9 +176,14 @@ mod tests {
 
     #[test]
     fn an_edit_changes_only_its_own_bits() {
-        let mut fx = Effects::try_from([0xff; 41]).unwrap();
+        // Every bit set but the type selectors, which hold their highest positions.
+        let mut raw = [0xff; 41];
+        raw[3] = 0b111_100_11;
+        raw[6] = 0b11_100_111;
+        raw[8] = 0b101_11111;
+        let mut fx = Effects::try_from(raw).unwrap();
         fx.reverb_amount = Level::new(0).unwrap();
-        let mut expected = [0xff; 41];
+        let mut expected = raw;
         expected[17] = 0xfe;
         expected[18] = 0x03;
         assert_eq!(<[u8; 41]>::from(&fx), expected);

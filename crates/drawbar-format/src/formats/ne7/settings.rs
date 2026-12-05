@@ -22,13 +22,13 @@ pub const KNOWN_VERSIONS: &[u32] = &[301];
 pub const BODY_LEN: usize = 212;
 
 /// Half-step global transposition. The panel offers `-6..=6` and shows 0 as Off.
-pub type GlobalTranspose = TwosComplement<4, { Unit::Semitones.code() }>;
+pub type GlobalTranspose = TwosComplement<4, { Unit::Semitones.code() }, -8, 7>;
 
 /// Master tuning offset in cents. The panel offers `-50..=50`.
-pub type FineTune = TwosComplement<8, { Unit::None.code() }>;
+pub type FineTune = TwosComplement<8, { Unit::None.code() }, -128, 127>;
 
 /// A piano level offset in dB. The panel offers `-6..=6`.
-pub type ResonanceLevel = TwosComplement<4, { Unit::Decibels.code() }>;
+pub type ResonanceLevel = TwosComplement<4, { Unit::Decibels.code() }, -8, 7>;
 
 /// A MIDI channel as the panel numbers it, `1..=16`, with 0 for off.
 pub type MidiChannel = RangedU8<31>;

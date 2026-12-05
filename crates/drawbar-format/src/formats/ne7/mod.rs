@@ -16,7 +16,6 @@
 use crate::bits::Packed;
 use crate::error::ParseError;
 use crate::fields::{ControlKind, Unit};
-use std::convert::Infallible;
 use std::fmt::{self, Debug, Display, Formatter};
 
 pub mod fx;
@@ -47,25 +46,45 @@ pub mod live {
     }
 }
 
-/// A signed value stored in `BITS`-bit two's complement, reading in `UNIT`.
+/// A signed value stored in `BITS`-bit two's complement, reading in `UNIT` and bounded by
+/// `MIN..=MAX`. A stored value outside the bound is a decode error.
 #[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct TwosComplement<const BITS: u32, const UNIT: u8> {
+pub struct TwosComplement<const BITS: u32, const UNIT: u8, const MIN: i8, const MAX: i8> {
     inner: i8,
 }
 
-impl<const BITS: u32, const UNIT: u8> TwosComplement<BITS, UNIT> {
-    const VALID: () = assert!(BITS > 0 && BITS <= 8, "the value must fit in an i8");
+/// An octave shift. A controller's ends store -6 and +6.
+pub type OctaveShift = TwosComplement<4, { Unit::Octaves.code() }, -6, 6>;
+
+impl<const BITS: u32, const UNIT: u8, const MIN: i8, const MAX: i8>
+    TwosComplement<BITS, UNIT, MIN, MAX>
+{
+    const VALID: () = {
+        assert!(BITS > 0 && BITS <= 8, "the value must fit in an i8");
+        assert!(MIN <= 0 && 0 <= MAX, "the bound must hold zero");
+        assert!(
+            MIN as i16 >= -1i16 << (BITS - 1),
+            "MIN must fit in the field's two's complement"
+        );
+        assert!(
+            (MAX as i16) < 1i16 << (BITS - 1),
+            "MAX must fit in the field's two's complement"
+        );
+    };
     pub const MIN: i8 = {
         let () = Self::VALID;
-        (-1i16 << (BITS - 1)) as i8
+        MIN
     };
-    pub const MAX: i8 = -(Self::MIN + 1);
+    pub const MAX: i8 = {
+        let () = Self::VALID;
+        MAX
+    };
 
     pub fn new(value: i8) -> Result<Self, ParseError> {
         if value < Self::MIN || value > Self::MAX {
             return Err(ParseError::OutOfBounds {
                 value: format!("{value}"),
-                bound: format!("{}..={}", Self::MIN, Self::MAX),
+                bound: format!("{MIN}..={MAX}"),
             });
         }
         Ok(TwosComplement { inner: value })
@@ -76,19 +95,19 @@ impl<const BITS: u32, const UNIT: u8> TwosComplement<BITS, UNIT> {
     }
 }
 
-impl<const BITS: u32, const UNIT: u8> Packed for TwosComplement<BITS, UNIT> {
+impl<const BITS: u32, const UNIT: u8, const MIN: i8, const MAX: i8> Packed
+    for TwosComplement<BITS, UNIT, MIN, MAX>
+{
     const MAX_BITS: u32 = {
         let () = Self::VALID;
         BITS
     };
     const CONTROL: ControlKind = ControlKind::Shift(Unit::expect_code(UNIT));
-    type Error = Infallible;
+    type Error = ParseError;
 
-    fn from_bits(bits: u64) -> Result<Self, Infallible> {
+    fn from_bits(bits: u64) -> Result<Self, ParseError> {
         let unused = u8::BITS - BITS;
-        Ok(TwosComplement {
-            inner: ((bits as u8) << unused) as i8 >> unused,
-        })
+        Self::new(((bits as u8) << unused) as i8 >> unused)
     }
 
     fn to_bits(&self) -> u64 {
@@ -96,19 +115,25 @@ impl<const BITS: u32, const UNIT: u8> Packed for TwosComplement<BITS, UNIT> {
     }
 }
 
-impl<const BITS: u32, const UNIT: u8> Debug for TwosComplement<BITS, UNIT> {
+impl<const BITS: u32, const UNIT: u8, const MIN: i8, const MAX: i8> Debug
+    for TwosComplement<BITS, UNIT, MIN, MAX>
+{
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.inner)
     }
 }
 
-impl<const BITS: u32, const UNIT: u8> Display for TwosComplement<BITS, UNIT> {
+impl<const BITS: u32, const UNIT: u8, const MIN: i8, const MAX: i8> Display
+    for TwosComplement<BITS, UNIT, MIN, MAX>
+{
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "{:+}", self.inner)
     }
 }
 
-impl<const BITS: u32, const UNIT: u8> PartialEq<i8> for TwosComplement<BITS, UNIT> {
+impl<const BITS: u32, const UNIT: u8, const MIN: i8, const MAX: i8> PartialEq<i8>
+    for TwosComplement<BITS, UNIT, MIN, MAX>
+{
     fn eq(&self, other: &i8) -> bool {
         self.inner == *other
     }

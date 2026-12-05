@@ -2,7 +2,9 @@
 //!
 //! The drawbars are not stored per organ model: every model plays the same two sets.
 
-use crate::components::{Drawbar, Level, OctaveShiftNibble, Selector};
+use super::OctaveShift;
+use crate::components::{Drawbar, Level, Selector};
+use crate::types::RangedU8;
 
 #[drawbar_bits_derive::bitbody(17)]
 pub struct OrganHeader {
@@ -11,7 +13,7 @@ pub struct OrganHeader {
     pub enabled: bool,
     // Confirmed on hardware.
     #[bits(9..=11)]
-    pub model: Selector<3>,
+    pub model: RangedU8<5>,
     // Confirmed on hardware.
     #[bits(12..=18)]
     pub level: Level,
@@ -29,13 +31,13 @@ pub struct OrganHeader {
     /// count of positions: six, three and four. Confirmed on hardware. Which model
     /// plays which is inferred from specimens: `model` 0, 1 and 2 in this order.
     #[bits(28..=30)]
-    pub b3_vib_type: Selector<3>,
+    pub b3_vib_type: RangedU8<5>,
     // Confirmed on hardware.
     #[bits(31..=33)]
-    pub vox_vib_type: Selector<3>,
+    pub vox_vib_type: RangedU8<2>,
     // Confirmed on hardware.
     #[bits(34..=36)]
-    pub farfisa_vib_type: Selector<3>,
+    pub farfisa_vib_type: RangedU8<3>,
     // Confirmed on hardware. The bit after it is unexplained, and the two may be one
     // selector.
     #[bits(37..=37)]
@@ -54,7 +56,7 @@ pub struct OrganOctaves {
     // Two's complement. Confirmed on hardware for the upper three bits; the low bit is
     // inferred from specimens.
     #[bits(8..=11)]
-    pub octave_shift: OctaveShiftNibble,
+    pub octave_shift: OctaveShift,
 }
 
 /// The 17-byte drawbar chunk, placed twice: the panel holds two drawbar sets.
@@ -118,19 +120,19 @@ mod tests {
         for &(byte, value) in payload {
             raw[byte] = value;
         }
-        OrganHeader::try_from(raw).expect("every pattern decodes")
+        OrganHeader::try_from(raw).expect("every field holds a value in its range")
     }
 
     #[test]
     fn the_header_opens_with_enable_model_and_level() {
         let organ = header(&[(1, 0b1101_1111), (2, 0b1110_0000)]);
         assert!(organ.enabled);
-        assert_eq!(organ.model.raw(), 5);
+        assert_eq!(organ.model, 5);
         assert_eq!(organ.level, 127);
 
         let organ = header(&[(1, 0b0001_1000)]);
         assert!(!organ.enabled);
-        assert_eq!(organ.model.raw(), 1);
+        assert_eq!(organ.model, 1);
         assert_eq!(organ.level, 64);
     }
 
@@ -150,9 +152,9 @@ mod tests {
     #[test]
     fn each_vibrato_type_keeps_its_own_three_bits() {
         let organ = header(&[(3, 0b0000_1010), (4, 0b1001_1000)]);
-        assert_eq!(organ.b3_vib_type.raw(), 5);
-        assert_eq!(organ.vox_vib_type.raw(), 2);
-        assert_eq!(organ.farfisa_vib_type.raw(), 3);
+        assert_eq!(organ.b3_vib_type, 5);
+        assert_eq!(organ.vox_vib_type, 2);
+        assert_eq!(organ.farfisa_vib_type, 3);
         assert!(!organ.vib_deep_enabled);
         assert!(!organ.percussion_poly_enabled);
 
@@ -162,18 +164,33 @@ mod tests {
     }
 
     #[test]
-    fn an_octave_shift_is_a_twos_complement_nibble() {
+    fn a_vibrato_type_past_its_models_count_is_refused() {
+        let mut raw = [0u8; 17];
+        raw[3] = 0b0000_1100;
+        assert!(OrganHeader::try_from(raw).is_err(), "B3 vibrato type 6");
+        raw[3] = 0b0000_1010;
+        raw[4] = 0b1100_0000;
+        assert!(OrganHeader::try_from(raw).is_err(), "Vox vibrato type 3");
+        raw[4] = 0b1001_1000;
+        assert!(OrganHeader::try_from(raw).is_ok(), "5, 2 and 3");
+    }
+
+    #[test]
+    fn an_octave_shift_is_a_twos_complement_nibble_within_six_octaves() {
         let shift = |nibble: u8| {
             let mut raw = [0u8; 12];
             raw[0] = 0x0b;
             raw[1] = nibble << 4;
-            OrganOctaves::try_from(raw).unwrap().octave_shift.octaves()
+            OrganOctaves::try_from(raw).map(|set| set.octave_shift.inner())
         };
-        assert_eq!(shift(0x0), 0);
-        assert_eq!(shift(0x1), 1);
-        assert_eq!(shift(0x6), 6);
-        assert_eq!(shift(0xa), -6);
-        assert_eq!(shift(0xf), -1);
+        assert_eq!(shift(0x0).unwrap(), 0);
+        assert_eq!(shift(0x1).unwrap(), 1);
+        assert_eq!(shift(0x6).unwrap(), 6);
+        assert_eq!(shift(0xa).unwrap(), -6);
+        assert_eq!(shift(0xf).unwrap(), -1);
+        assert!(shift(0x7).is_err(), "+7");
+        assert!(shift(0x9).is_err(), "-7");
+        assert!(OctaveShift::new(-7).is_err());
     }
 
     #[test]
