@@ -97,6 +97,31 @@ pub(super) fn layer(tag: LayerTag) -> String {
     }
 }
 
+/// A hit's note and layer, on hover, in words: `Note A3 · layer 22 (00 is the
+/// loudest)`. The question a `v00` name raised was whether it was the loudest layer or
+/// the softest; said once, in plain words, not beside the name again. [user, 2026-12-04]
+pub fn hit_told((root, tag): Hit) -> String {
+    let layer = match tag {
+        LayerTag::Value(layer) | LayerTag::Index(layer) => layer,
+    };
+    format!(
+        "Note {} · layer {layer:02} (00 is the loudest)",
+        note::name(root)
+    )
+}
+
+/// What a box says on hover: its hit's note and layer, and the label of any region in it
+/// that is not its hit's, as the file holds it. What each region marks is written in
+/// the box already. [user, 2026-12-04]
+pub fn told(boxed: &Boxed) -> String {
+    let others = (boxed.labels.iter())
+        .filter(|label| boxed.hit.is_none() || mark(label, 0..0).hit != boxed.hit)
+        .cloned();
+    (boxed.hit.map(hit_told).into_iter().chain(others))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The region labeled `label` over `frames`, read as `drawbar-cli piano build` reads it.
 pub(super) fn mark(label: &str, frames: Range<u32>) -> Mark {
     let (stroke, fade) = match label.strip_suffix(FADE_SUFFIX) {
@@ -647,9 +672,7 @@ pub(super) fn ui_faded(
         }
     }
     if let Some(boxed) = response.hover_pos().and_then(under) {
-        response
-            .clone()
-            .on_hover_text_at_pointer(boxed.labels.join("\n"));
+        response.clone().on_hover_text_at_pointer(told(boxed));
     }
 
     let visuals = ui.visuals().clone();
@@ -1098,6 +1121,39 @@ mod tests {
                 "{other}"
             );
         }
+    }
+
+    /// A hit's hover says its note and its layer in plain words, so `v22` is not read as
+    /// a velocity, and nothing its box already writes.
+    #[test]
+    fn a_hit_s_hover_says_its_note_and_layer() {
+        let boxed = Boxed {
+            frames: 0..10,
+            hit: Some((57, LayerTag::Value(22))),
+            text: "A3 v22".into(),
+            labels: vec![
+                "057-b0-v22".into(),
+                "057-b0-v22-fade".into(),
+                "057-b2-v22".into(),
+            ],
+        };
+        assert_eq!(told(&boxed), "Note A3 · layer 22 (00 is the loudest)");
+        let other = Boxed {
+            frames: 0..10,
+            hit: None,
+            text: "take start".into(),
+            labels: vec!["take start".into()],
+        };
+        assert_eq!(told(&other), "take start");
+        let indexed = Boxed {
+            hit: Some((61, LayerTag::Index(1))),
+            labels: vec!["061-b1-l01".into(), "take end".into()],
+            ..other
+        };
+        assert_eq!(
+            told(&indexed),
+            "Note C#4 · layer 01 (00 is the loudest)\ntake end"
+        );
     }
 
     #[test]
