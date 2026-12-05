@@ -4,7 +4,11 @@
 
 use std::ops::Range;
 
+use std::collections::BTreeMap;
+
+use drawbar_format::formats::npno::encode::{self, LayerTag};
 use drawbar_format::take::folder::{self, Listed};
+use drawbar_format::take::layers;
 use drawbar_format::wav::Audio;
 use eframe::egui;
 
@@ -39,6 +43,8 @@ pub struct Outline {
     frames: usize,
     summary: Summary,
     marked: Marked,
+    /// The level of each attack and release it marks, as [`leveled`] reads them.
+    levels: Vec<(Hit, take::Part, f64)>,
     /// Whether its held notes decay from note-on, as they do unless its settings say not.
     pub decays: bool,
 }
@@ -53,6 +59,7 @@ impl Outline {
             rate: audio.rate,
             frames: audio.frames(),
             summary: Summary::of(audio),
+            levels: leveled(audio, &marked),
             marked,
             decays: true,
         }
@@ -303,6 +310,73 @@ impl Source for Joined<'_> {
     }
 }
 
+/// The level of each attack and release `marked` marks in `audio`, as the build sets
+/// them against each other: an attack's once raised to the build's peak, as every
+/// stroke is, and a release's as recorded, as one in a file of its own keeps it. Each
+/// is read from its first half second, and an attack's peak from the whole of it.
+fn leveled(audio: &Audio, marked: &Marked) -> Vec<(Hit, take::Part, f64)> {
+    let channels = usize::from(audio.channels.max(1));
+    let at = |frame: u32| (frame as usize * channels).min(audio.samples.len());
+    (marked.regions.iter())
+        .filter_map(|mark| {
+            let hit = mark.hit?;
+            let frames = &audio.samples[at(mark.frames.start)..at(mark.frames.end)];
+            let level = match mark.part {
+                take::Part::Attack | take::Part::Release => {
+                    layers::level(frames, channels, audio.rate)?
+                }
+                _ => return None,
+            };
+            let raised = match mark.part {
+                take::Part::Attack => {
+                    let peak = frames.iter().fold(0.0f32, |most, v| most.max(v.abs()));
+                    layers::TAKE_PEAK_DB - 20.0 * f64::from(peak).log10()
+                }
+                _ => 0.0,
+            };
+            Some((hit, mark.part, level + raised))
+        })
+        .collect()
+}
+
+/// How many decibels under its root's loudest attack the build plays each release of
+/// `outlines` whose WAV does not mark its attack, by hit and WAV id. Such releases
+/// share one trim over their recorded levels: they sit
+/// [`encode::RELEASE_UNDER_ATTACK`] under on average, each as much further under as it
+/// was recorded further under than the others. A root's loudest attack is its lowest
+/// layer's, and a release of a root with no attack has none.
+///
+/// Read from the recordings before they are cleaned, so near what the build sets, not
+/// exactly it.
+pub fn release_unders(outlines: &[Outline]) -> Vec<((Hit, u64), f64)> {
+    let mut loudest: BTreeMap<u8, (LayerTag, f64)> = BTreeMap::new();
+    for outline in outlines {
+        for &((root, layer), part, level) in &outline.levels {
+            if part == take::Part::Attack {
+                let held = loudest.entry(root).or_insert((layer, level));
+                if layer < held.0 {
+                    *held = (layer, level);
+                }
+            }
+        }
+    }
+    let gaps: Vec<((Hit, u64), f64)> = (outlines.iter())
+        .flat_map(|outline| {
+            (outline.levels.iter())
+                .filter(|(hit, part, _)| {
+                    *part == take::Part::Release && !outline.marked.attacks(*hit)
+                })
+                .filter_map(|&(hit, _, level)| {
+                    Some(((hit, outline.id), loudest.get(&hit.0)?.1 - level))
+                })
+        })
+        .collect();
+    let mean = gaps.iter().map(|(_, gap)| gap).sum::<f64>() / gaps.len().max(1) as f64;
+    (gaps.into_iter())
+        .map(|(at, gap)| (at, encode::RELEASE_UNDER_ATTACK + gap - mean))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,6 +401,44 @@ mod tests {
             loops: Vec::new(),
         };
         Outline::of(id, name.into(), 0, &audio, Marked::from_marks(&marks))
+    }
+
+    /// Releases in WAVs of their own sit 10.5 dB under their roots' loudest attacks on
+    /// average, each as much further under as it was recorded further under: steady
+    /// attacks raised to the build's peak, C4's release recorded 13 dB under it and E4's
+    /// 33 dB, so 0.5 and 20.5 dB. A release beside its own attack, and one of a root
+    /// with no attack, are not among them.
+    #[test]
+    fn releases_in_wavs_of_their_own_sit_under_by_their_recorded_gaps() {
+        let peak = 10f32.powf(layers::TAKE_PEAK_DB as f32 / 20.0);
+        let outlines = [
+            outline(1, "C4.wav", 2000, 0.5, &["060-b0-l00"]),
+            outline(2, "C4 soft.wav", 2000, 0.9, &["060-b0-l01"]),
+            outline(3, "E4.wav", 2000, 0.25, &["064-b0-l00"]),
+            outline(
+                4,
+                "C4 up.wav",
+                2000,
+                peak / 10f32.powf(0.65),
+                &["060-b2-l00"],
+            ),
+            outline(
+                5,
+                "E4 up.wav",
+                2000,
+                peak / 10f32.powf(1.65),
+                &["064-b2-l00"],
+            ),
+            outline(6, "G4.wav", 2000, 0.1, &["067-b0-l00", "067-b2-l00"]),
+            outline(7, "C5 up.wav", 2000, 0.01, &["072-b2-l00"]),
+        ];
+        let unders = release_unders(&outlines);
+        let l00 = LayerTag::Index(0);
+        let said: Vec<String> = (unders.iter())
+            .map(|((hit, id), under)| format!("{} {id} {under:.2}", hit.0))
+            .collect();
+        assert_eq!(said, ["60 4 0.50", "64 5 20.50"]);
+        assert_eq!(unders[0].0, ((60, l00), 4));
     }
 
     #[test]

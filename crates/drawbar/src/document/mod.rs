@@ -325,6 +325,9 @@ pub struct Document {
     pub(crate) taken: Vec<(overview::Hit, String)>,
     /// In a set, the releases its other WAVs mark, each with the WAV marking it, by id.
     pub(crate) releases: Vec<(overview::Hit, u64)>,
+    /// In a set, how far under its root's loudest attack the build plays each release
+    /// of it in a WAV that does not mark its attack, by hit and WAV id.
+    pub(crate) release_unders: Vec<((overview::Hit, u64), f64)>,
     /// A pick the overview asked of a WAV, applied once that WAV is open.
     picking: Option<(u64, overview::Pick)>,
 }
@@ -512,6 +515,12 @@ impl Document {
                     let from = (entity.id, entity.stamp, hit);
                     if held.borrowed.as_ref().map(|borrowed| borrowed.from) != Some(from) {
                         held.borrowed = wav::borrow(entity, hit);
+                    }
+                    let under = (self.release_unders.iter())
+                        .find(|(at, _)| *at == (hit, entity.id))
+                        .map(|(_, under)| *under);
+                    if let (Some(borrowed), Some(under)) = (held.borrowed.as_mut(), under) {
+                        borrowed.under = under;
                     }
                 }
                 None => held.borrowed = None,

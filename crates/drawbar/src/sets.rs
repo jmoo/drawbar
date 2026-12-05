@@ -557,6 +557,16 @@ impl Sets {
             .collect()
     }
 
+    /// How many decibels under its root's loudest attack the build plays each release
+    /// the set in `folder` marks in a WAV that does not mark its attack, by hit and WAV
+    /// id: none until its overview is read.
+    pub fn release_unders(&self, folder: u64) -> Vec<((crate::document::overview::Hit, u64), f64)> {
+        match (self.open.get(&folder)).and_then(|open| open.overview.as_ref()) {
+            Some(overview) => crate::document::overview::release_unders(overview.outlines()),
+            None => Vec::new(),
+        }
+    }
+
     /// Let go of the overviews of sets no tab is open on.
     pub fn keep(&mut self, open: impl Iterator<Item = u64>) {
         let open: Vec<u64> = open.collect();
@@ -1271,6 +1281,14 @@ mod tests {
         assert!(
             sets.releases(folder, ids[1]).is_empty(),
             "the attack lends none"
+        );
+        let unders = sets.release_unders(folder);
+        assert_eq!(unders.len(), 1, "{unders:?}");
+        assert_eq!(unders[0].0, (hit, ids[1]));
+        assert!(
+            (unders[0].1 - drawbar_format::formats::npno::encode::RELEASE_UNDER_ATTACK).abs()
+                < 1e-9,
+            "the set's only such release sits at the average: {unders:?}"
         );
         let lent = crate::document::wav::borrow(workspace.get(ids[1]).unwrap(), hit).unwrap();
         assert_eq!(

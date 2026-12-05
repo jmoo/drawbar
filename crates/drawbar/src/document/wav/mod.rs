@@ -328,6 +328,9 @@ pub(crate) struct Borrowed {
     /// The WAV it is cut from, the stamp of the bytes cut, and the hit it is marked for.
     pub(crate) from: (u64, u64, take::Hit),
     pub(crate) audio: Audio,
+    /// How many decibels under its root's loudest attack the build plays it: see
+    /// [`super::overview::release_unders`].
+    pub(crate) under: f64,
 }
 
 /// The release `entity` marks for `hit`, cut to its region, as [`Borrowed`] from it.
@@ -348,6 +351,7 @@ pub(crate) fn borrow(entity: &LocalEntity, hit: take::Hit) -> Option<Borrowed> {
             channels: audio.channels,
             samples: audio.samples[at(span.start)..at(span.end)].to_vec(),
         },
+        under: encode::RELEASE_UNDER_ATTACK,
     })
 }
 
@@ -796,7 +800,8 @@ impl State {
             return;
         };
         let clean = self.clean();
-        let lent = self.borrowed.as_ref().map(|borrowed| borrowed.from);
+        let lent = (self.borrowed.as_ref())
+            .map(|borrowed| (borrowed.from, (borrowed.under * 10.0).round() as i64));
         let made = (self.read.stamp, hit, self.kind(), clean, lent);
         if self
             .audition
@@ -868,7 +873,7 @@ impl State {
         // A release in its attack's own recording keeps its recorded balance with it: a
         // WAV is one recording.
         let balanced = true;
-        let borrowed = self.borrowed.as_ref().map(|borrowed| &borrowed.audio);
+        let borrowed = (self.borrowed.as_ref()).map(|borrowed| (&borrowed.audio, borrowed.under));
         audition::Sounding::of(
             audio, &cuts, root, &rules, noise, loudest, balanced, borrowed,
         )
