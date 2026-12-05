@@ -8,87 +8,18 @@
 //! 1.14, then the settings read back. A menu choice is stored as a number, and the
 //! fields keep that number: no position is named here.
 
-use crate::bits::Packed;
+use super::TwosComplement;
 use crate::cbin::Cbin;
 use crate::components::Selector;
-use crate::error::{Error, ParseError};
-use crate::fields::{ControlKind, Unit};
+use crate::error::Error;
+use crate::fields::Unit;
 use crate::types::RangedU8;
-use std::convert::Infallible;
-use std::fmt::{self, Debug, Display, Formatter};
 use std::io::{Read, Seek};
 
 pub const FORMAT: &str = "ne7t";
 /// Schema versions whose field offsets have been validated, stored ×100.
 pub const KNOWN_VERSIONS: &[u32] = &[301];
 pub const BODY_LEN: usize = 212;
-
-/// A signed value stored in `BITS`-bit two's complement, reading in `UNIT`.
-#[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct TwosComplement<const BITS: u32, const UNIT: u8> {
-    inner: i8,
-}
-
-impl<const BITS: u32, const UNIT: u8> TwosComplement<BITS, UNIT> {
-    const VALID: () = assert!(BITS > 0 && BITS <= 8, "the value must fit in an i8");
-    pub const MIN: i8 = {
-        let () = Self::VALID;
-        (-1i16 << (BITS - 1)) as i8
-    };
-    pub const MAX: i8 = -(Self::MIN + 1);
-
-    pub fn new(value: i8) -> Result<Self, ParseError> {
-        if value < Self::MIN || value > Self::MAX {
-            return Err(ParseError::OutOfBounds {
-                value: format!("{value}"),
-                bound: format!("{}..={}", Self::MIN, Self::MAX),
-            });
-        }
-        Ok(TwosComplement { inner: value })
-    }
-
-    pub fn inner(&self) -> i8 {
-        self.inner
-    }
-}
-
-impl<const BITS: u32, const UNIT: u8> Packed for TwosComplement<BITS, UNIT> {
-    const MAX_BITS: u32 = {
-        let () = Self::VALID;
-        BITS
-    };
-    const CONTROL: ControlKind = ControlKind::Shift(Unit::expect_code(UNIT));
-    type Error = Infallible;
-
-    fn from_bits(bits: u64) -> Result<Self, Infallible> {
-        let unused = u8::BITS - BITS;
-        Ok(TwosComplement {
-            inner: ((bits as u8) << unused) as i8 >> unused,
-        })
-    }
-
-    fn to_bits(&self) -> u64 {
-        u64::from(self.inner as u8 & (u8::MAX >> (u8::BITS - BITS)))
-    }
-}
-
-impl<const BITS: u32, const UNIT: u8> Debug for TwosComplement<BITS, UNIT> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.inner)
-    }
-}
-
-impl<const BITS: u32, const UNIT: u8> Display for TwosComplement<BITS, UNIT> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "{:+}", self.inner)
-    }
-}
-
-impl<const BITS: u32, const UNIT: u8> PartialEq<i8> for TwosComplement<BITS, UNIT> {
-    fn eq(&self, other: &i8) -> bool {
-        self.inner == *other
-    }
-}
 
 /// Half-step global transposition. The panel offers `-6..=6` and shows 0 as Off.
 pub type GlobalTranspose = TwosComplement<4, { Unit::Semitones.code() }>;
@@ -181,10 +112,6 @@ pub struct Settings {
     // higher bits, up to bit 129, are not placed.
     #[bits(132..=132)]
     pub sustain_left_pedal: Selector<1>,
-    // Confirmed on hardware at one menu value, which set this bit alone. ⚠️ The field
-    // has lower bits, and neither they nor its higher bits are placed.
-    #[bits(134..=134)]
-    pub sustain_middle_pedal: Selector<1>,
     // Confirmed on hardware at one menu value, which set this bit. ⚠️ The field's
     // higher bits, up to bit 137, are not placed.
     #[bits(140..=140)]
@@ -256,6 +183,7 @@ pub fn read_from(reader: &mut (impl Read + Seek)) -> Result<Cbin<Settings>, Erro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bits::Packed;
 
     /// A settings body that is zero but for `(body byte, value)` pairs.
     fn settings(bytes: &[(usize, u8)]) -> Settings {

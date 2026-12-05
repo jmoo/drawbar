@@ -1,6 +1,8 @@
 //! The synth section of an Electro 7 program: its header chunk and its data chunk.
 
+use super::TwosComplement;
 use crate::components::{Frequency, Level, OctaveShiftNibble, Rate, SampleRef, Selector, Time};
+use crate::fields::Unit;
 use crate::types::{RangedU16, RangedU8};
 
 #[drawbar_bits_derive::bitbody(17)]
@@ -68,10 +70,9 @@ pub struct SynthData {
     // Confirmed on hardware: the control's full scale stores 30.
     #[bits(94..=98)]
     pub analog_b_detune: RangedU8<31>,
-    // Confirmed on hardware at the control's ends and center. Seven-bit two's
-    // complement: the ends are -24 and +24, and -24 stores 104.
+    // Confirmed on hardware at the control's ends and center, -24 and +24.
     #[bits(99..=105)]
-    pub analog_b_semi: RangedU8<127>,
+    pub analog_b_semi: TwosComplement<7, { Unit::Semitones.code() }>,
     // Confirmed on hardware for the middle bit; the other two are inferred from specimens.
     #[bits(109..=111)]
     pub analog_b_waveform: Selector<3>,
@@ -90,10 +91,9 @@ pub struct SynthData {
     // Confirmed on hardware.
     #[bits(144..=145)]
     pub filter_drive: Selector<2>,
-    // Confirmed on hardware. Five-bit two's complement: the control's ends are -15 and
-    // +15, and -15 stores 17.
+    // Confirmed on hardware. The control's ends are -15 and +15.
     #[bits(152..=156)]
-    pub fm_balance: RangedU8<31>,
+    pub fm_balance: TwosComplement<5, { Unit::None.code() }>,
     // Confirmed on hardware.
     #[bits(164..=170)]
     pub fm_body_env_amount: Level,
@@ -139,10 +139,9 @@ pub struct SynthData {
     // Confirmed on hardware for the low two bits; the high four are inferred from specimens.
     #[bits(278..=283)]
     pub fm_spectra_partial: Selector<6>,
-    // Confirmed on hardware at the control's ends and center. Seven-bit two's
-    // complement: the ends are -20 and +20, and -20 stores 108.
+    // Confirmed on hardware at the control's ends and center, -20 and +20.
     #[bits(304..=310)]
-    pub analog_b_level: RangedU8<127>,
+    pub analog_b_level: TwosComplement<7, { Unit::None.code() }>,
 }
 
 // Binary literals are grouped at field boundaries.
@@ -234,20 +233,20 @@ mod tests {
         let synth =
             data(|raw| raw[11..14].copy_from_slice(&[0b000000_11, 0b110_11010, 0b00_000000]));
         assert_eq!(synth.analog_b_detune, 30);
-        assert_eq!(synth.analog_b_semi, 104);
+        assert_eq!(synth.analog_b_semi, -24);
     }
 
     #[test]
-    fn a_negative_fm_balance_stays_the_raw_twos_complement_value() {
+    fn a_negative_fm_balance_reads_signed() {
         // -15 as 0b10001 in bits 152..=156.
-        assert_eq!(data(|raw| raw[19] = 0b10001_000).fm_balance, 17);
+        assert_eq!(data(|raw| raw[19] = 0b10001_000).fm_balance, -15);
         assert_eq!(data(|raw| raw[19] = 0b01111_000).fm_balance, 15);
     }
 
     #[test]
     fn a_negative_oscillator_b_level_stays_the_raw_twos_complement_value() {
         // -20 as 0b1101100 in bits 304..=310; the bit after it is not the field's.
-        assert_eq!(data(|raw| raw[38] = 0b1101100_1).analog_b_level, 108);
+        assert_eq!(data(|raw| raw[38] = 0b1101100_1).analog_b_level, -20);
         assert_eq!(data(|raw| raw[38] = 0b0010100_0).analog_b_level, 20);
     }
 

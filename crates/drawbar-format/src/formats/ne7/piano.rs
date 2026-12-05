@@ -9,7 +9,7 @@ pub struct PianoHeader {
     pub enabled: bool,
     // Confirmed on hardware.
     #[bits(9..=15)]
-    pub volume: Level,
+    pub level: Level,
     // Confirmed on hardware for the upper three bits; the low bit is inferred from
     // specimens. A controller reaches -6..=6; librarian exports hold -1..=1.
     #[bits(20..=23)]
@@ -56,11 +56,11 @@ mod tests {
     fn the_first_field_starts_after_the_length_byte() {
         let piano = chunk(&[(0, 0xff)]);
         assert!(!piano.enabled);
-        assert_eq!(piano.volume, 0);
+        assert_eq!(piano.level, 0);
 
         let piano = chunk(&[(1, 0xff)]);
         assert!(piano.enabled);
-        assert_eq!(piano.volume, 127);
+        assert_eq!(piano.level, 127);
     }
 
     #[test]
@@ -93,7 +93,7 @@ mod tests {
     #[test]
     fn an_edit_changes_only_its_own_bits() {
         let mut piano = PianoHeader::try_from([0xff; 17]).unwrap();
-        piano.volume = Level::new(0).unwrap();
+        piano.level = Level::new(0).unwrap();
         let mut expected = [0xff; 17];
         expected[1] = 0x80;
         assert_eq!(<[u8; 17]>::from(&piano), expected);

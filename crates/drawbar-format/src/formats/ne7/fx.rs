@@ -1,7 +1,11 @@
 //! One section's effects chunk of an Electro 7 program: 41 bytes, placed once per section.
 
+use super::TwosComplement;
 use crate::components::{Frequency, Level, Rate, Selector, Time};
-use crate::types::RangedU8;
+use crate::fields::Unit;
+
+/// An equalizer band's gain, in the control's own steps.
+pub type EqGain = TwosComplement<7, { Unit::None.code() }>;
 
 /// The effects of one section: two modulations, amp and equalizer, delay, compressor and
 /// the section's reverb amount.
@@ -50,15 +54,15 @@ pub struct Effects {
     // Confirmed on hardware.
     #[bits(64..=66)]
     pub amp_sim_eq_type: Selector<3>,
-    // Confirmed on hardware. Two's complement in seven bits: 68 is -60 and 60 is +60.
+    // Confirmed on hardware. The control's ends are -60 and +60.
     #[bits(67..=73)]
-    pub amp_sim_eq_treb: RangedU8<127>,
-    // Confirmed on hardware. Two's complement in seven bits: 68 is -60 and 60 is +60.
+    pub amp_sim_eq_treb: EqGain,
+    // Confirmed on hardware. The control's ends are -60 and +60.
     #[bits(74..=80)]
-    pub amp_sim_eq_mid: RangedU8<127>,
-    // Confirmed on hardware. Two's complement in seven bits: 68 is -60 and 60 is +60.
+    pub amp_sim_eq_mid: EqGain,
+    // Confirmed on hardware. The control's ends are -60 and +60.
     #[bits(81..=87)]
-    pub amp_sim_eq_bass: RangedU8<127>,
+    pub amp_sim_eq_bass: EqGain,
     // Confirmed on hardware.
     #[bits(88..=94)]
     pub amp_sim_eq_freq: Frequency,
@@ -134,7 +138,7 @@ mod tests {
     fn an_equalizer_gain_reads_as_its_stored_twos_complement() {
         // Bits 67..=73 holding 0b100_0100, which is -60 in seven bits.
         let fx = chunk(&[(8, 0b0001_0001)]);
-        assert_eq!(fx.amp_sim_eq_treb, 68);
+        assert_eq!(fx.amp_sim_eq_treb, -60);
         assert_eq!(fx.amp_sim_eq_type, 0);
         assert_eq!(fx.amp_sim_eq_mid, 0);
     }
