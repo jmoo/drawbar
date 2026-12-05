@@ -245,8 +245,8 @@ pub fn prepared<'a>(
         ));
     }
     let refs: Vec<&Stroke> = strokes.iter().collect();
-    let gains = gains(&refs, leveled);
     let balances = release_balance(&refs, &values, leveled);
+    let gains = gains(&refs, leveled, &balances);
     Ok(strokes
         .into_iter()
         .zip(values)
@@ -480,13 +480,37 @@ fn region_strokes<'a>(
 /// others. Kept at their recorded levels instead, a take's treble roots sounded dead.
 /// Confirmed on hardware. In any other library a stroke plays at its own level, so
 /// nothing changes.
-fn gains(strokes: &[&Stroke], leveled: bool) -> Vec<f32> {
+///
+/// The releases whose `balances` with their attack are not known, as a library's
+/// releases in files of their own are, share one gain instead: the one that brings the
+/// loudest of them to the peak. They share one trim over their recorded levels, so with
+/// one gain they state one trim too, and the piano editor shows them alike until one is
+/// set apart. Each raised to the peak alone, each stated a trim of its own that undid
+/// its own raise, and they read as set apart though they play the same. [user,
+/// 2026-12-04] They play as before; only a quiet one is coded nearer the 16-bit steps.
+fn gains(strokes: &[&Stroke], leveled: bool, balances: &[Option<f64>]) -> Vec<f32> {
     let target = 10f32.powf(TAKE_PEAK_DB as f32 / 20.0);
-    strokes
+    let own: Vec<f32> = strokes
         .iter()
         .map(|stroke| match (leveled, stroke.peak()) {
             (true, peak) if peak > 0.0 => target / peak,
             _ => 1.0,
+        })
+        .collect();
+    let unbalanced = |at: usize| {
+        leveled
+            && strokes[at].bank == Bank::Release
+            && balances[at].is_none()
+            && strokes[at].peak() > 0.0
+    };
+    let shared = (0..strokes.len())
+        .filter(|&at| unbalanced(at))
+        .map(|at| own[at])
+        .reduce(f32::min);
+    (0..strokes.len())
+        .map(|at| match (unbalanced(at), shared) {
+            (true, Some(shared)) => shared,
+            _ => own[at],
         })
         .collect()
 }
@@ -719,11 +743,60 @@ mod tests {
         let strokes = [at(0.5), at(0.05), at(0.0)];
         let refs: Vec<&Stroke> = strokes.iter().collect();
         let target = 10f32.powf(TAKE_PEAK_DB as f32 / 20.0);
-        let raised = gains(&refs, true);
+        let raised = gains(&refs, true, &[None; 3]);
         assert!((raised[0] * 0.5 - target).abs() < 1e-6, "{raised:?}");
         assert!((raised[1] * 0.05 - target).abs() < 1e-6, "{raised:?}");
         assert_eq!(raised[2], 1.0, "silence is not raised");
-        assert_eq!(gains(&refs, false), [1.0; 3]);
+        assert_eq!(gains(&refs, false, &[None; 3]), [1.0; 3]);
+    }
+
+    /// Releases whose balance with their attack is not known share the gain that brings
+    /// the loudest of them to the peak, so they keep their recorded levels against each
+    /// other; a release whose balance is known, and an attack, are each brought to the
+    /// peak alone.
+    #[test]
+    fn releases_of_unknown_balance_share_one_gain() {
+        let take = Audio {
+            rate: 35_002,
+            channels: 1,
+            samples: vec![0.0; 100],
+        };
+        let region = Region {
+            start: 0,
+            frames: 100,
+            label: "060-b0-l00".into(),
+        };
+        let at = |peak: f32, bank: Bank| Stroke {
+            audio: vec![0.0, -peak, peak / 2.0],
+            bank,
+            ..region_stroke(&take, &region, 60)
+        };
+        let strokes = [
+            at(0.05, Bank::Attack),
+            at(0.2, Bank::Release),
+            at(0.02, Bank::Release),
+            at(0.01, Bank::Release),
+            at(0.0, Bank::Release),
+        ];
+        let refs: Vec<&Stroke> = strokes.iter().collect();
+        let target = 10f32.powf(TAKE_PEAK_DB as f32 / 20.0);
+        let balances = [None, None, None, Some(20.0), None];
+        let raised = gains(&refs, true, &balances);
+        assert!(
+            (raised[0] * 0.05 - target).abs() < 1e-6,
+            "an attack alone: {raised:?}"
+        );
+        assert!(
+            (raised[1] * 0.2 - target).abs() < 1e-6,
+            "the loudest: {raised:?}"
+        );
+        assert_eq!(raised[2], raised[1], "a quieter one shares it");
+        assert!(
+            (raised[3] * 0.01 - target).abs() < 1e-6,
+            "balanced, alone: {raised:?}"
+        );
+        assert_eq!(raised[4], 1.0, "silence is not raised");
+        assert_eq!(gains(&refs, false, &balances), [1.0; 5]);
     }
 
     /// A release is balanced under the attack of its root at its layer value, and only
