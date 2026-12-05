@@ -9,6 +9,8 @@ use crate::cbin::Cbin;
 use crate::error::Error;
 use std::io::{Read, Seek};
 
+pub use super::program_panel::PANEL;
+
 pub const FORMAT: &str = "ne7p";
 /// Schema versions whose field offsets have been validated, stored ×100: 1.07 is what
 /// an instrument at OS 1.14 reports, 1.10 what the vendor's librarian exports.
