@@ -27,7 +27,7 @@ pub type GlobalTranspose = TwosComplement<4, { Unit::Semitones.code() }>;
 /// Master tuning offset in cents. The panel offers `-50..=50`.
 pub type FineTune = TwosComplement<8, { Unit::None.code() }>;
 
-/// Piano string-resonance level in dB. The panel offers `-6..=6`.
+/// A piano level offset in dB. The panel offers `-6..=6`.
 pub type ResonanceLevel = TwosComplement<4, { Unit::Decibels.code() }>;
 
 /// A MIDI channel as the panel numbers it, `1..=16`, with 0 for off.
@@ -117,10 +117,9 @@ pub struct Settings {
     #[bits(140..=140)]
     pub sustain_right_pedal: Selector<1>,
 
-    // Confirmed on hardware. Panel +6 and -6 dB store 6 and 10; no capture set an odd
-    // value.
+    // Confirmed on hardware at the panel's +6 and -6 dB.
     #[bits(141..=144)]
-    pub piano_pedal_noise_level: RangedU8<15>,
+    pub piano_pedal_noise_level: ResonanceLevel,
     // Confirmed on hardware.
     #[bits(145..=148)]
     pub piano_string_resonance: ResonanceLevel,

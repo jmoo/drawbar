@@ -976,6 +976,8 @@ macro_rules! registry_bodies {
 registry_bodies!(
     ne5::Program,
     ne5::Settings,
+    ne7::Program,
+    ne7::Settings,
     ns2::Program,
     ns3::Program,
     ns3::SynthPreset,
@@ -1003,7 +1005,11 @@ macro_rules! with_registry {
             Entity::Program(Program::Stage4(f)) | Entity::Live(Live::Stage4(f)) => {
                 Some(f as $($reference)* dyn fields::Registry)
             }
+            Entity::Program(Program::Electro7(f)) | Entity::Live(Live::Electro7(f)) => {
+                Some(f as $($reference)* dyn fields::Registry)
+            }
             Entity::Settings(Settings::Electro5(f)) => Some(f as $($reference)* dyn fields::Registry),
+            Entity::Settings(Settings::Electro7(f)) => Some(f as $($reference)* dyn fields::Registry),
             Entity::Synth(Synth::Stage3(f)) => Some(f as $($reference)* dyn fields::Registry),
             Entity::Synth(Synth::Stage4(f)) => Some(f as $($reference)* dyn fields::Registry),
             Entity::OrganPreset(OrganPreset::Stage4(f)) => {
