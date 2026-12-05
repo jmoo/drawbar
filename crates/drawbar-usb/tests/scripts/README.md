@@ -47,7 +47,7 @@ the corpus's specimen sidecars follow.
 | Key | Scope | Value |
 |---|---|---|
 | `source` | file | `nsm`: captured from Nord Sound Manager, the oracle. `nord`: recorded by this project's CLI. `synthetic`: built by hand. |
-| `device` | file | free text: model and firmware, or the model a synthetic script imitates |
+| `device` | file | free text: model and firmware, or the model a synthetic script imitates. The replay reports it as the instrument's product string, so model-specific behavior follows it |
 | `trimmed` | file | what was left out of the capture, e.g. `ui-refresh` |
 | `note` | file | prose |
 | `driven_by` | file | for a script with no intent: the test files that drive it, comma-separated and relative to the crate |

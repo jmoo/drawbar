@@ -419,19 +419,17 @@ fn rescue_dir_of(flag: Option<PathBuf>, env: Option<std::ffi::OsString>) -> Path
 }
 
 /// What a transaction needs from its transport beyond moving frames: the `--record`
-/// bracket, and the product string the acceptance table reads.
+/// bracket.
 ///
-/// A [`UsbTransport`] provides both. This trait lets [`send`], the one path that holds a
+/// A [`UsbTransport`] provides it. This trait lets [`send`], the one path that holds a
 /// slot's only copy, be driven by a script as well as by an instrument.
 pub(crate) trait Recorded {
     fn mark_intent(&mut self, intent: &str);
     fn mark_expect(&mut self, e: &drawbar_usb::Error);
     fn finish_recording(&mut self) -> drawbar_usb::Result<()>;
-    fn product(&self) -> Option<&str>;
 }
 
-/// A replayed exchange records nothing and names no product: the script is the
-/// recording, and it does not include the instrument's product string.
+/// A replayed exchange records nothing: the script is the recording.
 #[cfg(test)]
 impl Recorded for drawbar_usb::ReplayTransport {
     fn mark_intent(&mut self, _intent: &str) {}
@@ -440,10 +438,6 @@ impl Recorded for drawbar_usb::ReplayTransport {
 
     fn finish_recording(&mut self) -> drawbar_usb::Result<()> {
         Ok(())
-    }
-
-    fn product(&self) -> Option<&str> {
-        None
     }
 }
 
@@ -458,10 +452,6 @@ impl Recorded for UsbTransport {
 
     fn finish_recording(&mut self) -> drawbar_usb::Result<()> {
         UsbTransport::finish_recording(self)
-    }
-
-    fn product(&self) -> Option<&str> {
-        UsbTransport::product(self)
     }
 }
 
@@ -2790,10 +2780,6 @@ mod tests {
 
             fn finish_recording(&mut self) -> drawbar_usb::Result<()> {
                 Ok(())
-            }
-
-            fn product(&self) -> Option<&str> {
-                None
             }
         }
 

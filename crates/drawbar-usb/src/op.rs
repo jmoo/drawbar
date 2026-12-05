@@ -17,6 +17,7 @@ use crate::wire::{
     cmd, read_u32, ui, AllocationUnit, Bank, Classes, Dependency, Location, Message, ObjectClass,
     Partition, ProgramInfo, Service, Status,
 };
+use drawbar_format::accept::Family;
 use drawbar_format::cbin::Generation;
 use drawbar_format::crc::Crc32Stream;
 
@@ -449,14 +450,18 @@ pub fn begin_write_args(
 }
 
 /// The aux word [`cmd::BEGIN_WRITE`] carries for a file whose `CBIN` header holds `aux`,
-/// written into `class`.
+/// written into `class` on an instrument of `family`.
 ///
 /// Confirmed on hardware: Nord Sound Manager sends the file's own word for a program.
-pub fn write_aux(class: ObjectClass, aux: u32) -> u32 {
-    match class {
+pub fn write_aux(family: Option<Family>, class: ObjectClass, aux: u32) -> u32 {
+    match (family, class) {
+        // Inferred from a capture; not confirmed on hardware: Nord Sound Manager sent an
+        // Electro 7 its sample file's own word, which is also the category every sample
+        // in the destination bank reported.
+        (Some(Family::Electro7), ObjectClass::Sample) => aux,
         // ⚠️ Confirmed on hardware: an Electro 5 sent all ones for a sample reports the
         // sample's category. No other word has been sent to one for a sample.
-        ObjectClass::Sample => u32::MAX,
+        (_, ObjectClass::Sample) => u32::MAX,
         _ => aux,
     }
 }
@@ -501,7 +506,7 @@ async fn transfer_in<T: Transport>(
 
     session.notify(&ui::label("Downloading...")?).await?;
 
-    let aux = write_aux(session.class(), opened.header.aux);
+    let aux = write_aux(session.family(), session.class(), opened.header.aux);
     let begin = begin_write_args(at, len, &opened.header.tag, timestamp, aux, name)?;
     session
         .request(&Message::program(cmd::BEGIN_WRITE, begin))
@@ -1028,11 +1033,23 @@ mod tests {
 
     #[test]
     fn a_write_sends_its_file_aux_word_except_for_a_sample() {
-        for class in [ObjectClass::Program, ObjectClass::Piano, ObjectClass::Live] {
-            assert_eq!(write_aux(class, 0x2a), 0x2a, "{class:?}");
-            assert_eq!(write_aux(class, u32::MAX), u32::MAX, "{class:?}");
+        for family in [None, Some(Family::Electro5), Some(Family::Electro7)] {
+            for class in [ObjectClass::Program, ObjectClass::Piano, ObjectClass::Live] {
+                assert_eq!(write_aux(family, class, 0x2a), 0x2a, "{family:?} {class:?}");
+                assert_eq!(write_aux(family, class, u32::MAX), u32::MAX);
+            }
         }
-        assert_eq!(write_aux(ObjectClass::Sample, 0x000c_0001), u32::MAX);
+        for family in [None, Some(Family::Electro5), Some(Family::Stage4)] {
+            let sent = write_aux(family, ObjectClass::Sample, 0x000c_0001);
+            assert_eq!(sent, u32::MAX, "{family:?}");
+        }
+    }
+
+    #[test]
+    fn an_electro_7_sample_write_sends_its_file_aux_word() {
+        let sample = |aux| write_aux(Some(Family::Electro7), ObjectClass::Sample, aux);
+        assert_eq!(sample(0x0003_0000), 0x0003_0000);
+        assert_eq!(sample(u32::MAX), u32::MAX);
     }
 
     #[test]
