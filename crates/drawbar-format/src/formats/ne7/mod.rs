@@ -24,6 +24,7 @@ pub mod global;
 pub mod organ;
 pub mod piano;
 pub mod program;
+mod program_panel;
 pub mod settings;
 pub mod synth;
 
