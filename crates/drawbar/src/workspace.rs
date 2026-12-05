@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use drawbar_format::accept::{self, Slot};
 use drawbar_format::cbin::{Cbin, Generation, Header};
-use drawbar_format::formats::{ne5, ns2, ns3, ns4, nsmpproj};
-use drawbar_format::{Entity, OrganPreset, PianoPreset, Program, Synth};
+use drawbar_format::formats::{ne5, ne7, ns2, ns3, ns4, nsmpproj};
+use drawbar_format::{Entity, Live, OrganPreset, PianoPreset, Program, Settings, Synth};
 use drawbar_usb::{Location, ObjectClass};
 use eframe::egui;
 
@@ -1381,6 +1381,10 @@ pub enum Fresh {
     Live,
     SetList,
     Settings,
+    /// The Electro 7's three kinds, each built by `drawbar-format`'s constructor.
+    Electro7Program,
+    Electro7Live,
+    Electro7Settings,
     Stage2Program,
     Stage3Program,
     Stage3Synth,
@@ -1393,11 +1397,14 @@ pub enum Fresh {
 }
 
 impl Fresh {
-    pub const ALL: [Fresh; 12] = [
+    pub const ALL: [Fresh; 15] = [
         Fresh::Program,
         Fresh::Live,
         Fresh::SetList,
         Fresh::Settings,
+        Fresh::Electro7Program,
+        Fresh::Electro7Live,
+        Fresh::Electro7Settings,
         Fresh::Stage2Program,
         Fresh::Stage3Program,
         Fresh::Stage3Synth,
@@ -1412,10 +1419,18 @@ impl Fresh {
     /// Together with [`Fresh::FAMILIES`] this is every kind, each offered once.
     pub const LOOSE: [Fresh; 1] = [Fresh::Text];
 
-    pub const FAMILIES: [Family; 4] = [
+    pub const FAMILIES: [Family; 5] = [
         Family {
             label: "Electro 5",
             kinds: &[Fresh::Program, Fresh::Live, Fresh::SetList, Fresh::Settings],
+        },
+        Family {
+            label: "Electro 7",
+            kinds: &[
+                Fresh::Electro7Program,
+                Fresh::Electro7Live,
+                Fresh::Electro7Settings,
+            ],
         },
         Family {
             label: "Stage 2",
@@ -1439,12 +1454,14 @@ impl Fresh {
     /// What the kind is called inside its family's menu.
     pub fn label(self) -> &'static str {
         match self {
-            Fresh::Program | Fresh::Stage2Program | Fresh::Stage3Program | Fresh::Stage4Program => {
-                "Program"
-            }
-            Fresh::Live => "Live slot",
+            Fresh::Program
+            | Fresh::Electro7Program
+            | Fresh::Stage2Program
+            | Fresh::Stage3Program
+            | Fresh::Stage4Program => "Program",
+            Fresh::Live | Fresh::Electro7Live => "Live slot",
             Fresh::SetList => "Set list",
-            Fresh::Settings => "Settings",
+            Fresh::Settings | Fresh::Electro7Settings => "Settings",
             Fresh::Stage3Synth | Fresh::Stage4Synth => "Synth preset",
             Fresh::Stage4Organ => "Organ preset",
             Fresh::Stage4Piano => "Piano preset",
@@ -1458,6 +1475,9 @@ impl Fresh {
             Fresh::Live => ne5::live::FORMAT,
             Fresh::SetList => ne5::song::FORMAT,
             Fresh::Settings => ne5::settings::FORMAT,
+            Fresh::Electro7Program => ne7::program::FORMAT,
+            Fresh::Electro7Live => ne7::live::FORMAT,
+            Fresh::Electro7Settings => ne7::settings::FORMAT,
             Fresh::Stage2Program => ns2::program::FORMAT,
             Fresh::Stage3Program => ns3::program::FORMAT,
             Fresh::Stage3Synth => ns3::synth::FORMAT,
@@ -1469,12 +1489,19 @@ impl Fresh {
         }
     }
 
-    /// Whether this makes a zeroed body instead of a constructed object. An Electro 5
-    /// kind comes from `drawbar-format`'s constructor, and every Stage kind has every
-    /// control at zero.
+    /// Whether this makes a zeroed body instead of a constructed object. An Electro 5 or
+    /// Electro 7 kind comes from `drawbar-format`'s constructor, and every Stage kind has
+    /// every control at zero.
     pub fn zeroed(self) -> bool {
         match self {
-            Fresh::Program | Fresh::Live | Fresh::SetList | Fresh::Settings | Fresh::Text => false,
+            Fresh::Program
+            | Fresh::Live
+            | Fresh::SetList
+            | Fresh::Settings
+            | Fresh::Electro7Program
+            | Fresh::Electro7Live
+            | Fresh::Electro7Settings
+            | Fresh::Text => false,
             Fresh::Stage2Program
             | Fresh::Stage3Program
             | Fresh::Stage3Synth
@@ -1490,6 +1517,9 @@ impl Fresh {
     pub fn note(self) -> Option<&'static str> {
         match self {
             Fresh::Text => Some("A text file. It stays on this computer."),
+            Fresh::Electro7Program | Fresh::Electro7Live => {
+                Some("Every section off and every control at zero. Not a factory program.")
+            }
             _ => self
                 .zeroed()
                 .then_some("Every control at zero. Not a factory program."),
@@ -1511,6 +1541,15 @@ impl Fresh {
             Fresh::Live => electro5(Slot::Live)?,
             Fresh::SetList => electro5(Slot::SetList)?,
             Fresh::Settings => electro5(Slot::Settings)?,
+            Fresh::Electro7Program => {
+                let at = ne7::fresh::ProgramLocation::new(0, 0).map_err(|e| e.to_string())?;
+                Entity::Program(Program::Electro7(ne7::fresh::program(at)))
+            }
+            Fresh::Electro7Live => {
+                let at = ne7::fresh::LiveLocation::new(0, 0).map_err(|e| e.to_string())?;
+                Entity::Live(Live::Electro7(ne7::fresh::live(at)))
+            }
+            Fresh::Electro7Settings => Entity::Settings(Settings::Electro7(ne7::fresh::settings())),
             Fresh::Stage2Program => zeroed!(
                 ns2::Program,
                 ns2::program::BODY_LEN,
