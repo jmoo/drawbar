@@ -2058,6 +2058,7 @@ mod tests {
             version: 4,
             crc32: None,
             modified: None,
+            aux: u32::MAX,
             name: name.into(),
         }
     }

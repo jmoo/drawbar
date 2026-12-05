@@ -3235,7 +3235,8 @@ mod tests {
 
         /// The write of `body` named `name`, answered `refused` at `BEGIN_WRITE` when set.
         fn write(body: &[u8], name: &str, refused: Option<u32>) -> Vec<Step> {
-            let begin = op::begin_write_args(AT, body.len(), b"ne5p", STAMP, name).unwrap();
+            let begin =
+                op::begin_write_args(AT, body.len(), b"ne5p", STAMP, u32::MAX, name).unwrap();
             let mut steps = vec![
                 tell(ui::label("Downloading...").unwrap()),
                 ask(cmd::BEGIN_WRITE, begin),
@@ -3340,7 +3341,7 @@ mod tests {
         fn a_large_file_is_put_a_chunk_at_a_time() {
             let dir = crate::edit::tests::scratch("put-streams");
             let body = body(40 * CHUNK + 1234);
-            let file = envelope::wrap("ne5p", AT, 4, &body).unwrap();
+            let file = envelope::wrap("ne5p", AT, 4, u32::MAX, &body).unwrap();
             let mut steps = checked(None);
             steps.extend(session(write(&body, "big", None)));
 
@@ -3364,7 +3365,7 @@ mod tests {
         #[test]
         fn a_rescue_put_back_names_its_slot_as_it_was_named() {
             let dir = crate::edit::tests::scratch("put-rescue-name");
-            let file = envelope::wrap("ne5p", AT, 4, &body(10)).unwrap();
+            let file = envelope::wrap("ne5p", AT, 4, u32::MAX, &body(10)).unwrap();
             for (rescue, slot) in [
                 ("drawbar-rescued-7-10 (Bass 2.0).ne5p", "Bass 2.0"),
                 ("drawbar-rescued-7-10 (Grand)-2.ne5p", "Grand"),
@@ -3383,7 +3384,7 @@ mod tests {
         fn a_damaged_file_is_refused_before_the_put_begins() {
             let dir = crate::edit::tests::scratch("put-damaged");
             let path = dir.join("big.ne5p");
-            let mut file = envelope::wrap("ne5p", AT, 4, &body(3 * CHUNK)).unwrap();
+            let mut file = envelope::wrap("ne5p", AT, 4, u32::MAX, &body(3 * CHUNK)).unwrap();
             std::fs::write(&path, &file).unwrap();
             let (_, stem, _) = open_put(&path).expect("an intact file opens");
             assert_eq!(stem, "big");
@@ -3407,7 +3408,7 @@ mod tests {
             steps.extend(session(write(&new, "big", Some(4))));
             steps.extend(session(write(&occupant, "Big", None)));
 
-            let file = envelope::wrap("ne5p", AT, 4, &new).unwrap();
+            let file = envelope::wrap("ne5p", AT, 4, u32::MAX, &new).unwrap();
             let (sent, exhausted) = send_over(steps, &dir, &mut file.as_slice());
             let err = sent.unwrap_err();
             assert!(err.contains("was restored, and is unchanged"), "{err}");
@@ -3428,7 +3429,7 @@ mod tests {
             steps.extend(session(write(&new, "big", Some(4))));
             steps.extend(session(write(&occupant, "Big", Some(4))));
 
-            let file = envelope::wrap("ne5p", AT, 4, &new).unwrap();
+            let file = envelope::wrap("ne5p", AT, 4, u32::MAX, &new).unwrap();
             let (sent, exhausted) = send_over(steps, &dir, &mut file.as_slice());
             let err = sent.unwrap_err();
             assert!(err.contains("restoring failed as well"), "{err}");
@@ -3438,7 +3439,7 @@ mod tests {
             assert_eq!(rescued(&dir), [rescue]);
             let saved = std::fs::read(dir.join(rescue)).unwrap();
             assert!(
-                saved == envelope::wrap("ne5p", AT, 4, &occupant).unwrap(),
+                saved == envelope::wrap("ne5p", AT, 4, u32::MAX, &occupant).unwrap(),
                 "the rescue is the occupant's file"
             );
             let (_, name, _) = open_put(&dir.join(rescue)).expect("the rescue opens");
@@ -3463,7 +3464,8 @@ mod tests {
             get_into(&Ui::piped(), &mut device, AT, ObjectClass::Program, &path).unwrap();
             assert!(device.transport().is_exhausted());
             assert!(
-                std::fs::read(&path).unwrap() == envelope::wrap("ne5p", AT, 4, &occupant).unwrap(),
+                std::fs::read(&path).unwrap()
+                    == envelope::wrap("ne5p", AT, 4, u32::MAX, &occupant).unwrap(),
                 "the file is the occupant's"
             );
             assert_eq!(rescued(&dir), ["big.ne5p"], "no temporary is left");

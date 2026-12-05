@@ -607,7 +607,7 @@ fn an_unbounded_walk_that_exhausts_the_host_budget_is_an_error() {
 fn a_library_write_reserves_only_its_shortfall() {
     let at = Location { bank: 0, slot: 98 };
     let body = vec![0xa5; 250];
-    let file = envelope::wrap("nsmp", at, 1, &body).unwrap();
+    let file = envelope::wrap("nsmp", at, 1, u32::MAX, &body).unwrap();
     let (name, timestamp) = ("two blocks", 1_787_522_949);
 
     let mut steps = vec![request(cmd::PARTITIONS, &[])];
@@ -669,7 +669,7 @@ fn a_library_write_reserves_only_its_shortfall() {
 #[test]
 fn a_write_carrying_another_partitions_allocation_unit_is_refused_before_any_frame() {
     let at = Location { bank: 0, slot: 0 };
-    let file = envelope::wrap("nsmp", at, 1, &[0u8; 8]).unwrap();
+    let file = envelope::wrap("nsmp", at, 1, u32::MAX, &[0u8; 8]).unwrap();
     // Partition 3, whose sample-library block would size the reserve for every class.
     let unit = partition_reporting(131_064).allocation_unit().unwrap();
 
@@ -703,7 +703,7 @@ fn a_write_carrying_another_partitions_allocation_unit_is_refused_before_any_fra
 fn a_slot_class_write_sends_no_reserve_step() {
     let at = Location { bank: 6, slot: 9 };
     let body = vec![0x11; 40];
-    let file = envelope::wrap("ne5t", at, 1, &body).unwrap();
+    let file = envelope::wrap("ne5t", at, 1, u32::MAX, &body).unwrap();
     let (name, timestamp) = ("Friday", 1_787_428_287);
 
     let mut steps = vec![request(cmd::PARTITIONS, &[])];

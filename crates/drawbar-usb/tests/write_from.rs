@@ -44,12 +44,19 @@ fn body(len: usize) -> Vec<u8> {
 /// The frames of a write's transfer, in the order hardware recordings show: the label,
 /// `BEGIN_WRITE`, each chunk with only the last acknowledged and the progress after
 /// every chunk that moves it, then `END_TRANSFER`.
-fn transfer(at: Location, tag: &[u8; 4], body: &[u8], name: &str, stamp: u32) -> Vec<Step> {
+fn transfer(
+    at: Location,
+    tag: &[u8; 4],
+    aux: u32,
+    body: &[u8],
+    name: &str,
+    stamp: u32,
+) -> Vec<Step> {
     let mut steps = vec![notify(ui::label("Downloading...").unwrap())];
     let mut begin = slot_args(at);
     begin.extend_from_slice(&words(&[body.len() as u32]));
     begin.extend_from_slice(tag);
-    begin.extend_from_slice(&words(&[stamp, u32::MAX, name.len() as u32]));
+    begin.extend_from_slice(&words(&[stamp, aux, name.len() as u32]));
     begin.extend_from_slice(name.as_bytes());
     steps.push(request(cmd::BEGIN_WRITE, &begin));
     steps.push(response(cmd::BEGIN_WRITE, &slot_args(at)));
@@ -84,7 +91,7 @@ fn sample_write(at: Location, body: &[u8], name: &str, stamp: u32) -> Vec<Step> 
     ));
     // count, free, used, dirty, spare.
     steps.push(response(cmd::STATUS, &words(&[1, 1000, 0, 0, 0])));
-    steps.extend(transfer(at, b"nsmp", body, name, stamp));
+    steps.extend(transfer(at, b"nsmp", u32::MAX, body, name, stamp));
     steps.extend(session_close());
     steps
 }
@@ -235,7 +242,7 @@ fn the_recorded_put_sends_the_recorded_frames_from_a_source() {
 fn a_body_of_many_chunks_streams_a_chunk_at_a_time() {
     let at = Location { bank: 0, slot: 41 };
     let body = body(40 * CHUNK + 1234);
-    let file = envelope::wrap("nsmp", at, 1, &body).unwrap();
+    let file = envelope::wrap("nsmp", at, 1, u32::MAX, &body).unwrap();
     let write = (at, "Long", 1_787_522_949);
     let steps = sample_write(at, &body, write.1, write.2);
     let unit = unit(ObjectClass::Sample, 131_064);
@@ -276,11 +283,41 @@ fn a_body_of_many_chunks_streams_a_chunk_at_a_time() {
     );
 }
 
+#[test]
+fn a_program_write_sends_the_aux_word_its_file_holds() {
+    let at = Location { bank: 2, slot: 5 };
+    let body = body(10);
+    let file = envelope::wrap("ne5p", at, 4, 0x2a, &body).unwrap();
+    let write = (at, "Filed", 1_787_428_287);
+    let mut steps = session_open(ObjectClass::Program);
+    steps.extend(transfer(at, b"ne5p", 0x2a, &body, write.1, write.2));
+    steps.extend(session_close());
+
+    let unit = unit(ObjectClass::Program, 1);
+    let r = run(ObjectClass::Program, unit, steps, write, &file, None);
+    r.result.expect("the write completes");
+    assert_eq!(r.exhausted, None);
+}
+
+#[test]
+fn a_sample_write_sends_all_ones_whatever_aux_word_its_file_holds() {
+    let at = Location { bank: 0, slot: 41 };
+    let body = body(10);
+    let file = envelope::wrap("nsmp", at, 1, 0x000c_0001, &body).unwrap();
+    let write = (at, "Filed", 1_787_522_949);
+    let steps = sample_write(at, &body, write.1, write.2);
+
+    let unit = unit(ObjectClass::Sample, 131_064);
+    let r = run(ObjectClass::Sample, unit, steps, write, &file, None);
+    r.result.expect("the write completes");
+    assert_eq!(r.exhausted, None);
+}
+
 /// A transfer of three chunks to program 3:6.
 fn three_chunks() -> (Vec<u8>, Vec<u8>, (Location, &'static str, u32)) {
     let at = Location { bank: 2, slot: 5 };
     let body = body(2 * CHUNK + 10);
-    let file = envelope::wrap("ne5p", at, 4, &body).unwrap();
+    let file = envelope::wrap("ne5p", at, 4, u32::MAX, &body).unwrap();
     (body, file, (at, "Three", 1_787_428_287))
 }
 
@@ -290,7 +327,7 @@ fn three_chunks() -> (Vec<u8>, Vec<u8>, (Location, &'static str, u32)) {
 fn a_source_failing_mid_transfer_is_cleaned_up_as_a_failed_send_is() {
     let (body, file, write) = three_chunks();
     let unit = unit(ObjectClass::Program, 1);
-    let sent = transfer(write.0, b"ne5p", &body, write.1, write.2);
+    let sent = transfer(write.0, b"ne5p", u32::MAX, &body, write.1, write.2);
     // The label, BEGIN_WRITE and its reply, the first chunk and its progress.
     let before = |tail: Vec<Step>| -> Vec<Step> {
         let mut steps = session_open(ObjectClass::Program);
@@ -381,7 +418,7 @@ fn a_file_that_changes_during_the_send_withholds_its_last_chunk() {
     let (body, file, write) = three_chunks();
     let mut changed = body.clone();
     changed[CHUNK] ^= 0xff;
-    let sent = transfer(write.0, b"ne5p", &changed, write.1, write.2);
+    let sent = transfer(write.0, b"ne5p", u32::MAX, &changed, write.1, write.2);
     // Through the second chunk, as changed, and its progress.
     let mut steps = session_open(ObjectClass::Program);
     steps.extend(sent[..7].iter().cloned());
