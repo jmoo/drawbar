@@ -29,7 +29,11 @@ macro_rules! with_registry {
             Entity::Program(Program::Stage4($file)) | Entity::Live(Live::Stage4($file)) => {
                 Some($body)
             }
+            Entity::Program(Program::Electro7($file)) | Entity::Live(Live::Electro7($file)) => {
+                Some($body)
+            }
             Entity::Settings(Settings::Electro5($file)) => Some($body),
+            Entity::Settings(Settings::Electro7($file)) => Some($body),
             Entity::Song(Song::Electro5($file)) => Some($body),
             Entity::Synth(Synth::Stage3($file)) => Some($body),
             Entity::Synth(Synth::Stage4($file)) => Some($body),
