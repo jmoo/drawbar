@@ -370,8 +370,9 @@ pub struct Close {
     /// How far from linear toward log the lane's scale is drawn, in steps; kept from one
     /// hit to the next.
     depth: i8,
-    /// The name box being typed in, and what it holds, while it is.
-    naming: Option<(Naming, String)>,
+    /// What each name box holds while it is typed in, the note box's first: a box each,
+    /// so clicking from one into the other keeps what the first was left holding.
+    naming: [Option<String>; 2],
 }
 
 /// How wide a hit's lane was last zoomed to, in seconds, and how far toward log its
@@ -405,7 +406,7 @@ impl Close {
 
     /// Follow the picked hit to `hit`, its new name, keeping the view.
     pub fn renamed(&mut self, hit: Hit) {
-        (self.hit, self.naming) = (Some(hit), None);
+        (self.hit, self.naming) = (Some(hit), Default::default());
     }
 
     /// The cut being dragged on `hit`, and the frame it is at.
@@ -586,8 +587,8 @@ pub enum Wanted {
 /// 2026-12-05]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Naming {
-    Note,
-    Layer,
+    Note = 0,
+    Layer = 1,
 }
 
 /// What the note box says, on hover.
@@ -904,8 +905,8 @@ pub fn ui(
             ),
         ] {
             ui.label(caption);
-            let typing = (close.naming.as_ref()).filter(|(at, _)| *at == which);
-            let mut text = typing.map_or(shown, |(_, text)| text.clone());
+            let typing = close.naming[which as usize].clone();
+            let mut text = typing.clone().unwrap_or(shown);
             let read = match which {
                 Naming::Note => noted(hit, &text),
                 Naming::Layer => layered(hit, &text),
@@ -922,11 +923,11 @@ pub fn ui(
                 Ok(_) => response.on_hover_text(hint),
                 Err(why) => response.on_hover_text(why),
             };
-            if let (Some(_), Err(why)) = (typing, &read) {
+            if let (Some(_), Err(why)) = (&typing, &read) {
                 refused = Some(why.clone());
             }
             if response.has_focus() {
-                close.naming = Some((which, text));
+                close.naming[which as usize] = Some(text);
             }
             if response.lost_focus() {
                 let escaped = ui.input(|input| input.key_pressed(egui::Key::Escape));
@@ -935,7 +936,7 @@ pub fn ui(
                         wanted = Some(Wanted::Rename(to));
                     }
                 }
-                close.naming = None;
+                close.naming[which as usize] = None;
             }
         }
         // Said beside the boxes, not only on hover, so a name that is refused says why.

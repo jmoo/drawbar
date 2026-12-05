@@ -4096,6 +4096,66 @@ mod tests {
         assert_eq!(view.shown(rate * 60.0), shown, "and the view");
     }
 
+    /// A layer typed in the Layer box renames the hit when the Note box is clicked next,
+    /// as when the box is left any other way, and a note typed then renames it too.
+    /// [user, 2026-12-05: "if i click layer but then go back and click note, the layer
+    /// change is lost"]
+    #[test]
+    fn a_layer_typed_then_the_note_box_clicked_renames_the_hit() {
+        use drawbar_format::formats::npno::encode::LayerTag;
+        use drawbar_format::wav as prep;
+        let audio = prep::Audio {
+            rate: 35_002,
+            channels: 1,
+            samples: vec![0.1; 35_002 * 40],
+        };
+        let bytes = prep::write(&audio, prep::Encoding::Int { bits: 24 }).unwrap();
+        let marks = prep::Marks {
+            regions: vec![prep::Region {
+                start: 35_002 * 10,
+                frames: 35_002 * 20,
+                label: "067-b0-v00".into(),
+            }],
+            loops: Vec::new(),
+        };
+        let bytes = prep::with_marks(&bytes, &marks).unwrap();
+        let mut open = Open::file("Wurli take.wav", bytes);
+        open.twice();
+        let said = open.painted(Vec::new());
+        open.frame(testing::click(testing::where_(&said, "G4 v00").center()));
+        open.twice();
+        let picked = |open: &mut Open| open.state().wav.as_ref().unwrap().view.picked;
+        assert_eq!(picked(&mut open), Some((67, LayerTag::Value(0))));
+        let retyped = |typed: &str| {
+            let mut events = vec![testing::key(egui::Key::End)];
+            events.extend((0..3).map(|_| testing::key(egui::Key::Backspace)));
+            events.push(egui::Event::Text(typed.into()));
+            events
+        };
+
+        let said = open.painted(Vec::new());
+        open.frame(testing::click(testing::where_(&said, "00").center()));
+        open.frame(retyped("05"));
+        let said = open.painted(Vec::new());
+        open.frame(testing::click(testing::where_(&said, "G4").center()));
+        open.twice();
+        assert_eq!(
+            picked(&mut open),
+            Some((67, LayerTag::Value(5))),
+            "the layer"
+        );
+
+        open.frame(retyped("A3"));
+        let said = open.painted(Vec::new());
+        open.frame(testing::click(testing::where_(&said, "05").center()));
+        open.twice();
+        assert_eq!(
+            picked(&mut open),
+            Some((57, LayerTag::Value(5))),
+            "then the note"
+        );
+    }
+
     /// Build piano library… starts a piano draft holding the take as it is now; on a
     /// take that marks no sample it is shown but does nothing.
     #[test]
