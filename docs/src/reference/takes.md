@@ -38,20 +38,28 @@ A hit standing less than the
 floor is left out: leveled with the others, its hiss would come up with it. Each kept
 hit becomes an attack, from its strike to its key-up, and a release from the key-up.
 A key-off that stands clear of neither the quiet before its hit nor the floor gets no
-release.
+release. In a file holding one note, which may simply ring on into the floor, a fall
+is a key-up only where it is twice as steep as the note's own decay, starts 20 dB over
+the floor, and stays down: a beating note's dip and a high note dying into the floor
+are not.
 
 ## Sustain
 
 Each attack's sustain is found on the attack as the build cleans it. A note still
-sounding at its key-up is looped. The loop is about half a second, a whole number of
-the note's periods, ending 150 ms before the key-up or where the note sinks to 30 dB
-over the floor. It is tuned within a period for the best match between its end and
-its start, and the listing warns where the match is under 0.5.
+sounding at its key-up is looped. The loop is half a second to 5 seconds, a whole
+number of the note's periods, ending within a quarter-second of the latest it may: 150
+ms before the key-up, or where the note sinks to 20 dB over the floor. Of those, it is
+the one whose end best matches its start, with the least jump in level at the join,
+starting as late as it can, where the note has decayed and the join is heard least.
+The listing warns where the match is under 0.5.
 
 A note that dies into the floor before its key-up, and would finish fading before
 it, gets a fade region instead. The fade starts where the note came within 20 dB of
 the floor, and the attack ends where the fade reaches silence. A loop in the noise of
-a dying note clicked, so a dying note is never looped.
+a dying note clicked, so a dying note is never looped. An attack with no room for a
+loop, too short to hold one or sinking to 20 dB over the floor before one fits, fades
+out before its key-up, from where it came within 20 dB of the floor, or from halfway
+along where the note never gets that close.
 
 ## Regions
 
@@ -78,7 +86,10 @@ the note stands over the hiss.
 
 Each attack fades in over 0.3 ms, and each release over 5 ms, fading out over its
 last 40 ms. A loop has the decay across it evened out, so its end meets its start,
-and its last 30 ms are crossfaded into the audio before its start. A fade follows
+and its last 150 ms are crossfaded into the audio before its start, reaching back no
+further than 50 ms after the strike, but 30 ms at least where the audio before the
+loop allows. A loop found by `prep` starts late enough for the
+whole crossfade. A fade follows
 the note's own decay as it slows, down to 70 dB under its peak, and the attack then
 loops on 100 ms of silence.
 
@@ -90,9 +101,12 @@ stays silent.
 
 A format 6 library plays each stroke at the level of its root's loudest layer,
 whatever the stroke's own level, and each root at the level of its loudest layer's
-audio. So before rounding, `build` brings every region of a take to a peak of
+audio. So before rounding, `build` brings each region of a take to a peak of
 -13 dBFS. The soft layers keep their detail above the 16-bit steps, and
-a note recorded quieter plays as loud as the others. The library grows, because
+a note recorded quieter plays as loud as the others. Releases with no attack of their
+root and layer in the same WAV, such as releases in WAVs of their own, are the
+exception: one gain brings the loudest of them to -13 dBFS and keeps the others at
+their recorded balance with it. The library grows, because
 louder audio takes more bits to code.
 
 Such a library also reaches all 88 keys where it can. The lowest root's strokes are
@@ -100,10 +114,13 @@ pitched down, and the highest's up, by at most 12 semitones, to roots that reach
 and C8.
 
 A release from a take plays at its recorded level under its own attack, the region
-of its root at its layer, both measured once cleaned. It is lifted by at most 12 dB
-toward 14 dB under the attack, so a quiet key-off stays quiet without being lost. A
-release with no such attack, or one from a directory of WAVs, plays 18 dB under its
-root's loudest attack.
+of its root at its layer in the same WAV, both measured once cleaned. It is lifted by
+at most 12 dB toward 14 dB under the attack, so a quiet key-off stays quiet without
+being lost. A release with no such attack, such as one in a WAV of its own, or one
+from a directory of WAVs, keeps its recorded level against the others like it. They
+share one trim, which puts the median of them 10.5 dB under their roots' loudest
+attacks. Each recorded release counts once, not again where it is pitched to a root
+beyond the take.
 
 A format 5 library plays each stroke's audio at its own level, so nothing is raised.
 
@@ -116,8 +133,8 @@ A format 6 library trims in tenths of a decibel and can also boost a stroke, by 
 to about 10.8 dB together with the instrument gain. A format 5 library trims in
 whole decibels and cannot boost. Format 6 plays softer layers a little louder as
 the kind's own pianos have them, up to 6 dB for a Wurlitzer. When
-a soft layer or release needs more boost than the instrument gives at its gain, the
-whole library is turned down to fit, but a release from a take just plays quieter.
+a soft layer needs more boost than the instrument gives at its gain, the whole
+library is turned down to fit. A release that needs more just plays quieter.
 A format 5 library trims each attack and resonance stroke 3 dB more than its
 layer's value states, and each release stroke 12 dB.
 

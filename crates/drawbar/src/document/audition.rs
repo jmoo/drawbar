@@ -57,6 +57,10 @@ const WRAP_LEAD: f64 = 1.0;
 /// The loudest layer plays at its recorded level, as Play original plays it.
 const LAYER_GAP_KEPT: f64 = 0.5;
 
+/// How loud [`Sounding::wrap`] plays the loop's loudest, as a share of the attack's
+/// loudest: 15% under it (about 1.4 dB), as an attack can be extreme. Chosen by ear.
+const WRAP_OF_ATTACK: f64 = 0.85;
+
 /// How long [`Sounding::wrap`] cycles the loop for, in seconds.
 const WRAP_MOST: f64 = 30.0;
 
@@ -88,6 +92,8 @@ pub struct Sounding {
     release: Option<Vec<f32>>,
     /// Whether key-up fades the attack. A key over the kind's damper rings on.
     damped: bool,
+    /// Decibels per second key-up fades the attack by, as the build states it.
+    key_up_fade: f64,
 }
 
 /// `frames`, `channels` interleaved, each multiplied by `gain` in dB at its frame.
@@ -189,6 +195,7 @@ impl Sounding {
             loop_fade: rules.loop_fading(root),
             release,
             damped: root <= rules.damper_top,
+            key_up_fade: rules.key_up_fade(root),
         })
     }
 
@@ -255,14 +262,12 @@ impl Sounding {
         let rate = f64::from(self.rate);
         let rest = &held[(frame * channels).min(held.len())..];
         let fading = match self.damped {
-            true => ((SILENT_DB / encode::KEY_UP_FADE * rate) as usize * channels).min(rest.len()),
+            true => ((SILENT_DB / self.key_up_fade * rate) as usize * channels).min(rest.len()),
             false => rest.len(),
         };
         let mut out = rest[..fading].to_vec();
         if self.damped {
-            faded(&mut out, channels, |i| {
-                -encode::KEY_UP_FADE * i as f64 / rate
-            });
+            faded(&mut out, channels, |i| -self.key_up_fade * i as f64 / rate);
         }
         if let Some(release) = &self.release {
             if out.len() < release.len() {
@@ -290,14 +295,18 @@ impl Sounding {
         self.release.as_deref()
     }
 
-    /// The loop's join over and over: from [`WRAP_LEAD`] before the loop's end, then the
-    /// loop round for [`WRAP_MOST`], at the level the attack has there, so the wrap is
-    /// heard and not the fade. None where the attack does not loop.
+    /// The loop's join over and over: from [`WRAP_LEAD`] before the loop's end, but not
+    /// before its start, then the loop round for [`WRAP_MOST`], held level so the wrap is
+    /// heard and not the fade, and its loudest at [`WRAP_OF_ATTACK`] of the attack's
+    /// loudest, however far the note had decayed by then: played as the note plays it, a
+    /// loop is often too quiet to judge. Every frame played is the loop's, so one gain
+    /// lifts them all and none is louder than the attack. None where the attack does not
+    /// loop.
     pub fn wrap(&self) -> Option<Vec<f32>> {
         let found = self.looped.as_ref().filter(|found| !found.is_empty())?;
         let channels = usize::from(self.channels);
         let rate = f64::from(self.rate);
-        let from = found.end.saturating_sub((WRAP_LEAD * rate) as usize);
+        let from = (found.end.saturating_sub((WRAP_LEAD * rate) as usize)).max(found.start);
         let length = (WRAP_MOST * rate) as usize;
         let mut out = Vec::with_capacity(length * channels);
         for i in 0..length {
@@ -307,8 +316,15 @@ impl Sounding {
             }
             out.extend_from_slice(&self.attack[at * channels..(at + 1) * channels]);
         }
-        let level = -self.held_fade * found.start.min(from) as f64 / rate;
-        faded(&mut out, channels, |_| level);
+        let peak = |frames: &[f32]| frames.iter().fold(0.0f32, |most, v| most.max(v.abs()));
+        let looped = f64::from(peak(
+            &self.attack[found.start * channels..found.end * channels],
+        ));
+        let attack = f64::from(peak(&self.attack));
+        let gain = (WRAP_OF_ATTACK * attack / looped) as f32;
+        if gain.is_finite() {
+            out.iter_mut().for_each(|v| *v *= gain);
+        }
         Some(out)
     }
 }
@@ -769,6 +785,58 @@ mod tests {
         assert!((fell - expected).abs() < 0.2, "{fell} vs {expected}");
     }
 
+    /// A 2 s note falling 12 dB a second, looped over a half second.
+    fn decaying(looped: Range<u32>) -> (Audio, Cuts) {
+        let samples = (tone(100.0, 2.0, 0.8).into_iter().enumerate())
+            .map(|(i, v)| v * 10f32.powf(-12.0 * i as f32 / RATE as f32 / 20.0))
+            .collect();
+        let cuts = Cuts {
+            attack: Some(0..2 * RATE),
+            looped: Some(looped),
+            ..Cuts::default()
+        };
+        let audio = Audio {
+            rate: RATE,
+            channels: 1,
+            samples,
+        };
+        (audio, cuts)
+    }
+
+    /// Loop wrap lifts a loop deep in a decaying note to 15% under the attack's loudest,
+    /// 20·log10(1/0.85) = 1.41 dB, and nothing it plays is louder: not when the lead-in
+    /// would reach back before the loop, nor when it would reach the strike.
+    #[test]
+    fn loop_wrap_plays_the_loop_just_under_the_attack() {
+        let rules = Sounding::rules(encode::Kind::Wurlitzer);
+        for looped in [3 * RATE / 2..2 * RATE, 2 * RATE / 5..9 * RATE / 10] {
+            let (audio, cuts) = decaying(looped.clone());
+            let sounding = Sounding::of(&audio, &cuts, 60, &rules, None, 0.0).unwrap();
+            let attack = peak(&sounding.attack);
+            let wrap = sounding.wrap().unwrap();
+            let gap = db(attack) - db(peak(&wrap));
+            assert!(
+                (gap - 1.41).abs() < 0.05,
+                "{looped:?}: {gap} dB under the attack"
+            );
+        }
+    }
+
+    /// A silent loop, whose lift would be 0/0, is played as silence, not as NaN.
+    #[test]
+    fn loop_wrap_over_silence_plays_silence() {
+        let (mut audio, cuts) = decaying(3 * RATE / 2..2 * RATE);
+        audio.samples.fill(0.0);
+        let rules = Sounding::rules(encode::Kind::Wurlitzer);
+        let sounding = Sounding::of(&audio, &cuts, 60, &rules, None, 0.0).unwrap();
+        let wrap = sounding.wrap().unwrap();
+        assert!(
+            wrap.iter().all(|&v| v == 0.0),
+            "{:?}",
+            wrap.iter().find(|v| **v != 0.0)
+        );
+    }
+
     #[test]
     fn key_up_fades_the_attack_away_and_plays_the_release_at_its_balance() {
         let (audio, cuts) = take();
@@ -794,6 +862,27 @@ mod tests {
             "{} under, the build plays it {under} under",
             attack_db - release_db
         );
+    }
+
+    /// Key-up takes a note away at the rate the build states for its kind and root: 100 dB
+    /// at 40 dB in 31.6 ms is 79.0 ms for a clavinet, and in 263.9 ms is 659.8 ms for an
+    /// upright's lowest key.
+    #[test]
+    fn key_up_fades_at_the_rate_its_kind_and_root_are_built_with() {
+        let (audio, cuts) = take();
+        let bare = Cuts {
+            release: None,
+            ..cuts
+        };
+        let faded_for = |kind: encode::Kind, root: u8| {
+            let rules = Sounding::rules(kind);
+            let sounding = Sounding::of(&audio, &bare, root, &rules, None, 0.0).unwrap();
+            let held = sounding.held();
+            sounding.let_go(&held, RATE as usize / 10).len()
+        };
+        let ms = |frames: usize| frames as f64 * 1000.0 / f64::from(RATE);
+        assert!((ms(faded_for(encode::Kind::Clavinet, 60)) - 79.0).abs() < 0.5);
+        assert!((ms(faded_for(encode::Kind::Upright, 21)) - 659.8).abs() < 0.5);
     }
 
     /// A fade a file marks from outside its attack plays, from the attack's nearer end.
