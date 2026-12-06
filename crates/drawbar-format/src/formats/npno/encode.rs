@@ -339,6 +339,19 @@ impl Rules {
         }
     }
 
+    /// These rules with held notes decaying from note-on as their kind's do, or, without,
+    /// each keeping its recording's own decay and its loop holding its level.
+    pub fn decaying(self, decays: bool) -> Rules {
+        Rules {
+            decays,
+            loop_fade: match decays {
+                true => self.kind.loop_fade(),
+                false => 0,
+            },
+            ..self
+        }
+    }
+
     /// Decibels per second the instrument fades a stroke of `bank` by from note-on until
     /// its loop, on top of the stroke's own decay, played on its own `root`: the rate of
     /// the [`DECAYS`] ladder [`build`] states.
@@ -601,16 +614,86 @@ pub fn build(
     options: &Options,
     recordings: &[Recording],
 ) -> Result<Library<'static>, Error> {
-    let channels = check_recordings(recordings)?;
+    let strokes = (recordings.iter())
+        .map(code_recording)
+        .collect::<Result<Vec<_>, Error>>()?;
+    build_coded(rules, options, strokes)
+}
+
+/// A recording coded on its own, before the library it joins is known: all [`build_coded`]
+/// needs of it, without its samples, so a library can be built a stroke at a time.
+#[derive(Debug, Clone)]
+pub struct CodedStroke {
+    pub root: u8,
+    pub bank: Bank,
+    pub layer: u8,
+    pub channels: u16,
+    pub sustain: Option<Loop>,
+    pub under_attack: Option<f64>,
+    pub shift: i32,
+    /// The loudness of its first half second, which a [`Version::V6`] library trims it
+    /// by: none where it is silent there.
+    pub level: Option<f64>,
+    pub seeds: [[i16; SEEDS]; 2],
+    /// Its coded blocks.
+    pub audio: Vec<u8>,
+    /// Frames the blocks own between them.
+    pub owned: usize,
+    /// The frame each block starts at.
+    pub starts: Vec<usize>,
+    pub marks: [u32; MARKS],
+}
+
+/// `recording` coded as [`build`] codes it, or the first thing about it a library cannot
+/// state.
+pub fn code_recording(recording: &Recording) -> Result<CodedStroke, Error> {
+    check_recording(recording)?;
+    let seeds = seeds_for(&recording.channels);
+    let (source, target) = match recording.sustain {
+        Some(sustain) => (
+            looped(&recording.channels, &seeds, sustain),
+            sustain.end() as usize,
+        ),
+        None => (
+            Cow::Borrowed(&recording.channels[..]),
+            recording.channels[0].len(),
+        ),
+    };
+    let coded = code(&source, &seeds, target)?;
+    Ok(CodedStroke {
+        root: recording.root,
+        bank: recording.bank,
+        layer: recording.layer,
+        channels: recording.channels.len() as u16,
+        sustain: recording.sustain,
+        under_attack: recording.under_attack,
+        shift: recording.shift,
+        level: level(&recording.channels),
+        seeds,
+        marks: loop_marks(recording.sustain, &coded.starts, coded.owned),
+        audio: coded.audio,
+        owned: coded.owned,
+        starts: coded.starts,
+    })
+}
+
+/// The library `strokes`, each coded by [`code_recording`], make under `rules`, as
+/// [`build`] makes it.
+pub fn build_coded(
+    rules: &Rules,
+    options: &Options,
+    mut strokes: Vec<CodedStroke>,
+) -> Result<Library<'static>, Error> {
+    let channels = check_recordings(&strokes)?;
     let version = rules.version;
-    check_layers(recordings, version)?;
+    check_layers(&strokes, version)?;
 
     let mut prefix = rules_prefix(rules);
-    let roots: BTreeSet<u8> = recordings.iter().map(|r| r.root).collect();
+    let roots: BTreeSet<u8> = strokes.iter().map(|r| r.root).collect();
     let map = key_map(&roots);
     prefix[KEY_MAP_AT..KEY_MAP_AT + NOTES].copy_from_slice(&map);
     prefix[RELEASE_LEVEL_AT..RELEASE_LEVEL_AT + NOTES]
-        .copy_from_slice(&release_levels(&map, recordings));
+        .copy_from_slice(&release_levels(&map, &strokes));
 
     let mut library = Library {
         header: Header::new(FORMAT, (0, 0), content_version(version)),
@@ -623,51 +706,52 @@ pub fn build(
         library.set_description(&options.variant)?;
     }
 
-    let mut order: Vec<&Recording> = recordings.iter().collect();
-    order.sort_by_key(|r| (r.root, r.bank.code(), r.layer));
-
+    strokes.sort_by_key(|r| (r.root, r.bank.code(), r.layer));
+    let order: Vec<&CodedStroke> = strokes.iter().collect();
     let thresholds = thresholds(&order, version);
     let trims = trims(rules, &order)?;
-    for (index, ((recording, threshold), trim)) in
-        order.iter().zip(thresholds).zip(trims).enumerate()
+    let mut stated = Vec::with_capacity(order.len());
+    for (index, ((stroke, threshold), trim)) in order.iter().zip(thresholds).zip(trims).enumerate()
     {
-        let mut stated = rules_record(recording, index, rules);
-        put16(
-            &mut stated,
-            REC_WINDOW,
-            window(recording.bank, recording.layer),
-        );
-        put16(&mut stated, REC_TRIM, trim as u16);
-        stated[REC_THRESHOLD] = threshold;
-
-        let seeds = seeds_for(&recording.channels);
-        let (source, target) = match recording.sustain {
-            Some(sustain) => (
-                looped(&recording.channels, &seeds, sustain),
-                sustain.end() as usize,
-            ),
-            None => (
-                Cow::Borrowed(&recording.channels[..]),
-                recording.channels[0].len(),
-            ),
+        let mut record = rules_record(stroke, index, rules);
+        put16(&mut record, REC_WINDOW, window(stroke.bank, stroke.layer));
+        put16(&mut record, REC_TRIM, trim as u16);
+        record[REC_THRESHOLD] = threshold;
+        stated.push(record);
+    }
+    for (stroke, stated) in strokes.into_iter().zip(stated) {
+        let coded = Coded {
+            audio: stroke.audio,
+            owned: stroke.owned,
+            starts: stroke.starts,
         };
-        let coded = code(&source, &seeds, target)?;
-        let marks = loop_marks(recording.sustain, &coded.starts, coded.owned);
         library.strokes.push(Stroke {
-            root: recording.root,
+            root: stroke.root,
             record: record(
                 &stated,
                 &coded,
-                recording.bank.code(),
-                recording.layer,
-                &seeds,
-                marks,
+                stroke.bank.code(),
+                stroke.layer,
+                &stroke.seeds,
+                stroke.marks,
             )?,
             audio: Cow::Owned(coded.audio),
             from: None,
         });
     }
     Ok(library)
+}
+
+/// Refuse `options` where a `version` library's name fields cannot state them, as
+/// [`build`] would.
+pub fn check_options(options: &Options, version: Version) -> Result<(), Error> {
+    let mut library = Library {
+        header: Header::new(FORMAT, (0, 0), content_version(version)),
+        prefix: rules_prefix(&Rules::new(version, Kind::Grand)),
+        channels: 1,
+        strokes: Vec::new(),
+    };
+    library.set_name_and_variant(&options.name, &options.variant)
 }
 
 /// The frames a looped recording codes: its own up to the loop's end, then the loop
@@ -751,7 +835,7 @@ const RELEASE_LEVEL: u8 = 42;
 
 /// The release level of each key that `map` routes: [`RELEASE_LEVEL`] where its root
 /// records a release stroke, as vendor libraries state it, and 0 elsewhere.
-fn release_levels(map: &[u8; NOTES], recordings: &[Recording]) -> [u8; NOTES] {
+fn release_levels(map: &[u8; NOTES], recordings: &[CodedStroke]) -> [u8; NOTES] {
     let released: BTreeSet<u8> = recordings
         .iter()
         .filter(|r| r.bank == Bank::Release)
@@ -834,7 +918,7 @@ fn damper_cut(note: usize) -> u8 {
 /// directory as the identifier.
 ///
 /// [`record`] writes the audio's fields and the loop over this.
-fn rules_record(recording: &Recording, index: usize, rules: &Rules) -> [u8; RECORD] {
+fn rules_record(recording: &CodedStroke, index: usize, rules: &Rules) -> [u8; RECORD] {
     let mut out = [0u8; RECORD];
     if recording.sustain.is_some() {
         put32(&mut out, REC_DECAY, loop_decay(rules, recording.root));
@@ -966,7 +1050,7 @@ fn window(bank: Bank, layer: u8) -> u16 {
 /// The [`REC_TRIM`] each of `order`'s recordings states, sorted as the directory sorts
 /// them: [`level_trims`] in a [`Version::V6`] library, and [`layer_trim`] in a
 /// [`Version::V5`] one.
-fn trims(rules: &Rules, order: &[&Recording]) -> Result<Vec<i16>, Error> {
+fn trims(rules: &Rules, order: &[&CodedStroke]) -> Result<Vec<i16>, Error> {
     match rules.version {
         Version::V6 => level_trims(order, rules),
         Version::V5 => Ok(order
@@ -1002,7 +1086,7 @@ fn layer_trim(bank: Bank, layer: u8) -> i16 {
 /// hardware. Vendor 6.x libraries, whose release audio is as loud as their attacks',
 /// trim their releases about 9 dB over their attacks instead. Inferred from specimens;
 /// not confirmed on hardware.
-const RELEASE_UNDER_ATTACK: f64 = 10.5;
+pub const RELEASE_UNDER_ATTACK: f64 = 10.5;
 
 /// The most a release stroke's [`release_under`] lifts it over its recorded level, in
 /// decibels. Leveled all to one peak, quiet key-offs were lifted 25 to 40 dB and their
@@ -1073,15 +1157,15 @@ pub fn loudness(
 /// under their roots' loudest attacks. Two recorded 10 dB apart played 9.8 dB apart.
 /// Confirmed on hardware (Electro 5). ⚠️ Their audio must share one gain, as
 /// [`crate::take::build`] gives it, or the trim sets them apart by their gains.
-fn level_trims(order: &[&Recording], rules: &Rules) -> Result<Vec<i16>, Error> {
+fn level_trims(order: &[&CodedStroke], rules: &Rules) -> Result<Vec<i16>, Error> {
     let levels = order
         .iter()
         .map(|recording| {
-            level(&recording.channels).ok_or_else(|| {
+            recording.level.ok_or_else(|| {
                 refuse(format!(
                     "{} is silent over its first half second, so it has no level to set \
                      against its root's",
-                    describe(recording)
+                    describe(recording.root, recording.bank, recording.layer)
                 ))
             })
         })
@@ -1095,8 +1179,9 @@ fn level_trims(order: &[&Recording], rules: &Rules) -> Result<Vec<i16>, Error> {
 
     let lift = f64::from(rules.kind.layer_lift()) / 10.0 / 100.0;
     let step = Version::V6.trim_step();
-    let unbalanced =
-        |recording: &Recording| recording.bank == Bank::Release && recording.under_attack.is_none();
+    let unbalanced = |recording: &CodedStroke| {
+        recording.bank == Bank::Release && recording.under_attack.is_none()
+    };
     // How far each such release sits under its root's loudest attack, and whether it is
     // pitched. Pitched ones count only where no release plays at its own pitch.
     let gaps: Vec<(f64, bool)> = (order.iter().zip(&levels))
@@ -1126,7 +1211,7 @@ fn level_trims(order: &[&Recording], rules: &Rules) -> Result<Vec<i16>, Error> {
             .ok_or_else(|| {
                 refuse(format!(
                     "{} has no attack stroke at its root to set its level against",
-                    describe(recording)
+                    describe(recording.root, recording.bank, recording.layer)
                 ))
             })?;
         let layer_under =
@@ -1143,7 +1228,7 @@ fn level_trims(order: &[&Recording], rules: &Rules) -> Result<Vec<i16>, Error> {
 
     // A release plays quieter on its own when short of boost; any other stroke turns the
     // library down.
-    let on_its_own = |recording: &Recording| recording.bank == Bank::Release;
+    let on_its_own = |recording: &CodedStroke| recording.bank == Bank::Release;
     let lowest = f64::from(rules.gain) - f64::from(V6_MOST_BOOST);
     let shortfall = order
         .iter()
@@ -1161,7 +1246,7 @@ fn level_trims(order: &[&Recording], rules: &Rules) -> Result<Vec<i16>, Error> {
 }
 
 /// The middle of `values`, or the mean of the middle two; none of none.
-fn median(mut values: Vec<f64>) -> Option<f64> {
+pub fn median(mut values: Vec<f64>) -> Option<f64> {
     values.sort_by(f64::total_cmp);
     let half = values.len() / 2;
     match values.len() {
@@ -1187,7 +1272,7 @@ fn v6_trim(tenths: f64) -> Result<i16, Error> {
 /// The [`REC_THRESHOLD`] each of `order`'s recordings states, sorted as the directory
 /// sorts them: [`Version::threshold`] in a [`Version::V6`] library, as vendor libraries
 /// state it, and 0 in a [`Version::V5`] library, whose keys ignore the byte.
-fn thresholds(order: &[&Recording], version: Version) -> Vec<u8> {
+fn thresholds(order: &[&CodedStroke], version: Version) -> Vec<u8> {
     let mut previous: Option<(u8, Bank, u8)> = None;
     order
         .iter()
@@ -1279,15 +1364,10 @@ pub fn resample(samples: &[i16], channels: usize, rate: u32) -> Result<Resampled
     })
 }
 
-/// The channel count the recordings agree on, or the first thing about them a
-/// library cannot state.
-fn check_recordings(recordings: &[Recording]) -> Result<u16, Error> {
-    let Some(first) = recordings.first() else {
-        return Err(refuse(
-            "a library with no recordings at all has nothing to play",
-        ));
-    };
-    let channels = first.channels.len();
+/// The first thing about `recording` alone a library cannot state.
+fn check_recording(recording: &Recording) -> Result<(), Error> {
+    let what = describe(recording.root, recording.bank, recording.layer);
+    let channels = recording.channels.len();
     if !(1..=2).contains(&channels) {
         return Err(ParseError::OutOfBounds {
             value: format!("{channels} channels"),
@@ -1295,76 +1375,77 @@ fn check_recordings(recordings: &[Recording]) -> Result<u16, Error> {
         }
         .into());
     }
+    midi_key("root", recording.root)?;
+    let frames = recording.channels[0].len();
+    if recording.channels.iter().any(|c| c.len() != frames) {
+        return Err(refuse(format!(
+            "{what} has channels of unequal length; a frame is one sample of each"
+        )));
+    }
+    if frames == 0 {
+        return Err(refuse(format!("{what} has no frames")));
+    }
+    match (recording.sustain, recording.bank) {
+        (Some(_), Bank::Release) => Err(refuse(format!(
+            "{what} has a loop; a release stroke plays once"
+        ))),
+        (Some(sustain), _) if sustain.end() as usize > frames => Err(refuse(format!(
+            "{what} loops from frame {} to {}, past its {frames} frame(s)",
+            sustain.start(),
+            sustain.end()
+        ))),
+        (Some(sustain), _) if (sustain.length() as usize) < SHORTEST_LOOP => Err(refuse(format!(
+            "{what} loops over {} frame(s), fewer than the {SHORTEST_LOOP} a loop \
+                 needs to restate the {SEEDS} before its start",
+            sustain.length()
+        ))),
+        _ => Ok(()),
+    }
+}
 
+/// The channel count the strokes agree on, or the first thing about them together a
+/// library cannot state.
+fn check_recordings(strokes: &[CodedStroke]) -> Result<u16, Error> {
+    let Some(first) = strokes.first() else {
+        return Err(refuse(
+            "a library with no recordings at all has nothing to play",
+        ));
+    };
+    let channels = first.channels;
     let mut seen = BTreeSet::new();
-    for recording in recordings {
-        let what = describe(recording);
-        midi_key("root", recording.root)?;
-        if recording.channels.len() != channels {
+    for stroke in strokes {
+        let what = describe(stroke.root, stroke.bank, stroke.layer);
+        if stroke.channels != channels {
             return Err(refuse(format!(
                 "{what} has {} channel(s) where another has {channels}; one library plays \
                  one channel count",
-                recording.channels.len()
+                stroke.channels
             )));
         }
-        let frames = recording.channels[0].len();
-        if recording.channels.iter().any(|c| c.len() != frames) {
-            return Err(refuse(format!(
-                "{what} has channels of unequal length; a frame is one sample of each"
-            )));
-        }
-        if frames == 0 {
-            return Err(refuse(format!("{what} has no frames")));
-        }
-        match (recording.sustain, recording.bank) {
-            (Some(_), Bank::Release) => {
-                return Err(refuse(format!(
-                    "{what} has a loop; a release stroke plays once"
-                )));
-            }
-            (Some(sustain), _) if sustain.end() as usize > frames => {
-                return Err(refuse(format!(
-                    "{what} loops from frame {} to {}, past its {frames} frame(s)",
-                    sustain.start(),
-                    sustain.end()
-                )));
-            }
-            (Some(sustain), _) if (sustain.length() as usize) < SHORTEST_LOOP => {
-                return Err(refuse(format!(
-                    "{what} loops over {} frame(s), fewer than the {SHORTEST_LOOP} a loop \
-                     needs to restate the {SEEDS} before its start",
-                    sustain.length()
-                )));
-            }
-            _ => {}
-        }
-        if !seen.insert((recording.root, recording.bank.code(), recording.layer)) {
+        if !seen.insert((stroke.root, stroke.bank.code(), stroke.layer)) {
             return Err(refuse(format!(
                 "{what} is recorded twice; a root's layers are numbered within one bank"
             )));
         }
     }
-    Ok(channels as u16)
+    Ok(channels)
 }
 
 /// Refuse a recording whose layer value no velocity selects in a `version` library.
-fn check_layers(recordings: &[Recording], version: Version) -> Result<(), Error> {
+fn check_layers(strokes: &[CodedStroke], version: Version) -> Result<(), Error> {
     let highest = version.highest_played_layer();
-    match recordings.iter().find(|r| r.layer > highest) {
-        Some(recording) => Err(refuse(format!(
+    match strokes.iter().find(|r| r.layer > highest) {
+        Some(stroke) => Err(refuse(format!(
             "{} states a layer value no velocity selects; {highest} is the largest a key \
              of a {version} library ever sounds",
-            describe(recording)
+            describe(stroke.root, stroke.bank, stroke.layer)
         ))),
         None => Ok(()),
     }
 }
 
-fn describe(recording: &Recording) -> String {
-    format!(
-        "root {} {} layer {}",
-        recording.root, recording.bank, recording.layer
-    )
+fn describe(root: u8, bank: Bank, layer: u8) -> String {
+    format!("root {root} {bank} layer {layer}")
 }
 
 fn refuse(what: impl Into<String>) -> Error {
@@ -1791,6 +1872,23 @@ mod tests {
             .sum()
     }
 
+    /// A built library written straight from its strokes is the file its piano writes.
+    #[test]
+    fn a_library_written_from_its_strokes_is_its_piano_s_file() {
+        let recordings = [
+            one(48, Bank::Attack, 0, tone(9_000, 130.0, 2)),
+            one(60, Bank::Attack, 0, tone(12_000, 262.0, 2)),
+            one(60, Bank::Release, 0, tone(3_000, 262.0, 2)),
+        ];
+        let rules = Rules::new(Version::V6, Kind::Grand);
+        let built = build(&rules, &Options::new("Synth"), &recordings).unwrap();
+        let mut piano = std::io::Cursor::new(Vec::new());
+        built.to_piano().unwrap().write_to(&mut piano).unwrap();
+        let mut direct = std::io::Cursor::new(Vec::new());
+        built.write_to(&mut direct).unwrap();
+        assert!(direct.into_inner() == piano.into_inner(), "the same file");
+    }
+
     /// A stroke holds whole blocks and states every frame of its recording, with less
     /// than one block past it.
     #[test]
@@ -2030,6 +2128,37 @@ mod tests {
                 .to_string();
             assert!(error.contains(reason), "want {reason:?}, got {error}");
         }
+    }
+
+    #[test]
+    fn a_name_check_name_accepts_builds_and_one_it_refuses_does_not() {
+        use crate::formats::npno::{check_name, fitted_name, NameRefusal};
+        let rules = Rules::new(Version::V6, Kind::Grand);
+        let strokes = [one(60, Bank::Attack, 0, tone(6_000, 300.0, 1))];
+        let builds = |name: &str| build(&rules, &Options::new(name), &strokes).is_ok();
+        let most = "x".repeat(30);
+        for name in [most.as_str(), "Grand 2", "Flgel"] {
+            assert!(check_name(name).is_ok() && builds(name), "{name}");
+        }
+        let longer = "x".repeat(31);
+        for name in [longer.as_str(), "Grand #2", "Flügel"] {
+            assert!(check_name(name).is_err() && !builds(name), "{name}");
+        }
+        assert_eq!(
+            check_name(&longer),
+            Err(NameRefusal::TooLong {
+                bytes: 31,
+                most: 30
+            })
+        );
+        assert_eq!(check_name("Grand #2"), Err(NameRefusal::Refuses('#')));
+        assert_eq!(check_name("Flügel"), Err(NameRefusal::Refuses('ü')));
+        assert_eq!(fitted_name("Grand #2"), "Grand 2");
+        assert_eq!(fitted_name("Flügel"), "Flgel");
+        assert_eq!(
+            fitted_name(&"Flügel ".repeat(6)),
+            "Flgel Flgel Flgel Flgel Flgel "
+        );
     }
 
     /// A held loop fades as a vendor loop of the library's kind does: a grand's 5.2 dB/s

@@ -303,6 +303,8 @@ pub(super) struct Facts<'a> {
     pub renaming: (Option<String>, Option<String>),
     /// What the document is, which decides where its name is kept.
     pub shape: Shape,
+    /// The take a WAV holds over its bytes, which its identity row states.
+    pub take: Option<&'a wav::Take>,
     pub extras: Extras,
 }
 
@@ -342,7 +344,7 @@ pub(super) fn ui(
     let key = ui.id().with(("least widths", entity.id));
     let mut learned: Learned = ui.data(|data| data.get_temp(key)).unwrap_or_default();
     let stage = staged(width, &learned.least);
-    let cells = identity(entity, facts.tags);
+    let cells = identity(entity, facts.tags, facts.take);
     let visuals = ui.visuals().clone();
     let mut act = Clicked::default();
 
@@ -1529,7 +1531,7 @@ fn over(
 ///
 /// ⚠️ An empty cell is left out, and a kind with no cells has no row: an indented empty
 /// line under the name reads as a field that failed to draw.
-fn identity(entity: &LocalEntity, tags: &Tags) -> Vec<Cell> {
+fn identity(entity: &LocalEntity, tags: &Tags, take: Option<&wav::Take>) -> Vec<Cell> {
     let mut cells = Vec::new();
     if Kind::of(entity) == Kind::Program {
         let worn: Vec<String> = tags
@@ -1547,7 +1549,7 @@ fn identity(entity: &LocalEntity, tags: &Tags) -> Vec<Cell> {
         }
     }
     cells.extend(sample::stated_of(entity));
-    cells.extend(wav::stated(entity));
+    cells.extend(wav::stated(entity, take));
     cells
 }
 
@@ -1850,6 +1852,7 @@ mod tests {
             view: false,
             renaming: (None, None),
             shape: Shape::Fields,
+            take: None,
             extras: Extras::default(),
         }
     }

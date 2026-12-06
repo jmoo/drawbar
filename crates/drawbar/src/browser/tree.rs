@@ -1230,8 +1230,10 @@ impl Browser {
 
         let owed = queue.entry(entity.id).map(destination);
         let wears = self.tags.worn(entity.id).len();
-        let word =
-            crate::strings::kind_word(kind, qualifier(entity, &naming.kept, naming.instrument));
+        let word = crate::strings::kind_word(
+            kind,
+            qualifier(workspace, entity, &naming.kept, naming.instrument),
+        );
         let trouble = match self.folders.missing.contains(&entity.id) {
             true => Some("missing"),
             false => entity.verify().note(),

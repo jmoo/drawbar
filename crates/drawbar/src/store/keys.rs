@@ -7,7 +7,9 @@ use drawbar_usb::{Location, ObjectClass};
 use serde::{Deserialize, Serialize};
 use toshokan::env::{Blake3, Digest};
 use toshokan::io::Range;
-use toshokan::{Identify, Identity, Layout, Raw, Register, RelPath, Schema, Set};
+use toshokan::{
+    EntityId, Identify, Identity, Layout, Raw, Register, RelPath, Relates, Schema, Set,
+};
 
 use super::LibPath;
 use crate::link::{Held, Keyboard, Link};
@@ -165,6 +167,24 @@ pub const TAKEN_IN: Set<String> = Set::new("taken in");
 /// a slot, or the occupant a write to a slot could not put back. A file opened from
 /// anywhere else says nothing, and has no entity for it.
 pub const ORIGIN: Register<Came> = Register::new("origin");
+
+/// The WAVs a piano library was built from, each by its entity.
+pub const BUILT_FROM: Set<Recording> = Set::new("built from");
+
+/// A member of [`BUILT_FROM`]. `name` is the WAV's file name when the library was built,
+/// to name it once it is gone; what the member names is `to` alone.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+pub struct Recording {
+    pub to: EntityId,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+}
+
+impl Relates for Recording {
+    fn target(&self) -> EntityId {
+        self.to
+    }
+}
 
 /// The code the library keeps for each class an asset can come off. Part of the format:
 /// the first six are the codes drawbar 0.10's index fixed, which were the Electro 5's
@@ -330,6 +350,7 @@ pub fn schema() -> Schema {
         TAKEN_IN.key(),
         LINKS.key(),
         AGREED.key(),
+        BUILT_FROM.key(),
     ])
     .expect("drawbar's keys are distinct")
 }

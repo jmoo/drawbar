@@ -5,7 +5,7 @@
 //! exportable.
 
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 
@@ -16,6 +16,7 @@ use drawbar_format::{Entity, OrganPreset, PianoPreset, Program, Synth};
 use drawbar_usb::{Location, ObjectClass};
 use eframe::egui;
 
+use crate::document::wav::Take;
 use crate::link::{self, Keyboard, Link, Print};
 use crate::log::Log;
 use crate::newproject::{Draft, Making};
@@ -268,6 +269,26 @@ impl Bytes {
     /// Whether these and `other` are one allocation, held once.
     pub fn shares(&self, other: &Bytes) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// A hold on these that does not keep them.
+    fn weak(&self) -> std::sync::Weak<[u8]> {
+        Arc::downgrade(&self.0)
+    }
+
+    /// Whether these hold the audio of the bytes `weak` holds, while something still
+    /// keeps them: the same format, and the same data chunk.
+    fn sound_as(&self, weak: &std::sync::Weak<[u8]>) -> bool {
+        let audio = |bytes: &[u8]| {
+            let layout = drawbar_format::wav::layout(bytes).ok()?;
+            Some((layout.format, layout.data))
+        };
+        let same = |held: &[u8]| match (audio(held), audio(&self.0)) {
+            (Some((was, there)), Some((now, here))) => was == now && held[there] == self.0[here],
+            _ => false,
+        };
+        std::ptr::addr_eq(weak.as_ptr(), Arc::as_ptr(&self.0))
+            || weak.upgrade().is_some_and(|held| same(&held))
     }
 }
 
@@ -1659,8 +1680,26 @@ pub enum FileAsk {
     Delete { id: u64, path: LibPath },
 }
 
+impl FileAsk {
+    /// Whether it changes the file of the asset `id`.
+    pub fn names(&self, id: u64) -> bool {
+        match self {
+            FileAsk::Save(asked) | FileAsk::Move { id: asked, .. } => *asked == id,
+            FileAsk::Delete { id: asked, .. } => *asked == id,
+        }
+    }
+}
+
 /// Assets whose links changed, with the keyboards each changed on.
 pub type LinkAsks = std::collections::BTreeMap<u64, std::collections::BTreeSet<Keyboard>>;
+
+/// A WAV a piano library was built from, as the library keeps it: the asset it is now,
+/// `None` where its file is gone, and its name when the library was built.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct BuiltFrom {
+    pub name: String,
+    pub wav: Option<u64>,
+}
 
 /// What the editor holds of a document. It is all of the document's content: a body is
 /// whole, and an edit names the baseline it is over.
@@ -1718,6 +1757,11 @@ pub struct Workspace {
     /// The assets whose links changed here, with the keyboards they changed on, for the
     /// library to keep, not yet taken.
     link_asks: LinkAsks,
+    /// The WAV assets each piano library asset was built from, with their names, for the
+    /// library to keep with each save of the asset until one lands.
+    built_asks: BTreeMap<u64, Vec<(u64, String)>>,
+    /// The WAVs each piano library asset was built from, as the library keeps them.
+    built: BTreeMap<u64, Vec<BuiltFrom>>,
     /// Where each id sits in `entities`, as of the [`Workspace::layout`] it was built at.
     at: std::cell::RefCell<(u64, std::collections::HashMap<u64, usize>)>,
     next_id: u64,
@@ -1832,6 +1876,28 @@ enum Made {
     /// None until the asset rests in the file a save answered with. `asked` says a save
     /// is to be asked once it is made there.
     Unmade { asked: bool },
+    /// A WAV take's marks and settings over the bytes stamped `at`, which hold the audio
+    /// of the bytes stamped `over`: laying the take into its bytes to save it keeps the
+    /// audio, so the edit stays over `over`. It lies over nothing once the asset holds
+    /// other bytes. `changes` says the bytes mark or state something else. `ground` is the
+    /// body the take's first edit was made over, while an undo step keeps it, whose audio
+    /// the take lies over.
+    Laid {
+        over: u64,
+        at: u64,
+        changes: bool,
+        ground: std::sync::Weak<[u8]>,
+    },
+}
+
+impl Held {
+    /// Whether an asset holding `stamp` holds this edit apart from its bytes.
+    fn pends(&self, stamp: u64) -> bool {
+        match self.made {
+            Made::Laid { at, changes, .. } => changes && at == stamp,
+            Made::Over { .. } | Made::Saving { .. } | Made::Unmade { .. } => true,
+        }
+    }
 }
 
 /// Assets decoded off the frame, each answered with the stamp of the bytes decoded.
@@ -1880,6 +1946,8 @@ impl Workspace {
             entities: Vec::new(),
             file_asks: Vec::new(),
             link_asks: Default::default(),
+            built_asks: Default::default(),
+            built: Default::default(),
             at: Default::default(),
             families: Default::default(),
             generations: Default::default(),
@@ -2287,6 +2355,82 @@ impl Workspace {
         std::mem::take(&mut self.link_asks)
     }
 
+    /// Have the library keep, with the save of the piano library asset `library` that
+    /// lands, that it was built from those of the WAV assets `wavs` in the library, and
+    /// say how many are not.
+    pub fn note_built_from(&mut self, library: u64, wavs: Vec<u64>) -> usize {
+        let held = wavs
+            .iter()
+            .filter_map(|wav| self.get(*wav).filter(|asset| asset.kept));
+        let held: Vec<(u64, String)> = held.map(|asset| (asset.id, asset.name.clone())).collect();
+        let outside = wavs.len() - held.len();
+        if !held.is_empty() {
+            self.built_asks.insert(library, held);
+        }
+        outside
+    }
+
+    /// The WAV assets the piano library asset `library` was built from, for its save.
+    pub(crate) fn built_from_asked(&self, library: u64) -> Option<Vec<(u64, String)>> {
+        self.built_asks.get(&library).cloned()
+    }
+
+    /// Leave `wavs` out of what the piano library asset `library` is to name, and let go
+    /// of an ask left naming none. The name of each left out.
+    pub(crate) fn drop_built_from_wavs(&mut self, library: u64, wavs: &[u64]) -> Vec<String> {
+        let Some(asked) = self.built_asks.get_mut(&library) else {
+            return Vec::new();
+        };
+        let (dropped, kept): (Vec<_>, Vec<_>) =
+            asked.drain(..).partition(|(wav, _)| wavs.contains(wav));
+        *asked = kept;
+        if asked.is_empty() {
+            self.built_asks.remove(&library);
+        }
+        dropped.into_iter().map(|(_, name)| name).collect()
+    }
+
+    /// Ask again for a save of the asset `id`, kept here with a file, as it stands.
+    pub(crate) fn save_again(&mut self, id: u64) {
+        let kept = self
+            .get(id)
+            .filter(|asset| asset.kept && asset.path.is_some());
+        if kept.is_some() {
+            self.file_asks.push(FileAsk::Save(id));
+        }
+    }
+
+    /// Let go of what `library` is to name: the library named it, or whether it did is
+    /// unheard, or it could not be named.
+    pub(crate) fn drop_built_from(&mut self, library: u64) {
+        self.built_asks.remove(&library);
+    }
+
+    /// Show what the library keeps of the WAVs each piano library was built from.
+    pub(crate) fn follow_built(&mut self, built: BTreeMap<u64, Vec<BuiltFrom>>) {
+        if built != self.built {
+            self.built = built;
+            self.revision += 1;
+        }
+    }
+
+    /// The WAVs the piano library asset `id` was built from.
+    pub fn built_from(&self, id: u64) -> &[BuiltFrom] {
+        self.built.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// The piano library assets built from the WAV asset `id`, by where their files are.
+    pub fn built_into(&self, id: u64) -> Vec<u64> {
+        let built = self.built.iter();
+        let built = built.filter(|(_, wavs)| wavs.iter().any(|wav| wav.wav == Some(id)));
+        let mut built: Vec<u64> = built.map(|(library, _)| *library).collect();
+        built.sort_by_cached_key(|library| {
+            let asset = self.get(*library);
+            asset.map(|asset| (asset.path.clone(), asset.name.clone()))
+        });
+        built
+    }
+
     /// Rename an asset held here. Nothing leaves this computer.
     pub fn rename(&mut self, id: u64, name: String) {
         if let Some(entity) = self.get_mut(id) {
@@ -2332,6 +2476,25 @@ impl Workspace {
             entity.path = Some(path);
             self.moved();
         }
+    }
+
+    /// Whether an asset's file is being copied in, or written over by another or over
+    /// another's.
+    pub fn overwriting(&self, id: u64) -> bool {
+        let leaves = |leaving: &Leaving| leaving.from == id;
+        self.arriving.contains_key(&id)
+            || self.moving_over.contains_key(&id)
+            || self.saving_over.contains_key(&id)
+            || self.moving_over.values().any(leaves)
+            || self
+                .saving_over
+                .values()
+                .any(|(leaving, _)| leaves(leaving))
+    }
+
+    /// Whether a change to an asset's file is asked and not yet taken.
+    pub fn asks_of(&self, id: u64) -> bool {
+        self.file_asks.iter().any(|ask| ask.names(id))
     }
 
     /// The changes to files asked for since the last call, in order.
@@ -2385,8 +2548,9 @@ impl Workspace {
 
     /// Make `theirs` the saved baseline, and keep what the asset holds, which is unsaved
     /// where it differs from them: the next save writes it over them, and a revert takes
-    /// them. An asset resting in its file adopts them instead, and the edit held of it is
-    /// made again over them. Bytes it was saved as leave the baseline, and its stamp, as
+    /// them. A WAV's take is laid into its bytes, which it holds as a body from then on.
+    /// An asset resting in its file adopts them instead, and the edit held of it is made
+    /// again over them. Bytes it was saved as leave the baseline, and its stamp, as
     /// they are.
     ///
     /// ⚠️ Compares two bodies, so it runs only when a file is read again.
@@ -2400,6 +2564,7 @@ impl Workspace {
         {
             return self.forget_saves(id);
         }
+        self.lay_body(id);
         let stamp = self.stamp_for(id, &theirs);
         if let Some(entity) = self.get_mut(id) {
             entity.resave(Baseline::read(theirs.into(), stamp));
@@ -2577,13 +2742,23 @@ impl Workspace {
         };
         let same = saved.holds(&entity.bytes);
         entity.resave(saved);
-        let stamp = entity.saved.stamp;
+        let (was, stamp) = (entity.stamp, entity.saved.stamp);
         match (same, entity.saved.file().cloned()) {
             (false, _) => {}
             (true, Some(file)) => self.rest(id, file, stamp),
             (true, None) => {
                 entity.bytes = entity.saved.bytes().clone();
                 entity.stamp = stamp;
+                // A take over the bytes lies over them under the stamp they are known by.
+                if let Some(Held {
+                    made: Made::Laid { at, .. },
+                    ..
+                }) = self.edits.get_mut(&id)
+                {
+                    if *at == was {
+                        *at = stamp;
+                    }
+                }
             }
         }
         self.revision += 1;
@@ -3048,6 +3223,8 @@ impl Workspace {
             }
             listed
         });
+        // A take its bytes held, which it was saved with, goes with them.
+        self.edits.remove(&id);
         Some(stamp)
     }
 
@@ -3377,7 +3554,7 @@ impl Workspace {
     /// The stamp of what an asset holds: of the edit held of it, or of its bytes.
     fn edited_at(&self, id: u64) -> Option<u64> {
         let entity = self.get(id)?;
-        Some(self.kept_edit(id).map_or(entity.stamp, |(_, stamp)| stamp))
+        Some(self.kept_stamp(id).unwrap_or(entity.stamp))
     }
 
     /// Whether the asset `leaving` came from still holds what was copied or saved of it.
@@ -3395,6 +3572,16 @@ impl Workspace {
         from: Option<u64>,
         log: &mut Log,
     ) -> Option<u64> {
+        // What is written over a WAV is all of it, its take gone too.
+        if matches!(
+            self.edits.get(&id),
+            Some(Held {
+                made: Made::Laid { .. },
+                ..
+            })
+        ) {
+            self.let_go_edit(id);
+        }
         self.replace_bytes(id, bytes, Cause::Follow, log);
         let unsaved = self.get(id).filter(|entity| entity.is_unsaved());
         let Some(stamp) = unsaved.map(|entity| entity.stamp) else {
@@ -3750,7 +3937,7 @@ impl Workspace {
         })
     }
 
-    pub fn export(&self, id: u64) {
+    pub fn export(&self, id: u64, log: &mut Log) {
         let Some(entity) = self.get(id) else {
             return;
         };
@@ -3773,7 +3960,13 @@ impl Workspace {
             self.ctx.request_repaint();
             return;
         }
-        self.save_bytes(name, entity.bytes.to_vec());
+        match self.whole(id) {
+            Ok(bytes) => self.save_bytes(name, bytes.into_owned()),
+            Err(e) => {
+                log.error(format!("{}: {e}", entity.name));
+                log.trouble(format!("“{}” could not be exported.", entity.name));
+            }
+        }
     }
 
     /// Hand bytes to the user under `name`, through this target's way of saving a file.
@@ -3786,23 +3979,228 @@ impl Workspace {
         });
     }
 
-    /// What an asset holds, where the workspace holds it: `None` for one unread.
+    /// What an asset holds, where the workspace holds it: `None` for one unread. A WAV
+    /// whose take is held over its bytes works on its take.
     pub fn working(&self, id: u64) -> Option<Working> {
         let entity = self.get(id).filter(|entity| !entity.unread())?;
-        Some(match entity.rests() {
-            Some(_) => Working::Edit {
+        if entity.rests().is_some() {
+            return Some(Working::Edit {
                 over: entity.saved.stamp,
                 edit: self.edit(id).cloned(),
+            });
+        }
+        Some(match self.laid(id) {
+            Some((over, take)) => Working::Edit {
+                over,
+                edit: Some(Edit::Wav(take.clone())),
             },
             None => Working::Body(entity.bytes.clone()),
         })
+    }
+
+    /// The take held of a WAV over the bytes it holds now, and the stamp of the bytes
+    /// whose audio it is over.
+    fn laid(&self, id: u64) -> Option<(u64, &Take)> {
+        let stamp = self.get(id)?.stamp;
+        match self.edits.get(&id)? {
+            Held {
+                edit: Edit::Wav(take),
+                made: Made::Laid { over, at, .. },
+                ..
+            } if *at == stamp => Some((*over, take)),
+            _ => None,
+        }
+    }
+
+    /// The take held of a WAV over the bytes it holds now, and its stamp, which moves
+    /// whenever it does.
+    pub fn take(&self, id: u64) -> Option<(&Take, u64)> {
+        self.laid(id)?;
+        let held = self.edits.get(&id)?;
+        match &held.edit {
+            Edit::Wav(take) => Some((take, held.stamp)),
+            Edit::Sample(_) | Edit::Piano(_) => None,
+        }
+    }
+
+    /// What a WAV's `take` over the audio of the bytes stamped `over` can lie over, where
+    /// it can: the bytes it holds, given as `None`, or bytes put back in their place: its
+    /// saved bytes, or those `take` carries from the change that replaced them. A take
+    /// with neither lies over the body the asset holds only where that is the body the
+    /// take's first edit was made over.
+    fn ground(&self, id: u64, over: u64, take: &Take) -> Option<Option<Bytes>> {
+        let entity = self.get(id).filter(|entity| entity.rests().is_none())?;
+        let (at, first) = match self.edits.get(&id).map(|held| &held.made) {
+            Some(Made::Laid {
+                over: held,
+                at,
+                ground,
+                ..
+            }) if *held == over => (*at, Some(ground)),
+            _ => (over, None),
+        };
+        let saved =
+            matches!(entity.saved.content, Content::Resident { .. }) && at == entity.saved.stamp;
+        match (at == entity.stamp, saved, &take.ground.0) {
+            (true, ..) => Some(None),
+            (false, true, _) => Some(Some(entity.saved.bytes().clone())),
+            (false, false, Some(carried)) => Some(Some(carried.clone())),
+            (false, false, None) => first
+                .filter(|first| entity.bytes.sound_as(first))
+                .map(|_| None),
+        }
+    }
+
+    /// Whether a WAV can be made to hold `take` over the audio of the bytes stamped
+    /// `over`.
+    pub fn holds_ground(&self, id: u64, over: u64, take: &Take) -> bool {
+        self.ground(id, over, take).is_some()
+    }
+
+    /// Hold `take` as a WAV's marks and settings over the bytes it holds, over the audio
+    /// its take is already over. A take they already mark and state, with none held over
+    /// them, holds nothing.
+    pub fn hold_take(&mut self, id: u64, take: Take, cause: Cause) {
+        let Some(entity) = self.get(id).filter(|entity| entity.rests().is_none()) else {
+            return;
+        };
+        let over = match self.laid(id) {
+            Some((over, _)) => over,
+            None if Take::of(&entity.bytes).as_ref() == Ok(&take) => return,
+            None => entity.stamp,
+        };
+        self.lay_over(id, over, take, cause);
+    }
+
+    /// Hold `take` over the bytes a WAV holds, which hold the audio stamped `over`.
+    fn lay_over(&mut self, id: u64, over: u64, take: Take, cause: Cause) {
+        let first = match self.edits.get(&id).map(|held| &held.made) {
+            Some(Made::Laid {
+                over: held, ground, ..
+            }) if *held == over => Some(ground.clone()),
+            _ => None,
+        };
+        self.lay_from(id, over, take, cause, first);
+    }
+
+    /// [`Workspace::lay_over`], the take's first edit made over `first` where it is given,
+    /// and over the bytes held where not.
+    fn lay_from(
+        &mut self,
+        id: u64,
+        over: u64,
+        take: Take,
+        cause: Cause,
+        first: Option<std::sync::Weak<[u8]>>,
+    ) {
+        self.noted(id, cause, false);
+        let Some(entity) = self.get(id) else {
+            return;
+        };
+        let (at, changes) = (entity.stamp, Take::of(&entity.bytes).as_ref() != Ok(&take));
+        let ground = first.unwrap_or_else(|| entity.bytes.weak());
+        let stamp = self.stamp();
+        let made = Made::Laid {
+            over,
+            at,
+            changes,
+            ground,
+        };
+        let edit = Edit::Wav(take);
+        self.edits.insert(id, Held { edit, stamp, made });
+        self.mark_pending(id, false);
+        self.revision += 1;
+    }
+
+    /// Lay the take held of a WAV into its bytes where it changes them, as a save writes
+    /// it. It stays held over the same audio. Why not, where its bytes do not take it.
+    pub fn lay_take(&mut self, id: u64) -> Result<(), String> {
+        let Some((over, take)) = self.laid(id) else {
+            return Ok(());
+        };
+        let pends = self.edits.get(&id).is_some_and(|held| match held.made {
+            Made::Laid { changes, .. } => changes,
+            _ => false,
+        });
+        let Some(entity) = self.get(id).filter(|_| pends) else {
+            return Ok(());
+        };
+        let (take, laid) = (take.clone(), take.lay(&entity.bytes)?);
+        self.respell(id, laid.into());
+        self.lay_over(id, over, take, Cause::Follow);
+        Ok(())
+    }
+
+    /// Lay the take held of a WAV into its bytes and let it go, so the asset holds them
+    /// as a body. One whose bytes do not take it keeps it.
+    fn lay_body(&mut self, id: u64) {
+        let laid = match self.body(id) {
+            Ok(Cow::Owned(laid)) => Some(laid),
+            Ok(Cow::Borrowed(_)) => None,
+            Err(_) => return,
+        };
+        if self.laid(id).is_none() {
+            return;
+        }
+        self.edits.remove(&id);
+        if let Some(laid) = laid {
+            self.respell(id, laid.into());
+        }
+        self.mark_pending(id, false);
+        self.revision += 1;
+    }
+
+    /// The bytes an asset's working copy makes: the bytes it holds, a WAV's take laid into
+    /// them where it holds one apart from them. Empty while it rests in its file.
+    ///
+    /// ⚠️ Laying a take in copies every byte.
+    pub fn body(&self, id: u64) -> Result<Cow<'_, [u8]>, String> {
+        let entity = self.get(id).ok_or_else(|| "it is gone".to_string())?;
+        let pends = self
+            .edits
+            .get(&id)
+            .is_some_and(|held| held.pends(entity.stamp));
+        match self.laid(id) {
+            Some((_, take)) if pends => take.lay(&entity.bytes).map(Cow::Owned),
+            _ => Ok(Cow::Borrowed(&entity.bytes)),
+        }
+    }
+
+    /// The whole body an asset's working copy makes: [`Workspace::body`], or a read of
+    /// the file it rests in. See [`LocalEntity::whole`].
+    pub fn whole(&self, id: u64) -> std::io::Result<Cow<'_, [u8]>> {
+        if self.laid(id).is_some() {
+            return self.body(id).map_err(std::io::Error::other);
+        }
+        let entity = self
+            .get(id)
+            .ok_or_else(|| std::io::Error::other("it is gone"))?;
+        entity.whole()
     }
 
     /// Put back what an asset held, and return whether it holds exactly that now. An edit
     /// over another baseline than the asset's is refused.
     pub fn hold(&mut self, id: u64, working: &Working, log: &mut Log) -> bool {
         match working {
-            Working::Body(bytes) => self.replace_bytes(id, bytes.clone(), Cause::Follow, log),
+            Working::Body(bytes) => {
+                self.replace_bytes(id, bytes.clone(), Cause::Follow, log);
+                if self.laid(id).is_some() {
+                    self.let_go_edit(id);
+                }
+            }
+            Working::Edit {
+                over,
+                edit: Some(Edit::Wav(take)),
+            } => {
+                let Some(ground) = self.ground(id, *over, take) else {
+                    return false;
+                };
+                if let Some(ground) = ground {
+                    self.respell(id, ground);
+                }
+                let take = Take::new(take.marks.clone(), take.settings.clone());
+                self.lay_over(id, *over, take, Cause::Follow);
+            }
             Working::Edit { over, edit } => {
                 let Some(entity) = self.get(id).filter(|entity| entity.saved.stamp == *over) else {
                     return false;
@@ -3869,6 +4267,7 @@ impl Workspace {
     /// Reverting a piano library's plan only clears the flag.
     pub fn drop_edits(&mut self, id: u64, cause: Cause) -> bool {
         self.noted(id, cause, true);
+        self.carry_ground(id);
         let Some(entity) = self.get(id) else {
             return false;
         };
@@ -3881,7 +4280,21 @@ impl Workspace {
             Content::Resident { bytes, .. } => Some(bytes.clone()),
             Content::Unread { .. } | Content::Remembered { .. } | Content::Resting { .. } => None,
         };
-        let let_go = self.let_go_edit(id);
+        // A take over the saved bytes stays over their audio, as they mark and state it.
+        let laid = (self.laid(id).map(|(over, _)| over)).filter(|_| {
+            let at = self.edits.get(&id).map(|held| &held.made);
+            matches!(at, Some(Made::Laid { at, .. }) if *at == stamp)
+        });
+        let kept = laid.zip(saved.as_deref().and_then(|saved| Take::of(saved).ok()));
+        let first = match self.edits.get(&id).map(|held| &held.made) {
+            Some(Made::Laid { ground, .. }) => Some(ground.clone()),
+            _ => None,
+        };
+        let pended = self
+            .edits
+            .get(&id)
+            .is_some_and(|held| held.pends(entity.stamp));
+        let let_go = self.let_go_edit(id) && (pended || kept.is_none());
         let dropped = self.mark_pending(id, false) || let_go;
         let restored = match (resting, file, saved) {
             (false, Some(file), _) => {
@@ -3891,6 +4304,9 @@ impl Workspace {
             (false, None, Some(saved)) => self.respell(id, saved).is_some(),
             _ => false,
         };
+        if let Some((over, take)) = kept {
+            self.lay_from(id, over, take, Cause::Follow, first);
+        }
         restored || dropped
     }
 
@@ -3901,7 +4317,10 @@ impl Workspace {
     /// ⚠️ Only the editor holding the edit can tell, so it must call this on every frame
     /// the answer might change. The bytes are the saved ones either way.
     pub fn mark_pending(&mut self, id: u64, pending: bool) -> bool {
-        let pending = pending || self.edits.contains_key(&id);
+        let Some(stamp) = self.get(id).map(|entity| entity.stamp) else {
+            return false;
+        };
+        let pending = pending || self.edits.get(&id).is_some_and(|held| held.pends(stamp));
         let Some(entity) = self.get_mut(id) else {
             return false;
         };
@@ -3919,6 +4338,9 @@ impl Workspace {
     /// since is made over the file the save leaves, and `None` leaves that save's edit
     /// held.
     pub fn hold_edit(&mut self, id: u64, edit: Option<Edit>, cause: Cause) {
+        if let Some(Edit::Wav(take)) = edit {
+            return self.hold_take(id, take, cause);
+        }
         self.noted(id, cause, false);
         let saving =
             (self.edits.get(&id)).is_some_and(|held| matches!(held.made, Made::Saving { .. }));
@@ -3983,7 +4405,7 @@ impl Workspace {
         let asked = match &held.made {
             Made::Over { over, .. } if Arc::ptr_eq(over, &file) => return,
             Made::Saving { .. } => return,
-            Made::Over { .. } => false,
+            Made::Over { .. } | Made::Laid { .. } => false,
             Made::Unmade { asked } => *asked,
         };
         let (edit, stamp) = (held.edit.clone(), held.stamp);
@@ -4003,7 +4425,10 @@ impl Workspace {
     /// The edit an editor made of an asset resting in its file, whether or not it applies
     /// to the file it rests in now.
     pub fn edit(&self, id: u64) -> Option<&Edit> {
-        self.edits.get(&id).map(|held| &held.edit)
+        let stamp = self.get(id)?.stamp;
+        let held = self.edits.get(&id)?;
+        let lies = !matches!(held.made, Made::Laid { at, .. } if at != stamp);
+        lies.then_some(&held.edit)
     }
 
     /// Why the edit held of an asset does not apply to the file it rests in, where it
@@ -4024,8 +4449,28 @@ impl Workspace {
 
     /// The edit held of an asset, whether or not it applies, and its stamp, which moves
     /// whenever the edit does: what a working copy keeps of it.
+    ///
+    /// A WAV's take is kept only where it is over the bytes it was saved as; one over
+    /// other bytes is kept laid into them.
     pub(crate) fn kept_edit(&self, id: u64) -> Option<(&Edit, u64)> {
-        self.edits.get(&id).map(|held| (&held.edit, held.stamp))
+        let held = self.edits.get(&id)?;
+        if let Made::Laid { at, .. } = held.made {
+            let saved = self.get(id).map(|entity| entity.saved.stamp);
+            self.laid(id).filter(|_| saved == Some(at))?;
+        }
+        Some((&held.edit, held.stamp))
+    }
+
+    /// The stamp of what a working copy keeps of an asset, which moves whenever it does:
+    /// the edit's, or its bytes'.
+    pub(crate) fn kept_stamp(&self, id: u64) -> Option<u64> {
+        match self.kept_edit(id) {
+            Some((_, stamp)) => Some(stamp),
+            None => match self.take(id) {
+                Some((_, stamp)) => Some(stamp),
+                None => self.get(id).map(|entity| entity.stamp),
+            },
+        }
     }
 
     /// The edit held of an asset resting in its file, where it is made over that file and
@@ -4055,7 +4500,7 @@ impl Workspace {
                 ..
             }
             | Made::Saving { again: asked, .. } => *asked = true,
-            Made::Over { .. } | Made::Unmade { .. } => return false,
+            Made::Over { .. } | Made::Unmade { .. } | Made::Laid { .. } => return false,
         }
         self.revision += 1;
         true
@@ -4066,7 +4511,7 @@ impl Workspace {
         self.edits.get(&id).is_some_and(|held| match held.made {
             Made::Over { asked, .. } => asked,
             Made::Saving { .. } => true,
-            Made::Unmade { .. } => false,
+            Made::Unmade { .. } | Made::Laid { .. } => false,
         })
     }
 
@@ -4142,14 +4587,20 @@ impl Workspace {
                 *asked = false;
                 None
             }
+            Made::Laid { .. } => None,
         }
     }
 
-    /// Make the current bytes the saved baseline.
+    /// Make the current bytes the saved baseline, a WAV's take laid into them first. A
+    /// take they do not take leaves it unsaved; see [`Workspace::lay_take`].
     ///
-    /// ⚠️ The bytes do not change, so the stamp stays and caches over them stay valid.
-    /// The list revision moves, so the store is written again without the unsaved copy.
+    /// ⚠️ Bytes no take is laid into do not change, so the stamp stays and caches over them
+    /// stay valid. The list revision moves, so the store is written again without the
+    /// unsaved copy.
     pub fn mark_saved(&mut self, id: u64) {
+        if self.lay_take(id).is_err() {
+            return;
+        }
         if let Some(displaced) = self.settle_saved(id) {
             self.ask_save(id, displaced);
         }
@@ -4269,6 +4720,7 @@ impl Workspace {
     /// The decode and the verify run again, as they do for a file from disk.
     pub fn replace_bytes(&mut self, id: u64, bytes: impl Into<Bytes>, cause: Cause, log: &mut Log) {
         self.noted(id, cause, false);
+        self.carry_ground(id);
         let Some(verify) = self.respell(id, bytes.into()) else {
             return;
         };
@@ -4281,6 +4733,30 @@ impl Workspace {
             verify.badge(),
             verify.detail()
         ));
+    }
+
+    /// Let the take noted of a WAV whose bytes are about to be replaced carry them, so the
+    /// undo of the change puts them back under it.
+    fn carry_ground(&mut self, id: u64) {
+        let Some(bytes) = self
+            .laid(id)
+            .and(self.get(id))
+            .map(|entity| entity.bytes.clone())
+        else {
+            return;
+        };
+        let note = self.notes.iter_mut().find(|note| note.id == id);
+        if let Some(Note {
+            before:
+                Working::Edit {
+                    edit: Some(Edit::Wav(take)),
+                    ..
+                },
+            ..
+        }) = note
+        {
+            take.ground = crate::document::wav::Ground(Some(bytes));
+        }
     }
 
     /// Put bytes derived from an asset's working copy under it, which change nothing the
@@ -4338,6 +4814,16 @@ impl Workspace {
             seen: entity.seen.clone(),
             ..replaced
         };
+        // A take held over the bytes before lies over nothing now.
+        if matches!(
+            self.edits.get(&id),
+            Some(Held {
+                made: Made::Laid { .. },
+                ..
+            })
+        ) {
+            self.mark_pending(id, false);
+        }
         Some(verify)
     }
 
@@ -4347,7 +4833,7 @@ impl Workspace {
             &source.name,
             &format!("{} copy", crate::strings::display_name(&source.name)),
         );
-        let bytes = match source.whole() {
+        let bytes = match self.whole(id) {
             Ok(bytes) => bytes.into_owned(),
             Err(e) => {
                 log.error(format!("{}: {e}", source.name));
@@ -4372,6 +4858,7 @@ impl Workspace {
     /// file.
     pub fn forget(&mut self, id: u64) -> Option<LocalEntity> {
         self.arriving.remove(&id);
+        self.built_asks.remove(&id);
         self.moving_over.remove(&id);
         self.saving_over.remove(&id);
         self.writing.remove(&id);
@@ -4392,6 +4879,8 @@ impl Workspace {
     pub fn close_library(&mut self) -> Vec<u64> {
         let gone = self.listed().map(|entity| entity.id).collect();
         self.entities.retain(|entity| !entity.kept);
+        self.built_asks.clear();
+        self.built.clear();
         self.let_go();
         self.moved();
         gone

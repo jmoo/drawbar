@@ -23,6 +23,7 @@ use drawbar_format::formats::npno::{encode, Bank};
 
 mod detected;
 mod edits;
+mod laid;
 mod limits;
 #[cfg(test)]
 mod tests;
@@ -32,6 +33,7 @@ use detected::DETECT_ASK_WIDTH;
 pub use detected::{Detect, DETECT_REPLACES};
 pub(crate) use edits::detected_value;
 use edits::*;
+pub use laid::{Ground, Take};
 pub(crate) use limits::web_refusal;
 use limits::*;
 
@@ -129,9 +131,66 @@ pub fn apply(
 ) -> Result<(Vec<u8>, Option<f64>), String> {
     let error = |e: drawbar_format::error::Error| e.to_string();
     let layout = wav::layout(original).map_err(error)?;
+    let settings = wav::read_settings(current).map_err(error)?;
+    let (marks, settings, total) = edited_take(
+        || wav::read_marks(current).map_err(error),
+        settings,
+        || Ok(wav::layout(current).map_err(error)?.frames()),
+        sets,
+    )?;
+    let mut out = match total {
+        Some(db) => {
+            let mut out = original.to_vec();
+            wav::scale(&mut out[layout.data], layout.format.encoding, factor(db)?)
+                .map_err(error)?;
+            let now = wav::read_marks(current).ok();
+            match (&marks, now) {
+                (None, Some(now)) if wav::read_marks(original).ok() != Some(now.clone()) => {
+                    wav::with_marks(&out, &now).map_err(error)?
+                }
+                _ => out,
+            }
+        }
+        None => current.to_vec(),
+    };
+    if let Some(marks) = &marks {
+        out = wav::with_marks(&out, marks).map_err(error)?;
+    }
+    if wav::read_settings(&out).ok().as_ref() != Some(&settings) {
+        out = wav::with_settings(&out, &settings).map_err(error)?;
+    }
+    Ok((out, total))
+}
+
+/// `take` with `sets` made of it, over `frames` of audio. A gain is refused: it is no
+/// edit of the take's marks and settings.
+pub fn retake(take: &Take, frames: usize, sets: &[(String, String)]) -> Result<Take, String> {
+    let (marks, settings, total) = edited_take(
+        || Ok(take.marks.clone()),
+        take.settings.clone(),
+        || Ok(frames),
+        sets,
+    )?;
+    if total.is_some() {
+        return Err(format!("{GAIN}: a gain changes the take's audio"));
+    }
+    Ok(Take::new(
+        marks.unwrap_or_else(|| take.marks.clone()),
+        settings,
+    ))
+}
+
+/// What `sets` make of a take that marks what `marks` reads, which is read only where a
+/// set moves a mark, states `settings`, and holds as many frames as `frames` reads: the
+/// marks where a set moved one, the settings, and the gain in dB where one was set.
+fn edited_take(
+    marks: impl Fn() -> Result<wav::Marks, String>,
+    mut settings: wav::Settings,
+    frames: impl Fn() -> Result<usize, String>,
+    sets: &[(String, String)],
+) -> Result<(Option<wav::Marks>, wav::Settings, Option<f64>), String> {
     let mut total = None;
-    let mut marks: Option<wav::Marks> = None;
-    let mut settings = wav::read_settings(current).map_err(error)?;
+    let mut made: Option<wav::Marks> = None;
     for (path, value) in sets {
         if path == KIND {
             if encode::Kind::from_word(value).is_none() {
@@ -157,18 +216,18 @@ pub fn apply(
             total = Some(db);
             continue;
         }
-        let held = match marks.take() {
+        let held = match made.take() {
             Some(held) => Some(held),
-            None if is_piece(path) => Some(wav::read_marks(current).map_err(error)?),
+            None if is_piece(path) => Some(marks()?),
             None => None,
         };
         if let Some(held) = &held {
-            if let Some(made) = pieced(held, path, value) {
-                marks = Some(made?);
+            if let Some(pieced) = pieced(held, path, value) {
+                made = Some(pieced?);
                 continue;
             }
         }
-        marks = held;
+        made = held;
         let Some((label, slug)) = path
             .strip_prefix(CUT)
             .and_then(|rest| rest.rsplit_once('/'))
@@ -185,72 +244,77 @@ pub fn apply(
             .trim()
             .parse()
             .map_err(|_| format!("{path}: {value} is not a frame"))?;
-        let held = match marks.take() {
+        let held = match made.take() {
             Some(held) => held,
-            None => wav::read_marks(current).map_err(error)?,
+            None => marks()?,
         };
-        let frames = wav::layout(current).map_err(error)?.frames();
+        let frames = frames()?;
         let frames = u32::try_from(frames).map_err(|_| {
             format!("{path}: the take's {frames} frames are more than a cue can mark")
         })?;
-        marks = Some(hit::moved(&held, hit, cut, frame, frames)?);
+        made = Some(hit::moved(&held, hit, cut, frame, frames)?);
     }
-    let mut out = match total {
-        Some(db) => {
-            let mut out = original.to_vec();
-            wav::scale(&mut out[layout.data], layout.format.encoding, factor(db)?)
-                .map_err(error)?;
-            let now = wav::read_marks(current).ok();
-            match (&marks, now) {
-                (None, Some(now)) if wav::read_marks(original).ok() != Some(now.clone()) => {
-                    wav::with_marks(&out, &now).map_err(error)?
-                }
-                _ => out,
-            }
-        }
-        None => current.to_vec(),
-    };
-    if let Some(marks) = &marks {
-        refused_by_build(current, marks)?;
-        out = wav::with_marks(&out, marks).map_err(error)?;
+    if let Some(made) = &made {
+        refused_by_build(&marks()?, frames()?, made)?;
     }
-    if wav::read_settings(&out).ok().as_ref() != Some(&settings) {
-        out = wav::with_settings(&out, &settings).map_err(error)?;
-    }
-    Ok((out, total))
+    Ok((made, settings, total))
 }
 
-/// `entity`'s bytes with `sets` applied, `held` the document open on it where one is, and
-/// the total gain they hold against its original. A gain that clips is warned of.
+/// What an edit of a WAV makes of it: a take, where it moves only marks and settings, or
+/// new bytes, and the total gain they hold against its original.
+pub enum Edited {
+    Take(Take),
+    Bytes(Vec<u8>, f64),
+}
+
+/// `entity`'s working copy with `sets` made of it, `take` the take held over its bytes
+/// and `held` the document open on it, where they are. An edit of marks and settings
+/// only is made of the take, where the bytes read as one; any other, of the bytes with
+/// the take laid in. A gain that clips is warned of.
 pub fn edited(
     held: Option<&State>,
     entity: &LocalEntity,
+    take: Option<&Take>,
     sets: &[(String, String)],
     log: &mut crate::log::Log,
-) -> Result<(Vec<u8>, f64), String> {
-    let original = held.map_or(&entity.bytes[..], State::original);
-    let (out, db) = apply(original, &entity.bytes, sets)?;
+) -> Result<Edited, String> {
+    let gains = sets.iter().any(|(path, _)| path == GAIN);
+    let now = match take {
+        Some(take) => Some(std::borrow::Cow::Borrowed(take)),
+        None => Take::of(&entity.bytes).ok().map(std::borrow::Cow::Owned),
+    };
+    if let (false, Some(now), Ok(layout)) = (gains, now, wav::layout(&entity.bytes)) {
+        return retake(&now, layout.frames(), sets).map(Edited::Take);
+    }
+    let current = match take {
+        Some(take) => std::borrow::Cow::Owned(take.lay(&entity.bytes)?),
+        None => std::borrow::Cow::Borrowed(&entity.bytes[..]),
+    };
+    let original = held.map_or(&current[..], State::original);
+    let (out, db) = apply(original, &current, sets)?;
     if let (Some(db), Some(Ok(Some(clipped)))) =
         (db, held.zip(db).map(|(held, db)| held.clipping(db)))
     {
         log.warn(format!("{}: at {db:+.1} dB {clipped}", entity.name));
     }
     // An edit that sets no gain keeps the one the bytes hold.
-    Ok((out, db.unwrap_or_else(|| held.map_or(0.0, State::applied))))
+    Ok(Edited::Bytes(
+        out,
+        db.unwrap_or_else(|| held.map_or(0.0, State::applied)),
+    ))
 }
 
-/// Refuse `marks` for the take in `current` where the build would refuse them, as
-/// [`drawbar_format::take::build::cuts`] checks, but would build the take as it is: an edit
-/// never breaks a take that builds, and a take that does not yet can still be mended.
-fn refused_by_build(current: &[u8], marks: &wav::Marks) -> Result<(), String> {
-    let frames = wav::layout(current).map_err(|e| e.to_string())?.frames();
+/// Refuse `marks` for a take that marks `before` over `frames` where the build would
+/// refuse them, as [`drawbar_format::take::build::cuts`] checks, but would build the take
+/// as it is: an edit never breaks a take that builds, and a take that does not yet can
+/// still be mended.
+fn refused_by_build(before: &wav::Marks, frames: usize, marks: &wav::Marks) -> Result<(), String> {
     let builds =
         |marks: &wav::Marks| drawbar_format::take::build::cuts("", marks, frames).map(|_| ());
     let Err(why) = builds(marks) else {
         return Ok(());
     };
-    let before = wav::read_marks(current).map_err(|e| e.to_string())?;
-    match builds(&before) {
+    match builds(before) {
         Ok(_) => Err(format!(
             "the build would refuse this: {}",
             why.to_string().trim_start_matches(": ")
@@ -260,15 +324,20 @@ fn refused_by_build(current: &[u8], marks: &wav::Marks) -> Result<(), String> {
 }
 
 /// The identity cells a WAV puts on the header: the rate, channels, encoding and length
-/// its container declares, and what the take marks, read without copying its samples.
-pub fn stated(entity: &LocalEntity) -> Vec<Cell> {
+/// its container declares, and what the take marks, `held` where it holds one over its
+/// bytes, read without copying its samples.
+pub fn stated(entity: &LocalEntity, held: Option<&Take>) -> Vec<Cell> {
     if Kind::of(entity) != Kind::Wav {
         return Vec::new();
     }
     let Ok(layout) = wav::layout(&entity.bytes) else {
         return Vec::new();
     };
-    let take = match take::Marked::of(&entity.bytes) {
+    let marked = match held {
+        Some(held) => Ok(take::Marked::from_marks(&held.marks)),
+        None => take::Marked::of(&entity.bytes),
+    };
+    let take = match marked {
         Ok(marked) => marked.stated(),
         Err(_) => "its regions do not read".to_string(),
     };
@@ -411,6 +480,9 @@ impl Notes {
 struct Read {
     /// The [`LocalEntity::stamp`] of the bytes read.
     stamp: u64,
+    /// The stamp of the take held over them that the marks and settings were read from,
+    /// or 0 where they were read from the bytes.
+    take: u64,
     /// The audio as float, or why the bytes do not read.
     source: Result<Audio, String>,
     /// Whether `source` was not read because the browser cannot spare the memory, so
@@ -436,6 +508,7 @@ impl Default for Read {
     fn default() -> Read {
         Read {
             stamp: 0,
+            take: 0,
             source: Err(String::new()),
             too_large: false,
             marks: Err(String::new()),
@@ -449,26 +522,42 @@ impl Default for Read {
     }
 }
 
+/// What a WAV's bytes mark and state, or the take held over them and its stamp.
+fn marked(
+    entity: &LocalEntity,
+    held: Option<(&Take, u64)>,
+) -> (Result<wav::Marks, String>, wav::Settings, u64) {
+    match held {
+        Some((held, stamp)) => (Ok(held.marks.clone()), held.settings.clone(), stamp),
+        None => (
+            wav::read_marks(&entity.bytes).map_err(|e| e.to_string()),
+            wav::read_settings(&entity.bytes).unwrap_or_default(),
+            0,
+        ),
+    }
+}
+
 impl Read {
     /// `entity`'s bytes read as `old` read its audio: the marks and settings read again,
-    /// the audio, its summary and the lanes drawn of it kept.
-    fn again(entity: &LocalEntity, old: Read) -> Read {
-        let marks = wav::read_marks(&entity.bytes).map_err(|e| e.to_string());
+    /// from `held` where it is, the audio, its summary and the lanes drawn of it kept.
+    fn again(entity: &LocalEntity, held: Option<(&Take, u64)>, old: Read) -> Read {
+        let (marks, settings, take) = marked(entity, held);
         let marked = marks
             .as_ref()
             .map(take::Marked::from_marks)
             .map_err(Clone::clone);
         Read {
             stamp: entity.stamp,
+            take,
             order: marked.as_ref().map(take::Marked::order).unwrap_or_default(),
             marked,
             marks,
-            settings: wav::read_settings(&entity.bytes).unwrap_or_default(),
+            settings,
             ..old
         }
     }
 
-    fn of(entity: &LocalEntity) -> Read {
+    fn of(entity: &LocalEntity, held: Option<(&Take, u64)>) -> Read {
         let refused = web_refusal(entity.bytes.len());
         let too_large = refused.is_some();
         let source = match refused {
@@ -477,20 +566,21 @@ impl Read {
                 .map_err(|e| e.to_string())
                 .and_then(heard_rate),
         };
-        let marks = wav::read_marks(&entity.bytes).map_err(|e| e.to_string());
+        let (marks, settings, take) = marked(entity, held);
         let marked = marks
             .as_ref()
             .map(take::Marked::from_marks)
             .map_err(Clone::clone);
         Read {
             stamp: entity.stamp,
+            take,
             too_large,
             order: marked.as_ref().map(take::Marked::order).unwrap_or_default(),
             summary: source.as_ref().map(take::Summary::of).unwrap_or_default(),
             source,
             marked,
             marks,
-            settings: wav::read_settings(&entity.bytes).unwrap_or_default(),
+            settings,
             drawn: take::Drawn::default(),
             close: take::Drawn::default(),
         }
@@ -547,11 +637,12 @@ impl State {
     /// ⚠️ Reads the working copy and, where it is unsaved, the saved file, and finds the
     /// notes of the whole file, so it runs when the bytes come from elsewhere and never
     /// per frame.
-    pub fn new(entity: &LocalEntity) -> State {
-        let read = Read::of(entity);
+    pub fn new(entity: &LocalEntity, held: Option<(&Take, u64)>) -> State {
+        let read = Read::of(entity, held);
         let mut original = (entity.bytes.clone(), 0.0);
         let mut heard = None;
-        if let (true, Some(saved), Ok(now)) = (entity.is_unsaved(), saved(entity), &read.source) {
+        let apart = entity.stamp != entity.saved.stamp();
+        if let (true, Some(saved), Ok(now)) = (apart, saved(entity), &read.source) {
             if let Ok(before) = wav::read(&saved) {
                 if let Some(db) = held_gain((&saved, &before), (&entity.bytes, now)) {
                     heard = Some(before);
@@ -581,12 +672,14 @@ impl State {
         }
     }
 
-    /// Read the bytes again where they are no longer the ones read. Bytes this document
-    /// made keep the original and show their gain. Any others, and a saved baseline that
-    /// moved, which every gain is measured against, open the document again.
-    pub fn follow(&mut self, entity: &LocalEntity) {
+    /// Read the bytes again where they, or the take `held` over them, are no longer the
+    /// ones read. Bytes this document made keep the original and show their gain. Any
+    /// others, and a saved baseline that moved, which every gain is measured against, open
+    /// the document again.
+    pub fn follow(&mut self, entity: &LocalEntity, held: Option<(&Take, u64)>) {
         let saved = entity.saved.stamp() != self.saved_at;
-        if self.read.stamp == entity.stamp && !saved {
+        let take = held.map_or(0, |(_, stamp)| stamp);
+        if self.read.stamp == entity.stamp && self.read.take == take && !saved {
             return;
         }
         match self.made.iter().find(|(stamp, _)| *stamp == entity.stamp) {
@@ -599,8 +692,8 @@ impl State {
                 self.applied = total;
                 self.gain = total;
                 self.read = match same_audio {
-                    true => Read::again(entity, std::mem::take(&mut self.read)),
-                    false => Read::of(entity),
+                    true => Read::again(entity, held, std::mem::take(&mut self.read)),
+                    false => Read::of(entity, held),
                 };
             }
             _ => {
@@ -610,7 +703,7 @@ impl State {
                     std::mem::take(&mut self.audition),
                     std::mem::take(&mut self.detect),
                 );
-                *self = State::new(entity);
+                *self = State::new(entity, held);
                 (self.view, self.close, self.audition, self.detect) =
                     (view, close, audition, detect);
             }
@@ -704,7 +797,7 @@ impl State {
             return;
         };
         let clean = self.clean();
-        let made = (self.read.stamp, hit, self.kind(), clean);
+        let made = ((self.read.stamp, self.read.take), hit, self.kind(), clean);
         if self
             .audition
             .ready

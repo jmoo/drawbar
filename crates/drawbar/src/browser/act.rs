@@ -814,7 +814,7 @@ pub fn apply(
                 device.send(DeviceCmd::Delete { class, at }, log)
             }
             Act::Remove(id) => remove(browser, workspace, tabs, queue, log, id),
-            Act::Export(id) => workspace.export(id),
+            Act::Export(id) => workspace.export(id, log),
             Act::SaveDoc(id) => save_doc(browser, workspace, device, log, id, true),
             Act::WriteBack(id) => save_doc(browser, workspace, device, log, id, false),
             Act::Revert(id) => workspace.revert(id, log),
@@ -937,7 +937,7 @@ fn put(
             let over = match entity.rests() {
                 Some(_) => overwritable(occupant, workspace)
                     .map(|held| vec![Act::CopyOver { id: held, from: id }]),
-                None => match entity.whole() {
+                None => match workspace.whole(id) {
                     Ok(bytes) => over(occupant, workspace, bytes.into_owned(), Some(id)),
                     Err(e) => {
                         log.error(format!("{}: {e}", entity.name));
@@ -1313,7 +1313,7 @@ fn keep_both(browser: &mut Browser, workspace: &mut Workspace, log: &mut Log, id
         let len = entity.size();
         workspace.arrive(dir.join(&name), origin, copy, len);
     } else {
-        let mine = match entity.whole() {
+        let mine = match workspace.whole(id) {
             Ok(mine) => mine.into_owned(),
             Err(e) => {
                 log.error(format!("{}: {e}", entity.name));
@@ -1800,6 +1800,14 @@ fn save_doc(
         return;
     };
     if entity.kept {
+        let name = entity.name.clone();
+        if let Err(why) = workspace.lay_take(id) {
+            log.error(format!("{name}: {why}"));
+            return log.trouble(format!("“{name}” was not saved."));
+        }
+        let Some(entity) = workspace.get(id) else {
+            return;
+        };
         let saved = match browser.folders.read_only() {
             false => format!("“{}” is saved on this computer.", entity.name),
             true => format!(

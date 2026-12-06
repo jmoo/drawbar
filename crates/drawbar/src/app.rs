@@ -825,7 +825,8 @@ impl DrawbarApp {
     /// Let the open library go, and its assets leave the window.
     fn let_library_go(&mut self) {
         if let Some(store) = self.store.take() {
-            store.hand_over(
+            // Nothing here writes takes, so no answer to one waits on the store.
+            let _written = store.hand_over(
                 &mut self.workspace,
                 &mut self.browser,
                 &self.queue,
