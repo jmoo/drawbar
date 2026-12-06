@@ -257,15 +257,21 @@ pub struct ProgramInfo {
     /// When a piano or sample was last changed, in seconds since the Unix epoch.
     ///
     /// Confirmed on hardware: two pianos report the times Nord Sound Manager stamps on
-    /// them in a bundle. `None` for the other classes, which report `0xffffffff`.
+    /// them in a bundle. `None` where the instrument reports no time.
     pub modified: Option<u32>,
+    /// The word a `CBIN` file of this object holds as its header's `aux`.
+    ///
+    /// Confirmed on hardware: an Electro 7 reports a program's category here, and both
+    /// it and an Electro 5 a sample's category in the high half over its sub-category.
+    /// An Electro 5 reports `0xffffffff` for programs, set lists, and pianos.
+    pub aux: u32,
     /// Slot name as shown on the instrument. The file does not store it.
     pub name: String,
 }
 
 impl ProgramInfo {
     /// Offset of the name's length word, after bank, slot, body_len, format, version,
-    /// and two more words.
+    /// modified, and aux.
     const NAME_LEN_AT: usize = 28;
 
     pub fn decode(msg: &Message) -> Result<Self> {
@@ -278,7 +284,6 @@ impl ProgramInfo {
         }
         let word = |i: usize| u32::from_be_bytes(p[i..i + 4].try_into().unwrap());
 
-        // Word 24 varies for samples, so it is skipped without being checked.
         let name_len = word(Self::NAME_LEN_AT) as usize;
         let name_start = Self::NAME_LEN_AT + 4;
         let name_end = checked_end(p, name_start, name_len)?;
@@ -286,7 +291,8 @@ impl ProgramInfo {
             .trim_end()
             .to_owned();
 
-        // Trailing word, past the padding. Absent if the reply stops at the name.
+        // The reply's last word; two more sit between it and the unpadded name. Absent
+        // if the reply stops at the name.
         let crc32 = match p.len().saturating_sub(name_end) >= 4 {
             true => match word(p.len() - 4) {
                 u32::MAX => None,
@@ -301,7 +307,9 @@ impl ProgramInfo {
             format: String::from_utf8_lossy(&p[12..16]).into_owned(),
             version: word(16),
             crc32,
-            modified: Some(word(20)).filter(|&time| time != u32::MAX),
+            // An Electro 7 reports 0 for some programs: confirmed on hardware.
+            modified: Some(word(20)).filter(|&time| time != 0 && time != u32::MAX),
+            aux: word(24),
             name,
         })
     }
@@ -1533,6 +1541,51 @@ mod tests {
         assert_eq!(piano.unwrap().modified, Some(0x5e98_c95a));
         let program = decode("000000450000000c0000000a0000001f00000000000000050000000c000000796e65357000000004ffffffffffffffff00000003666f6f000000000000000021ab3d01a1ee");
         assert_eq!(program.unwrap().modified, None);
+    }
+
+    /// An `INFO` payload: bank, slot, body length, tag, version, modified, aux, the
+    /// length-prefixed name, two words, and the body's CRC-32.
+    fn info_payload(tag: &[u8; 4], modified: u32, aux: u32, name: &str) -> Vec<u8> {
+        let words = |words: &[u32]| words.iter().flat_map(|w| w.to_be_bytes()).collect();
+        let mut p: Vec<u8> = words(&[6, 9, 336]);
+        p.extend_from_slice(tag);
+        p.extend_from_slice(&words(&[4, modified, aux]));
+        p.extend_from_slice(&length_prefixed(name.len() as u32, name.as_bytes()));
+        p.extend_from_slice(&words(&[0, 0, 0x21ab_3d01]));
+        p
+    }
+
+    #[test]
+    fn object_info_reports_the_aux_word() {
+        let aux = |tag, aux| {
+            let reply = response(cmd::INFO, &info_payload(tag, 0x6a89_f433, aux, "Tine Mk"));
+            ProgramInfo::decode(&reply).unwrap().aux
+        };
+        assert_eq!(aux(b"ne5p", u32::MAX), u32::MAX);
+        assert_eq!(aux(b"ne5p", 0x2a), 0x2a);
+        assert_eq!(aux(b"nsmp", 0x000c_0001), 0x000c_0001);
+    }
+
+    #[test]
+    fn object_info_decodes_the_fields_around_the_aux_word() {
+        let reply = response(
+            cmd::INFO,
+            &info_payload(b"ne5p", 0x6a89_f433, 0x2a, "Tine Mk"),
+        );
+        let info = ProgramInfo::decode(&reply).unwrap();
+        assert_eq!(info.location, Location { bank: 6, slot: 9 });
+        assert_eq!((info.body_len, info.version), (336, 4));
+        assert_eq!(info.modified, Some(0x6a89_f433));
+        assert_eq!(info.name, "Tine Mk");
+        assert_eq!(info.crc32, Some(0x21ab_3d01));
+    }
+
+    #[test]
+    fn object_info_reads_a_modified_time_of_zero_or_all_ones_as_none() {
+        for none in [0, u32::MAX] {
+            let reply = response(cmd::INFO, &info_payload(b"ne5p", none, 0x2a, "Tine Mk"));
+            assert_eq!(ProgramInfo::decode(&reply).unwrap().modified, None);
+        }
     }
 
     /// `256 as u8` is 0, so a truncated length would claim an empty string and carry

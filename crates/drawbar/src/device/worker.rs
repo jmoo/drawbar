@@ -1360,6 +1360,7 @@ mod tests {
                 version: 4,
                 crc32: None,
                 modified: None,
+                aux: u32::MAX,
                 name: name.into(),
             })
         };
@@ -1379,6 +1380,7 @@ mod tests {
                 version: 4,
                 crc32: None,
                 modified: None,
+                aux: u32::MAX,
                 name: "Africa Split".into(),
             },
         )];
@@ -2178,7 +2180,8 @@ mod wire_tests {
         let names: Vec<&str> = held.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["drawbar-rescued-1-4 (Squabble B).ne5p"]);
         let (len, format) = device.occupant;
-        let occupant = envelope::wrap(format, at, OCCUPANT_VERSION, &occupant_body(len)).unwrap();
+        let occupant =
+            envelope::wrap(format, at, OCCUPANT_VERSION, u32::MAX, &occupant_body(len)).unwrap();
         assert!(held[0].1 == occupant, "the file is the occupant's");
         assert_eq!(dir.names(""), Vec::<String>::new(), "let go once written");
     }
@@ -2209,7 +2212,8 @@ mod wire_tests {
         let held = device.at_delete.clone().expect("a delete was sent");
         let names: Vec<&str> = held.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["drawbar-rescued-1-4 (Squabble B).ne5p"]);
-        let occupant = envelope::wrap("ne5p", at, OCCUPANT_VERSION, &occupant_body(len)).unwrap();
+        let occupant =
+            envelope::wrap("ne5p", at, OCCUPANT_VERSION, u32::MAX, &occupant_body(len)).unwrap();
         assert!(held[0].1 == occupant, "the file is the occupant's, whole");
     }
 
@@ -3336,7 +3340,7 @@ mod wire_tests {
 
     /// The file an occupant of `len` bytes at `at` is kept as: the one its read rebuilds.
     fn occupant_file(at: Location, len: u32) -> Vec<u8> {
-        envelope::wrap("npno", at, OCCUPANT_VERSION, &occupant_body(len)).unwrap()
+        envelope::wrap("npno", at, OCCUPANT_VERSION, u32::MAX, &occupant_body(len)).unwrap()
     }
 
     /// Where a test keeps occupants: a folder of its own.

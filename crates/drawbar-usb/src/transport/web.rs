@@ -81,6 +81,8 @@ pub struct WebUsbTransport {
     /// `packetSize` for [`EP_OUT`], deciding which frames need a terminating
     /// zero-length packet; see [`Transport::write`].
     out_packet: usize,
+    /// The product string from the device descriptor, if it has one.
+    product: Option<String>,
 }
 
 /// `packetSize` for the OUT endpoint of the device's vendor interface.
@@ -118,6 +120,7 @@ impl WebUsbTransport {
             )
         })?;
         Ok(Self {
+            product: device.product_name(),
             device,
             interface_number: None,
             out_packet,
@@ -176,6 +179,7 @@ impl WebUsbTransport {
             ))?;
 
         Ok(Self {
+            product: device.product_name(),
             device,
             interface_number: Some(interface_number),
             out_packet,
@@ -226,6 +230,10 @@ impl WebUsbTransport {
 }
 
 impl Transport for WebUsbTransport {
+    fn product(&self) -> Option<&str> {
+        self.product.as_deref()
+    }
+
     async fn write(&mut self, buf: &[u8]) -> Result<()> {
         // ⚠️ WebUSB reads the buffer asynchronously, and a view into growable wasm memory
         // can be invalidated, so the frame is copied.

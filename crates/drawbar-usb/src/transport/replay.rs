@@ -363,9 +363,11 @@ pub struct ReplayTransport {
     sent: Vec<Vec<u8>>,
     strictness: Strictness,
     mismatch: Option<String>,
+    product: Option<String>,
 }
 
 impl ReplayTransport {
+    /// Replay `script` as an instrument that names no product.
     pub fn new(script: Vec<Step>) -> Self {
         Self {
             script,
@@ -373,7 +375,15 @@ impl ReplayTransport {
             sent: Vec::new(),
             strictness: Strictness::Exact,
             mismatch: None,
+            product: None,
         }
+    }
+
+    /// Report `product` as the instrument's [`Transport::product`], as a script's
+    /// `device` field names it.
+    pub fn with_product(mut self, product: &str) -> Self {
+        self.product = Some(product.to_string());
+        self
     }
 
     pub fn lenient(mut self) -> Self {
@@ -411,9 +421,19 @@ impl ReplayTransport {
         self.pos
     }
 
-    /// Replay every step of a script, whatever its header declares.
+    /// Replay every step of a script, whatever its sections declare, as the instrument
+    /// its `device` field names.
     pub fn from_script(text: &str) -> Result<Self> {
-        Ok(Self::new(Script::parse(text)?.steps()))
+        Ok(Self::of(&Script::parse(text)?))
+    }
+
+    /// Replay every step of a parsed script, as the instrument its `device` field names.
+    pub fn of(script: &Script) -> Self {
+        let replay = Self::new(script.steps());
+        match &script.header.device {
+            Some(device) => replay.with_product(device),
+            None => replay,
+        }
     }
 
     /// Meet a write with the host's next step. `Ok(false)` is a frame the device did not
@@ -518,6 +538,10 @@ impl Transport for ReplayTransport {
     ) -> Result<Option<Vec<u8>>> {
         let read = self.take_in(max, true);
         self.noting(read)
+    }
+
+    fn product(&self) -> Option<&str> {
+        self.product.as_deref()
     }
 }
 

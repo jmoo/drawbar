@@ -12,20 +12,42 @@ mod scripts;
 
 use drawbar_usb::error::ErrKind;
 use drawbar_usb::transport::{ReplayTransport, Step};
-use drawbar_usb::wire::{cmd, ui, AllocationUnit, ObjectClass, Partition};
+use drawbar_usb::wire::{cmd, ui, AllocationUnit, Classes, ObjectClass, Partition};
 use drawbar_usb::{envelope, op, Error, FileSource, Location, Result, Session};
-use frames::{failed, notify, request, response, session_close, session_open, slot_args, words};
+use frames::{
+    failed, notify, request, response, session_close, session_open, session_open_at, slot_args,
+    words,
+};
 use std::io;
 
 /// The body bytes one `WRITE_DATA` carries, as Nord Sound Manager sends them.
 const CHUNK: usize = 32720;
 
-/// A unit of `bytes` for `class`'s partition.
+/// The Electro 7's partition names in table order, as its `PARTITIONS` reply lists them.
+const ELECTRO7: [&str; 10] = [
+    "Piano (Native)",
+    "Piano",
+    "Pedal (Native)",
+    "Piano Pedal",
+    "Samp Lib (Native)",
+    "Samp Lib",
+    "Program",
+    "Live",
+    "Settings",
+    "Synth Preset",
+];
+
+/// A unit of `bytes` for `class`'s partition on the Electro 5.
 fn unit(class: ObjectClass, bytes: u32) -> AllocationUnit {
+    unit_at(frames::e5_index(class), class, bytes)
+}
+
+/// A unit of `bytes` for `class`'s partition at `index`.
+fn unit_at(index: u32, class: ObjectClass, bytes: u32) -> AllocationUnit {
     let mut fields = bytes.to_be_bytes().to_vec();
     fields.resize(29, 0);
     Partition {
-        index: frames::e5_index(class),
+        index,
         name: class.label(),
         native: false,
         fields,
@@ -44,12 +66,19 @@ fn body(len: usize) -> Vec<u8> {
 /// The frames of a write's transfer, in the order hardware recordings show: the label,
 /// `BEGIN_WRITE`, each chunk with only the last acknowledged and the progress after
 /// every chunk that moves it, then `END_TRANSFER`.
-fn transfer(at: Location, tag: &[u8; 4], body: &[u8], name: &str, stamp: u32) -> Vec<Step> {
+fn transfer(
+    at: Location,
+    tag: &[u8; 4],
+    aux: u32,
+    body: &[u8],
+    name: &str,
+    stamp: u32,
+) -> Vec<Step> {
     let mut steps = vec![notify(ui::label("Downloading...").unwrap())];
     let mut begin = slot_args(at);
     begin.extend_from_slice(&words(&[body.len() as u32]));
     begin.extend_from_slice(tag);
-    begin.extend_from_slice(&words(&[stamp, u32::MAX, name.len() as u32]));
+    begin.extend_from_slice(&words(&[stamp, aux, name.len() as u32]));
     begin.extend_from_slice(name.as_bytes());
     steps.push(request(cmd::BEGIN_WRITE, &begin));
     steps.push(response(cmd::BEGIN_WRITE, &slot_args(at)));
@@ -75,16 +104,27 @@ fn transfer(at: Location, tag: &[u8; 4], body: &[u8], name: &str, stamp: u32) ->
     steps
 }
 
-/// A sample write with room to spare: `STATUS` and the transfer, inside one session.
+/// A sample write to an Electro 5 with room to spare: `STATUS` and the transfer, inside
+/// one session.
 fn sample_write(at: Location, body: &[u8], name: &str, stamp: u32) -> Vec<Step> {
-    let mut steps = session_open(ObjectClass::Sample);
-    steps.push(request(
-        cmd::STATUS,
-        &frames::e5_index(ObjectClass::Sample).to_be_bytes(),
-    ));
+    let index = frames::e5_index(ObjectClass::Sample);
+    sample_write_at(index, u32::MAX, at, body, name, stamp)
+}
+
+/// A sample write with room to spare into the partition at `index`, sending `aux`.
+fn sample_write_at(
+    index: u32,
+    aux: u32,
+    at: Location,
+    body: &[u8],
+    name: &str,
+    stamp: u32,
+) -> Vec<Step> {
+    let mut steps = session_open_at(index);
+    steps.push(request(cmd::STATUS, &index.to_be_bytes()));
     // count, free, used, dirty, spare.
     steps.push(response(cmd::STATUS, &words(&[1, 1000, 0, 0, 0])));
-    steps.extend(transfer(at, b"nsmp", body, name, stamp));
+    steps.extend(transfer(at, b"nsmp", aux, body, name, stamp));
     steps.extend(session_close());
     steps
 }
@@ -96,18 +136,32 @@ struct Run {
     exhausted: Option<String>,
 }
 
-/// Write `file` in one session over `steps`, from `source` when given, else as a slice.
+/// Write `file` to an Electro 5 that names no product, in one session over `steps`, from
+/// `source` when given, else as a slice.
 fn run(
     class: ObjectClass,
     unit: AllocationUnit,
     steps: Vec<Step>,
+    write: (Location, &str, u32),
+    file: &[u8],
+    source: Option<&mut Served>,
+) -> Run {
+    let t = ReplayTransport::new(steps);
+    run_on(t, &frames::electro5(), class, unit, write, file, source)
+}
+
+/// [`run`], over `t` and the partition table `classes`.
+fn run_on(
+    mut t: ReplayTransport,
+    classes: &Classes,
+    class: ObjectClass,
+    unit: AllocationUnit,
     (at, name, stamp): (Location, &str, u32),
     file: &[u8],
     source: Option<&mut Served>,
 ) -> Run {
-    let mut t = ReplayTransport::new(steps);
     let result = pollster::block_on(async {
-        let mut s = Session::open(&mut t, &frames::electro5(), class)
+        let mut s = Session::open(&mut t, classes, class)
             .await
             .unwrap()
             .allow_destructive_writes();
@@ -235,7 +289,7 @@ fn the_recorded_put_sends_the_recorded_frames_from_a_source() {
 fn a_body_of_many_chunks_streams_a_chunk_at_a_time() {
     let at = Location { bank: 0, slot: 41 };
     let body = body(40 * CHUNK + 1234);
-    let file = envelope::wrap("nsmp", at, 1, &body).unwrap();
+    let file = envelope::wrap("nsmp", at, 1, u32::MAX, &body).unwrap();
     let write = (at, "Long", 1_787_522_949);
     let steps = sample_write(at, &body, write.1, write.2);
     let unit = unit(ObjectClass::Sample, 131_064);
@@ -276,11 +330,70 @@ fn a_body_of_many_chunks_streams_a_chunk_at_a_time() {
     );
 }
 
+#[test]
+fn a_program_write_sends_the_aux_word_its_file_holds() {
+    let at = Location { bank: 2, slot: 5 };
+    let body = body(10);
+    let file = envelope::wrap("ne5p", at, 4, 0x2a, &body).unwrap();
+    let write = (at, "Filed", 1_787_428_287);
+    let mut steps = session_open(ObjectClass::Program);
+    steps.extend(transfer(at, b"ne5p", 0x2a, &body, write.1, write.2));
+    steps.extend(session_close());
+
+    let unit = unit(ObjectClass::Program, 1);
+    let r = run(ObjectClass::Program, unit, steps, write, &file, None);
+    r.result.expect("the write completes");
+    assert_eq!(r.exhausted, None);
+}
+
+#[test]
+fn a_sample_write_sends_all_ones_whatever_aux_word_its_file_holds() {
+    let at = Location { bank: 0, slot: 41 };
+    let body = body(10);
+    let file = envelope::wrap("nsmp", at, 1, 0x000c_0001, &body).unwrap();
+    let write = (at, "Filed", 1_787_522_949);
+    let unit = unit(ObjectClass::Sample, 131_064);
+
+    for product in [None, Some("Nord Electro 5"), Some("Nord Stage 4")] {
+        let steps = sample_write(at, &body, write.1, write.2);
+        let t = ReplayTransport::new(steps);
+        let t = match product {
+            Some(product) => t.with_product(product),
+            None => t,
+        };
+        let classes = frames::electro5();
+        let r = run_on(t, &classes, ObjectClass::Sample, unit, write, &file, None);
+        r.result.expect("the write completes");
+        assert_eq!(r.exhausted, None, "{product:?}");
+    }
+}
+
+/// Nord Sound Manager's one recorded sample write to an Electro 7 sent the word the
+/// sample's file holds at `0x10`, into the sample partition at index 5.
+#[test]
+fn an_electro_7_sample_write_sends_the_aux_word_its_file_holds() {
+    let index = 5;
+    let at = Location { bank: 0, slot: 5 };
+    let body = body(10);
+    let write = (at, "Filed", 1_787_522_949);
+    let classes = Classes::of(&frames::partitions(&ELECTRO7));
+    let unit = unit_at(index, ObjectClass::Sample, 131_064);
+
+    for aux in [0x0003_0000, 0x000c_0001, u32::MAX] {
+        let file = envelope::wrap("nsmp", at, 1, aux, &body).unwrap();
+        let steps = sample_write_at(index, aux, at, &body, write.1, write.2);
+        let t = ReplayTransport::new(steps).with_product("Nord Electro 7");
+        let r = run_on(t, &classes, ObjectClass::Sample, unit, write, &file, None);
+        r.result.expect("the write completes");
+        assert_eq!(r.exhausted, None, "{aux:#010x}");
+    }
+}
+
 /// A transfer of three chunks to program 3:6.
 fn three_chunks() -> (Vec<u8>, Vec<u8>, (Location, &'static str, u32)) {
     let at = Location { bank: 2, slot: 5 };
     let body = body(2 * CHUNK + 10);
-    let file = envelope::wrap("ne5p", at, 4, &body).unwrap();
+    let file = envelope::wrap("ne5p", at, 4, u32::MAX, &body).unwrap();
     (body, file, (at, "Three", 1_787_428_287))
 }
 
@@ -290,7 +403,7 @@ fn three_chunks() -> (Vec<u8>, Vec<u8>, (Location, &'static str, u32)) {
 fn a_source_failing_mid_transfer_is_cleaned_up_as_a_failed_send_is() {
     let (body, file, write) = three_chunks();
     let unit = unit(ObjectClass::Program, 1);
-    let sent = transfer(write.0, b"ne5p", &body, write.1, write.2);
+    let sent = transfer(write.0, b"ne5p", u32::MAX, &body, write.1, write.2);
     // The label, BEGIN_WRITE and its reply, the first chunk and its progress.
     let before = |tail: Vec<Step>| -> Vec<Step> {
         let mut steps = session_open(ObjectClass::Program);
@@ -381,7 +494,7 @@ fn a_file_that_changes_during_the_send_withholds_its_last_chunk() {
     let (body, file, write) = three_chunks();
     let mut changed = body.clone();
     changed[CHUNK] ^= 0xff;
-    let sent = transfer(write.0, b"ne5p", &changed, write.1, write.2);
+    let sent = transfer(write.0, b"ne5p", u32::MAX, &changed, write.1, write.2);
     // Through the second chunk, as changed, and its progress.
     let mut steps = session_open(ObjectClass::Program);
     steps.extend(sent[..7].iter().cloned());
