@@ -15,7 +15,7 @@ use super::act::{spare_slot, Act, Bulk, LOAD_ON_INSTRUMENT, SYNC};
 use super::drag::{kinds_present, qualifier, Item, Kept, Kind, Onto};
 use super::row::{row, Cells, Drawn, STEP};
 use super::{Ask, Browser, Click, Verb};
-use crate::device::{occupancy, read_only, Device, DeviceState};
+use crate::device::{read_only, Device, DeviceState};
 use crate::filter::{Filter, Narrow, Place, State};
 use crate::folders::{Folder, Folders, SHOW_HIDDEN_FILES};
 use crate::icon::Glyph;
@@ -1427,11 +1427,6 @@ impl Browser {
         let Some(product) = device.state.product().map(str::to_string) else {
             return;
         };
-        let held = occupancy(
-            ObjectClass::Program,
-            &device.state.inventory,
-            device.state.allocation_unit(ObjectClass::Program),
-        );
         let drawn = row(
             ui,
             filter.on(Narrow::Place(Place::Keyboard)),
@@ -1441,7 +1436,6 @@ impl Browser {
                 glyph: Some(Glyph::Keyboard),
                 name: &product,
                 dot: Some((crate::app::good(ui.visuals()), "attached")),
-                count: held,
                 ..Cells::default()
             },
         );
@@ -1496,18 +1490,13 @@ impl Browser {
         acts: &mut Vec<Act>,
     ) {
         let open = self.open.contains(&Branch::Class(class));
-        let progress = device.state.scan.progress(class);
-        let count = match progress {
-            Some(p) if p.running => Some(match p.total {
-                Some(total) => format!("{} of {total}", p.done + 1),
+        let reading = device.state.scan.progress(class);
+        let count = reading
+            .filter(|read| read.running)
+            .map(|read| match read.total {
+                Some(total) => format!("{} of {total}", read.done + 1),
                 None => "reading…".to_string(),
-            }),
-            _ => occupancy(
-                class,
-                &device.state.inventory,
-                device.state.allocation_unit(class),
-            ),
-        };
+            });
         let drawn = row(
             ui,
             false,
@@ -2291,6 +2280,55 @@ mod tests {
             });
         }
         assert_eq!(browser.folders.censuses.get(), 1);
+    }
+
+    #[test]
+    fn an_instrument_folder_says_how_far_its_read_is_and_never_how_full_it_is() {
+        let Bench {
+            ctx,
+            mut browser,
+            workspace,
+            mut device,
+            queue,
+            ..
+        } = Bench::new();
+        let class = ObjectClass::Program;
+        device.pretend_attached();
+        device.pretend_partitions(&crate::device::ELECTRO5);
+        device.state.inventory.push(drawbar_usb::wire::Status {
+            class,
+            count: 26,
+            free: 374 * 141,
+            used: 26 * 141,
+            dirty: 0,
+            spare: 0,
+        });
+        let room = crate::device::occupancy(class, &device.state.inventory, None);
+        assert_eq!(room.as_deref(), Some("26/400"));
+        let mut said = |device: &Device| {
+            let output = testing::run(&ctx, egui::RawInput::default(), |ctx| {
+                egui::SidePanel::left("browser")
+                    .exact_width(crate::shell::BROWSER)
+                    .show(ctx, |ui| {
+                        browser.ui(ui, &workspace, device, &queue, &Filter::default());
+                    });
+            });
+            words(&output)
+        };
+
+        device.state.scan.start(class);
+        device.state.scan.expect(class, Some(8));
+        device.state.scan.bank(class, 2);
+        let reading = said(&device);
+        assert!(reading.contains(&"3 of 8".to_string()), "{reading:?}");
+
+        device.state.scan.take();
+        device.state.scan.finished(class);
+        let read = said(&device);
+        assert!(read.contains(&"Programs".to_string()), "{read:?}");
+        let counts = ["3 of 8", "26/400"];
+        let counted = read.iter().find(|word| counts.contains(&word.as_str()));
+        assert_eq!(counted, None, "{read:?}");
     }
 
     /// A file not read yet is a row under its own name that says it is being read, and

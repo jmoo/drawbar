@@ -103,7 +103,6 @@ const SMALL: f32 = 12.0;
 const NAME: f32 = 13.0;
 const TEXT: f32 = 12.0;
 const MONO: f32 = 11.5;
-const READOUT: f32 = 10.5;
 
 /// The gap between two columns of a list.
 const LIST_GAP: f32 = 12.0;
@@ -322,16 +321,6 @@ fn ago(seconds: f64) -> String {
 /// button reads it again.
 fn switcher(ui: &mut egui::Ui, device: &Device, on: ObjectClass, acts: &mut Vec<Act>) {
     let classes = device.state.classes();
-    let rooms: Vec<Option<String>> = classes
-        .iter()
-        .map(|class| {
-            occupancy(
-                *class,
-                &device.state.inventory,
-                device.state.allocation_unit(*class),
-            )
-        })
-        .collect();
     let canvas = crate::app::canvas(ui.visuals());
     band(ui, |ui| {
         egui::Frame::new()
@@ -341,17 +330,11 @@ fn switcher(ui: &mut egui::Ui, device: &Device, on: ObjectClass, acts: &mut Vec<
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::splat(TRACK_GAP);
-                    for (class, room) in classes.iter().zip(&rooms) {
-                        let picked = segment(
-                            ui,
-                            Kind::from_class(*class).glyph(),
-                            device.state.folder_name(*class),
-                            room.as_deref(),
-                            *class == on,
-                        )
-                        .clicked();
-                        if picked {
-                            acts.push(Act::ShowClass(*class));
+                    for class in classes {
+                        let glyph = Kind::from_class(class).glyph();
+                        let word = device.state.folder_name(class);
+                        if segment(ui, glyph, word, class == on).clicked() {
+                            acts.push(Act::ShowClass(class));
                         }
                     }
                 });
@@ -359,15 +342,9 @@ fn switcher(ui: &mut egui::Ui, device: &Device, on: ObjectClass, acts: &mut Vec<
     });
 }
 
-/// One segment of the switcher: a glyph, a word, and an optional monospace readout after
-/// it. The shown folder's segment is raised off the track.
-fn segment(
-    ui: &mut egui::Ui,
-    glyph: Glyph,
-    word: &str,
-    readout: Option<&str>,
-    on: bool,
-) -> egui::Response {
+/// One segment of the switcher: a glyph and a word. The shown folder's segment is raised
+/// off the track.
+fn segment(ui: &mut egui::Ui, glyph: Glyph, word: &str, on: bool) -> egui::Response {
     let visuals = ui.visuals().clone();
     let painter = ui.painter().clone();
     let word = painter.layout_no_wrap(
@@ -375,15 +352,7 @@ fn segment(
         ui_text().resolve(ui.style()),
         egui::Color32::PLACEHOLDER,
     );
-    let readout = readout.map(|held| {
-        painter.layout_no_wrap(
-            held.to_string(),
-            egui::FontId::monospace(READOUT),
-            egui::Color32::PLACEHOLDER,
-        )
-    });
-    let counted = readout.as_ref().map_or(0.0, |held| GAP + held.size().x);
-    let width = SEGMENT_PAD + GLYPH + GAP + word.size().x + counted + SEGMENT_PAD;
+    let width = SEGMENT_PAD + GLYPH + GAP + word.size().x + SEGMENT_PAD;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, SEGMENT), egui::Sense::click());
 
     let ink = match (on, response.hovered()) {
@@ -412,22 +381,11 @@ fn segment(
         ink,
     );
     x += GLYPH + GAP;
-    let word_width = word.size().x;
     painter.galley(
         egui::pos2(x, rect.center().y - word.size().y / 2.0),
         word,
         ink,
     );
-    if let Some(readout) = readout {
-        painter.galley(
-            egui::pos2(
-                x + word_width + GAP,
-                rect.center().y - readout.size().y / 2.0,
-            ),
-            readout,
-            ink.gamma_multiply(0.75),
-        );
-    }
     response
 }
 
@@ -1189,6 +1147,20 @@ mod tests {
             asked,
             "the click asked the instrument for nothing"
         );
+    }
+
+    #[test]
+    fn the_switcher_names_each_folder_without_how_full_it_is() {
+        let mut bench = bench();
+        let mut keyboard = Keyboard::default();
+        bench.tabs.show(Spot::Keyboard);
+        bench.tabs.keyboard_on(ObjectClass::Program);
+        let room = occupancy(ObjectClass::Sample, &bench.device.state.inventory, None);
+        assert_eq!(room.as_deref(), Some("84 items"));
+
+        let said = testing::words(&draw(900.0, Vec::new(), &mut keyboard, &mut bench));
+        assert!(said.contains(&"Samples".to_string()), "{said:?}");
+        assert!(!said.contains(&"84 items".to_string()), "{said:?}");
     }
 
     /// A click on a bank's square shows that bank's slots in the map.
