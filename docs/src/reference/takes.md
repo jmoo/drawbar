@@ -142,3 +142,41 @@ Audio after a loop's end is not used, and the loop's last four samples are repla
 by the four just before its start, which a seamless loop already has. A loop is
 exact in a WAV at 35,002 Hz. At any other rate its ends move to the nearest frame of
 the resampled audio.
+
+## Sessions
+
+A folder is a session when at least one WAV directly in it states a shape
+(`shape=` in its settings) and every WAV that states one states the same. Its
+WAVs are the ones that state it. **New ▸ Piano library…**, **Add** and
+`drawbar-cli piano prep` write the shape, with the category and, for one note
+per WAV, the one-note floor. As a library opens, drawbar reads each WAV's
+headers and settings, not its audio, to find the sessions.
+
+File names are read only by **New**, to propose each WAV's note: where every
+name ends in a note name, that note, the row flagged where the pitch reads
+another; where the names number the notes in order, a pitch that strays from the
+series is put back on it; and finished strokes are named as their stroke. After that, notes come
+from the hits. The overview orders WAVs by the lowest note they mark, then its
+loudest layer; WAVs marking none come last, in folder order.
+
+**Detect** plans every WAV of the session but marks only those with no hits.
+Marked WAVs keep their hits; an unmarked WAV becomes another layer of their
+notes, placed by its level. With one note per WAV a marked WAV counts as the
+note it marks; with one WAV per layer each WAV's level is measured first.
+A new layer takes a value between its louder and softer neighbors; where none
+is free, every layer of that note takes a new value in loudness order, which
+changes only the marked WAVs' labels. Finished strokes are marked as their names
+say. **Detect again** runs on the selected WAV alone, and clears its hits where
+it finds none.
+
+**Detect** and **Add** write each changed WAV's marks and settings into its file
+at once, rewriting the chunks around its audio, as one change that one **Undo**
+takes back. Where one of those WAVs holds unsaved edits, is being saved or moved,
+or changed on disk, nothing is written, and the WAVs are named under the
+session's buttons. Where the library stops answering before the write is done,
+its WAVs are named as possibly not written, and read again.
+
+A build reads each WAV three times, one at a time: its marks, which are checked
+for strokes two WAVs share before anything else is read; its strokes measured,
+which sets every stroke's layer value, gain and release balance; and its strokes
+cut and coded. It keeps only the coded strokes between WAVs.

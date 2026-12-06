@@ -64,22 +64,22 @@ Format 5.x trims in whole decibels.
 
 ## A new library
 
-Use this route when you have **one WAV per stroke**. If you recorded several
-notes into one long WAV, start with
-[Make a piano from a recording](recording.md) instead. Takes build on their
-own, not together with one-stroke WAVs.
+To build from **one WAV per stroke**, named like `060-b0-l00.wav` for middle C,
+attack, loudest layer:
 
-1. Choose **New ▸ Piano library (.npno)…** and select your WAVs. Use 16-bit
-   PCM, mono or stereo, at any sample rate.
-2. Enter a **Name** and **Category**.
-3. For each WAV, choose its root, its bank (attack, pedal resonance or
-   release) and its layer. A filename such as `060-b0-l00.wav` fills in middle
-   C, attack and the loudest layer.
-4. For a sustained organ or pad, choose **Hybrid**, then open **Advanced** and
-   select **Don't decay long notes**. For a piano, leave the box clear so the
-   sound fades as you hold the key.
-5. Choose **Create**. Check the key map and the roots.
-6. [Choose a slot and sync](sending.md#sync).
+1. Choose **New ▸ Piano library…** and drop your WAVs on the window, or choose
+   **Choose WAVs…**. drawbar reads them as **Finished strokes**.
+2. Enter a **Name** and **Category**, then choose **Create**. drawbar copies
+   the WAVs into a new folder, the session, each marked as the stroke its name
+   says, and opens it.
+3. Choose **Build piano library…** in the inspector's **Build** card. For a
+   sustained organ or pad, choose **Hybrid** and select **Don't decay long
+   notes**. For a piano, leave it clear so the sound fades as you hold the key.
+4. Choose **Build**. Check the key map and the roots.
+5. [Choose a slot and sync](sending.md#sync).
+
+For one long recording, or one WAV per note struck, start with
+[Make a piano from a recording](recording.md).
 
 <details>
 <summary>Loops and releases</summary>
@@ -97,7 +97,7 @@ by then. Release WAVs cannot loop.
 <summary>Format</summary>
 
 A new library uses format 6.x. If your keyboard needs 5.x, choose it under
-**Advanced ▸ Format**.
+**Format** when you build.
 
 </details>
 

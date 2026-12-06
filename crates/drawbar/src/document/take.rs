@@ -72,8 +72,6 @@ pub struct Boxed {
     pub frames: Range<u32>,
     pub hit: Option<Hit>,
     pub text: String,
-    /// The labels of the regions inside, as the file holds them.
-    pub labels: Vec<String>,
 }
 
 /// The regions and loops a take's file marks.
@@ -94,6 +92,31 @@ pub(super) fn layer(tag: LayerTag) -> String {
     match tag {
         LayerTag::Value(value) => format!("v{value:02}"),
         LayerTag::Index(index) => format!("l{index:02}"),
+    }
+}
+
+/// The number in a layer's name, `22` of `v22`, whichever kind it is.
+pub(super) fn layer_number(tag: LayerTag) -> u8 {
+    match tag {
+        LayerTag::Value(number) | LayerTag::Index(number) => number,
+    }
+}
+
+/// A hit's note and layer in words: `Note A3 · layer 22 (00 is the loudest)`.
+fn hit_told((root, tag): Hit) -> String {
+    format!(
+        "Note {} · layer {:02} (00 is the loudest)",
+        note::name(root),
+        layer_number(tag)
+    )
+}
+
+/// What a box says on hover: its hit's note and layer, or else its label as the file
+/// holds it, which is its text.
+fn told(boxed: &Boxed) -> String {
+    match boxed.hit {
+        Some(hit) => hit_told(hit),
+        None => boxed.text.clone(),
     }
 }
 
@@ -179,6 +202,22 @@ impl Marked {
         )
     }
 
+    /// Whether it marks `hit`'s attack, which makes the hit its own: a release or a fade
+    /// may sit in another WAV of the session.
+    pub fn attacks(&self, hit: Hit) -> bool {
+        (self.regions.iter()).any(|mark| mark.hit == Some(hit) && mark.part == Part::Attack)
+    }
+
+    /// The hits it marks a release of, in take order.
+    pub fn releases(&self) -> Vec<Hit> {
+        let mut hits: Vec<Hit> = (self.regions.iter())
+            .filter(|mark| mark.part == Part::Release)
+            .filter_map(|mark| mark.hit)
+            .collect();
+        hits.dedup();
+        hits
+    }
+
     /// Its hits in take order, as the lane boxes them.
     pub fn order(&self) -> Vec<Hit> {
         self.boxes().iter().filter_map(|boxed| boxed.hit).collect()
@@ -196,7 +235,6 @@ impl Marked {
                 Some(boxed) => {
                     boxed.frames = boxed.frames.start.min(mark.frames.start)
                         ..boxed.frames.end.max(mark.frames.end);
-                    boxed.labels.push(mark.label.clone());
                     if boxed.text.is_empty() {
                         boxed.text = mark.text.clone();
                     }
@@ -205,12 +243,15 @@ impl Marked {
                     frames: mark.frames.clone(),
                     hit: mark.hit,
                     text: mark.text.clone(),
-                    labels: vec![mark.label.clone()],
                 }),
             }
         }
         for boxed in boxes.iter_mut().filter(|boxed| boxed.text.is_empty()) {
-            boxed.text = boxed.labels[0].clone();
+            let first =
+                (self.regions.iter()).find(|mark| boxed.hit.is_some() && mark.hit == boxed.hit);
+            if let Some(first) = first {
+                boxed.text = first.label.clone();
+            }
         }
         boxes.sort_by_key(|boxed| boxed.frames.start);
         boxes
@@ -242,6 +283,11 @@ fn peak(samples: &[f32]) -> f32 {
     samples.iter().fold(0.0, |peak: f32, s| peak.max(s.abs()))
 }
 
+/// The loudest of `peaks`, each a level from 0 up already.
+fn peak_of(peaks: &[f32]) -> f32 {
+    peaks.iter().copied().fold(0.0, f32::max)
+}
+
 impl Summary {
     pub fn of(audio: &Audio) -> Summary {
         let channels = usize::from(audio.channels.max(1));
@@ -253,6 +299,13 @@ impl Summary {
     /// The take's loudest peak, which tops its lanes.
     pub fn loudest(&self) -> f32 {
         self.blocks.iter().copied().fold(0.0, f32::max)
+    }
+
+    /// The loudest peak of the blocks `frames` falls in, nothing past the take's end.
+    pub(super) fn peak_over(&self, frames: Range<usize>) -> f32 {
+        let last = (frames.end.max(frames.start + 1) - 1) / BLOCK;
+        let blocks = &self.blocks[(frames.start / BLOCK).min(self.blocks.len())..];
+        peak_of(&blocks[..(last + 1 - frames.start / BLOCK).min(blocks.len())])
     }
 }
 
@@ -295,6 +348,42 @@ pub(super) fn levels(
         .collect()
 }
 
+/// What a lane is drawn from: a take's audio, or the outlines of a session's WAVs.
+pub trait Source {
+    /// Its frames per second.
+    fn rate(&self) -> u32;
+    /// How many frames long it is.
+    fn frames(&self) -> usize;
+    /// Its loudest peak, which tops the lane.
+    fn loudest(&self) -> f32;
+    /// Its peak level in each of `columns` over `frames`.
+    fn levels(&self, frames: Range<usize>, columns: usize) -> Lane;
+}
+
+/// A take's audio and its [`Summary`], as a lane draws them.
+pub struct Heard<'a> {
+    pub audio: &'a Audio,
+    pub summary: &'a Summary,
+}
+
+impl Source for Heard<'_> {
+    fn rate(&self) -> u32 {
+        self.audio.rate
+    }
+
+    fn frames(&self) -> usize {
+        self.audio.frames()
+    }
+
+    fn loudest(&self) -> f32 {
+        self.summary.loudest()
+    }
+
+    fn levels(&self, frames: Range<usize>, columns: usize) -> Lane {
+        levels(self.audio, self.summary, frames, columns)
+    }
+}
+
 /// The levels last drawn, and the columns and frames they were taken over.
 #[derive(Default)]
 pub struct Drawn {
@@ -305,14 +394,13 @@ pub struct Drawn {
 impl Drawn {
     pub(super) fn lane(
         &mut self,
-        audio: &Audio,
-        summary: &Summary,
+        source: &impl Source,
         frames: Range<usize>,
         columns: usize,
     ) -> &[f32] {
         let key = (columns, frames.clone());
         if self.key.as_ref() != Some(&key) {
-            self.lane = levels(audio, summary, frames, columns);
+            self.lane = source.levels(frames, columns);
             self.key = Some(key);
         }
         &self.lane
@@ -333,6 +421,8 @@ pub struct View {
     grab: Option<f64>,
     /// How far from linear toward log the lane's scale is drawn, in steps.
     pub depth: i8,
+    /// The narrowest span it zooms to, in seconds: [`NARROWEST`] where none is set.
+    pub narrowest: Option<f64>,
 }
 
 impl View {
@@ -344,7 +434,7 @@ impl View {
     /// Show `from` to `to`, held to the take and to the narrowest span, of a take of
     /// `total` frames at `rate`.
     fn show(&mut self, from: f64, to: f64, total: f64, rate: f64) {
-        let span = held(from, to, total, rate, NARROWEST);
+        let span = held(from, to, total, rate, self.narrowest.unwrap_or(NARROWEST));
         self.span = (span.end - span.start < total).then_some(span);
     }
 
@@ -409,10 +499,13 @@ pub(super) fn panned(shown: &Range<f64>, dx: f32, width: f32) -> Range<f64> {
     shown.start + shift..shown.end + shift
 }
 
-/// `m:ss`, or `m:ss.s` to `decimals`.
+/// `m:ss`, or `m:ss.s` to `decimals`, rounded first, so a time rounding up to a minute
+/// reads as it; none before 0:00.
 pub(super) fn clock(seconds: f64, decimals: usize) -> String {
-    let minutes = (seconds / 60.0).floor();
-    let rest = seconds - minutes * 60.0;
+    let scale = 10f64.powi(i32::try_from(decimals).unwrap_or(i32::MAX));
+    let steps = (seconds.max(0.0) * scale).round();
+    let minutes = (steps / (60.0 * scale)).floor();
+    let rest = (steps - minutes * 60.0 * scale) / scale;
     let width = match decimals {
         0 => 2,
         _ => 3 + decimals,
@@ -469,25 +562,41 @@ pub const ZOOM_OUT: &str = "Zoom out";
 pub const WHOLE: &str = "Whole file";
 
 /// Draw the take's lane: its caption, legend and zoom, the waveform with the marks over
-/// it, the times under it, and a scroll bar while zoomed.
+/// it, the times under it, and a scroll bar while zoomed. `recordings` names the
+/// stretches of the lane over it, as an overview names its WAVs.
 pub fn ui(
     ui: &mut egui::Ui,
-    audio: &Audio,
-    summary: &Summary,
+    source: &impl Source,
     drawn: &mut Drawn,
     marked: &Result<Marked, String>,
     view: &mut View,
+    recordings: &[(Range<u32>, String)],
 ) {
-    let rate = f64::from(audio.rate.max(1));
-    let channels = usize::from(audio.channels.max(1));
-    let total = (audio.samples.len() / channels) as f64;
+    ui_faded(ui, "Take", source, drawn, marked, view, recordings, &[]);
+}
+
+/// As [`ui`], captioned `caption`, with the frames of `faded` drawn faded: an
+/// overview's WAVs other than the one picked.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ui_faded(
+    ui: &mut egui::Ui,
+    caption: &str,
+    source: &impl Source,
+    drawn: &mut Drawn,
+    marked: &Result<Marked, String>,
+    view: &mut View,
+    recordings: &[(Range<u32>, String)],
+    faded: &[Range<u32>],
+) {
+    let rate = f64::from(source.rate().max(1));
+    let total = source.frames() as f64;
     let none = Marked::default();
     let marks = marked.as_ref().unwrap_or(&none);
     let boxes = marks.boxes();
     let shown = view.shown(total);
 
     ui.horizontal_wrapped(|ui| {
-        ui.label(crate::panel::caps("Take"));
+        ui.label(crate::panel::caps(caption));
         let step = step((shown.end - shown.start) / rate);
         let places = decimals(step);
         ui.label(
@@ -533,11 +642,17 @@ pub fn ui(
 
     let shown = view.shown(total);
     let width = lane_width(ui);
+    if !recordings.is_empty() {
+        names(ui, recordings, marks, &shown, width);
+    }
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(width, HEIGHT), egui::Sense::click_and_drag());
+    // The take starts a gutter in from the lane's edge, so a short hit at its very
+    // start can be clicked.
+    let plot = plotted(rect);
     let span = (shown.end - shown.start).max(1.0);
-    let x = |frame: f64| rect.left() + ((frame - shown.start) / span) as f32 * rect.width();
-    let frame_at = |at: f32| shown.start + f64::from((at - rect.left()) / rect.width()) * span;
+    let x = |frame: f64| plot.left() + ((frame - shown.start) / span) as f32 * plot.width();
+    let frame_at = |at: f32| shown.start + f64::from((at - plot.left()) / plot.width()) * span;
     let under = |at: egui::Pos2| {
         let frame = frame_at(at.x);
         boxes.iter().find(|boxed| {
@@ -545,7 +660,7 @@ pub fn ui(
         })
     };
     if response.dragged() && response.drag_delta().x != 0.0 {
-        let moved = panned(&shown, response.drag_delta().x, rect.width());
+        let moved = panned(&shown, response.drag_delta().x, plot.width());
         view.show(moved.start, moved.end, total, rate);
     }
     if response.clicked() {
@@ -560,9 +675,7 @@ pub fn ui(
         }
     }
     if let Some(boxed) = response.hover_pos().and_then(under) {
-        response
-            .clone()
-            .on_hover_text_at_pointer(boxed.labels.join("\n"));
+        response.clone().on_hover_text_at_pointer(told(boxed));
     }
 
     let visuals = ui.visuals().clone();
@@ -595,13 +708,13 @@ pub fn ui(
         painter.rect_filled(at(boxed), 2.0, fill);
     }
 
-    let columns = (rect.width() * ui.ctx().pixels_per_point()).round() as usize;
+    let columns = (plot.width() * ui.ctx().pixels_per_point()).round() as usize;
     let frames = shown.start.floor() as usize..shown.end.ceil() as usize;
-    level(
+    let names = level(
         &painter,
-        rect,
-        drawn.lane(audio, summary, frames, columns),
-        summary.loudest(),
+        plot,
+        drawn.lane(source, frames, columns),
+        source.loudest(),
         view.depth,
     );
 
@@ -609,7 +722,7 @@ pub fn ui(
         // A picked hit is outlined in the body text color, not the accent: the accent
         // is the loop's.
         let edge = match picked(boxed) {
-            true => egui::Stroke::new(2.0_f32, visuals.text_color()),
+            true => egui::Stroke::new(3.0_f32, visuals.text_color()),
             false => egui::Stroke::new(1.0_f32, ink(part(boxed), &visuals)),
         };
         let at = at(boxed);
@@ -632,6 +745,14 @@ pub fn ui(
             );
         }
     }
+    for frames in faded {
+        let (left, right) = (x(f64::from(frames.start)), x(f64::from(frames.end)));
+        if right > rect.left() && left < rect.right() {
+            let over = egui::Rect::from_x_y_ranges(left..=right, rect.y_range());
+            painter.rect_filled(over, 0.0, visuals.extreme_bg_color.gamma_multiply(0.35));
+        }
+    }
+    scale(&painter, rect, &names);
     painter.rect_stroke(
         rect,
         2.0,
@@ -640,7 +761,7 @@ pub fn ui(
     );
     depth(ui, rect, &mut view.depth);
 
-    times(ui, rect, shown.clone(), rate);
+    times(ui, plot, shown.clone(), rate);
 
     if view.span.is_some() {
         scroll(ui, view, total, rate);
@@ -724,20 +845,89 @@ pub(super) fn depth(ui: &mut egui::Ui, rect: egui::Rect, depth: &mut i8) {
     );
 }
 
+/// How far in from a lane's left edge its take starts, in points: room for the scale's
+/// labels, drawn at the edge, so a hit at the take's very start is seen whole and can be
+/// clicked.
+const LEAD_IN: f32 = 44.0;
+
+/// Where in a lane drawn in `rect` the take is drawn: all of it but the [`LEAD_IN`].
+fn plotted(rect: egui::Rect) -> egui::Rect {
+    rect.with_min_x(rect.left() + LEAD_IN.min(rect.width() / 4.0))
+}
+
+/// The height of the strip of recording names over a long view's lane, in points.
+const NAMES: f32 = 16.0;
+
+/// The names of the recordings a session's long view joins, each over its
+/// stretch of the lane `shown`, `width` wide: cut to fit, whole on hover, and in the weak
+/// color where the recording marks no hit, so a WAV left out stands out.
+fn names(
+    ui: &mut egui::Ui,
+    recordings: &[(Range<u32>, String)],
+    marks: &Marked,
+    shown: &Range<f64>,
+    width: f32,
+) {
+    let (strip, response) = ui.allocate_exact_size(egui::vec2(width, NAMES), egui::Sense::hover());
+    let strip = plotted(strip);
+    let span = (shown.end - shown.start).max(1.0);
+    let x = |frame: f64| strip.left() + ((frame - shown.start) / span) as f32 * strip.width();
+    let visuals = ui.visuals().clone();
+    let painter = ui.painter_at(strip);
+    let mut hovered = None;
+    for (frames, path) in recordings {
+        if f64::from(frames.end) <= shown.start || f64::from(frames.start) >= shown.end {
+            continue;
+        }
+        let cell = egui::Rect::from_min_max(
+            egui::pos2(x(f64::from(frames.start)).max(strip.left()), strip.top()),
+            egui::pos2(x(f64::from(frames.end)).min(strip.right()), strip.bottom()),
+        );
+        let marked = (marks.regions.iter())
+            .any(|mark| mark.hit.is_some() && frames.contains(&mark.frames.start));
+        let ink = match marked {
+            true => visuals.text_color(),
+            false => visuals.weak_text_color(),
+        };
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        painter.vline(
+            cell.left(),
+            cell.y_range(),
+            egui::Stroke::new(1.0_f32, app::unlit(&visuals)),
+        );
+        painter
+            .with_clip_rect(cell.shrink2(egui::vec2(2.0, 0.0)))
+            .text(
+                cell.left_center() + egui::vec2(3.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                name,
+                egui::FontId::proportional(SMALL_TEXT),
+                ink,
+            );
+        if response.hover_pos().is_some_and(|at| cell.contains(at)) {
+            hovered = Some(name.to_string());
+        }
+    }
+    if let Some(name) = hovered {
+        response.on_hover_text_at_pointer(name);
+    }
+}
+
 /// The least room between two of a lane's named levels, in points.
 const LINES_APART: f32 = 14.0;
 
 /// The take's level across `rect` in the body text color, rising from a baseline along
 /// its bottom on a scale `depth` steps from linear, topped by the take's `loudest` peak,
-/// with a line at levels of full scale every 6 dB, as many as have room, named, so a
-/// scale more log is not taken for a gain.
+/// with a line at levels of full scale every 6 dB, as many as have room, so a scale more
+/// log is not taken for a gain. Gives each line's height and name, which the caller
+/// draws with [`scale`] once everything else in the lane is drawn.
 pub(super) fn level(
     painter: &egui::Painter,
     rect: egui::Rect,
     lane: &[f32],
     loudest: f32,
     depth: i8,
-) {
+) -> Vec<(f32, String)> {
     let visuals = painter.ctx().style().visuals.clone();
     let ink = visuals.text_color();
     let base = rect.bottom() - 1.0;
@@ -747,7 +937,7 @@ pub(super) fn level(
         egui::Stroke::new(1.0_f32, app::unlit(&visuals)),
     );
     if lane.is_empty() {
-        return;
+        return Vec::new();
     }
     let column = (rect.width() / lane.len() as f32).max(1.0);
     let room = rect.height() - 2.0;
@@ -764,8 +954,9 @@ pub(super) fn level(
         );
     }
     if loudest <= 0.0 {
-        return;
+        return Vec::new();
     }
+    let mut names = Vec::new();
     let top_db = 20.0 * loudest.log10();
     let caption = app::caption(&visuals);
     let mut line = (top_db / 6.0).floor() * 6.0;
@@ -785,13 +976,32 @@ pub(super) fn level(
             y,
             egui::Stroke::new(1.0_f32, caption.gamma_multiply(0.35)),
         );
-        painter.text(
-            egui::pos2(rect.left() + 3.0, y - 1.0),
-            egui::Align2::LEFT_BOTTOM,
-            format!("{:.0} dB", line + 6.0),
+        names.push((y, format!("{:.0} dB", line + 6.0)));
+    }
+    names
+}
+
+/// The names of a lane's levels, as [`level`] gave them, at its left edge, each on a
+/// plate of the lane's own background.
+///
+/// ⚠️ Drawn last: a region's name scrolled to the lane's left edge would otherwise be
+/// drawn over them.
+pub(super) fn scale(painter: &egui::Painter, rect: egui::Rect, names: &[(f32, String)]) {
+    let visuals = painter.ctx().style().visuals.clone();
+    let caption = app::caption(&visuals);
+    for (y, name) in names {
+        let galley = painter.layout_no_wrap(
+            name.clone(),
             egui::FontId::proportional(LEGEND_TEXT),
             caption,
         );
+        let at = egui::pos2(rect.left() + 3.0, y - 1.0 - galley.size().y);
+        painter.rect_filled(
+            egui::Rect::from_min_size(at, galley.size()).expand(1.0),
+            2.0,
+            visuals.extreme_bg_color,
+        );
+        painter.galley(at, galley, caption);
     }
 }
 /// The row of times under a lane drawn in `rect` over `shown` frames at `rate`.
@@ -801,7 +1011,8 @@ pub(super) fn times(ui: &mut egui::Ui, rect: egui::Rect, shown: Range<f64>, rate
     let x = |frame: f64| rect.left() + ((frame - shown.start) / span) as f32 * rect.width();
     let step = step(span / rate);
     let places = decimals(step);
-    let mut tick = (shown.start / rate / step).ceil() * step;
+    // A view running before the take shows white space there, and no time before 0:00.
+    let mut tick = (shown.start.max(0.0) / rate / step).ceil() * step;
     while tick * rate <= shown.end {
         ui.painter().text(
             egui::pos2(x(tick * rate), row.top()),
@@ -916,6 +1127,28 @@ mod tests {
     }
 
     #[test]
+    fn a_hit_s_hover_says_its_note_and_layer() {
+        let boxed = Boxed {
+            frames: 0..10,
+            hit: Some((57, LayerTag::Value(22))),
+            text: "A3 v22".into(),
+        };
+        assert_eq!(told(&boxed), "Note A3 · layer 22 (00 is the loudest)");
+        let other = Boxed {
+            frames: 0..10,
+            hit: None,
+            text: "take start".into(),
+        };
+        assert_eq!(told(&other), "take start");
+        let indexed = Boxed {
+            hit: Some((61, LayerTag::Index(1))),
+            text: "C#4 l01 b1".into(),
+            ..other
+        };
+        assert_eq!(told(&indexed), "Note C#4 · layer 01 (00 is the loudest)");
+    }
+
+    #[test]
     fn a_take_s_marks_read_from_its_file_with_each_loop_s_end_included() {
         let audio = Audio {
             rate: 35_002,
@@ -974,6 +1207,119 @@ mod tests {
         assert_eq!(
             view.span, None,
             "zoomed out past the take is the whole take"
+        );
+    }
+
+    /// ⚠️ The names of the lane's levels are drawn after the regions' names, on a plate,
+    /// so a region scrolled to the lane's left edge never writes over them.
+    #[test]
+    fn the_level_names_are_drawn_over_the_region_names() {
+        let samples: Vec<f32> = (0..44_100)
+            .map(|i| 0.5 * (i as f32 * 0.06).sin() * (-(i as f32) / 20_000.0).exp())
+            .collect();
+        let audio = Audio {
+            rate: 44_100,
+            channels: 1,
+            samples,
+        };
+        let marks = Marked::from_marks(&wav::Marks {
+            regions: vec![wav::Region {
+                start: 0,
+                frames: 30_000,
+                label: "060-b0-v00".into(),
+            }],
+            loops: Vec::new(),
+        });
+        let boxed = marks.boxes()[0].text.clone();
+        let summary = Summary::of(&audio);
+        let mut drawn = Drawn::default();
+        let mut view = View::default();
+        let output = crate::testing::run(
+            &crate::testing::context(),
+            egui::RawInput::default(),
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |inner| {
+                    ui(
+                        inner,
+                        &Heard {
+                            audio: &audio,
+                            summary: &summary,
+                        },
+                        &mut drawn,
+                        &Ok(marks.clone()),
+                        &mut view,
+                        &[],
+                    );
+                });
+            },
+        );
+        let said = crate::testing::words(&output);
+        let region = said
+            .iter()
+            .position(|word| *word == boxed)
+            .expect("its name");
+        let first_level = (said.iter())
+            .position(|word| word.ends_with(" dB"))
+            .expect("a level is named");
+        assert!(first_level > region, "{said:?}");
+    }
+
+    /// ⚠️ A long view names each recording over its stretch, so a WAV left unmarked can be
+    /// found: its name in the weak color.
+    #[test]
+    fn a_long_view_names_its_recordings_over_the_lane() {
+        let samples: Vec<f32> = (0..44_100).map(|i| 0.5 * (i as f32 * 0.06).sin()).collect();
+        let audio = Audio {
+            rate: 44_100,
+            channels: 1,
+            samples,
+        };
+        let marks = Marked::from_marks(&wav::Marks {
+            regions: vec![wav::Region {
+                start: 0,
+                frames: 20_000,
+                label: "060-b0-v00".into(),
+            }],
+            loops: Vec::new(),
+        });
+        let recordings = vec![
+            (0..22_000, "Grand/Grand-01.wav".to_string()),
+            (22_000..44_100, "Grand/Grand-02.wav".to_string()),
+        ];
+        let summary = Summary::of(&audio);
+        let (mut drawn, mut view) = (Drawn::default(), View::default());
+        let output = crate::testing::run(
+            &crate::testing::context(),
+            egui::RawInput::default(),
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |inner| {
+                    ui(
+                        inner,
+                        &Heard {
+                            audio: &audio,
+                            summary: &summary,
+                        },
+                        &mut drawn,
+                        &Ok(marks.clone()),
+                        &mut view,
+                        &recordings,
+                    );
+                });
+            },
+        );
+        let painted = crate::testing::painted(&output);
+        let ink = |name: &str| {
+            (painted.iter())
+                .find(|word| word.text == name)
+                .unwrap_or_else(|| panic!("{name} is painted"))
+                .ink
+        };
+        let visuals = crate::testing::context().style().visuals.clone();
+        assert_eq!(ink("Grand-01.wav"), visuals.text_color(), "it marks a hit");
+        assert_eq!(
+            ink("Grand-02.wav"),
+            visuals.weak_text_color(),
+            "left unmarked"
         );
     }
 
@@ -1045,26 +1391,22 @@ mod tests {
                 mark("intro", 0..50),
                 mark("067-b0-v00", 800..1200),
                 mark("067-b0-v00-fade", 1000..1200),
+                mark("072-b2-v00", 1300..1400),
             ],
             loops: Vec::new(),
         };
         let boxes = marked.boxes();
-        let drawn: Vec<(Range<u32>, &str, usize)> = boxes
+        let drawn: Vec<(Range<u32>, &str)> = boxes
             .iter()
-            .map(|boxed| {
-                (
-                    boxed.frames.clone(),
-                    boxed.text.as_str(),
-                    boxed.labels.len(),
-                )
-            })
+            .map(|boxed| (boxed.frames.clone(), boxed.text.as_str()))
             .collect();
         assert_eq!(
             drawn,
             [
-                (0..50, "intro", 1),
-                (100..700, "C4 v22", 2),
-                (800..1200, "G4 v00", 2),
+                (0..50, "intro"),
+                (100..700, "C4 v22"),
+                (800..1200, "G4 v00"),
+                (1300..1400, "072-b2-v00"),
             ]
         );
     }
@@ -1112,6 +1454,8 @@ mod tests {
         assert_eq!(clock(522.282, 0), "8:42");
         assert_eq!(clock(65.24, 1), "1:05.2");
         assert_eq!(clock(3.0, 2), "0:03.00");
+        assert_eq!(clock(-0.001, 1), "0:00.0", "a start a hair before zero");
+        assert_eq!(clock(59.96, 1), "1:00.0", "rounded up into the next minute");
         assert_eq!(step(522.0), 120.0);
         assert_eq!(step(3.0), 0.5);
     }

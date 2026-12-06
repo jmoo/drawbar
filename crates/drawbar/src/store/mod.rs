@@ -520,6 +520,16 @@ pub struct Slot {
     pub slot: u32,
 }
 
+/// What a WAV's head says, as [`Cmd::Skim`] reads it: its marks and settings, its rate
+/// and channel count, and its length in frames.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Skimmed {
+    pub take: crate::document::wav::Take,
+    pub rate: u32,
+    pub channels: u16,
+    pub frames: u64,
+}
+
 /// What the app asks a backend to do. Each runs after the one sent before it.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Cmd {
@@ -578,6 +588,9 @@ pub enum Cmd {
         files: Vec<(u64, LibPath, Option<Fingerprint>)>,
         room: u64,
     },
+    /// Read what each of these WAVs states, for the asset whose id comes with it, from
+    /// its chunk headers and small chunks alone. Answered by [`Event::Skimmed`].
+    Skim(Vec<(u64, LibPath)>),
     /// Open this copy of a library, as File ▸ Export library saves one, into
     /// the library, which must hold no files and must not have opened yet. Answered by
     /// [`Event::Restored`].
@@ -596,7 +609,8 @@ impl Cmd {
             | Cmd::KeepSlot { .. }
             | Cmd::DiscardSlot(_)
             | Cmd::ReadSlot(_)
-            | Cmd::Read { .. } => false,
+            | Cmd::Read { .. }
+            | Cmd::Skim(_) => false,
             Cmd::Intent(_) | Cmd::Undo | Cmd::Redo | Cmd::Settle { .. } | Cmd::Restore(_) => true,
         }
     }
@@ -1175,6 +1189,9 @@ pub enum Event {
     /// What [`Cmd::Read`] read, each with its asset's id. A file not where it was asked
     /// for answers [`Failure::Moved`].
     Read(Vec<(u64, Result<Found, Failure>)>),
+    /// What each WAV [`Cmd::Skim`] asked for says, with its asset's id: none where it
+    /// does not read as a WAV, or why its file did not read.
+    Skimmed(Vec<(u64, Result<Option<Skimmed>, String>)>),
     Saved {
         id: u64,
         path: LibPath,
@@ -1287,6 +1304,7 @@ impl Event {
             | Event::SlotKept { kept: Ok(_), .. }
             | Event::Trimmed(_)
             | Event::Restarted
+            | Event::Skimmed(_)
             | Event::TakenInElsewhere
             | Event::Restored(Ok(_))
             | Event::Copied(Ok(_))

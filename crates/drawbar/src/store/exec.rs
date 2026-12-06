@@ -2,10 +2,13 @@
 //! holds them. Every change to the files is an [`super::Intent`], which toshokan writes.
 
 use std::io;
+use std::ops::Range;
 use std::sync::Arc;
 
-use super::{Event, Failure, Fingerprint, Found, LibPath, Stat};
-use crate::ondisk::OnDisk;
+use drawbar_format::wav;
+
+use super::{Event, Failure, Fingerprint, Found, LibPath, Skimmed, Stat};
+use crate::ondisk::{Missing, OnDisk, Slices};
 
 /// The most bytes of a library's files drawbar reads whole into memory, counting what it
 /// holds whole already. A file left resting in place, read by range, is not counted.
@@ -25,6 +28,8 @@ pub fn opens(name: &str) -> bool {
 /// later, so every call is a future.
 pub trait Fs {
     async fn read(&self, path: &str) -> io::Result<Vec<u8>>;
+    /// The bytes of the file at `path` in `range`.
+    async fn read_at(&self, path: &str, range: Range<u64>) -> io::Result<Vec<u8>>;
     /// The file at `path`, or `None` where no file is: nothing, a folder, or a link.
     async fn stat(&self, path: &str) -> io::Result<Option<Stat>>;
     /// The file at `path` indexed and left on disk, to be read by range, where this
@@ -92,6 +97,42 @@ async fn read_one(
         identity,
         ..Found::unread(path, stat)
     })
+}
+
+/// What each of `files` states, as [`super::Cmd::Skim`] asks: each WAV read only as far
+/// as [`wav::skim`] reads it, a few small ranges.
+pub async fn skim_all(
+    fs: &impl Fs,
+    files: Vec<(u64, LibPath)>,
+) -> Vec<(u64, Result<Option<Skimmed>, String>)> {
+    let mut answers = Vec::with_capacity(files.len());
+    for (id, path) in files {
+        let skimmed = skim_one(fs, path.as_str()).await;
+        answers.push((id, skimmed.map_err(|e| super::storage::said(&e))));
+    }
+    answers
+}
+
+async fn skim_one(fs: &impl Fs, path: &str) -> io::Result<Option<Skimmed>> {
+    let len = fs.stat(path).await?.ok_or(io::ErrorKind::NotFound)?.len;
+    let mut slices = Slices::new(len);
+    loop {
+        let missing = match wav::skim(&mut slices.reader()) {
+            Ok(skim) => {
+                return Ok(Some(Skimmed {
+                    take: crate::document::wav::Take::new(skim.marks, skim.settings),
+                    rate: skim.format.rate,
+                    channels: skim.format.channels,
+                    frames: skim.frames as u64,
+                }))
+            }
+            Err(drawbar_format::error::Error::Io(e)) => Missing::of(&e).ok_or(e)?,
+            Err(_) => return Ok(None),
+        };
+        let range = slices.widen(&missing);
+        let bytes = fs.read_at(path, range.clone()).await?;
+        slices.hold(range, bytes)?;
+    }
 }
 
 /// `event`, where it answers a change that wrote a file, with that file looked at as a
@@ -168,6 +209,9 @@ mod tests {
         async fn read(&self, path: &str) -> io::Result<Vec<u8>> {
             Ok(path.as_bytes().to_vec())
         }
+        async fn read_at(&self, _: &str, _: Range<u64>) -> io::Result<Vec<u8>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
         async fn stat(&self, path: &str) -> io::Result<Option<Stat>> {
             Ok(self.files.get(path).map(|len| stat(*len)))
         }
@@ -228,11 +272,95 @@ mod tests {
         assert_eq!(what, [(0, "resting"), (1, "whole"), (2, "refused")]);
     }
 
+    /// A library holding whole files, counting the bytes each read takes.
+    struct Held {
+        files: BTreeMap<String, Vec<u8>>,
+        taken: std::cell::Cell<usize>,
+    }
+
+    impl Fs for Held {
+        async fn read(&self, path: &str) -> io::Result<Vec<u8>> {
+            let bytes = self.files.get(path).ok_or(io::ErrorKind::NotFound)?;
+            self.taken.set(self.taken.get() + bytes.len());
+            Ok(bytes.clone())
+        }
+        async fn read_at(&self, path: &str, range: Range<u64>) -> io::Result<Vec<u8>> {
+            let bytes = self.files.get(path).ok_or(io::ErrorKind::NotFound)?;
+            let held = bytes[range.start as usize..range.end as usize].to_vec();
+            self.taken.set(self.taken.get() + held.len());
+            Ok(held)
+        }
+        async fn stat(&self, path: &str) -> io::Result<Option<Stat>> {
+            Ok(self.files.get(path).map(|bytes| stat(bytes.len() as u64)))
+        }
+    }
+
+    /// A skim answers every setting a WAV states, lines it does not know included, and
+    /// its format, from a few small reads: nothing where it is no WAV.
+    #[test]
+    fn a_skim_reads_a_wavs_settings_without_its_audio() {
+        let audio = wav::Audio {
+            rate: 44_100,
+            channels: 2,
+            samples: vec![0.25; 44_100 * 2 * 10],
+        };
+        let plain = wav::write(&audio, wav::Encoding::Int { bits: 24 }).unwrap();
+        let settings = wav::Settings {
+            shape: Some(drawbar_format::take::folder::SetShape::PerNote),
+            floor: Some(drawbar_format::take::detect::Floor::OneNote),
+            others: vec!["later=1".to_string()],
+            ..wav::Settings::default()
+        };
+        let stated = wav::with_settings(&plain, &settings).unwrap();
+        let fs = Held {
+            files: BTreeMap::from([
+                ("a.wav".to_string(), stated.clone()),
+                ("b.wav".to_string(), plain),
+                ("c.wav".to_string(), b"not a wav".to_vec()),
+            ]),
+            taken: Default::default(),
+        };
+        let asked = ["a.wav", "b.wav", "c.wav", "gone.wav"]
+            .into_iter()
+            .enumerate()
+            .map(|(id, at)| (id as u64, path(at)))
+            .collect();
+        let skimmed = now(skim_all(&fs, asked));
+        let got: Vec<Result<Option<Skimmed>, ()>> = (skimmed.into_iter())
+            .map(|(_, said)| said.map_err(|_| ()))
+            .collect();
+        let of = |settings: wav::Settings| Skimmed {
+            take: crate::document::wav::Take::new(wav::Marks::default(), settings),
+            rate: 44_100,
+            channels: 2,
+            frames: 44_100 * 10,
+        };
+        assert_eq!(
+            got,
+            [
+                Ok(Some(of(settings))),
+                Ok(Some(of(wav::Settings::default()))),
+                Ok(None),
+                Err(())
+            ],
+            "a file gone says so, not that it states nothing"
+        );
+        assert!(
+            fs.taken.get() < stated.len() / 4,
+            "{} bytes read of {}",
+            fs.taken.get(),
+            stated.len()
+        );
+    }
+
     /// Storage the system will not let drawbar into.
     struct Locked;
 
     impl Fs for Locked {
         async fn read(&self, _: &str) -> io::Result<Vec<u8>> {
+            Err(io::ErrorKind::PermissionDenied.into())
+        }
+        async fn read_at(&self, _: &str, _: Range<u64>) -> io::Result<Vec<u8>> {
             Err(io::ErrorKind::PermissionDenied.into())
         }
         async fn stat(&self, _: &str) -> io::Result<Option<Stat>> {

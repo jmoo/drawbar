@@ -30,7 +30,10 @@ linked file with its slot.
    | An open document | Choose **Send to…** in its header. |
    | A row in **Library** | Choose **Send to…** in its menu. |
 
-   Choose an empty slot to keep the sound already there.
+   Choose an empty slot to keep the sound already there. **Send to…** starts on
+   the slot the file came from, on a slot holding the same sound, or on an empty
+   slot. A piano starts in a bank for its kind, such as **Upright**, where the
+   keyboard has one.
 2. Click **Sync** in the top bar, or choose **Instrument ▸ Sync…**. The button
    counts the sounds that differ. drawbar reads the keyboard and lists each
    one: `↑` writes a sound to the keyboard, and `↓` brings one to this

@@ -2,10 +2,14 @@
 
 Record yourself playing single notes into one WAV, and drawbar turns it into a
 piano library. It finds the notes, lets you check where each starts, loops and
-ends, and builds a file the keyboard plays. If each recording is already its
-own WAV, [build from individual files](pianos.md#a-new-library) instead.
+ends, and builds a file the keyboard plays. If each stroke is already a WAV of
+its own, [build from finished strokes](pianos.md#a-new-library) instead.
 
 The whole recording is the *take*. Each strike in it is a *hit*.
+
+Recorded each note, or each velocity layer, as a WAV of its own? Make a
+[session](#a-folder-of-recordings) of them instead: drawbar checks them all at
+once.
 
 ## Try the practice take
 
@@ -85,29 +89,99 @@ takes it back. These buttons change only the view.
   where the waveform crosses zero. Hold Alt to place one exactly.
 - **A note was missed.** Click the strike in the upper waveform and choose
   **Add ▸ Hit**.
-- **A note is mislabeled.** Type a note and layer such as `D4 v30` above the
-  lower waveform, then leave the box. Escape cancels. A red name is invalid or
-  already taken.
+- **A note is mislabeled.** Above the lower waveform, type its **Note**, such
+  as `D4`, or its **Layer**, such as `30`, then leave the box. Layer 00 is the
+  loudest; a `v` or `l` before the number sets its kind. Escape cancels. A red
+  name is invalid or already taken.
 - **A note needs a loop or release.** Select the hit, choose **Add ▸ Loop** or
   **Add ▸ Release**, and adjust the markers.
+- **A short note should die away rather than hold.** Select the hit and choose
+  **Add ▸ Fade**, then drag where the fade starts. A hit loops or fades, never
+  both: delete its loop to add a fade, or its fade to add a loop.
 
-**Delete** removes a hit, loop or release mark. The recording stays intact.
+**Delete** removes a hit, loop, fade or release mark. The recording stays intact.
 
 ## Build and try the piano
 
 1. Choose the take's **Category**. It sets the new piano's playback defaults.
 2. Leave **Clean audio** on to reduce hum and hiss, or turn it off to keep the
    recorded sound. A long take can take a few seconds to analyze.
-3. Choose **Build piano library…** at the top. It uses the current marks,
-   unsaved edits included. Check the name and category, then choose
-   **Create**.
-4. The piano opens in a new tab. To fix a cut or loop after you have played
-   it on the keyboard, adjust the mark in the WAV tab and build again. The
-   piano's **Built from** card lists its WAVs and marks a missing one.
-   A WAV's **Built into** card lists the pianos built from it.
+3. Choose **Build piano library…** in the inspector's **Build** card. It uses
+   the current marks, unsaved edits included. Check the name, **Category**,
+   **Clean audio**, **Don't decay long notes**, **Gain** and **Format**, then
+   choose **Build**. These choices hold for this build only.
+4. The piano is saved beside the WAV and opens in a new tab. To fix a cut or
+   loop after you have played it on the keyboard, adjust the mark in the WAV
+   tab and choose **Rebuild** beside the piano in the WAV's **Build** card.
+   Rebuild builds the piano again from the WAVs it was built from, keeping its
+   name and format, and replaces it, edits saved in the piano editor included.
+   Save or revert unsaved edits first. One **Undo** puts the old piano back.
+   The piano's own **Build** card lists its WAVs and has **Rebuild** too. A WAV
+   deleted since is marked missing and left out.
 5. In the WAV tab, choose **Save** to keep the marks and the cleaning choice
    for next time.
 6. [Trim or send the piano](pianos.md#trim-to-fit).
+
+## A folder of recordings
+
+A *session* is a folder of WAVs that drawbar opens, checks and builds together:
+one WAV per note struck, one per velocity layer, one per range of keys, or
+finished strokes.
+
+![The New piano library sheet over eighteen one-strike WAVs, Ivy-soft, Ivy-mid and Ivy-loud of C3, D#3, F#3, A3, C4 and A4, the soft D#3 and F#3 struck at -50 dBFS. Name reads Ivy, Category Grand, Skip hits 54 dB and Read as One note per WAV. Each row shows its file, its note and what was found, such as C3, layer 3 of 3; the soft D#3 and F#3 rows read too quiet, left unmarked. The foot says 18 WAVs, 2 too quiet for Skip hits, beside Cancel and Create.](../assets/new-piano-sheet-light.png#gh-light-mode-only)
+![The New piano library sheet over eighteen one-strike WAVs, Ivy-soft, Ivy-mid and Ivy-loud of C3, D#3, F#3, A3, C4 and A4, the soft D#3 and F#3 struck at -50 dBFS. Name reads Ivy, Category Grand, Skip hits 54 dB and Read as One note per WAV. Each row shows its file, its note and what was found, such as C3, layer 3 of 3; the soft D#3 and F#3 rows read too quiet, left unmarked. The foot says 18 WAVs, 2 too quiet for Skip hits, beside Cancel and Create.](../assets/new-piano-sheet-dark.png#gh-dark-mode-only)
+
+1. Choose **New ▸ Piano library…**, then drop the WAVs on the window or choose
+   **Choose WAVs…**. **Add WAVs…** adds more, from another folder, and the
+   cross at the end of a row leaves that WAV out.
+2. Check **Read as**. drawbar guesses from the files; choosing another reads
+   them again. Each row says what was found, such as **C1, layer 2 of 3**. With
+   one recording per note, each row also shows its note: drawbar takes it from
+   the file names where they name notes (`Ivy-C3.wav`), else from the pitch,
+   put back in order where the names number the notes. Change a wrong one there,
+   a WAV too quiet to mark included. **pitch reads …** marks a row whose pitch
+   sounds like another note. Lower **Skip hits** to mark quieter WAVs.
+3. Name the session, choose its **Category**, and choose **Create**. drawbar
+   copies the WAVs into a new folder, which is the session. The originals are
+   never changed.
+4. The session opens in its own tab: every WAV side by side in note order, and
+   the selected hit below it. WAVs with no hits come last. Zoom and scroll as in
+   a take. From here on, drawbar reads notes from the hits, not the file names.
+5. Choose **Detect** at the top to find the notes, layers, loops and releases
+   of every WAV that has no hits yet. WAVs with hits stay as they are, and a
+   new WAV of their note becomes another layer of it, placed by its level. The
+   button counts the WAVs as it goes. To find one WAV's hits again, select it
+   and choose **Detect again**; where it finds none, the WAV's hits are cleared.
+   Detect writes what it finds into the files at once, and one **Undo** puts
+   them all back. While a WAV it changes has unsaved edits, it writes nothing
+   and names that WAV under the buttons.
+6. Click a hit to check it below, as in
+   [Check a hit by ear](#check-a-hit-by-ear), and fix it as in
+   [Correct a note or loop](#correct-a-note-or-loop): **Add** and **Delete**
+   work on the selected WAV's hits, loops, fades and releases. Click where no
+   hit is to add one there. The left and right arrows step through the hits and
+   on to the next WAV.
+7. Choose **Save all** to keep your fixes, then **Build piano library…** in
+   the **Build** card. Its choices start from what the WAVs say and work as
+   for a [single take](#build-and-try-the-piano). The piano is saved in the
+   session's folder; the sheet names any WAV left out for having no hits.
+   While two WAVs mark the same note and layer, a red line above the overview
+   names them, and the build stops on them.
+
+![The session Ivy, made from the same eighteen WAVs, open in its tab after Detect, with Ivy-loud-C3 picked. The overview across the top labels each WAV's hit, from C3 v00 to A4 v70, the two quiet WAVs last and unmarked. Below it, Ivy-loud-C3's hit C3, layer 00 shows its attack, loop and release. The Build card tops the dock with Build piano library….](../assets/session-tab-light.png#gh-light-mode-only)
+![The session Ivy, made from the same eighteen WAVs, open in its tab after Detect, with Ivy-loud-C3 picked. The overview across the top labels each WAV's hit, from C3 v00 to A4 v70, the two quiet WAVs last and unmarked. Below it, Ivy-loud-C3's hit C3, layer 00 shows its attack, loop and release. The Build card tops the dock with Build piano library….](../assets/session-tab-dark.png#gh-dark-mode-only)
+
+![The dock beside Ivy-mid-C4 in the session Ivy, after the library Ivy was built from it. The Build card, first in the dock, lists Ivy with Rebuild, then Build piano library…; Selection and Tags follow.](../assets/build-card-light.png#gh-light-mode-only)
+![The dock beside Ivy-mid-C4 in the session Ivy, after the library Ivy was built from it. The Build card, first in the dock, lists Ivy with Rebuild, then Build piano library…; Selection and Tags follow.](../assets/build-card-dark.png#gh-dark-mode-only)
+
+To open the session again, open it under **Sessions** or open any of its WAVs
+under **This computer**. Closing its tab with unsaved WAVs asks whether to save
+or discard them.
+
+A WAV copied into the session's folder later is not part of the session until
+you choose **Add** beside **N WAVs aren't in the session**, which writes the
+session's kind into their files. A folder whose WAVs were made for different
+kinds of session is not a session; opening it says which two disagree.
 
 ## Adjust a WAV's level
 
@@ -129,8 +203,7 @@ floating-point WAVs, at 8 kHz or more. In the browser, a WAV can be at most
 120 MB; for larger ones use the
 [desktop app](../getting-started/install.md#on-the-desktop). A marked take can
 be built from any of these. The
-[one-WAV-per-stroke piano builder](pianos.md#a-new-library) and the
-[sample instrument builder](samples.md#start-with-wav-files) have their own
+[sample instrument builder](samples.md#start-with-wav-files) has its own
 requirements.
 
 </details>

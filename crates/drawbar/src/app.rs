@@ -85,6 +85,9 @@ pub enum ThemeChoice {
     Dark,
 }
 
+/// How far a session tab's contents sit in from the card's left edge, in points.
+const SESSION_INSET: i8 = 6;
+
 impl ThemeChoice {
     /// Where the choice is kept between sessions.
     pub(crate) const KEY: &'static str = "drawbar.theme";
@@ -168,6 +171,8 @@ pub struct DrawbarApp {
     pub(crate) tabs: Tabs,
     pub(crate) document: Document,
     pub(crate) builds: crate::builds::Builds,
+    /// The overviews of the sessions tabs are open on.
+    pub(crate) session_tabs: crate::sessions::SessionTabs,
     pub(crate) log: Log,
     pub(crate) theme: ThemeChoice,
     pub(crate) zoom: Zoom,
@@ -210,7 +215,7 @@ pub struct DrawbarApp {
     /// answer outstanding.
     #[cfg(target_arch = "wasm32")]
     restoring: Option<crate::store::Outside>,
-    /// Whether this session told the user what may delete the browser's own library.
+    /// Whether this run told the user what may delete the browser's own library.
     #[cfg(target_arch = "wasm32")]
     told_risk: bool,
     /// The list of This computer an older drawbar kept in eframe's store, until a
@@ -270,7 +275,7 @@ impl DrawbarApp {
         crate::icon::install(&cc.egui_ctx);
         cc.egui_ctx.set_fonts(fonts());
         // Both themes are set up front, so a system switch between light and dark
-        // mid-session uses this app's colors, not egui's defaults.
+        // mid-run uses this app's colors, not egui's defaults.
         cc.egui_ctx.set_visuals_of(egui::Theme::Dark, dark());
         cc.egui_ctx.set_visuals_of(egui::Theme::Light, light());
         // ⚠️ Both themes, not only the visible one: egui keeps a `Style` per theme, and
@@ -303,6 +308,7 @@ impl DrawbarApp {
             tabs: Tabs::default(),
             document: Document::default(),
             builds: crate::builds::Builds::default(),
+            session_tabs: crate::sessions::SessionTabs::default(),
             log: Log::default(),
             theme,
             zoom,
@@ -449,7 +455,9 @@ impl DrawbarApp {
     }
 
     /// Copy anything dropped on the window into the library, in the folder it was dropped
-    /// on, or hand it to the New dialog while one is open and it is a WAV. A library that
+    /// on, or hand it to the New dialog while one is open and it is a WAV. While the New ▸
+    /// Piano library… sheet is open, only WAVs, and on desktop folders of them, are taken,
+    /// into the sheet. A library that
     /// cannot take a copy holds it in memory. A file drawbar does not open is refused.
     ///
     /// The native backend fills `path` and the web backend fills `bytes`, which in the
@@ -459,10 +467,18 @@ impl DrawbarApp {
         let at = self.dropped_at(ctx);
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         let drafting = self.workspace.draft_mut().is_some();
-        let takes = !drafting && self.store.as_ref().is_some_and(Store::takes_files);
+        let sheet = self.workspace.piano_setup_mut().is_some();
+        let takes = !drafting && !sheet && self.store.as_ref().is_some_and(Store::takes_files);
         let mut joining = Vec::new();
         let mut imports = Vec::new();
         let mut refused = Vec::new();
+        let dropped = match sheet {
+            true => {
+                self.drop_piano_wavs(dropped);
+                Vec::new()
+            }
+            false => dropped,
+        };
         for file in dropped {
             let name = match (file.name.is_empty(), &file.path) {
                 (false, _) => file.name.clone(),
@@ -520,6 +536,45 @@ impl DrawbarApp {
         }
         browser::refuse_unopened(&refused, &mut self.log);
         imports
+    }
+
+    /// Hand the WAVs in `dropped` to the open New ▸ Piano library… sheet, and on desktop
+    /// the WAVs directly in a dropped folder, read off the window's thread. Anything else
+    /// is refused.
+    fn drop_piano_wavs(&mut self, dropped: Vec<egui::DroppedFile>) {
+        if dropped.is_empty() {
+            return;
+        }
+        let mut wavs = Vec::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut paths = Vec::new();
+        let mut refused = Vec::new();
+        for file in dropped {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(path) = file.path {
+                let wav = path
+                    .file_name()
+                    .is_some_and(|name| crate::newproject::is_wav_name(&name.to_string_lossy()));
+                match path.is_dir() || wav {
+                    true => paths.push(path),
+                    false => refused.push(path.display().to_string()),
+                }
+                continue;
+            }
+            match (crate::newproject::is_wav_name(&file.name), file.bytes) {
+                (true, Some(bytes)) => wavs.push((file.name, bytes.to_vec())),
+                _ => refused.push(file.name),
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.workspace.drop_piano_wavs(paths);
+        if let Some(setup) = self.workspace.piano_setup_mut() {
+            setup.add(wavs);
+        }
+        if !refused.is_empty() {
+            let quoted = crate::strings::quoted_some(&refused, 3);
+            self.log.trouble(format!("{quoted}: not a WAV."));
+        }
     }
 
     /// Where files dropped this frame landed: the pointer as last seen while they hovered,
@@ -825,14 +880,16 @@ impl DrawbarApp {
     /// Let the open library go, and its assets leave the window.
     fn let_library_go(&mut self) {
         if let Some(store) = self.store.take() {
-            // Nothing here writes takes, so no answer to one waits on the store.
-            let _written = store.hand_over(
+            let written = store.hand_over(
                 &mut self.workspace,
                 &mut self.browser,
                 &self.queue,
                 &mut self.timeline,
                 &mut self.log,
             );
+            for written in written {
+                self.session_tabs.written(&written, &self.workspace);
+            }
         }
         self.timeline.forget_library();
         let gone = self.workspace.close_library();
@@ -1039,7 +1096,7 @@ impl DrawbarApp {
         self.synced = self.workspace.revision();
     }
 
-    /// Tell the user once a session what may delete the library, where it is the
+    /// Tell the user once a run what may delete the library, where it is the
     /// browser's own and something may.
     #[cfg(target_arch = "wasm32")]
     fn tell_risk(&mut self) {
@@ -1166,6 +1223,9 @@ impl eframe::App for DrawbarApp {
                 self.shell.filter.keep_tags(&self.browser.tags);
                 let left = store.take_left().into_iter();
                 arrived.extend(left.map(browser::Act::Remove));
+                for written in store.take_written() {
+                    self.session_tabs.written(&written, &self.workspace);
+                }
                 if let Some(list) = &self.older {
                     let (workspace, browser) = (&mut self.workspace, &mut self.browser);
                     let storage = storage.as_deref_mut();
@@ -1246,7 +1306,9 @@ impl eframe::App for DrawbarApp {
         if released {
             arrived.push(browser::Act::SyncAll);
         }
-        drop_hint(ctx);
+        let adding =
+            self.workspace.draft_mut().is_some() || self.workspace.piano_setup_mut().is_some();
+        drop_hint(ctx, adding);
         // Drawn before anything else this frame: it is a modal over the whole window.
         if let Some(made) = crate::newproject::dialog(
             ctx,
@@ -1256,6 +1318,41 @@ impl eframe::App for DrawbarApp {
         ) {
             self.tabs.open(made);
         }
+        let detecting: Vec<crate::store::LibPath> = (self.session_tabs.detecting())
+            .filter_map(|folder| self.browser.folders.path_of(folder).cloned())
+            .collect();
+        let built = crate::pianobuild::dialog(
+            ctx,
+            &mut self.workspace,
+            &self.browser.sessions,
+            &detecting,
+            &mut self.log,
+        );
+        if let Some(built) = built {
+            self.tabs.open(built);
+        }
+        if let Some(folder) = crate::newpiano::dialog(
+            ctx,
+            &mut self.workspace,
+            &mut self.browser.folders,
+            &mut self.log,
+        ) {
+            // The folder is the session: it opens as its tab, on its first WAV.
+            let first = (self.browser.folders.path_of(folder)).and_then(|dir| {
+                crate::sessions::first_in(dir, &self.workspace, &self.browser.sessions)
+            });
+            if let Some(first) = first {
+                self.tabs.open_session(folder, first);
+            }
+        }
+        crate::sessions::open_waiting(
+            &mut self.tabs,
+            &self.workspace,
+            &self.browser.folders,
+            &self.browser.sessions,
+            &mut self.log,
+            ctx,
+        );
         let asked = self.splash.show(ctx, crate::splash::Usb::of(&self.device));
         if crate::about::dialog(ctx, &mut self.about) {
             self.report = Some(crate::report::Report::problem(
@@ -1394,6 +1491,8 @@ impl DrawbarApp {
                     ui.ctx().request_repaint();
                 }
                 self.tab_row(ui, acts);
+                self.session_tabs.keep(self.tabs.sessions());
+                self.close_session(ui.ctx(), acts);
                 let rect = ui.available_rect_before_wrap();
                 let mut inside = crate::shell::card(ui, rect);
                 let ui_ = &mut inside;
@@ -1421,9 +1520,106 @@ impl DrawbarApp {
                         ));
                     }
                     Spot::Document(id) => self.open_document(ui_, id, acts),
+                    Spot::Session { folder, picked } => self.session_tab(ui_, folder, picked, acts),
                 }
                 crate::shell::round_off(ui, rect);
             });
+    }
+
+    /// A session tab: the session's row and overview over the picked WAV's hit editor, a
+    /// few points in from the card's edge so nothing drawn at a lane's start is cut off.
+    fn session_tab(
+        &mut self,
+        ui: &mut egui::Ui,
+        folder: u64,
+        picked: u64,
+        acts: &mut Vec<browser::Act>,
+    ) {
+        let margin = egui::Margin {
+            left: SESSION_INSET,
+            right: 0,
+            top: 0,
+            bottom: 0,
+        };
+        egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+            let folders = &self.browser.folders;
+            let chosen = self.session_tabs.ui(
+                ui,
+                folder,
+                picked,
+                self.document.hit_of(picked),
+                &mut self.workspace,
+                folders,
+                &self.browser.sessions,
+                acts,
+            );
+            if let Some(store) = self.store.as_mut() {
+                for (folder, writer, takes) in self.session_tabs.take_writes() {
+                    let wavs = takes.iter().map(|(id, _)| *id).collect();
+                    let log = &mut self.log;
+                    let ticket = store.write_takes(takes, Some(writer), &self.workspace, log);
+                    self.session_tabs.sent(folder, ticket, wavs);
+                }
+            }
+            if let Some((wav, pick)) = chosen {
+                self.tabs.open_session(folder, wav);
+                self.document.pick(wav, pick);
+                ui.ctx().request_repaint();
+            }
+            ui.separator();
+            self.document.in_session = true;
+            self.document.taken = self.session_tabs.taken(folder, picked);
+            self.document.releases = self.session_tabs.releases(folder, picked);
+            self.document.release_unders = self.session_tabs.release_unders(folder);
+            self.open_document(ui, picked, acts);
+            self.document.in_session = false;
+            self.document.taken.clear();
+            self.document.releases.clear();
+            self.document.release_unders.clear();
+            if let Some(forward) = self.document.take_step() {
+                if let Some(wav) = self.session_tabs.beside(folder, picked, forward) {
+                    let pick = match forward {
+                        true => crate::document::overview::Pick::First,
+                        false => crate::document::overview::Pick::Last,
+                    };
+                    self.tabs.open_session(folder, wav);
+                    self.document.pick(wav, pick);
+                    ui.ctx().request_repaint();
+                }
+            }
+        });
+    }
+
+    /// Close the session tab whose × was clicked: at once where none of its WAVs holds an
+    /// unsaved edit, and otherwise once asked whether to save or discard them all.
+    fn close_session(&mut self, ctx: &egui::Context, acts: &mut Vec<browser::Act>) {
+        let Some(folder) = self.tabs.closing else {
+            return;
+        };
+        let folders = &self.browser.folders;
+        let unsaved =
+            crate::sessions::unsaved_in(folder, &self.workspace, folders, &self.browser.sessions);
+        let answer = match unsaved.is_empty() {
+            true => Some(crate::sessions::Closing::DiscardAll),
+            false => {
+                let name = folders
+                    .path_of(folder)
+                    .map_or("", |dir| dir.leaf())
+                    .to_string();
+                crate::sessions::ask_close(ctx, &name, unsaved.len())
+            }
+        };
+        let Some(answer) = answer else {
+            return;
+        };
+        self.tabs.closing = None;
+        let each: fn(u64) -> browser::Act = match answer {
+            crate::sessions::Closing::SaveAll => browser::Act::SaveDoc,
+            crate::sessions::Closing::DiscardAll => browser::Act::Revert,
+            crate::sessions::Closing::Cancel => return,
+        };
+        acts.extend(unsaved.into_iter().map(each));
+        self.tabs.close_session(folder);
     }
 
     /// The browser's toggle, the tabs, and the inspector's toggle, across the top of the
@@ -1450,7 +1646,13 @@ impl DrawbarApp {
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         let followed = self.described() == self.tabs.active();
-        self.tabs.ui(&mut tabs, &self.workspace, followed, acts);
+        self.tabs.ui(
+            &mut tabs,
+            &self.workspace,
+            &self.browser.folders,
+            followed,
+            acts,
+        );
         ui.advance_cursor_after_rect(row);
     }
 
@@ -1558,8 +1760,9 @@ fn gesture(ctx: &egui::Context) -> Gesture {
     }
 }
 
-/// Dim the window while files hover, so a drop has somewhere it visibly lands.
-fn drop_hint(ctx: &egui::Context) {
+/// Dim the window while files hover, so a drop has somewhere it visibly lands: into an
+/// open dialog's WAVs when `adding`, else into the library.
+fn drop_hint(ctx: &egui::Context, adding: bool) {
     if ctx.input(|i| i.raw.hovered_files.is_empty()) {
         return;
     }
@@ -1572,7 +1775,10 @@ fn drop_hint(ctx: &egui::Context) {
     painter.text(
         screen.center(),
         egui::Align2::CENTER_CENTER,
-        "Drop to open",
+        match adding {
+            true => "Drop to add",
+            false => "Drop to open",
+        },
         egui::FontId::proportional(28.0),
         egui::Color32::WHITE,
     );

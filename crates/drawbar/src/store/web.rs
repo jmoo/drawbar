@@ -487,7 +487,12 @@ async fn drive(
             (Cmd::Read { files, room }, Ok(folder), _) => {
                 vec![Event::Read(exec::read_all(folder, files, room).await)]
             }
-            (cmd @ Cmd::Read { .. }, Err(why), _) => refused(&cmd).answers(why, true),
+            (Cmd::Skim(files), Ok(folder), _) => {
+                vec![Event::Skimmed(exec::skim_all(folder, files).await)]
+            }
+            (cmd @ (Cmd::Read { .. } | Cmd::Skim(_)), Err(why), _) => {
+                refused(&cmd).answers(why, true)
+            }
             (cmd, _, Ok(worker)) => {
                 let refusal = refused(&cmd);
                 if let Some(fault) = heard.borrow_mut().fault.take() {
@@ -1125,6 +1130,11 @@ impl Fs for Folder {
             bytes.extend_from_slice(&chunk);
         }
         Ok(bytes)
+    }
+
+    async fn read_at(&self, path: &str, range: std::ops::Range<u64>) -> io::Result<Vec<u8>> {
+        let file = snapshot(&self.file(path).await?).await?;
+        crate::ondisk::slice(&file, range).await
     }
 
     async fn stat(&self, path: &str) -> io::Result<Option<Stat>> {

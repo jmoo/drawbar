@@ -256,6 +256,8 @@ pub struct Browser {
     /// Whether the inspector describes the selection. While it does not, a plain click
     /// on a selected row selects it again rather than letting go of it.
     pub(crate) followed: bool,
+    /// The folders that are sessions.
+    pub(crate) sessions: crate::sessions::Sessions,
 }
 
 impl Default for Browser {
@@ -276,11 +278,23 @@ impl Default for Browser {
             held: Vec::new(),
             targets: Vec::new(),
             followed: true,
+            sessions: crate::sessions::Sessions::default(),
         }
     }
 }
 
 impl Browser {
+    /// The kinds there is something of, here or on the instrument: [`kinds_present`],
+    /// and sessions where a folder is one.
+    pub fn kinds(&self, workspace: &Workspace, device: &DeviceState) -> Vec<Kind> {
+        let mut kinds = kinds_present(workspace, device);
+        if self.sessions.folders().next().is_some() {
+            kinds.push(Kind::Session);
+            kinds.sort_by_key(|kind| Kind::ALL.iter().position(|each| each == kind));
+        }
+        kinds
+    }
+
     /// Draw the tree and collect what the user asked for.
     pub fn ui(
         &mut self,
@@ -307,6 +321,7 @@ impl Browser {
         self.held.clear();
         self.folders.leave();
         self.tags = Tags::default();
+        self.sessions = crate::sessions::Sessions::default();
         self.open
             .retain(|branch| !matches!(branch, Branch::Folder(_)));
     }

@@ -35,6 +35,8 @@ pub enum Command {
     Redo,
     New(Fresh),
     FromWavs(Making),
+    /// New ▸ Piano library…: WAVs copied into a session.
+    PianoLibrary,
     NewFolder,
     /// Open another folder as the library.
     PickLibrary,
@@ -128,6 +130,7 @@ pub fn label(command: Command) -> String {
         Command::FromWavs(making) => {
             return format!("{} (.{})…", making.item().0, making.extension());
         }
+        Command::PianoLibrary => crate::newpiano::MENU_ITEM,
         Command::NewFolder => "New folder",
         Command::PickLibrary => OPEN_FOLDER,
         Command::Recent(_) => "Recent library",
@@ -176,6 +179,7 @@ fn hint(command: Command) -> Option<&'static str> {
     match command {
         Command::New(kind) => kind.note(),
         Command::FromWavs(making) => Some(making.item().1),
+        Command::PianoLibrary => Some(crate::newpiano::MENU_HINT),
         Command::NewFolder => {
             Some("a folder in the library on this computer; the instrument never sees it")
         }
@@ -217,6 +221,7 @@ fn made(command: Command) -> Option<Act> {
     match command {
         Command::New(kind) => Some(Act::New(kind)),
         Command::FromWavs(making) => Some(Act::NewFromWavs(making)),
+        Command::PianoLibrary => Some(Act::NewPianoLibrary),
         Command::NewFolder => Some(Act::NewFolder),
         _ => None,
     }
@@ -344,6 +349,7 @@ fn new_entries() -> Vec<Entry> {
         })
         .collect();
     entries.extend(Making::FROM_WAVS.map(|making| Do(Command::FromWavs(making))));
+    entries.push(Do(Command::PianoLibrary));
     entries.push(Rule);
     entries.extend(Fresh::LOOSE.map(|kind| Do(Command::New(kind))));
     entries.push(Do(Command::NewFolder));
@@ -530,6 +536,7 @@ impl DrawbarApp {
             Command::Import
             | Command::New(_)
             | Command::FromWavs(_)
+            | Command::PianoLibrary
             | Command::NewFolder
             | Command::Guide
             | Command::WhatsNew
@@ -721,6 +728,9 @@ impl DrawbarApp {
             false => self.timeline.undo(&mut documents),
             true => self.timeline.redo(&mut documents),
         };
+        if !matches!(went, Went::Nowhere) {
+            self.session_tabs.forget_writes();
+        }
         let taken = match went {
             Went::Nowhere => return false,
             Went::Edit(id) => {
@@ -757,7 +767,7 @@ impl DrawbarApp {
         match command {
             Command::Import => acts.push(Act::OpenFiles),
             Command::Undo | Command::Redo => self.undoing.extend(self.aim(command)),
-            Command::New(_) | Command::FromWavs(_) | Command::NewFolder => {
+            Command::New(_) | Command::FromWavs(_) | Command::PianoLibrary | Command::NewFolder => {
                 acts.extend(made(command))
             }
             Command::PickLibrary => acts.push(Act::PickLibrary),

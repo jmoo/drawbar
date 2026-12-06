@@ -66,6 +66,15 @@ pub fn named(entity: &LocalEntity) -> Option<Result<Snapshot, String>> {
     snapshot(entity.entity.as_deref()?)
 }
 
+/// The format of the piano library `entity`, where it is read.
+pub fn version(entity: &LocalEntity) -> Option<npno::Version> {
+    if let Some(ondisk::Index::Piano(index)) = entity.indexed() {
+        return Some(index.library().version());
+    }
+    let stream = piano(entity.entity.as_deref()?)?.stream_version().ok()?;
+    npno::Version::from_stream(stream)
+}
+
 /// Whether an asset is a piano library this document reads, decoded or resting in its
 /// file.
 pub fn is_piano(entity: &LocalEntity) -> bool {
@@ -3422,7 +3431,7 @@ const CAPABILITIES: Stands = [
     (Cap::ReadOnly, "per file"),
     (
         Cap::Editable,
-        "File › New › Piano library (.npno)… builds one from WAVs",
+        "File › New › Piano library… builds one from WAVs",
     ),
     (Cap::Editable, "strokes are self-contained"),
     (Cap::Editable, "banks, layers, range"),
@@ -4295,8 +4304,9 @@ mod tests {
         for row in capability::rows(&CAPABILITIES).filter(|row| row.state == Cap::Editable) {
             let Some(edit) = plan_for(row.name) else {
                 match row.name {
-                    "replace / add a stroke" => assert!(crate::newproject::Making::FROM_WAVS
-                        .contains(&crate::newproject::Making::Piano)),
+                    "replace / add a stroke" => {
+                        assert_eq!(crate::newpiano::MENU_ITEM, "Piano library…")
+                    }
                     "write to the instrument" => {
                         assert!(!crate::device::read_only(ObjectClass::Piano))
                     }
