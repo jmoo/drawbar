@@ -13,7 +13,7 @@ use eframe::egui;
 
 use crate::app::{accent, caption, tint, ui as ui_text, warn};
 use crate::browser::{cell_ink, Act, Browser, Held, Item, Kind, Onto};
-use crate::device::{occupancy, read_only, Device};
+use crate::device::{read_only, Device};
 use crate::icon::{painted, Glyph};
 use crate::panel::{
     cut, list_width, row_ink, tonal_button, view_header, Track, GAP, GLYPH, PAD, ROW_INSET,
@@ -625,19 +625,6 @@ fn list(
     if banks.is_empty() {
         return nothing(ui, "Nothing read yet.");
     }
-    // A library partition fills by bytes, not slots, so its free space decides whether
-    // the next send fits.
-    if let Some(held) = class
-        .is_library()
-        .then(|| room::meter(class, &device.state, queue, workspace))
-        .flatten()
-    {
-        egui::TopBottomPanel::bottom("keyboard_room")
-            .resizable(false)
-            .frame(egui::Frame::new())
-            .show_inside(ui, |ui| boxed(ui, |ui| meter(ui, class, device, held)));
-    }
-
     let slots: Vec<(Location, Option<&ProgramInfo>)> = banks
         .iter()
         .flat_map(|bank| {
@@ -858,40 +845,6 @@ fn played_by(name: &str, workspace: &Workspace) -> Option<String> {
         .map(|entity| entity.name.as_str())
         .collect();
     (!played.is_empty()).then(|| played.join(", "))
-}
-
-/// A library partition's meter: how full it is, and how much space is left.
-fn meter(ui: &mut egui::Ui, class: ObjectClass, device: &Device, held: room::Meter) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = GAP;
-        let unit = device.state.allocation_unit(class);
-        if let Some(room) = occupancy(class, &device.state.inventory, unit) {
-            ui.label(egui::RichText::new(room).monospace().size(MONO));
-        }
-        if let Some(free) = room::free_space(class, &device.state) {
-            ui.label(egui::RichText::new(free).text_style(ui_text()).weak());
-        }
-    });
-    room::bar(ui, held);
-}
-
-/// A box of its own under a list, padded like the bands above it.
-fn boxed<R>(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::Frame::new()
-        .fill(ui.visuals().window_fill)
-        .corner_radius(CARD_RADIUS)
-        .inner_margin(12)
-        .outer_margin(egui::Margin {
-            left: VIEW_PAD as i8,
-            right: VIEW_PAD as i8,
-            top: 12,
-            bottom: 14,
-        })
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 5.0;
-            contents(ui)
-        })
-        .inner
 }
 
 /// The full description of a slot, shown on hover.
@@ -1155,12 +1108,36 @@ mod tests {
         let mut keyboard = Keyboard::default();
         bench.tabs.show(Spot::Keyboard);
         bench.tabs.keyboard_on(ObjectClass::Program);
-        let room = occupancy(ObjectClass::Sample, &bench.device.state.inventory, None);
+        let room =
+            crate::device::occupancy(ObjectClass::Sample, &bench.device.state.inventory, None);
         assert_eq!(room.as_deref(), Some("84 items"));
 
         let said = testing::words(&draw(900.0, Vec::new(), &mut keyboard, &mut bench));
         assert!(said.contains(&"Samples".to_string()), "{said:?}");
         assert!(!said.contains(&"84 items".to_string()), "{said:?}");
+    }
+
+    #[test]
+    fn a_library_folder_lists_what_it_holds_without_how_full_it_is() {
+        let mut bench = bench();
+        let mut keyboard = Keyboard::default();
+        bench.tabs.show(Spot::Keyboard);
+        bench.tabs.keyboard_on(ObjectClass::Sample);
+        let Bench {
+            device,
+            queue,
+            workspace,
+            ..
+        } = &bench;
+        let metered = room::meter(ObjectClass::Sample, &device.state, queue, workspace);
+        assert!(metered.is_some(), "the Room card has a meter to draw");
+
+        let said = testing::words(&draw(900.0, Vec::new(), &mut keyboard, &mut bench));
+        assert!(said.contains(&"Rhodes MkI".to_string()), "{said:?}");
+        let full = said
+            .iter()
+            .find(|word| word.contains("items") || word.contains("free"));
+        assert_eq!(full, None, "{said:?}");
     }
 
     /// A click on a bank's square shows that bank's slots in the map.
