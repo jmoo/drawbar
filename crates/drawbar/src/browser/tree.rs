@@ -613,6 +613,7 @@ impl Browser {
                     );
                 }
                 self.land_jump(ui, &rows, area);
+                self.land_arrival(ui, &rows, area);
                 let below = area.top() + rows.height() + rows.spacing;
                 self.empty_below(ui, area.with_min_y(below));
             });
@@ -673,6 +674,18 @@ impl Browser {
         self.jump = None;
         self.selection.only(item);
         ui.scroll_to_rect(rows.rect(line, area), Some(egui::Align::Center));
+    }
+
+    /// Scroll to the folder gone to, at the top so what it holds shows under it, once its
+    /// line is laid out.
+    fn land_arrival(&mut self, ui: &egui::Ui, rows: &Rows, area: egui::Rect) {
+        let Some(folder) = self.arrive else {
+            return;
+        };
+        if let Some(line) = rows.position(Item::Folder(folder)) {
+            self.arrive = None;
+            ui.scroll_to_rect(rows.rect(line, area), Some(egui::Align::TOP));
+        }
     }
 
     /// F2 renames the row selected alone, wherever in the tree it is.
@@ -2621,6 +2634,43 @@ mod tests {
             bench.browser.selection.sole(),
             Some(Item::Slot { class, at })
         );
+    }
+
+    /// Going to a folder selects it, opens it and those above it, and scrolls to it.
+    #[test]
+    fn going_to_a_folder_opens_it_and_scrolls_it_into_view() {
+        let mut bench = Bench::new();
+        sounds(&mut bench, 500);
+        let root = LibPath::root();
+        let mut last = 0;
+        for _ in 0..100 {
+            last = bench.browser.folders.make(&root, &bench.workspace);
+        }
+        let outer = bench.browser.folders.path_of(last).unwrap().clone();
+        let inner = bench.browser.folders.make(&outer, &bench.workspace);
+        bench.browser.go_to_folder(inner);
+        assert_eq!(bench.browser.selection.sole(), Some(Item::Folder(inner)));
+        for folder in [last, inner] {
+            assert!(bench.browser.open.contains(&Branch::Folder(folder)));
+        }
+
+        // Far down the list, however names that end in numbers are ordered.
+        let far = (bench.browser.folders.id_of(&root.join("New folder 99"))).unwrap();
+        bench.browser.go_to_folder(far);
+        let name = "New folder 99";
+        let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+        let shown = painted_at(&output, name).filter(|rect| rect.bottom() <= SCREEN.y);
+        assert!(shown.is_none(), "it starts out of view");
+        let mut seen = None;
+        for _ in 0..120 {
+            let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+            seen = painted_at(&output, name).filter(|rect| rect.bottom() <= SCREEN.y);
+            if seen.is_some() && bench.browser.arrive.is_none() {
+                break;
+            }
+        }
+        assert!(seen.is_some(), "the folder is never scrolled into view");
+        assert_eq!(bench.browser.arrive, None, "scrolled to once");
     }
 
     /// A drag from one row onto a folder row, both reached by scrolling, files the asset
