@@ -195,6 +195,16 @@ impl Outline {
         if by_note.is_empty() {
             return self.leaf().to_string();
         }
+        if let [hit] = self.marked.order()[..] {
+            if self
+                .marked
+                .regions
+                .iter()
+                .all(|mark| mark.part == take::Part::Release)
+            {
+                return take::release_named(hit);
+            }
+        }
         (by_note.into_iter())
             .map(|(note, layers)| {
                 format!("{} {}", drawbar_format::note::name(note), layers.join(", "))
@@ -274,6 +284,7 @@ impl Overview {
     }
 
     /// The tile at `frame`, by its WAV's id, or the nearest before it in a gap.
+    #[cfg(test)]
     fn at(&self, frame: usize) -> Option<u64> {
         self.tile(frame).map(|(id, _)| id)
     }
@@ -298,7 +309,7 @@ impl Overview {
         hit: Option<take::Hit>,
     ) -> Option<(u64, Pick)> {
         self.view.picked = hit;
-        let before = self.view.clone();
+        self.view.clicked = None;
         let named: Vec<(Range<u32>, String)> = (self.tiles.iter())
             .map(|(wav, frames)| {
                 let outline = &self.outlines[*wav];
@@ -325,17 +336,12 @@ impl Overview {
             &named,
             &faded,
         );
-        let asked = (self.view.picked != before.picked)
-            .then_some(self.view.picked)
-            .flatten();
-        self.view.picked = None;
-        match (asked, self.view.place.take()) {
-            (Some(hit), _) => (self.marked.extent(hit))
-                .and_then(|f| self.at(f.start as usize))
-                .map(|id| (id, Pick::Hit(hit))),
-            (None, Some(frame)) => {
-                (self.tile(frame as usize)).map(|(id, within)| (id, Pick::Place(within)))
-            }
+        let (asked, place) = (self.view.picked.take(), self.view.place.take());
+        let (id, within) = self.tile(self.view.clicked? as usize)?;
+        match (asked, place) {
+            (Some(asked), _) if (Some(id), Some(asked)) == (picked, hit) => None,
+            (Some(asked), _) => Some((id, Pick::Hit(asked))),
+            (None, Some(_)) => Some((id, Pick::Place(within))),
             (None, None) => None,
         }
     }
@@ -553,6 +559,63 @@ mod tests {
         assert_eq!(overview.ids(), [2, 1, 3], "by note; the unmarked one last");
         let labels: Vec<String> = overview.outlines().iter().map(Outline::label).collect();
         assert_eq!(labels, ["D4 l00", "C4 l00, l01", "Ivy_17.wav"]);
+    }
+
+    /// A release in a WAV of its own has its attack's note and layer, and is still a box of
+    /// its own: drawn over its own WAV, named as a release, and picked by a click in it.
+    #[test]
+    fn a_release_in_a_wav_of_its_own_is_boxed_and_picked_apart_from_its_attack() {
+        let mut overview = Overview::of(vec![
+            outline(1, "C4.wav", 2000, 0.5, &["060-b0-l00"]),
+            outline(2, "C4 up.wav", 2000, 0.25, &["060-b2-l00"]),
+        ]);
+        let labels: Vec<String> = overview.outlines().iter().map(Outline::label).collect();
+        assert_eq!(labels, ["C4 l00", "C4 l00 release"]);
+        let hit = (60, LayerTag::Index(0));
+        let ctx = crate::testing::context();
+        let frame = |overview: &mut Overview, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 400.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut asked = None;
+            let shapes = ctx
+                .run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        asked = overview.ui(ui, Some(1), Some(hit));
+                    });
+                })
+                .shapes;
+            (asked, shapes)
+        };
+        let (_, shapes) = frame(&mut overview, Vec::new());
+        // The boxes' names are the lane's monospace text; the strip's are over the lane.
+        let mut named: Vec<(egui::Pos2, String)> = (shapes.iter())
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some((text.pos, text.galley.text().to_string())),
+                _ => None,
+            })
+            .filter(|(_, text)| text.starts_with("C4 l00"))
+            .collect();
+        named.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
+        let boxes = named.split_off(2);
+        let texts: Vec<&str> = boxes.iter().map(|(_, text)| text.as_str()).collect();
+        assert_eq!(texts, ["C4 l00", "C4 l00 release"]);
+        let at = boxes[1].0 + egui::vec2(40.0, 40.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut overview, vec![egui::Event::PointerMoved(at)]);
+        frame(&mut overview, vec![button(true)]);
+        let (asked, _) = frame(&mut overview, vec![button(false)]);
+        assert_eq!(asked, Some((2, Pick::Hit(hit))));
     }
 
     #[test]
