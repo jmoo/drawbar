@@ -61,7 +61,7 @@ pub fn plan<R>(
     read: R,
 ) -> Result<Vec<Result<Planned, String>>, SetError>
 where
-    R: FnMut(usize) -> Result<(Vec<f64>, u32), String>,
+    R: Fn(usize) -> Result<(Vec<f64>, u32), String> + Sync,
 {
     plan_named(count, shape, options, skips, &[], read)
 }
@@ -75,10 +75,10 @@ pub fn plan_named<R>(
     options: &PlanOptions,
     skips: &[Vec<usize>],
     names: &[&str],
-    mut read: R,
+    read: R,
 ) -> Result<Vec<Result<Planned, String>>, SetError>
 where
-    R: FnMut(usize) -> Result<(Vec<f64>, u32), String>,
+    R: Fn(usize) -> Result<(Vec<f64>, u32), String> + Sync,
 {
     let skip = |i: usize| skips.get(i).cloned().unwrap_or_default();
     match shape {
@@ -128,7 +128,7 @@ where
             }
             Ok(planned)
         }
-        Shape::PerNote => Ok(per_note(count, options, names, &[], &[], read)),
+        Shape::PerNote => Ok(per_note(count, options, names, &[], &[], 1, read)),
     }
 }
 
@@ -218,22 +218,24 @@ fn in_series(struck: &mut [Option<crate::take::detect::Hit>], names: &[&str]) {
 }
 
 /// Each take of one note, planned on its own for its loudest hit, then placed among the
-/// others, as [`place_notes`] places them, and planned again as its note's layer.
+/// others, as [`place_notes`] places them, and planned again as its note's layer. At most
+/// `threads` takes are read and planned at once.
 pub fn per_note<R>(
     count: usize,
     options: &PlanOptions,
     names: &[&str],
     pinned: &[Option<u8>],
     proposed: &[Option<u8>],
-    mut read: R,
+    threads: usize,
+    read: R,
 ) -> Vec<Result<Planned, String>>
 where
-    R: FnMut(usize) -> Result<(Vec<f64>, u32), String>,
+    R: Fn(usize) -> Result<(Vec<f64>, u32), String> + Sync,
 {
     let alone = one_note(options);
-    let found: Vec<Result<Plan, String>> = (0..count)
-        .map(|i| read(i).map(|(mono, rate)| plan::plan(&mono, rate, &alone)))
-        .collect();
+    let found: Vec<Result<Plan, String>> = crate::take::each_on(threads, count, |i| {
+        read(i).map(|(mono, rate)| plan::plan(&mono, rate, &alone))
+    });
     // A take too quiet to place is placed where it is pinned to a note, and kept at
     // whatever level it stands; a note only proposed places it no more than its pitch.
     let pin = |at: usize| pinned.get(at).copied().flatten();
@@ -252,22 +254,19 @@ where
         .map(|at| pin(at).or(proposed.get(at).copied().flatten()))
         .collect();
     let placed = place_notes(struck.clone(), names, &notes, options);
-    (found.into_iter().zip(placed).zip(struck).enumerate())
-        .map(|(i, ((found, placed), struck))| {
-            let found = found?;
-            let mut options = options.clone();
-            if pin(i).is_some() && quiet(&found) {
-                options.min_snr_db = 0.0;
-            }
-            let plan = match as_layer(&options, placed.as_ref()) {
-                Some(options) => {
-                    let (mono, rate) = read(i)?;
-                    plan::plan(&mono, rate, &options)
-                }
-                None => found,
-            };
+    let layered: Vec<Option<Result<Plan, String>>> = crate::take::each_on(threads, count, |i| {
+        let found = found[i].as_ref().ok()?;
+        let mut options = options.clone();
+        if pin(i).is_some() && quiet(found) {
+            options.min_snr_db = 0.0;
+        }
+        let options = as_layer(&options, placed[i].as_ref())?;
+        Some(read(i).map(|(mono, rate)| plan::plan(&mono, rate, &options)))
+    });
+    (found.into_iter().zip(layered).zip(placed).zip(struck))
+        .map(|(((found, layered), placed), struck)| {
             Ok(Planned {
-                plan,
+                plan: layered.unwrap_or(found)?,
                 placed,
                 struck,
             })
