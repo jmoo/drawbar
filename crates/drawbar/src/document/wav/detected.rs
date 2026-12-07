@@ -55,7 +55,7 @@ pub struct Detect {
 }
 
 /// What Detect asks before it replaces a take's regions.
-pub const DETECT_REPLACES: &str = "Detect will replace any hits already defined";
+pub(super) const DETECT_REPLACES: &str = "Detect will replace any hits already defined";
 
 /// How wide the Detect question is at most, in points, as the browser's are.
 pub(super) const DETECT_ASK_WIDTH: f32 = 440.0;
