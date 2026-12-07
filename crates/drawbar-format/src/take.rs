@@ -39,9 +39,9 @@ std::thread_local! {
     static IN_JOB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// How many takes are planned at once, the largest of them `largest` bytes as a WAV: as
-/// many threads as [`each`] runs, fewer where they would hold more than half a gigabyte.
-/// A take being planned holds about eight times its WAV.
+/// How many takes are planned at once, the largest of them `largest` bytes as a WAV: up
+/// to eight, fewer where they would hold more than half a gigabyte. A take being planned
+/// holds about eight times its WAV.
 pub fn at_once(largest: usize) -> usize {
     ((512 << 20) / largest.saturating_mul(8).max(1)).clamp(1, MOST_THREADS)
 }
@@ -53,8 +53,8 @@ pub(crate) fn each<T: Send>(n: usize, job: impl Fn(usize) -> T + Sync) -> Vec<T>
     each_on(MOST_THREADS, n, job)
 }
 
-/// As [`each`], on at most `most` threads: one after another inside another such job, so
-/// threads never multiply.
+/// `job` of each of `0..n`, in order, on at most `most` threads, and one after another in
+/// the browser or inside another such job, so threads never multiply.
 pub fn each_on<T: Send>(most: usize, n: usize, job: impl Fn(usize) -> T + Sync) -> Vec<T> {
     #[cfg(target_arch = "wasm32")]
     let _ = most;
