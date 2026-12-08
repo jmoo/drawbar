@@ -15,6 +15,8 @@ use drawbar_format::{Entity, Live, Program, Settings, Song};
 use crate::slot::shown_at;
 use crate::ui::Ui;
 
+mod ne7;
+
 /// The Stage 2/3 program category, or the raw `aux` word when it names none.
 fn category(header: &drawbar_format::cbin::Header) -> String {
     match drawbar_format::components::ProgramCategory::of(header) {
@@ -649,6 +651,10 @@ fn body(ui: &Ui, entity: &Entity) {
         Entity::Program(Program::Electro5(p)) | Entity::Live(Live::Electro5(p)) => {
             panels(ui, p.header.slot(), p)
         }
+        Entity::Program(Program::Electro7(p)) | Entity::Live(Live::Electro7(p)) => {
+            ne7::panels(ui, p.header.slot(), p)
+        }
+        Entity::Settings(Settings::Electro7(s)) => ne7::settings(ui, s),
         Entity::Song(Song::Electro5(s)) => {
             let (bank, slot) = s.header.slot();
             ui.out(field(ui, 2, "location", shown_at(bank, slot)));

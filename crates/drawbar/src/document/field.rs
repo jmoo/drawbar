@@ -2003,6 +2003,58 @@ mod tests {
         assert!(offerable("some_other_field", "Unknown"));
     }
 
+    /// An Electro 7 program with `sets` applied to an all-zero body, as a file reads it.
+    fn electro7(sets: &[(&str, &str)]) -> (drawbar_format::Entity, Vec<Field>) {
+        use drawbar_format::cbin::{Cbin, Header};
+        use drawbar_format::formats::ne7::program;
+
+        let body = program::Program::try_from([0u8; program::BODY_LEN]).expect("zero decodes");
+        let entity = Entity::Program(Program::Electro7(Cbin {
+            header: Header::new(program::FORMAT, (0, 0), program::KNOWN_VERSIONS[0]),
+            body,
+        }));
+        let bytes = drawbar_format::to_bytes(&entity).unwrap();
+        let sets: Vec<(String, String)> = sets
+            .iter()
+            .map(|(path, value)| ((*path).to_string(), (*value).to_string()))
+            .collect();
+        let (fields, edited) = apply(&bytes, &sets).expect("the sets are legal");
+        let decoded =
+            drawbar_format::from_stream(&mut std::io::Cursor::new(&edited)).expect("it decodes");
+        (decoded, fields)
+    }
+
+    /// The Electro 7 view is the library's layout: a section folds away while its switch
+    /// is off, and each drawbar set draws as one register.
+    #[test]
+    fn an_electro7_program_draws_its_panel_with_each_drawbar_set_as_a_register() {
+        let (decoded, fields) = electro7(&[]);
+        let doc = of(&decoded, &fields);
+        assert_eq!(doc.shape, Shape::Authored { exhaustive: false });
+        let titles: Vec<&str> = doc.sections.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["Sections", "Effects", "Reverb", "Rotary speaker"]);
+
+        let (decoded, fields) = electro7(&[("organ.enabled", "true")]);
+        let doc = of(&decoded, &fields);
+        let organ = doc
+            .sections
+            .iter()
+            .find(|section| section.title == "Organ")
+            .expect("the organ section is drawn");
+        for set in ["Drawbar set 1", "Drawbar set 2"] {
+            let card = organ
+                .cards
+                .iter()
+                .find(|card| card.title == set)
+                .unwrap_or_else(|| panic!("no {set} card"));
+            let registers = clustered(&card.fields, &doc)
+                .iter()
+                .filter(|cell| matches!(cell, Cell::Register(_)))
+                .count();
+            assert_eq!(registers, 1, "{set}");
+        }
+    }
+
     /// Every control the Electro 5 view offers comes from the library's layout, and a
     /// group the instrument is not using is left out.
     #[test]

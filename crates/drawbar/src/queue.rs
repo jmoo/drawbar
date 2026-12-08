@@ -1551,7 +1551,7 @@ mod tests {
         let flipped = |offset: usize| {
             let mut other = body.clone();
             other[offset] ^= 1;
-            drawbar_usb::envelope::wrap(&tag, at, version, &other).expect("it wraps")
+            drawbar_usb::envelope::wrap(&tag, at, version, u32::MAX, &other).expect("it wraps")
         };
 
         for offset in 0..body.len() {

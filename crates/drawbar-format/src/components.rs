@@ -553,9 +553,10 @@ impl PartialEq<u8> for Drawbar {
     }
 }
 
-/// A four-bit octave shift stored in two's complement, as the Stage 4 stores it.
+/// A four-bit octave shift stored in two's complement, as the Stage 4 and the Electro 7
+/// store it.
 ///
-/// Inferred from specimens; not confirmed on hardware. Over the Stage 4 factory programs
+/// On the Stage 4: Inferred from specimens; not confirmed on hardware. Over the Stage 4 factory programs
 /// the slot holds only 0, 1, 2, 14 and 15: a distribution centered on zero with the
 /// negative side wrapping. The Stage 2 and 3 center on a stored 7 and 6 and use
 /// [`OctaveShift`] aliases.

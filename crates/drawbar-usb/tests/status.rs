@@ -379,14 +379,14 @@ fn a_large_body_is_written_in_chunks() {
     let at = drawbar_usb::Location::from_user(8, 14);
     // Position-dependent, so a chunk sent from the wrong offset is caught.
     let body: Vec<u8> = (0..CHUNK * 2 + TAIL).map(|i| (i % 251) as u8).collect();
-    let file = drawbar_usb::envelope::wrap("ne5p", at, 4, &body).unwrap();
+    let file = drawbar_usb::envelope::wrap("ne5p", at, 4, u32::MAX, &body).unwrap();
     let (name, timestamp) = ("chunked", 1_787_428_287);
 
     let mut script = session_open(ObjectClass::Program);
     script.push(notify(ui::label("Downloading...").unwrap()));
     script.push(request(
         cmd::BEGIN_WRITE,
-        &op::begin_write_args(at, body.len(), b"ne5p", timestamp, name).unwrap(),
+        &op::begin_write_args(at, body.len(), b"ne5p", timestamp, u32::MAX, name).unwrap(),
     ));
     script.push(response(cmd::BEGIN_WRITE, &slot_args(at)));
 

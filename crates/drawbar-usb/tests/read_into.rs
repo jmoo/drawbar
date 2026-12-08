@@ -87,12 +87,15 @@ fn body(len: usize) -> Vec<u8> {
         .collect()
 }
 
+/// The aux word [`sample_info`] reports.
+const SAMPLE_AUX: u32 = 0x0008_0000;
+
 /// An `INFO` reply for a sample of `len` body bytes, carrying no checksum, as a library
 /// slot reports none.
 fn sample_info(at: Location, len: usize, name: &str) -> Vec<u8> {
     let mut p = words(&[at.bank, at.slot, len as u32]);
     p.extend_from_slice(b"nsmp");
-    p.extend_from_slice(&words(&[200, 0x5541_012f, 0x0008_0000, name.len() as u32]));
+    p.extend_from_slice(&words(&[200, 0x5541_012f, SAMPLE_AUX, name.len() as u32]));
     p.extend_from_slice(name.as_bytes());
     p.extend_from_slice(&u32::MAX.to_be_bytes());
     p
@@ -221,7 +224,7 @@ fn a_body_of_many_chunks_streams_a_chunk_at_a_time_in_bounded_memory() {
     let at = Location { bank: 0, slot: 41 };
     let body = body(96 * CHUNK + 1234);
     let steps = sample_read(at, &body);
-    let file = envelope::wrap("nsmp", at, 200, &body).unwrap();
+    let file = envelope::wrap("nsmp", at, 200, SAMPLE_AUX, &body).unwrap();
 
     let held = run(ObjectClass::Sample, steps.clone(), async |s| {
         op::read_program(s, at).await

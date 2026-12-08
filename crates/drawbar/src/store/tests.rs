@@ -1362,7 +1362,7 @@ fn programs(root: &Temp, count: usize) {
 /// A whole file a write to the instrument could have left: a small piano's container.
 fn a_rescue() -> Vec<u8> {
     let at = drawbar_usb::Location::from_user(1, 4);
-    drawbar_usb::envelope::wrap("npno", at, 0, b"a piano").unwrap()
+    drawbar_usb::envelope::wrap("npno", at, 0, u32::MAX, b"a piano").unwrap()
 }
 
 /// Where an interrupted write to the instrument leaves a slot's former occupant while the

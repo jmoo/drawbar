@@ -127,7 +127,7 @@ pub async fn read_into<T: Transport, C>(
             )));
         }
     }
-    let head = envelope::header(&info.format, at, info.version, body_crc32)?;
+    let head = envelope::header(&info, at, body_crc32)?;
     file.write_at(0, &head).await?;
     Ok(Received { info, body_crc32 })
 }
@@ -424,7 +424,8 @@ pub async fn write_from<T: Transport>(
 }
 
 /// A [`cmd::BEGIN_WRITE`] argument block: the address, the body's length, the format
-/// tag, the timestamp, the `0xffffffff` word, and the slot's name, length-prefixed.
+/// tag, the timestamp, the aux word, and the slot's name,
+/// length-prefixed.
 ///
 /// `BEGIN_WRITE` is the only frame of a write that carries a name, and it becomes the
 /// slot's name.
@@ -433,6 +434,7 @@ pub fn begin_write_args(
     body_len: usize,
     tag: &[u8; 4],
     timestamp: u32,
+    aux: u32,
     name: &str,
 ) -> Result<Vec<u8>> {
     let body_len = u32::try_from(body_len)
@@ -441,7 +443,7 @@ pub fn begin_write_args(
     args.extend_from_slice(&body_len.to_be_bytes());
     args.extend_from_slice(tag);
     args.extend_from_slice(&timestamp.to_be_bytes());
-    args.extend_from_slice(&u32::MAX.to_be_bytes());
+    args.extend_from_slice(&aux.to_be_bytes());
     put_name(&mut args, name)?;
     Ok(args)
 }
@@ -486,7 +488,10 @@ async fn transfer_in<T: Transport>(
 
     session.notify(&ui::label("Downloading...")?).await?;
 
-    let begin = begin_write_args(at, len, &opened.header.tag, timestamp, name)?;
+    // Confirmed on hardware: Nord Sound Manager sends a program file's own aux word,
+    // and an Electro 5 stores the same sample whatever word it is sent.
+    let aux = opened.header.aux;
+    let begin = begin_write_args(at, len, &opened.header.tag, timestamp, aux, name)?;
     session
         .request(&Message::program(cmd::BEGIN_WRITE, begin))
         .await?;
@@ -991,6 +996,23 @@ mod tests {
 
         payload[3] ^= 1;
         assert!(read_payload(&payload, at, 40, 3).is_err());
+    }
+
+    #[test]
+    fn begin_write_carries_the_aux_word_between_the_timestamp_and_the_name() {
+        let at = Location { bank: 2, slot: 5 };
+        let args = begin_write_args(at, 0x150, b"ne5p", 0x6a89_f433, 0x2a, "Tine").unwrap();
+        let expected = [
+            &[0, 0, 0, 2, 0, 0, 0, 5][..],
+            &[0, 0, 0x01, 0x50],
+            b"ne5p",
+            &[0x6a, 0x89, 0xf4, 0x33],
+            &[0, 0, 0, 0x2a],
+            &[0, 0, 0, 4],
+            b"Tine",
+        ]
+        .concat();
+        assert_eq!(args, expected);
     }
 
     #[test]

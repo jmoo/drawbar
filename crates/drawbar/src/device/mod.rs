@@ -1829,6 +1829,7 @@ pub fn reported(at: Location, name: &str) -> ProgramInfo {
         version: 4,
         crc32: None,
         modified: None,
+        aux: u32::MAX,
         name: name.into(),
     }
 }
@@ -2127,6 +2128,7 @@ impl Device {
                     version: 4,
                     crc32: None,
                     modified: None,
+                    aux: u32::MAX,
                     name: (*name).to_string(),
                 })
             })
@@ -2167,6 +2169,7 @@ impl Device {
                     version: 4,
                     crc32: Some(crc),
                     modified: None,
+                    aux: u32::MAX,
                     name: name.to_string(),
                 })
             })
@@ -2195,6 +2198,7 @@ impl Device {
                     version: 540,
                     crc32: None,
                     modified: None,
+                    aux: u32::MAX,
                     name: name.to_string(),
                 })
             })
@@ -3262,6 +3266,7 @@ mod tests {
                             version: 4,
                             crc32,
                             modified: None,
+                            aux: u32::MAX,
                             name: "Africa Split".into(),
                         }),
                     ],
@@ -4263,6 +4268,7 @@ mod tests {
             version: 4,
             crc32: Some(print(&files[0].1).crc),
             modified: None,
+            aux: u32::MAX,
             name: "A".into(),
         };
         bench.device.pretend(DeviceEvent::BankScanned {
@@ -4362,6 +4368,7 @@ mod tests {
             version: 4,
             crc32: Some(crc),
             modified: None,
+            aux: u32::MAX,
             name: "Tine Mk".into(),
         };
         let slots = vec![

@@ -20,6 +20,7 @@ pub enum Section {
     Keyboard,
     Organ,
     Piano,
+    Synth,
     Sample,
     Effects,
     Eq,
@@ -36,6 +37,7 @@ impl Section {
             Section::Keyboard => "Keyboard & split",
             Section::Organ => "Organ",
             Section::Piano => "Piano",
+            Section::Synth => "Synth",
             Section::Sample => "Sample",
             Section::Effects => "Effects",
             Section::Eq => "EQ",
@@ -92,6 +94,7 @@ const FIELDS: &[(Section, &[(&str, &str)])] = &[
         &[
             ("center_panel.drawbar_live", "Drawbars live"),
             ("center_panel.organ_type", "Organ model"),
+            ("organ.enabled", "Organ enabled"),
             ("organ_panel.b3_bass_bar1", "Bass drawbar 1"),
             ("organ_panel.b3_bass_bar2", "Bass drawbar 2"),
             ("organ_panel.b3_perc_speed", "Percussion decay"),
@@ -142,6 +145,7 @@ const FIELDS: &[(Section, &[(&str, &str)])] = &[
     (
         Section::Piano,
         &[
+            ("piano.enabled", "Piano enabled"),
             ("piano_panel.acoustics", "Acoustics"),
             ("piano_panel.category", "Type"),
             ("piano_panel.clav_model", "Clavinet model"),
@@ -151,6 +155,7 @@ const FIELDS: &[(Section, &[(&str, &str)])] = &[
             ("piano_panel.touch", "Touch"),
         ],
     ),
+    (Section::Synth, &[("synth.enabled", "Synth enabled")]),
     (
         Section::Sample,
         &[

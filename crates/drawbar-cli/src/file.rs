@@ -300,8 +300,8 @@ mod tests {
     #[test]
     fn a_wrapped_files_crc32_tracks_its_body() {
         let at = Location::from_user(7, 4);
-        let a = drawbar_usb::envelope::wrap("ne5p", at, 4, &[0u8; 8]).unwrap();
-        let b = drawbar_usb::envelope::wrap("ne5p", at, 4, &[1u8; 8]).unwrap();
+        let a = drawbar_usb::envelope::wrap("ne5p", at, 4, u32::MAX, &[0u8; 8]).unwrap();
+        let b = drawbar_usb::envelope::wrap("ne5p", at, 4, u32::MAX, &[1u8; 8]).unwrap();
         assert_eq!(crc(&inspect(&a)).0, "crc32:");
         assert_ne!(crc(&inspect(&a)).1, crc(&inspect(&b)).1);
     }
