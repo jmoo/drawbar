@@ -1819,6 +1819,9 @@ fn save_doc(
             entity.name
         ));
     };
+    if let Fit::Refuses(why) = fit(&device.state, entity) {
+        return log.trouble(format!("“{}” was not saved. {why}", entity.name));
+    }
     if entity.awaits_check() {
         workspace.check_soon(id);
     }
@@ -1881,7 +1884,8 @@ fn save_doc(
 ///
 /// ⚠️ It asks only when the write both carries a warning (a foreign format, or a settings
 /// write that reloads the panel) and replaces an occupant. Every other warning waits for
-/// [`Act::Sync`], the confirmation before anything is written.
+/// [`Act::Sync`], the confirmation before anything is written. An asset the instrument
+/// refuses is not asked about: [`enqueue`] says why.
 #[allow(clippy::too_many_arguments)]
 fn send(
     browser: &mut Browser,
@@ -1915,13 +1919,14 @@ fn send(
     // name.
     let holds = Occupancy::of(&device.state, class, at);
     match (ask, note, holds.occupant()) {
-        (true, Some(note), Some(occupant)) => browser.ask_replace(
-            &occupant.name,
-            &entity.name,
-            place(class, at),
-            Some(note),
-            Act::Replace { id, class, at },
-        ),
+        (true, Some(note), Some(occupant)) if fit(&device.state, entity).allowed() => browser
+            .ask_replace(
+                &occupant.name,
+                &entity.name,
+                place(class, at),
+                Some(note),
+                Act::Replace { id, class, at },
+            ),
         _ => {
             enqueue(workspace, device, queue, log, id, class, at);
         }
@@ -2336,6 +2341,51 @@ mod tests {
             &mut bench.queue,
         );
         assert!(!bench.workspace.get(id).unwrap().is_unsaved());
+    }
+
+    /// ⚠️ A view of a sample the instrument cannot play is not written back to its slot,
+    /// and a send of one onto an occupied slot is refused without asking to replace.
+    #[test]
+    fn a_sample_of_another_generation_is_neither_saved_to_its_slot_nor_asked_about() {
+        let mut bench = Bench::new();
+        let v2 = include_bytes!("../../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp");
+        let class = ObjectClass::Sample;
+        let at = Location::from_user(1, 1);
+        bench.device.pretend_scanned(class, 1, &["Pad"]);
+        bench.device.pretend_attached_as("Nord Electro 7");
+        let puts = |bench: &Bench| {
+            let queued = bench.device.queued();
+            queued
+                .iter()
+                .filter(|cmd| matches!(cmd, DeviceCmd::Put { .. }))
+                .count()
+        };
+
+        let view = bench.workspace.view(
+            "Pad.nsmp".to_string(),
+            Origin::Device { class, at },
+            v2.to_vec(),
+            &mut bench.log,
+        );
+        bench.workspace.settle_files(&mut bench.log);
+        bench.act(vec![Act::SaveDoc(view)]);
+        let (_, said) = bench.log.status();
+        assert!(said.contains("was not saved"), "{said}");
+        assert!(said.contains("plays v4"), "{said}");
+        assert!(bench.browser.asking().is_none(), "nothing to confirm");
+        assert_eq!(puts(&bench), 0);
+
+        let id = bench.workspace.ingest(
+            "Pad 2.nsmp".into(),
+            Origin::Fresh,
+            v2.to_vec(),
+            &mut bench.log,
+        );
+        bench.act(vec![Act::Send { id, class, at }]);
+        let (_, said) = bench.log.status();
+        assert!(said.contains("plays v4"), "{said}");
+        assert!(bench.browser.asking().is_none(), "no offer to replace");
+        assert!(!bench.queue.holds(id));
     }
 
     /// A resting piano nothing has checked is queued by a send, which asks for its check.

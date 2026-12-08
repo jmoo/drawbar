@@ -252,36 +252,6 @@ const CONFIRMED: &[(Family, Slot, &str)] = &[
     (Family::Electro5, Slot::Piano, npno::FORMAT),
 ];
 
-/// The sample generation each family's instruments play. Nord lists one generation per
-/// model, and Nord Sound Manager converts a sample of another generation before it sends
-/// one.
-///
-/// Reported by public documentation; not confirmed on hardware. The Electro 5 row is
-/// confirmed on hardware.
-///
-/// The Electro 7 is in none of Nord's lists. Reported by an owner: it does not play a v2
-/// file and plays that file converted to v4. That it takes no v3 file is assumed from
-/// the Stage 4; not confirmed on hardware.
-///
-/// ⚠️ [`Family::Grand`] is absent because it names two models: the Grand plays v3 and
-/// the Grand 2 plays v4.
-const SAMPLE_LAYOUTS: &[(Family, Layout)] = &[
-    (Family::Electro3, Layout::V2),
-    (Family::Electro4, Layout::V2),
-    (Family::Electro5, Layout::V2),
-    (Family::Piano2, Layout::V2),
-    (Family::Piano3, Layout::V2),
-    (Family::Stage2, Layout::V2),
-    (Family::Wave, Layout::V2),
-    (Family::Electro6, Layout::V3),
-    (Family::Piano4, Layout::V3),
-    (Family::Stage3, Layout::V3),
-    (Family::Wave2, Layout::V3),
-    (Family::Electro7, Layout::V4),
-    (Family::Piano5, Layout::V4),
-    (Family::Stage4, Layout::V4),
-];
-
 // Every hand-written CBIN `FORMAT` reaches one of these two tables, and the stub macro
 // asserts its own, so a tag of the wrong length fails the build.
 const _: () = {
@@ -412,11 +382,37 @@ impl Family {
 
     /// The one generation of sample instrument this family's instruments play. `None`
     /// where the family has no sample library, or where nothing says which it plays.
-    pub fn sample_layout(self) -> Option<Layout> {
-        SAMPLE_LAYOUTS
-            .iter()
-            .find(|(family, _)| *family == self)
-            .map(|(_, layout)| *layout)
+    ///
+    /// Nord lists one generation per model, and Nord Sound Manager converts a sample of
+    /// another generation before it sends one. Reported by public documentation; not
+    /// confirmed on hardware. The Electro 5 is confirmed on hardware.
+    ///
+    /// The Electro 7 is in none of Nord's lists. Reported by an owner; not confirmed on
+    /// this project's hardware: it does not play a v2 file and plays that file converted
+    /// to v4. That it takes no v3 file is assumed from the Stage 4.
+    pub const fn sample_layout(self) -> Option<Layout> {
+        match self {
+            Family::Electro3
+            | Family::Electro4
+            | Family::Electro5
+            | Family::Piano2
+            | Family::Piano3
+            | Family::Stage2
+            | Family::Wave => Some(Layout::V2),
+            Family::Electro6 | Family::Piano4 | Family::Stage3 | Family::Wave2 => Some(Layout::V3),
+            Family::Electro7 | Family::Piano5 | Family::Stage4 => Some(Layout::V4),
+            // ⚠️ One family names two models: the Grand plays v3 and the Grand 2 plays v4.
+            Family::Grand => None,
+            Family::StageClassic
+            | Family::Piano
+            | Family::C2
+            | Family::C2D
+            | Family::Organ3
+            | Family::Lead4
+            | Family::LeadA1
+            | Family::Drum2
+            | Family::Drum3 => None,
+        }
     }
 
     /// Whether a file has ever been written to an instrument of this family and read
@@ -545,17 +541,6 @@ mod tests {
             None,
             "an organ has no sample library"
         );
-        for (family, _) in SAMPLE_LAYOUTS {
-            assert_eq!(
-                SAMPLE_LAYOUTS
-                    .iter()
-                    .filter(|(held, _)| held == family)
-                    .count(),
-                1,
-                "{} is listed under two generations",
-                family.label()
-            );
-        }
     }
 
     /// Every accepted tag is its family's own or is shared, and lands in exactly one of
