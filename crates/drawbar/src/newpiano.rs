@@ -262,50 +262,47 @@ impl Setup {
         self.job = Some(work::hand(ctx, read));
     }
 
-    /// Place the set again from the hits found where the notes set changed, as of one
-    /// note per file, and plan again only the files whose place changed. Say whether it
-    /// could, or the set must be read again.
+    /// Place the set again from what the read knows of each file where the notes set
+    /// changed, as of one note per file, and plan again only the files whose place
+    /// changed. Say whether it could, or the set must be read again.
     fn replace(&mut self, ctx: &egui::Context) -> bool {
         let Some(found) = self.found.as_mut() else {
             return false;
         };
-        if found.shape != Shape::PerNote || found.struck.len() != self.files.len() {
+        if found.shape != Shape::PerNote || found.known.len() != self.files.len() {
             return false;
         }
-        // A WAV with no hit to place, as one too quiet, is placed only once it is read again.
-        let set_unstruck = (self.pins.iter().zip(&self.read_with).zip(&found.struck))
-            .any(|((pin, was), struck)| pin != was && struck.is_none());
-        if set_unstruck {
-            return false;
-        }
-        let struck: Vec<Option<Hit>> = found
-            .struck
-            .iter()
-            .map(|hit| hit.map(|hit| hit.hit()))
-            .collect();
         let names: Vec<&str> = self.files.iter().map(|(path, _)| path.as_str()).collect();
         let options = per_note_options(self.read_limit);
-        let place = |pins: &[Option<u8>]| set::place_notes(struck.clone(), &names, pins, &options);
         let proposed = proposed(&self.files);
-        let noted = |pins: &[Option<u8>]| -> Vec<Option<u8>> {
-            (pins.iter().zip(&proposed))
-                .map(|(pin, named)| set::placing_note(*pin, *named))
+        let struck = |pins: &[Option<u8>]| -> Vec<Option<Hit>> {
+            (found.known.iter().zip(pins))
+                .map(|(known, pin)| known.as_ref()?.struck(pin.is_some()))
                 .collect()
         };
-        let (before, after) = (place(&noted(&self.read_with)), place(&noted(&self.pins)));
+        let place = |pins: &[Option<u8>]| {
+            let notes: Vec<Option<u8>> = (pins.iter().zip(&proposed))
+                .map(|(pin, named)| set::placing_note(*pin, *named))
+                .collect();
+            set::place_notes(struck(pins), &names, &notes, &options)
+        };
+        let (before, after) = (place(&self.read_with), place(&self.pins));
+        let struck = struck(&self.pins);
         let mut files = Vec::new();
         for (at, (was, now)) in before.iter().zip(&after).enumerate() {
-            let Some(now) = now.as_ref().filter(|now| Some(*now) != was.as_ref()) else {
+            let Some(known) = found.known[at].as_ref().filter(|_| was != now) else {
                 continue;
             };
-            found.rows[at] = placed_row(now, struck[at].as_ref(), &self.files);
             found.marks[at] = None;
             if let Some(known) = &mut self.known[at] {
                 known.layer = None;
             }
-            let pinned = self.pins[at].is_some();
-            let quiet = (found.known.get(at).and_then(Option::as_ref))
-                .is_some_and(|known| known.quiet.is_some());
+            let Some(now) = now else {
+                found.rows[at] = unplaced_row(known);
+                continue;
+            };
+            found.rows[at] = placed_row(now, struck[at].as_ref(), &self.files);
+            let (pinned, quiet) = (self.pins[at].is_some(), known.quiet.is_some());
             if let (Placed::Layer { note, layer, of }, Some(layered)) =
                 (now, set::layer_options(&options, Some(now), pinned, quiet))
             {
@@ -620,11 +617,8 @@ pub struct Found {
     /// The note found in each file left unmarked, where one was: its loudest hit's, or
     /// the one its name states.
     pub notes: Vec<Option<u8>>,
-    /// Of one note per file, the hit each strikes, as read before the set placed it: a
-    /// note set in the dialog places the set again from these.
-    #[serde(default)]
-    struck: Vec<Option<crate::detecting::Struck>>,
-    /// Of one note per file, what is known of each, for the next read.
+    /// Of one note per file, what is known of each, for the next read, and from which a
+    /// note set in the dialog places the set again.
     #[serde(default)]
     known: Vec<Option<Known>>,
 }
@@ -652,7 +646,6 @@ impl Found {
             marks: vec![None; count],
             refused: Some(why),
             notes: vec![None; count],
-            struck: Vec::new(),
             known: Vec::new(),
         }
     }
@@ -1179,7 +1172,6 @@ fn made(have: Option<Have>, shape: Shape, rows: Vec<Row>, marks: Vec<Option<Stri
         marks,
         refused,
         notes,
-        struck: Vec::new(),
         known: Vec::new(),
     }
 }
@@ -1372,13 +1364,7 @@ fn one_each(
         .map(|((known, placed), struck)| match (known, placed) {
             (Err(why), _) => unread(why),
             (Ok(_), Some(placed)) => placed_row(placed, struck.as_ref(), files),
-            (Ok(known), None) => match known.quiet {
-                Some(over_db) => Row {
-                    settable: true,
-                    ..Row::quiet(over_db)
-                },
-                None => Row::good(format!("no note found: {UNMARKED}")),
-            },
+            (Ok(known), None) => unplaced_row(known),
         })
         .collect();
     let marks: Vec<Option<String>> = (known.iter())
@@ -1394,11 +1380,19 @@ fn one_each(
         .collect();
     Found {
         notes,
-        struck: (struck.iter())
-            .map(|hit| hit.as_ref().map(crate::detecting::Struck::of))
-            .collect(),
         known: known.into_iter().map(Result::ok).collect(),
         ..made(have, Shape::PerNote, rows, marks)
+    }
+}
+
+/// The row of a one-note file the set did not place: too quiet, or with no note found.
+fn unplaced_row(known: &Known) -> Row {
+    match known.quiet {
+        Some(over_db) => Row {
+            settable: true,
+            ..Row::quiet(over_db)
+        },
+        None => Row::good(format!("no note found: {UNMARKED}")),
     }
 }
 
@@ -2521,6 +2515,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_quiet_wav_set_to_a_note_or_let_go_is_placed_again_without_a_read() {
+        let mut setup = read_set();
+        let ctx = crate::testing::context();
+        let settle = |setup: &mut Setup| {
+            assert!(!setup.settled(&ctx, false));
+            assert!(setup.job.is_none(), "the set is not read again");
+            while setup.replanning.is_some() {
+                setup.follow();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(setup.settled(&ctx, false));
+        };
+        setup.pins[2] = Some(52);
+        settle(&mut setup);
+        let found = setup.found.as_ref().unwrap();
+        assert!(found.marks[2].is_some(), "{:?}", found.rows[2]);
+
+        setup.pins[2] = None;
+        assert!(setup.replace(&ctx), "placed again");
+        assert!(setup.replanning.is_none(), "nothing to plan");
+        let found = setup.found.as_ref().unwrap();
+        assert!(
+            found.rows[2].quiet && found.marks[2].is_none(),
+            "{:?}",
+            found.rows[2]
+        );
+    }
+
+    #[test]
     fn a_new_skip_hits_reads_every_wav_again() {
         let mut setup = read_set();
         spoil(&mut setup, 0);
@@ -2565,13 +2588,6 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(found.marks, marks_by(Shape::PerNote, &planned));
-        let struck: Vec<_> = (planned.iter())
-            .map(|planned| {
-                let struck = planned.as_ref().unwrap().struck.as_ref();
-                struck.map(crate::detecting::Struck::of)
-            })
-            .collect();
-        assert_eq!(found.struck, struck);
     }
 
     /// A WAV whose layer another's leaving changes is planned again as the one it now is.
