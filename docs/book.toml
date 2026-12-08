@@ -6,7 +6,7 @@ title = "drawbar"
 
 [output.html]
 additional-css = ["theme/drawbar.css"]
-# mermaid.min.js is the copy `mdbook-mermaid install` writes, and overlay.nix ships
+# mermaid.min.js is the copy `mdbook-mermaid install` writes, and nix/docs.nix ships
 # LICENSE-mermaid.txt beside it.
 additional-js = ["mermaid.min.js", "mermaid-init.js", "feedback.js"]
 default-theme = "light"
