@@ -246,8 +246,9 @@ pub struct Browser {
     open: BTreeSet<Branch>,
     /// A slot to scroll to and select, once the branches holding it have been laid out.
     jump: Option<(ObjectClass, Location)>,
-    /// A folder to scroll to, once its row is laid out.
-    arrive: Option<u64>,
+    /// A folder to scroll to, once its row is laid out, with the path it had then: one
+    /// gone or moved since is not scrolled to.
+    arrive: Option<(u64, LibPath)>,
     rows: Rows,
     synced: crate::bring::Synced,
     /// Acts waiting for the assets they read to be read, in the order they were asked.
@@ -322,6 +323,7 @@ impl Browser {
         self.ask = None;
         self.later.clear();
         self.held.clear();
+        self.arrive = None;
         self.folders.leave();
         self.tags = Tags::default();
         self.sessions = crate::sessions::Sessions::default();
@@ -459,6 +461,7 @@ impl Browser {
         let Some(mut dir) = self.folders.path_of(folder).cloned() else {
             return;
         };
+        self.arrive = Some((folder, dir.clone()));
         self.sections.places = true;
         self.open.insert(Branch::Computer);
         while !dir.is_root() {
@@ -467,7 +470,6 @@ impl Browser {
             dir = dir.parent();
         }
         self.select(Item::Folder(folder));
-        self.arrive = Some(folder);
     }
 
     /// Apply a click on a row to the selection.

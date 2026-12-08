@@ -679,10 +679,14 @@ impl Browser {
     /// Scroll to the folder gone to, at the top so what it holds shows under it, once its
     /// line is laid out.
     fn land_arrival(&mut self, ui: &egui::Ui, rows: &Rows, area: egui::Rect) {
-        let Some(folder) = self.arrive else {
+        let Some((folder, path)) = &self.arrive else {
             return;
         };
-        if let Some(line) = rows.position(Item::Folder(folder)) {
+        if self.folders.path_of(*folder) != Some(path) {
+            self.arrive = None;
+            return;
+        }
+        if let Some(line) = rows.position(Item::Folder(*folder)) {
             self.arrive = None;
             ui.scroll_to_rect(rows.rect(line, area), Some(egui::Align::TOP));
         }
@@ -2671,6 +2675,22 @@ mod tests {
         }
         assert!(seen.is_some(), "the folder is never scrolled into view");
         assert_eq!(bench.browser.arrive, None, "scrolled to once");
+    }
+
+    #[test]
+    fn a_folder_gone_to_is_let_go_once_it_is_gone_or_the_library_is_left() {
+        let mut bench = Bench::new();
+        let root = LibPath::root();
+        let gone = bench.browser.folders.make(&root, &bench.workspace);
+        bench.browser.go_to_folder(gone);
+        bench.browser.folders.remove(gone);
+        frame(&mut bench, on_screen(Vec::new()), None);
+        assert_eq!(bench.browser.arrive, None, "gone");
+
+        let left = bench.browser.folders.make(&root, &bench.workspace);
+        bench.browser.go_to_folder(left);
+        bench.browser.leave_library();
+        assert_eq!(bench.browser.arrive, None, "left");
     }
 
     /// A drag from one row onto a folder row, both reached by scrolling, files the asset
