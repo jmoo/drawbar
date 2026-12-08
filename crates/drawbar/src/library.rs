@@ -1532,7 +1532,9 @@ fn paint(
     } else if response.clicked() {
         browser.pick(ui, row.item, list);
     }
-    response.context_menu(|ui| browser.menu(ui, row.item, workspace, device, queue, acts));
+    crate::menu::context(&response, |ui| {
+        browser.menu(ui, row.item, workspace, device, queue, acts)
+    });
 }
 
 /// The hover text for a cell.

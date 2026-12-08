@@ -473,6 +473,9 @@ pub const RECENT: &str = "Open recent";
 /// are enabled and a long label keeps a gap before its key text.
 const MENU: f32 = 260.0;
 
+/// The minimum width of a context menu, so one of a few short words is not a sliver.
+const CONTEXT: f32 = 180.0;
+
 /// The height of a menu item, and of a section's title in the one-button menu.
 const ITEM: f32 = 28.0;
 const SECTION: f32 = 24.0;
@@ -1084,6 +1087,14 @@ pub fn button<'a, R>(
     egui::InnerResponse::new(inner.map(|inner| inner.inner), response)
 }
 
+/// `response`'s context menu, at least [`CONTEXT`] wide.
+pub(crate) fn context(response: &egui::Response, contents: impl FnOnce(&mut egui::Ui)) {
+    response.context_menu(|ui| {
+        ui.set_min_width(CONTEXT);
+        contents(ui);
+    });
+}
+
 /// The mark at the right of an item that opens a submenu.
 pub(crate) const SUBMENU: &str = "▸";
 
@@ -1475,5 +1486,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_context_menu_of_one_short_word_keeps_its_minimum_width() {
+        let ctx = context();
+        let size = egui::vec2(800.0, 600.0);
+        let frame = |events: Vec<egui::Event>| {
+            testing::run(&ctx, testing::screen(size, events), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    super::context(&ui.button("Row"), |ui| {
+                        let _ = ui.button("Go");
+                    });
+                });
+            })
+        };
+        let row = testing::where_(&testing::painted(&frame(Vec::new())), "Row").center();
+        let secondary = |pressed| egui::Event::PointerButton {
+            pos: row,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![
+            egui::Event::PointerMoved(row),
+            secondary(true),
+            secondary(false),
+        ]);
+        let output = frame(Vec::new());
+        let go = testing::where_(&testing::painted(&output), "Go");
+        let widest = testing::rects(&output)
+            .into_iter()
+            .map(|drawn| drawn.rect)
+            .filter(|rect| rect.contains_rect(go) && rect.width() < size.x)
+            .map(|rect| rect.width())
+            .fold(0.0, f32::max);
+        assert!(widest >= CONTEXT, "the menu is {widest} wide");
     }
 }
