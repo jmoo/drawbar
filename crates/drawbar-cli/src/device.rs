@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use drawbar_format::accept::{Acceptance, Family};
+use drawbar_format::formats::nsmp::{self, codec::Layout};
 use drawbar_usb::envelope::{self, Positional};
 use drawbar_usb::op;
 use drawbar_usb::transport::{Transport, UsbTransport};
@@ -809,17 +810,25 @@ pub enum Admit {
     Takes,
     /// The write goes ahead, and this is what has not been checked.
     Warn(String),
-    /// Another family's file. Nothing is written.
+    /// Another family's file, or a sample instrument of a generation the instrument
+    /// does not play. Nothing is written.
     Refuse(String),
 }
 
-/// Whether the instrument `product` names takes a `tag` file in `class`.
+/// Whether the instrument `product` names takes a `tag` file in `class`. `sample` is the
+/// file's generation where it is a sample instrument.
 ///
-/// ⚠️ Only a tag another family carries is evidence that a file is in the wrong place.
-/// Anything less (a product string the table does not name, a class it says nothing
-/// about, or no product string at all) warns and lets the write proceed. Refusing what
-/// is merely unmeasured would block the next measurement.
-pub fn admit(product: Option<&str>, class: ObjectClass, tag: &str) -> Admit {
+/// ⚠️ Only a tag another family carries, or a sample generation the family does not
+/// play, is evidence that a file is in the wrong place. Anything less (a product string
+/// the table does not name, a class it says nothing about, or no product string at all)
+/// warns and lets the write proceed. Refusing what is merely unmeasured would block the
+/// next measurement.
+pub fn admit(
+    product: Option<&str>,
+    class: ObjectClass,
+    tag: &str,
+    sample: Option<Layout>,
+) -> Admit {
     let Some(product) = product else {
         return Admit::Warn(format!(
             "this transport reports no product string, so nothing here says whether \
@@ -832,6 +841,17 @@ pub fn admit(product: Option<&str>, class: ObjectClass, tag: &str) -> Admit {
              takes a {tag} file"
         ));
     };
+    match (sample, family.sample_layout()) {
+        (Some(held), Some(plays)) if held != plays => {
+            return Admit::Refuse(format!(
+                "this is a {} sample and a {product} plays {} (.{})",
+                held.generation(),
+                plays.generation(),
+                plays.extension()
+            ));
+        }
+        _ => {}
+    }
     match family.accepts(slot, tag) {
         Acceptance::Confirmed => Admit::Takes,
         Acceptance::Inferred => Admit::Warn(format!(
@@ -1096,7 +1116,8 @@ fn send_linking<T: Transport + Recorded>(
     // product string, so this is the last check before the write. Bytes with no tag
     // cannot be checked, and `put` has already refused those.
     if let Some(tag) = head_tag(file).map_err(|e| format!("{what}: {e}"))? {
-        match admit(device.transport().product(), class, &tag) {
+        let sample = head_layout(file, &tag).map_err(|e| format!("{what}: {e}"))?;
+        match admit(device.transport().product(), class, &tag, sample) {
             Admit::Takes => {}
             Admit::Warn(why) => ui.warn(why),
             Admit::Refuse(why) => return Err(format!("{what}: {why}")),
@@ -1250,6 +1271,21 @@ fn head_tag(file: &mut impl FileSource) -> std::io::Result<Option<String>> {
     let mut head = [0; 12];
     match drawbar_usb::block_on(file.read_at(0, &mut head)) {
         Ok(()) => Ok(envelope::unchecked_tag(&head)),
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The generation of the sample instrument `file` holds, from the content version in its
+/// header. `None` for any other file, and for a version no generation claims.
+fn head_layout(file: &mut impl FileSource, tag: &str) -> std::io::Result<Option<Layout>> {
+    if tag != nsmp::FORMAT {
+        return Ok(None);
+    }
+    // `cbin::Header::version`, the u32 at 0x14 of either header type.
+    let mut version = [0; 4];
+    match drawbar_usb::block_on(file.read_at(0x14, &mut version)) {
+        Ok(()) => Ok(Layout::from_version(u32::from_le_bytes(version))),
         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
         Err(e) => Err(e),
     }
@@ -2569,7 +2605,7 @@ mod tests {
     /// because the user decides which of the two is wrong.
     #[test]
     fn a_write_of_another_familys_file_is_refused_and_names_both() {
-        let refused = admit(Some("Nord Electro 5D"), ObjectClass::Program, "ns4p");
+        let refused = admit(Some("Nord Electro 5D"), ObjectClass::Program, "ns4p", None);
         let Admit::Refuse(why) = refused else {
             panic!("{refused:?}");
         };
@@ -2581,32 +2617,87 @@ mod tests {
     /// combination is not a wrong one, and refusing it would block the measurement.
     #[test]
     fn only_a_measured_write_is_silent_and_the_rest_warns() {
-        let warning = |product, class, tag| match admit(product, class, tag) {
+        let warning = |product, class, tag, sample| match admit(product, class, tag, sample) {
             Admit::Warn(why) => why,
             other => panic!("{other:?}"),
         };
 
         assert_eq!(
-            admit(Some("Nord Electro 5D"), ObjectClass::Program, "ne5p"),
+            admit(Some("Nord Electro 5D"), ObjectClass::Program, "ne5p", None),
+            Admit::Takes,
+            "a row written and read back says nothing"
+        );
+        assert_eq!(
+            admit(
+                Some("Nord Electro 5D"),
+                ObjectClass::Sample,
+                "nsmp",
+                Some(Layout::V2)
+            ),
             Admit::Takes,
             "a row written and read back says nothing"
         );
 
-        let untried = warning(Some("Nord Stage 2 EX"), ObjectClass::Program, "ns2p");
+        let untried = warning(Some("Nord Stage 2 EX"), ObjectClass::Program, "ns2p", None);
         assert!(untried.contains("untried"), "{untried}");
 
-        let unwritten = warning(Some("Nord Stage 4 88"), ObjectClass::Sample, "nsmp");
+        let unwritten = warning(
+            Some("Nord Stage 4 88"),
+            ObjectClass::Sample,
+            "nsmp",
+            Some(Layout::V4),
+        );
         assert!(unwritten.contains("untried"), "{unwritten}");
 
-        let unnamed = warning(Some("Nord Modular G2"), ObjectClass::Program, "ne5p");
+        let unnamed = warning(Some("Nord Modular G2"), ObjectClass::Program, "ne5p", None);
         assert!(unnamed.contains("not in the acceptance table"), "{unnamed}");
 
         // A shared library format is nobody's own, so the table says nothing about it.
-        let shared = warning(Some("Nord Electro 5D"), ObjectClass::Program, "npno");
+        let shared = warning(Some("Nord Electro 5D"), ObjectClass::Program, "npno", None);
         assert!(shared.contains("npno"), "{shared}");
 
-        let silent = warning(None, ObjectClass::Program, "ne5p");
+        let silent = warning(None, ObjectClass::Program, "ne5p", None);
         assert!(silent.contains("no product string"), "{silent}");
+    }
+
+    /// ⚠️ The instrument stores a sample of another generation and cannot play it, so
+    /// the write is refused in both directions, naming the generation it plays.
+    #[test]
+    fn a_sample_of_a_generation_the_instrument_does_not_play_is_refused() {
+        let refusal =
+            |product, sample| match admit(Some(product), ObjectClass::Sample, "nsmp", Some(sample))
+            {
+                Admit::Refuse(why) => why,
+                other => panic!("{sample:?} on a {product}: {other:?}"),
+            };
+
+        let older = refusal("Nord Electro 7", Layout::V2);
+        assert!(older.contains("v2 sample"), "{older}");
+        assert!(
+            older.contains("Nord Electro 7 plays v4 (.nsmp4)"),
+            "{older}"
+        );
+
+        let between = refusal("Nord Stage 4 88", Layout::V3);
+        assert!(between.contains("plays v4"), "{between}");
+
+        let newer = refusal("Nord Electro 5D", Layout::V4);
+        assert!(newer.contains("plays v2 (.nsmp)"), "{newer}");
+    }
+
+    /// ⚠️ The Grand and the Grand 2 play different generations under one product name, so
+    /// neither is refused a sample.
+    #[test]
+    fn a_sample_is_not_refused_where_the_model_names_no_one_generation() {
+        for sample in Layout::ALL {
+            let answer = admit(
+                Some("Nord Grand"),
+                ObjectClass::Sample,
+                "nsmp",
+                Some(sample),
+            );
+            assert!(matches!(answer, Admit::Warn(_)), "{sample:?}: {answer:?}");
+        }
     }
 
     /// The write path driven by the recorded `drawbar-cli program put`, with one step made to

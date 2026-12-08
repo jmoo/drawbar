@@ -1077,6 +1077,7 @@ impl Fit {
 
 /// Whether the attached instrument takes this asset, from the acceptance table in
 /// `drawbar-format` and, where that table says nothing, from what the folder is holding.
+/// A sample instrument of a generation the instrument does not play is refused first.
 ///
 /// The asset's home folder decides the class, because an asset is only written to the
 /// folder its kind belongs in.
@@ -1096,6 +1097,16 @@ pub fn fit(state: &DeviceState, entity: &LocalEntity) -> Fit {
     let (Some(slot), Some(family)) = (class.storage(), Family::from_product(product)) else {
         return unknown();
     };
+    match (entity.generation(), family.sample_layout()) {
+        (Some(held), Some(plays)) if held != plays.generation() => {
+            return Fit::Refuses(format!(
+                "This is a {held} sample and a {product} plays {} (.{}).",
+                plays.generation(),
+                plays.extension()
+            ));
+        }
+        _ => {}
+    }
     match family.accepts(slot, &tag) {
         Acceptance::Confirmed => Fit::Takes,
         Acceptance::Inferred => Fit::Warn(format!(
@@ -3165,6 +3176,13 @@ mod tests {
             include_bytes!("../../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp").to_vec(),
             &mut log,
         );
+        let wide = workspace.ingest(
+            "Pad.nsmp4".into(),
+            Origin::Fresh,
+            include_bytes!("../../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp4")
+                .to_vec(),
+            &mut log,
+        );
         fn held(device: &Device, workspace: &Workspace, id: u64) -> Fit {
             fit(&device.state, workspace.get(id).expect("it is on the list"))
         }
@@ -3188,7 +3206,7 @@ mod tests {
             Fit::Warn(why) => assert!(why.contains("untried"), "{why}"),
             answer => panic!("a Stage 4 program on a Stage 4: {answer:?}"),
         }
-        match held(&device, shared) {
+        match held(&device, wide) {
             Fit::Warn(why) => assert!(why.contains("untried"), "{why}"),
             answer => panic!("a sample on a Stage 4, which nothing was written to: {answer:?}"),
         }
@@ -3201,6 +3219,58 @@ mod tests {
         match held(&device, other) {
             Fit::Warn(why) => assert!(why.contains("ns4p"), "{why}"),
             answer => panic!("an unnameable instrument holding ne5p: {answer:?}"),
+        }
+    }
+
+    /// ⚠️ The instrument stores a sample of another generation and cannot play it, so
+    /// the send is refused in both directions, naming the generation it plays.
+    #[test]
+    fn a_sample_of_a_generation_the_instrument_does_not_play_is_refused() {
+        let ctx = egui::Context::default();
+        let mut workspace = Workspace::new(ctx.clone());
+        let mut device = Device::new(ctx);
+        let mut log = Log::default();
+        let mut sample = |name: &str, bytes: &[u8]| {
+            workspace.ingest(name.into(), Origin::Fresh, bytes.to_vec(), &mut log)
+        };
+        let v2 = sample(
+            "Pad.nsmp",
+            include_bytes!("../../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp"),
+        );
+        let v3 = sample(
+            "Tone.nsmp3",
+            include_bytes!("../../../drawbar-format/tests/fixtures/nsmp/tone.nsmp3"),
+        );
+        let v4 = sample(
+            "Pad.nsmp4",
+            include_bytes!("../../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp4"),
+        );
+        let refusal = |device: &Device, id| match fit(
+            &device.state,
+            workspace.get(id).expect("it is on the list"),
+        ) {
+            Fit::Refuses(why) => why,
+            answer => panic!("{answer:?}"),
+        };
+
+        device.pretend_attached_as("Nord Electro 7");
+        let older = refusal(&device, v2);
+        assert!(older.contains("v2 sample"), "{older}");
+        assert!(
+            older.contains("Nord Electro 7 plays v4 (.nsmp4)"),
+            "{older}"
+        );
+        assert!(refusal(&device, v3).contains("plays v4"));
+
+        device.pretend_attached();
+        let newer = refusal(&device, v4);
+        assert!(newer.contains("plays v2 (.nsmp)"), "{newer}");
+
+        // The Grand and the Grand 2 play different generations under one product name.
+        device.pretend_attached_as("Nord Grand");
+        for id in [v2, v3, v4] {
+            let answer = fit(&device.state, workspace.get(id).expect("it is on the list"));
+            assert!(answer.allowed(), "{answer:?}");
         }
     }
 

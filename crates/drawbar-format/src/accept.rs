@@ -6,9 +6,11 @@
 //! family takes it and how that is known.
 //!
 //! ⚠️ Schema versions are not in the table. Which revisions of a tag an instrument
-//! accepts has not been measured, so a version is never a reason to refuse here.
+//! accepts has not been measured, so a version is never a reason to refuse here. The one
+//! exception is a sample instrument's generation, which [`Family::sample_layout`] names.
 
 use crate::fields::Library;
+use crate::formats::nsmp::codec::Layout;
 use crate::formats::{
     nc2, nc2d, nd2, nd3, ne3, ne4, ne5, ne6, ne7, ng2, nl4, nla1, no3, np, np2, np3, np4, np5,
     npip, npno, ns2, ns3, ns4, nsclassic, nsmp, nw, nw2,
@@ -250,6 +252,36 @@ const CONFIRMED: &[(Family, Slot, &str)] = &[
     (Family::Electro5, Slot::Piano, npno::FORMAT),
 ];
 
+/// The sample generation each family's instruments play. Nord lists one generation per
+/// model, and Nord Sound Manager converts a sample of another generation before it sends
+/// one.
+///
+/// Reported by public documentation; not confirmed on hardware. The Electro 5 row is
+/// confirmed on hardware.
+///
+/// The Electro 7 is in none of Nord's lists. Reported by an owner: it does not play a v2
+/// file and plays that file converted to v4. That it takes no v3 file is assumed from
+/// the Stage 4; not confirmed on hardware.
+///
+/// ⚠️ [`Family::Grand`] is absent because it names two models: the Grand plays v3 and
+/// the Grand 2 plays v4.
+const SAMPLE_LAYOUTS: &[(Family, Layout)] = &[
+    (Family::Electro3, Layout::V2),
+    (Family::Electro4, Layout::V2),
+    (Family::Electro5, Layout::V2),
+    (Family::Piano2, Layout::V2),
+    (Family::Piano3, Layout::V2),
+    (Family::Stage2, Layout::V2),
+    (Family::Wave, Layout::V2),
+    (Family::Electro6, Layout::V3),
+    (Family::Piano4, Layout::V3),
+    (Family::Stage3, Layout::V3),
+    (Family::Wave2, Layout::V3),
+    (Family::Electro7, Layout::V4),
+    (Family::Piano5, Layout::V4),
+    (Family::Stage4, Layout::V4),
+];
+
 // Every hand-written CBIN `FORMAT` reaches one of these two tables, and the stub macro
 // asserts its own, so a tag of the wrong length fails the build.
 const _: () = {
@@ -378,13 +410,22 @@ impl Family {
         })
     }
 
-    /// Whether this family keeps files under `tag` in `slot`.
+    /// The one generation of sample instrument this family's instruments play. `None`
+    /// where the family has no sample library, or where nothing says which it plays.
+    pub fn sample_layout(self) -> Option<Layout> {
+        SAMPLE_LAYOUTS
+            .iter()
+            .find(|(family, _)| *family == self)
+            .map(|(_, layout)| *layout)
+    }
+
     /// Whether a file has ever been written to an instrument of this family and read
     /// back, which is what every write's mechanics were measured on.
     pub fn written(self) -> bool {
         CONFIRMED.iter().any(|(family, _, _)| *family == self)
     }
 
+    /// Whether this family keeps files under `tag` in `slot`.
     pub fn accepts(self, slot: Slot, tag: &str) -> Acceptance {
         if CONFIRMED.contains(&(self, slot, tag)) {
             return Acceptance::Confirmed;
@@ -482,6 +523,39 @@ mod tests {
             Family::Stage4.accepts(Slot::Sample, nsmp::FORMAT),
             Acceptance::Unknown
         );
+    }
+
+    #[test]
+    fn an_electro_7_plays_v4_samples_and_an_electro_5_v2() {
+        assert_eq!(Family::Electro7.sample_layout(), Some(Layout::V4));
+        assert_eq!(Family::Stage4.sample_layout(), Some(Layout::V4));
+        assert_eq!(Family::Electro5.sample_layout(), Some(Layout::V2));
+    }
+
+    /// ⚠️ A generation for a family that spans two would refuse one model its own files.
+    #[test]
+    fn a_family_without_one_sample_generation_names_none() {
+        assert_eq!(
+            Family::Grand.sample_layout(),
+            None,
+            "the Grand and the Grand 2 play different generations"
+        );
+        assert_eq!(
+            Family::Organ3.sample_layout(),
+            None,
+            "an organ has no sample library"
+        );
+        for (family, _) in SAMPLE_LAYOUTS {
+            assert_eq!(
+                SAMPLE_LAYOUTS
+                    .iter()
+                    .filter(|(held, _)| held == family)
+                    .count(),
+                1,
+                "{} is listed under two generations",
+                family.label()
+            );
+        }
     }
 
     /// Every accepted tag is its family's own or is shared, and lands in exactly one of
