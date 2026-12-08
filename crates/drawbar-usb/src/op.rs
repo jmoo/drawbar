@@ -424,7 +424,7 @@ pub async fn write_from<T: Transport>(
 }
 
 /// A [`cmd::BEGIN_WRITE`] argument block: the address, the body's length, the format
-/// tag, the timestamp, the aux word ([`write_aux`]), and the slot's name,
+/// tag, the timestamp, the aux word, and the slot's name,
 /// length-prefixed.
 ///
 /// `BEGIN_WRITE` is the only frame of a write that carries a name, and it becomes the
@@ -446,19 +446,6 @@ pub fn begin_write_args(
     args.extend_from_slice(&aux.to_be_bytes());
     put_name(&mut args, name)?;
     Ok(args)
-}
-
-/// The aux word [`cmd::BEGIN_WRITE`] carries for a file whose `CBIN` header holds `aux`,
-/// written into `class`.
-///
-/// Confirmed on hardware: Nord Sound Manager sends the file's own word for a program.
-pub fn write_aux(class: ObjectClass, aux: u32) -> u32 {
-    match class {
-        // ⚠️ Confirmed on hardware: an Electro 5 sent all ones for a sample reports the
-        // sample's category. No other word has been sent to one for a sample.
-        ObjectClass::Sample => u32::MAX,
-        _ => aux,
-    }
 }
 
 /// Append a name as every string on the wire is sent: a big-endian `u32` length, then
@@ -501,7 +488,9 @@ async fn transfer_in<T: Transport>(
 
     session.notify(&ui::label("Downloading...")?).await?;
 
-    let aux = write_aux(session.class(), opened.header.aux);
+    // Confirmed on hardware: Nord Sound Manager sends a program file's own aux word,
+    // and an Electro 5 stores the same sample whatever word it is sent.
+    let aux = opened.header.aux;
     let begin = begin_write_args(at, len, &opened.header.tag, timestamp, aux, name)?;
     session
         .request(&Message::program(cmd::BEGIN_WRITE, begin))
@@ -1024,15 +1013,6 @@ mod tests {
         ]
         .concat();
         assert_eq!(args, expected);
-    }
-
-    #[test]
-    fn a_write_sends_its_file_aux_word_except_for_a_sample() {
-        for class in [ObjectClass::Program, ObjectClass::Piano, ObjectClass::Live] {
-            assert_eq!(write_aux(class, 0x2a), 0x2a, "{class:?}");
-            assert_eq!(write_aux(class, u32::MAX), u32::MAX, "{class:?}");
-        }
-        assert_eq!(write_aux(ObjectClass::Sample, 0x000c_0001), u32::MAX);
     }
 
     #[test]

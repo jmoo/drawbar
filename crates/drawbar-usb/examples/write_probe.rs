@@ -111,7 +111,7 @@ fn main() {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs() as u32;
-        let aux = op::write_aux(class, info.aux);
+        let aux = info.aux;
         let begin = op::begin_write_args(at, payload.len(), &tag, stamp, aux, &info.name)
             .expect("begin args");
 

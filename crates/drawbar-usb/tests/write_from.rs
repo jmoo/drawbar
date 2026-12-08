@@ -84,6 +84,11 @@ fn transfer(
 
 /// A sample write with room to spare: `STATUS` and the transfer, inside one session.
 fn sample_write(at: Location, body: &[u8], name: &str, stamp: u32) -> Vec<Step> {
+    sample_write_with(at, u32::MAX, body, name, stamp)
+}
+
+/// [`sample_write`] carrying `aux` in `BEGIN_WRITE`.
+fn sample_write_with(at: Location, aux: u32, body: &[u8], name: &str, stamp: u32) -> Vec<Step> {
     let mut steps = session_open(ObjectClass::Sample);
     steps.push(request(
         cmd::STATUS,
@@ -91,7 +96,7 @@ fn sample_write(at: Location, body: &[u8], name: &str, stamp: u32) -> Vec<Step> 
     ));
     // count, free, used, dirty, spare.
     steps.push(response(cmd::STATUS, &words(&[1, 1000, 0, 0, 0])));
-    steps.extend(transfer(at, b"nsmp", u32::MAX, body, name, stamp));
+    steps.extend(transfer(at, b"nsmp", aux, body, name, stamp));
     steps.extend(session_close());
     steps
 }
@@ -300,12 +305,12 @@ fn a_program_write_sends_the_aux_word_its_file_holds() {
 }
 
 #[test]
-fn a_sample_write_sends_all_ones_whatever_aux_word_its_file_holds() {
+fn a_sample_write_sends_the_aux_word_its_file_holds() {
     let at = Location { bank: 0, slot: 41 };
     let body = body(10);
     let file = envelope::wrap("nsmp", at, 1, 0x000c_0001, &body).unwrap();
     let write = (at, "Filed", 1_787_522_949);
-    let steps = sample_write(at, &body, write.1, write.2);
+    let steps = sample_write_with(at, 0x000c_0001, &body, write.1, write.2);
 
     let unit = unit(ObjectClass::Sample, 131_064);
     let r = run(ObjectClass::Sample, unit, steps, write, &file, None);
