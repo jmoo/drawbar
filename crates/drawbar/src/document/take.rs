@@ -72,6 +72,8 @@ pub struct Boxed {
     pub frames: Range<u32>,
     pub hit: Option<Hit>,
     pub text: String,
+    /// Whether it holds only its hit's release, whose attack is in another recording.
+    pub release: bool,
 }
 
 /// The regions and loops a take's file marks.
@@ -112,7 +114,7 @@ fn hit_told((root, tag): Hit) -> String {
 }
 
 /// `C4 v22 release`: a release whose attack is in another WAV, as the lane names it.
-pub(super) fn release_named(hit: Hit) -> String {
+fn release_named(hit: Hit) -> String {
     format!("{} release", named(hit))
 }
 
@@ -120,7 +122,7 @@ pub(super) fn release_named(hit: Hit) -> String {
 /// holds it, which is its text.
 fn told(boxed: &Boxed) -> String {
     match boxed.hit {
-        Some(hit) if boxed.text == release_named(hit) => format!("{} · release", hit_told(hit)),
+        Some(hit) if boxed.release => format!("{} · release", hit_told(hit)),
         Some(hit) => hit_told(hit),
         None => boxed.text.clone(),
     }
@@ -260,6 +262,7 @@ impl Marked {
                     frames: mark.frames.clone(),
                     hit: mark.hit,
                     text: mark.text.clone(),
+                    release: false,
                 }),
             }
         }
@@ -270,11 +273,12 @@ impl Marked {
                     && recording(&mark.frames) == recording(&boxed.frames)
             };
             let first = self.regions.iter().find(within);
-            let text = first.map(|first| match (first.part, first.hit) {
-                (Part::Release, Some(hit)) => release_named(hit),
-                _ => first.label.clone(),
-            });
-            boxed.text = text.unwrap_or_default();
+            boxed.release = first.is_some_and(|first| first.part == Part::Release);
+            boxed.text = match (first, boxed.hit) {
+                (Some(_), Some(hit)) if boxed.release => release_named(hit),
+                (Some(first), _) => first.label.clone(),
+                (None, _) => String::new(),
+            };
         }
         boxes.sort_by_key(|boxed| boxed.frames.start);
         boxes
@@ -1160,12 +1164,14 @@ mod tests {
             frames: 0..10,
             hit: Some((57, LayerTag::Value(22))),
             text: "A3 v22".into(),
+            release: false,
         };
         assert_eq!(told(&boxed), "Note A3 · layer 22 (00 is the loudest)");
         let other = Boxed {
             frames: 0..10,
             hit: None,
             text: "take start".into(),
+            release: false,
         };
         assert_eq!(told(&other), "take start");
         let indexed = Boxed {
@@ -1174,6 +1180,15 @@ mod tests {
             ..other
         };
         assert_eq!(told(&indexed), "Note C#4 · layer 01 (00 is the loudest)");
+        let release = Boxed {
+            text: "C#4 l01 release".into(),
+            release: true,
+            ..indexed
+        };
+        assert_eq!(
+            told(&release),
+            "Note C#4 · layer 01 (00 is the loudest) · release"
+        );
     }
 
     #[test]

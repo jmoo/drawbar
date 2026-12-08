@@ -195,14 +195,12 @@ impl Outline {
         if by_note.is_empty() {
             return self.leaf().to_string();
         }
-        if let [hit] = self.marked.order()[..] {
-            if self
-                .marked
-                .regions
-                .iter()
-                .all(|mark| mark.part == take::Part::Release)
-            {
-                return take::release_named(hit);
+        let hits: Vec<take::Boxed> = (self.marked.boxes().into_iter())
+            .filter(|boxed| boxed.hit.is_some())
+            .collect();
+        if let [boxed] = &hits[..] {
+            if boxed.release {
+                return boxed.text.clone();
             }
         }
         (by_note.into_iter())
@@ -559,6 +557,21 @@ mod tests {
         assert_eq!(overview.ids(), [2, 1, 3], "by note; the unmarked one last");
         let labels: Vec<String> = overview.outlines().iter().map(Outline::label).collect();
         assert_eq!(labels, ["D4 l00", "C4 l00, l01", "Ivy_17.wav"]);
+    }
+
+    #[test]
+    fn a_wav_holding_a_release_alone_is_labeled_as_its_box_is_named() {
+        let overview = Overview::of(vec![outline(
+            1,
+            "C4 up.wav",
+            2000,
+            0.25,
+            &["060-b2-l00", "noise"],
+        )]);
+        let boxes = overview.outlines()[0].marked.boxes();
+        let named: Vec<&str> = boxes.iter().map(|boxed| boxed.text.as_str()).collect();
+        assert!(named.contains(&"C4 l00 release"), "{named:?}");
+        assert_eq!(overview.outlines()[0].label(), "C4 l00 release");
     }
 
     /// A release in a WAV of its own has its attack's note and layer, and is still a box of
