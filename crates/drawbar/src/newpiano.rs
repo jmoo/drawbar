@@ -303,7 +303,7 @@ impl Setup {
         let proposed = proposed(&self.files);
         let noted = |pins: &[Option<u8>]| -> Vec<Option<u8>> {
             (pins.iter().zip(&proposed))
-                .map(|(pin, named)| pin.or(*named))
+                .map(|(pin, named)| set::placing_note(*pin, *named))
                 .collect()
         };
         let (before, after) = (place(&noted(&self.read_with)), place(&noted(&self.pins)));
@@ -317,18 +317,22 @@ impl Setup {
             if let Some(known) = &mut self.known[at] {
                 known.layer = None;
             }
-            if let Placed::Layer { note, layer, of } = now {
+            let pinned = self.pins[at].is_some();
+            let quiet = (found.known.get(at).and_then(Option::as_ref))
+                .is_some_and(|known| known.quiet.is_some());
+            if let (Placed::Layer { note, layer, of }, Some(layered)) =
+                (now, set::layer_options(&options, Some(now), pinned, quiet))
+            {
                 let (path, bytes) = &self.files[at];
                 let bytes = wire::Handed::new(bytes.clone());
-                let pinned = self.pins[at].is_some();
-                files.push((at, path.clone(), bytes, (*note, *layer, *of), pinned));
+                let limit = layered.min_snr_db;
+                files.push((at, path.clone(), bytes, (*note, *layer, *of), limit));
             }
         }
         self.read_with = self.pins.clone();
         if !files.is_empty() {
             self.asked = self.edition;
-            let limit = self.read_limit;
-            self.replanning = Some(work::hand(ctx, Replan { files, limit }));
+            self.replanning = Some(work::hand(ctx, Replan { files }));
         }
         true
     }
@@ -547,29 +551,24 @@ struct Known {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct KnownLayer {
     placed: (u8, usize, usize),
-    /// Whether it was kept however quiet it stood.
-    kept: bool,
+    /// The Skip hits it was planned at.
+    limit: f64,
     marks: Option<String>,
 }
 
 impl Known {
     fn of(plan: &Plan) -> Known {
-        let loudest = set::loudest(plan);
         Known {
-            loudest: loudest.map(|p| (crate::detecting::Struck::of(&p.hit), p.note)),
-            quiet: match loudest.map(|p| &p.fate) {
-                Some(Fate::TooQuiet { over_db }) => Some(*over_db),
-                _ => None,
-            },
+            loudest: set::loudest(plan).map(|p| (crate::detecting::Struck::of(&p.hit), p.note)),
+            quiet: set::too_quiet(plan),
             layer: None,
         }
     }
 
-    /// The hit the set places it by: none where it is too quiet and not `pinned`.
+    /// The hit the set places it by, as [`set::placing_hit`] says.
     fn struck(&self, pinned: bool) -> Option<Hit> {
-        (self.loudest)
-            .filter(|_| pinned || self.quiet.is_none())
-            .map(|(hit, _)| hit.hit())
+        let loudest = self.loudest.map(|(hit, _)| hit.hit());
+        set::placing_hit(loudest.as_ref(), self.quiet.is_some(), pinned)
     }
 }
 
@@ -584,13 +583,11 @@ impl From<ReadSet> for Task {
 #[derive(Serialize, Deserialize)]
 pub struct Replan {
     files: Vec<Replaced>,
-    /// Skip hits, in dB over the noise.
-    limit: f64,
 }
 
 /// A file placed again: its place in the pick, its name and bytes, its new layer, and
-/// whether its note is pinned.
-type Replaced = (usize, String, wire::Handed, (u8, usize, usize), bool);
+/// the Skip hits it is planned at, in dB over the noise.
+type Replaced = (usize, String, wire::Handed, (u8, usize, usize), f64);
 
 /// Each file planned again, by its place in the pick: its marks, or why it did not read.
 type Replanned = Vec<(usize, Result<Option<String>, String>)>;
@@ -605,24 +602,14 @@ impl Work for Replan {
     type Answer = Replanned;
 
     fn run(self, _: &Progress) -> Replanned {
-        let options = per_note_options(self.limit);
         (self.files.into_iter())
-            .map(|(at, path, bytes, (note, layer, of), pinned)| {
+            .map(|(at, path, bytes, (note, layer, of), limit)| {
                 let files = [(path, bytes.into_inner().unwrap_or_default())];
                 let placed = Placed::Layer { note, layer, of };
-                let replanned = read_mono(&files, 0).map(|(mono, rate)| {
-                    let mut options = set::as_layer(&options, Some(&placed))
-                        .unwrap_or_else(|| set::one_note(&options));
-                    let plan = plan::plan(&mono, rate, &options);
-                    // A pinned WAV is kept at whatever level it stands, as the set keeps it.
-                    let quiet = set::loudest(&plan)
-                        .is_some_and(|p| matches!(p.fate, Fate::TooQuiet { .. }));
-                    if !(pinned && quiet) {
-                        return marks_of(&plan);
-                    }
-                    options.min_snr_db = 0.0;
-                    marks_of(&plan::plan(&mono, rate, &options))
-                });
+                let options = per_note_options(limit);
+                let options = set::as_layer(&options, Some(&placed)).unwrap_or(options);
+                let replanned = read_mono(&files, 0)
+                    .map(|(mono, rate)| marks_of(&plan::plan(&mono, rate, &options)));
                 (at, replanned)
             })
             .collect()
@@ -892,7 +879,7 @@ pub(crate) fn planned(
     Ok(match shape {
         Shape::PerLayer => set::plan(files.len(), set::Shape::PerLayer, options, &[], read)
             .map_err(|why| why.to_string())?,
-        Shape::PerNote => set::per_note(files.len(), &one_each, &[], &[], &[], threads, read),
+        Shape::PerNote => set::per_note(files.len(), &one_each, &[], threads, read),
         Shape::Take | Shape::PerRange | Shape::Strokes => each_alone(alone),
     })
 }
@@ -1326,7 +1313,7 @@ fn one_each(
         .map(|(at, known)| known.as_ref().ok()?.struck(pin(at).is_some()))
         .collect();
     let notes: Vec<Option<u8>> = (proposed(files).into_iter().enumerate())
-        .map(|(at, named)| pin(at).or(named))
+        .map(|(at, named)| set::placing_note(pin(at), named))
         .collect();
     let names: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
     let placed = set::place_notes(struck.clone(), &names, &notes, &options);
@@ -1336,18 +1323,16 @@ fn one_each(
         let Some(Placed::Layer { note, layer, of }) = placed[at] else {
             return None;
         };
-        let kept = pin(at).is_some() && known.quiet.is_some();
-        let same = |was: &&KnownLayer| was.placed == (note, layer, of) && was.kept == kept;
+        let (pinned, quiet) = (pin(at).is_some(), known.quiet.is_some());
+        let options = set::layer_options(&options, placed[at].as_ref(), pinned, quiet)?;
+        let same =
+            |was: &&KnownLayer| was.placed == (note, layer, of) && was.limit == options.min_snr_db;
         if let Some(was) = known.layer.as_ref().filter(same) {
             return Some(Ok(was.clone()));
         }
-        let mut options = set::as_layer(&options, placed[at].as_ref())?;
-        if kept {
-            options.min_snr_db = 0.0;
-        }
         Some(read_mono(files, at).map(|(mono, rate)| KnownLayer {
             placed: (note, layer, of),
-            kept,
+            limit: options.min_snr_db,
             marks: marks_of(&plan::plan(&mono, rate, &options)),
         }))
     });
@@ -2465,6 +2450,50 @@ pub(crate) mod tests {
         setup.found.as_ref()?.marks[at].clone()
     }
 
+    /// With no note set, one note per WAV places, describes and marks each WAV as the
+    /// set's own planner does.
+    #[test]
+    fn one_note_per_wav_places_and_marks_as_the_set_planner_does() {
+        let files = picked(&[
+            ("Grand-01.wav", take(&[(48, -6.0)])),
+            ("Grand-02.wav", take(&[(48, -24.0)])),
+            ("Grand-03.wav", take(&[(50, -60.0)])),
+            ("Grand-04.wav", take(&[(52, -6.0)])),
+            ("Grand-05.wav", take(&[(55, -12.0)])),
+        ]);
+        let names: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
+        let options = per_note_options(plan::MIN_SNR_DB);
+        let planned = set::per_note(files.len(), &options, &names, 1, |i| read_mono(&files, i));
+        let found = one_each(
+            &files,
+            Some(Have::PerNote),
+            &[],
+            plan::MIN_SNR_DB,
+            &[],
+            &|| (),
+        );
+        assert!(found.rows[2].quiet, "{:?}", found.rows[2]);
+        for (at, planned) in planned.iter().enumerate() {
+            let planned = planned.as_ref().unwrap();
+            match &planned.placed {
+                Some(placed) => assert_eq!(
+                    found.rows[at],
+                    placed_row(placed, planned.struck.as_ref(), &files),
+                    "{at}"
+                ),
+                None => assert_eq!(found.rows[at].note, None, "{at}"),
+            }
+        }
+        assert_eq!(found.marks, marks_by(Shape::PerNote, &planned));
+        let struck: Vec<_> = (planned.iter())
+            .map(|planned| {
+                let struck = planned.as_ref().unwrap().struck.as_ref();
+                struck.map(crate::detecting::Struck::of)
+            })
+            .collect();
+        assert_eq!(found.struck, struck);
+    }
+
     /// A WAV whose layer another's leaving changes is planned again as the one it now is.
     #[test]
     fn a_wav_left_out_renumbers_its_notes_other_layers() {
@@ -2492,20 +2521,25 @@ pub(crate) mod tests {
 
     #[test]
     fn a_pinned_wav_too_quiet_for_skip_hits_keeps_its_marks_when_placed_again() {
-        let replan = |pinned| {
-            let bytes = wire::Handed::new(take(&[(48, -70.0)]));
-            let files = vec![(0, "Grand-C3.wav".to_string(), bytes, (48, 0, 1), pinned)];
-            let limit = plan::MIN_SNR_DB;
-            Replan { files, limit }.run(&Progress::default())
-        };
-        let [(_, pinned)] = &replan(true)[..] else {
-            panic!()
-        };
-        assert!(matches!(pinned, Ok(Some(_))), "{pinned:?}");
-        let [(_, loose)] = &replan(false)[..] else {
-            panic!()
-        };
-        assert!(matches!(loose, Ok(None)), "{loose:?}");
+        let files = picked(&[
+            ("Grand-01.wav", take(&[(48, -6.0)])),
+            ("Grand-02.wav", take(&[(48, -70.0)])),
+        ]);
+        let mut setup = Setup::over(files);
+        setup.have = Some(Have::PerNote);
+        setup.pins[1] = Some(48);
+        read_through(&mut setup);
+        assert_eq!(said(setup.found.as_ref().unwrap())[1], "C3, layer 2 of 2");
+
+        setup.pins[0] = Some(50);
+        assert!(setup.replace(&crate::testing::context()), "placed again");
+        while setup.replanning.is_some() {
+            setup.follow();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let found = setup.found.as_ref().unwrap();
+        assert_eq!(said(found)[1], "C3, layer 1 of 1");
+        assert!(found.marks[1].is_some(), "{:?}", found.rows[1]);
     }
 
     #[test]

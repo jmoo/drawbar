@@ -128,7 +128,7 @@ where
             }
             Ok(planned)
         }
-        Shape::PerNote => Ok(per_note(count, options, names, &[], &[], 1, read)),
+        Shape::PerNote => Ok(per_note(count, options, names, 1, read)),
     }
 }
 
@@ -224,8 +224,6 @@ pub fn per_note<R>(
     count: usize,
     options: &PlanOptions,
     names: &[&str],
-    pinned: &[Option<u8>],
-    proposed: &[Option<u8>],
     threads: usize,
     read: R,
 ) -> Vec<Result<Planned, String>>
@@ -236,31 +234,13 @@ where
     let found: Vec<Result<Plan, String>> = crate::take::each_on(threads, count, |i| {
         read(i).map(|(mono, rate)| plan::plan(&mono, rate, &alone))
     });
-    // A take too quiet to place is placed where it is pinned to a note, and kept at
-    // whatever level it stands; a note only proposed places it no more than its pitch.
-    let pin = |at: usize| pinned.get(at).copied().flatten();
-    let quiet =
-        |plan: &Plan| loudest(plan).is_some_and(|p| matches!(p.fate, Fate::TooQuiet { .. }));
-    let struck: Vec<_> = (found.iter().enumerate())
-        .map(|(at, plan)| {
-            let plan = plan.as_ref().ok()?;
-            match (pin(at), quiet(plan)) {
-                (Some(_), true) => loudest(plan).map(|planned| planned.hit.clone()),
-                _ => struck(plan),
-            }
-        })
+    let struck: Vec<_> = (found.iter())
+        .map(|plan| struck(plan.as_ref().ok()?))
         .collect();
-    let notes: Vec<Option<u8>> = (0..count)
-        .map(|at| pin(at).or(proposed.get(at).copied().flatten()))
-        .collect();
-    let placed = place_notes(struck.clone(), names, &notes, options);
+    let placed = place_notes(struck.clone(), names, &[], options);
     let layered: Vec<Option<Result<Plan, String>>> = crate::take::each_on(threads, count, |i| {
-        let found = found[i].as_ref().ok()?;
-        let mut options = options.clone();
-        if pin(i).is_some() && quiet(found) {
-            options.min_snr_db = 0.0;
-        }
-        let options = as_layer(&options, placed[i].as_ref())?;
+        found[i].as_ref().ok()?;
+        let options = as_layer(options, placed[i].as_ref())?;
         Some(read(i).map(|(mono, rate)| plan::plan(&mono, rate, &options)))
     });
     (found.into_iter().zip(layered).zip(placed).zip(struck))
@@ -285,12 +265,33 @@ pub fn one_note(options: &PlanOptions) -> PlanOptions {
 /// The hit a take of one note planned [`one_note`] strikes, as the set places it: its
 /// loudest, none where that is too quiet or it has none.
 pub fn struck(plan: &Plan) -> Option<crate::take::detect::Hit> {
-    match loudest(plan) {
-        Some(planned) if !matches!(planned.fate, Fate::TooQuiet { .. }) => {
-            Some(planned.hit.clone())
-        }
+    let loudest = loudest(plan).map(|planned| &planned.hit);
+    placing_hit(loudest, too_quiet(plan).is_some(), false)
+}
+
+/// How far over the noise the loudest of `plan`'s hits stood, where that is too little
+/// to keep it.
+pub fn too_quiet(plan: &Plan) -> Option<f64> {
+    match loudest(plan)?.fate {
+        Fate::TooQuiet { over_db } => Some(over_db),
         _ => None,
     }
+}
+
+/// The hit a take of one note is placed by, from its `loudest` and whether that is too
+/// `quiet` to keep: none where it is, unless the take is `pinned` to a note.
+pub fn placing_hit(
+    loudest: Option<&crate::take::detect::Hit>,
+    quiet: bool,
+    pinned: bool,
+) -> Option<crate::take::detect::Hit> {
+    loudest.filter(|_| pinned || !quiet).cloned()
+}
+
+/// The note a take of one note is placed as, whatever its pitch reads: the one it is
+/// `pinned` to, else the one `proposed` for it.
+pub fn placing_note(pinned: Option<u8>, proposed: Option<u8>) -> Option<u8> {
+    pinned.or(proposed)
 }
 
 /// Where each take of one note is placed, from what each [`struck`] and the takes'
@@ -324,6 +325,21 @@ pub fn as_layer(options: &PlanOptions, placed: Option<&Placed>) -> Option<PlanOp
     let mut options = one_note(options);
     options.notes = vec![note];
     options.set = Some(SetLayer { layer, of });
+    Some(options)
+}
+
+/// As [`as_layer`], for a take `pinned` to a note: one too `quiet` to keep is kept
+/// however quiet it stands.
+pub fn layer_options(
+    options: &PlanOptions,
+    placed: Option<&Placed>,
+    pinned: bool,
+    quiet: bool,
+) -> Option<PlanOptions> {
+    let mut options = as_layer(options, placed)?;
+    if pinned && quiet {
+        options.min_snr_db = 0.0;
+    }
     Some(options)
 }
 
@@ -520,6 +536,55 @@ mod tests {
             .map(|p| kept(&p.as_ref().expect("read").plan))
             .collect();
         assert_ne!(values[0], values[1], "a note's two takes are two layers");
+    }
+
+    #[test]
+    fn a_take_too_quiet_to_keep_is_placed_by_its_hit_only_where_it_is_pinned() {
+        let hit = crate::take::detect::Hit {
+            number: 1,
+            onset: 0,
+            next: 1,
+            level_db: -60.0,
+            pitch: Some(60.0),
+        };
+        assert_eq!(placing_hit(Some(&hit), false, false), Some(hit.clone()));
+        assert_eq!(placing_hit(Some(&hit), true, false), None);
+        assert_eq!(placing_hit(Some(&hit), true, true), Some(hit));
+        assert_eq!(placing_hit(None, false, true), None);
+    }
+
+    #[test]
+    fn a_pinned_note_places_a_take_over_the_note_proposed_for_it() {
+        assert_eq!(placing_note(Some(62), Some(60)), Some(62));
+        assert_eq!(placing_note(None, Some(60)), Some(60));
+        assert_eq!(placing_note(None, None), None);
+    }
+
+    #[test]
+    fn only_a_pinned_take_too_quiet_to_keep_is_planned_as_its_layer_however_quiet() {
+        let options = PlanOptions::new(Vec::new(), None);
+        let placed = Placed::Layer {
+            note: 60,
+            layer: 1,
+            of: 2,
+        };
+        let limit = |pinned, quiet| {
+            layer_options(&options, Some(&placed), pinned, quiet).map(|o| o.min_snr_db)
+        };
+        assert_eq!(limit(true, true), Some(0.0));
+        for (pinned, quiet) in [(false, true), (true, false), (false, false)] {
+            assert_eq!(
+                limit(pinned, quiet),
+                Some(options.min_snr_db),
+                "{pinned} {quiet}"
+            );
+        }
+        let laid = layer_options(&options, Some(&placed), false, false).unwrap();
+        assert_eq!(
+            (laid.notes, laid.set),
+            (vec![60], Some(SetLayer { layer: 1, of: 2 }))
+        );
+        assert_eq!(layer_options(&options, None, true, true), None);
     }
 
     #[test]
