@@ -840,9 +840,18 @@ fn passes(shape: Shape, alone: bool) -> usize {
     usize::from(alone) + placed
 }
 
-/// The size of the largest of `files`, in bytes.
-fn largest(files: &[(String, Vec<u8>)]) -> usize {
-    (files.iter().map(|(_, bytes)| bytes.len()).max()).unwrap_or(0)
+/// How many of `files` are planned at once, as [`take::at_once`] says.
+fn at_once(files: &[(String, Vec<u8>)]) -> usize {
+    take::at_once(longest(files.iter().map(|(_, bytes)| bytes.as_slice())))
+}
+
+/// The frames of the longest of `wavs`, read from their heads: none of one whose head
+/// does not read.
+pub(crate) fn longest<'a>(wavs: impl IntoIterator<Item = &'a [u8]>) -> usize {
+    (wavs.into_iter())
+        .filter_map(|bytes| Some(wav::layout(bytes).ok()?.frames()))
+        .max()
+        .unwrap_or(0)
 }
 
 /// The mono sum and rate of the file at `i`, as the planners read a take.
@@ -869,7 +878,7 @@ pub(crate) fn planned(
     reading: &(dyn Fn() + Sync),
 ) -> Result<Vec<Result<set::Planned, String>>, String> {
     let one_each = per_note_options(options.min_snr_db);
-    let threads = take::at_once(largest(files));
+    let threads = at_once(files);
     let read = |i| {
         let read = read_mono(files, i);
         reading();
@@ -1003,7 +1012,7 @@ fn found_each(
         reads: std::sync::Mutex::new(0),
     };
     let alone: Vec<Result<Plan, String>> = match needed {
-        true => take::each_on(take::at_once(largest(files)), count, |i| {
+        true => take::each_on(at_once(files), count, |i| {
             let plan = read_mono(files, i).map(|(mono, rate)| plan::plan(&mono, rate, &options));
             counted.read();
             plan
@@ -1308,7 +1317,7 @@ fn one_each(
     reading: &(dyn Fn() + Sync),
 ) -> Found {
     let options = per_note_options(limit);
-    let threads = take::at_once(largest(files));
+    let threads = at_once(files);
     let pin = |at: usize| pins.get(at).copied().flatten();
     let alone = |at: usize| match known.get(at) {
         Some(Some(known)) => Ok(known.clone()),

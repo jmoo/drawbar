@@ -30,7 +30,7 @@ pub mod set;
 pub mod sustain;
 
 /// The most threads [`each`] runs at once. Each tracking block of [`hum::find`] holds
-/// about 40 MB while it runs.
+/// [`HUM_BYTES`] while it runs.
 pub(crate) const MOST_THREADS: usize = 8;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -39,11 +39,21 @@ std::thread_local! {
     static IN_JOB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// How many takes are planned at once, the largest of them `largest` bytes as a WAV: up
-/// to eight, fewer where they would hold more than half a gigabyte. A take being planned
-/// holds about eight times its WAV.
-pub fn at_once(largest: usize) -> usize {
-    ((512 << 20) / largest.saturating_mul(8).max(1)).clamp(1, MOST_THREADS)
+/// What planning a take holds for each of its frames: its mono sum, that highpassed and
+/// that cleaned of hum, eight bytes a sample each.
+const PLANNING_BYTES_PER_FRAME: usize = 24;
+
+/// What a tracking block of [`hum::find`] holds while it runs, about.
+const HUM_BYTES: usize = 40 << 20;
+
+/// The most the takes planned at once hold together, unless one alone holds more.
+const PLANNING_BYTES: usize = 512 << 20;
+
+/// How many takes are planned at once, the longest of them `frames` long: up to
+/// eight, fewer where together they would hold more than half a gigabyte.
+pub fn at_once(frames: usize) -> usize {
+    let each = (frames.saturating_mul(PLANNING_BYTES_PER_FRAME)).saturating_add(HUM_BYTES);
+    (PLANNING_BYTES / each).clamp(1, MOST_THREADS)
 }
 
 /// `job` of each of `0..n`, in order. Natively the jobs share up to [`MOST_THREADS`]
@@ -112,10 +122,20 @@ mod tests {
     }
 
     #[test]
-    fn large_takes_are_planned_one_at_a_time() {
+    fn takes_of_16_bit_mono_are_planned_few_enough_at_once_to_hold_half_a_gigabyte() {
+        let frames_of = |mib: usize| (mib << 20) / 2;
+        // 0.5 Mi frames × 24 B + 40 MiB = 52 MiB a take: 9 fit, and 8 run.
+        assert_eq!(super::at_once(frames_of(1)), super::MOST_THREADS);
+        // 4 Mi frames × 24 B + 40 MiB = 136 MiB a take: 3 fit.
+        assert_eq!(super::at_once(frames_of(8)), 3);
+        // 16 Mi frames × 24 B + 40 MiB = 424 MiB a take: 1 fits.
+        assert_eq!(super::at_once(frames_of(32)), 1);
+        assert_eq!(
+            super::at_once(frames_of(300)),
+            1,
+            "one runs, whatever it holds"
+        );
         assert_eq!(super::at_once(0), super::MOST_THREADS);
-        assert_eq!(super::at_once(2 << 20), super::MOST_THREADS);
-        assert_eq!(super::at_once(300 << 20), 1);
         assert_eq!(super::at_once(usize::MAX), 1);
     }
 }

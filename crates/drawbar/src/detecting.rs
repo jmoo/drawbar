@@ -303,9 +303,9 @@ impl Work for DetectEach {
                 (name, bytes.into_inner().unwrap_or_default(), step, marked)
             })
             .collect();
-        let largest = (files.iter().map(|(_, bytes, _, _)| bytes.len()).max()).unwrap_or(0);
+        let longest = crate::newpiano::longest(files.iter().map(|(_, bytes, _, _)| &bytes[..]));
         let started = std::sync::Mutex::new(first);
-        take::each_on(take::at_once(largest), files.len(), |at| {
+        take::each_on(take::at_once(longest), files.len(), |at| {
             if let Ok(mut started) = started.lock() {
                 *started += 1;
                 progress.say(format!("Detecting {} of {of}", *started));
@@ -317,12 +317,14 @@ impl Work for DetectEach {
             if let Some(why) = crate::document::wav::web_refusal(bytes.len()) {
                 return Err(why);
             }
-            let audio = wav::read(bytes).map_err(|e| e.to_string())?;
+            let (mono, rate) = wav::read(bytes)
+                .map(|audio| (plan::mono(&audio), audio.rate))
+                .map_err(|e| e.to_string())?;
             let mut options = step.options(&base);
             if *marked {
                 options.min_snr_db = 0.0;
             }
-            let plan = plan::plan(&plan::mono(&audio), audio.rate, &options);
+            let plan = plan::plan(&mono, rate, &options);
             Ok(Each::of(&plan, *step))
         })
     }
