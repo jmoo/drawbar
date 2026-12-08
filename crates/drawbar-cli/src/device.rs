@@ -2695,6 +2695,10 @@ mod tests {
         assert_eq!(layout(&past), None, "a version no generation claims");
         assert_eq!(layout(&v4[..0x2b]), None, "a header cut short");
         assert_eq!(layout(&[]), None, "no bytes");
+
+        let tag = |mut file: &[u8]| head(&mut file).unwrap();
+        assert_eq!(tag(&v4[..12]), Some(("nsmp".into(), None)), "a tag alone");
+        assert_eq!(tag(&v4[..11]), None, "too short for a tag");
     }
 
     #[test]

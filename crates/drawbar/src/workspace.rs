@@ -6324,7 +6324,8 @@ mod tests {
         let mut workspace = Workspace::new(egui::Context::default());
         let id = crate::testing::rest_unchecked(&mut workspace, "Pad.nsmp4", file);
         let resting = workspace.get(id).unwrap();
-        assert!(resting.rests().is_some() && resting.bytes.is_empty());
+        assert!(resting.rests().is_some(), "it rests in its file");
+        assert_eq!(resting.bytes.len(), 0, "no bytes held");
         assert_eq!(resting.generation(), Some("v4"));
     }
 
