@@ -857,7 +857,7 @@ fn read_mono(files: &[(String, Vec<u8>)], i: usize) -> Result<(Vec<f64>, u32), S
 /// Each of `files` planned as a set of `shape`: as the set places it for layers and one
 /// note per file, and on its own for one take, ranges and finished strokes. `alone` is
 /// each file's plan on its own where it is made already, which ranges reuse. `reading`
-/// is called at each read of a file.
+/// is called once each file is read.
 ///
 /// ⚠️ Two ranges playing one note are not refused here: [`clashed`] says so, so the
 /// dialog can still show every row.
@@ -871,8 +871,9 @@ pub(crate) fn planned(
     let one_each = per_note_options(options.min_snr_db);
     let threads = take::at_once(largest(files));
     let read = |i| {
+        let read = read_mono(files, i);
         reading();
-        read_mono(files, i)
+        read
     };
     let each_alone = |alone: Option<Vec<Result<Plan, String>>>| {
         let alone = alone.unwrap_or_else(|| {
@@ -1003,8 +1004,9 @@ fn found_each(
     };
     let alone: Vec<Result<Plan, String>> = match needed {
         true => take::each_on(take::at_once(largest(files)), count, |i| {
+            let plan = read_mono(files, i).map(|(mono, rate)| plan::plan(&mono, rate, &options));
             counted.read();
-            read_mono(files, i).map(|(mono, rate)| plan::plan(&mono, rate, &options))
+            plan
         }),
         false => Vec::new(),
     };
@@ -1295,7 +1297,8 @@ fn layers_each(counts: impl Iterator<Item = usize>) -> String {
 /// `files` of one note each: each planned on its own for the hit it strikes, placed among
 /// the others by that and by the note `pins` sets or its name proposes, then planned again
 /// as the layer it is placed as, as [`set::per_note`] does. What is `known` of a file is
-/// not planned again. `reading` is called twice for each file.
+/// not planned again. `reading` is called twice for each file, once each pass is done
+/// with it.
 fn one_each(
     files: &[(String, Vec<u8>)],
     have: Option<Have>,
@@ -1307,17 +1310,15 @@ fn one_each(
     let options = per_note_options(limit);
     let threads = take::at_once(largest(files));
     let pin = |at: usize| pins.get(at).copied().flatten();
+    let alone = |at: usize| match known.get(at) {
+        Some(Some(known)) => Ok(known.clone()),
+        _ => read_mono(files, at)
+            .map(|(mono, rate)| Known::of(&plan::plan(&mono, rate, &set::one_note(&options)))),
+    };
     let mut known: Vec<Result<Known, String>> = take::each_on(threads, files.len(), |at| {
+        let alone = alone(at);
         reading();
-        if let Some(Some(known)) = known.get(at) {
-            return Ok(known.clone());
-        }
-        let (mono, rate) = read_mono(files, at)?;
-        Ok(Known::of(&plan::plan(
-            &mono,
-            rate,
-            &set::one_note(&options),
-        )))
+        alone
     });
     let struck: Vec<Option<Hit>> = (known.iter().enumerate())
         .map(|(at, known)| known.as_ref().ok()?.struck(pin(at).is_some()))
@@ -1327,8 +1328,7 @@ fn one_each(
         .collect();
     let names: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
     let placed = set::place_notes(struck.clone(), &names, &notes, &options);
-    let layers = take::each_on(threads, files.len(), |at| {
-        reading();
+    let layer = |at: usize| {
         let known = known[at].as_ref().ok()?;
         let Some(Placed::Layer { note, layer, of }) = placed[at] else {
             return None;
@@ -1345,6 +1345,11 @@ fn one_each(
             limit: options.min_snr_db,
             marks: marks_of(&plan::plan(&mono, rate, &options)),
         }))
+    };
+    let layers = take::each_on(threads, files.len(), |at| {
+        let layer = layer(at);
+        reading();
+        layer
     });
     for (known, layer) in known.iter_mut().zip(layers) {
         match (known.as_mut(), layer) {
@@ -1767,6 +1772,22 @@ pub(crate) mod tests {
         let said = (Shape::PerNote, "3 of 3 WAVs processed".to_string());
         assert_eq!(counted(&files, None), said, "guessed");
         assert_eq!(counted(&files, Some(Have::PerNote)), said, "chosen");
+    }
+
+    #[test]
+    fn the_count_reaches_every_wav_of_one_note_each_some_known_from_the_last_read() {
+        let mut files = picked(&[
+            ("Grand-01.wav", take(&[(48, -6.0)])),
+            ("Grand-02.wav", take(&[(50, -6.0)])),
+        ]);
+        let have = Some(Have::PerNote);
+        let last = super::found(&files, have, &[], plan::MIN_SNR_DB, &Progress::default());
+        files.extend(picked(&[("Grand-03.wav", take(&[(52, -6.0)]))]));
+        let mut known = last.known;
+        known.push(None);
+        let progress = Progress::default();
+        found_from(&files, have, &[], plan::MIN_SNR_DB, &known, &progress);
+        assert_eq!(progress.said(), "3 of 3 WAVs processed");
     }
 
     #[test]
