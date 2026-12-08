@@ -261,21 +261,6 @@ impl Setup {
         self.job = Some(work::hand(ctx, read));
     }
 
-    /// Whether Skip hits changed since the set was read, and Run again can read it so.
-    fn may_run_again(&self) -> bool {
-        let idle = self.job.is_none() && self.replanning.is_none();
-        idle && !self.files.is_empty() && self.limit != self.read_limit
-    }
-
-    /// Read the set again at the Skip hits now set.
-    fn run_again(&mut self, ctx: &egui::Context) {
-        if self.may_run_again() {
-            self.read_limit = self.limit;
-            self.known.fill(None);
-            self.read(ctx);
-        }
-    }
-
     /// Place the set again from the hits found where the notes set changed, as of one
     /// note per file, and plan again only the files whose place changed. Say whether it
     /// could, or the set must be read again.
@@ -337,17 +322,21 @@ impl Setup {
         true
     }
 
-    /// Place the set again where a note set changed, or read it again, once the pointer is not `held` and the read or placing in flight has
+    /// Read the set again where Skip hits changed, every WAV anew, or place it again where
+    /// a note set changed, once neither is `held` and the read or placing in flight has
     /// answered; and say whether the set is read and nothing is read or placed again, as
     /// Create waits for.
     fn settled(&mut self, ctx: &egui::Context, held: bool) -> bool {
-        let moved = self.pins != self.read_with;
-        let idle = !held && self.job.is_none() && self.replanning.is_none();
-        if moved && idle && !self.replace(ctx) {
+        let idle = |setup: &Setup| !held && setup.job.is_none() && setup.replanning.is_none();
+        if self.limit != self.read_limit && idle(self) {
+            self.read_limit = self.limit;
+            self.known.fill(None);
             self.read(ctx);
         }
-        let read = self.pins == self.read_with && self.limit == self.read_limit;
-        read && self.found.is_some() && self.replanning.is_none() && self.job.is_none()
+        if self.pins != self.read_with && idle(self) && !self.replace(ctx) {
+            self.read(ctx);
+        }
+        self.is_read() && self.replanning.is_none() && self.job.is_none()
     }
 
     /// The note the WAV at `at` is shown as: the one set, else the one found or its name
@@ -1477,7 +1466,7 @@ pub fn dialog(
     let reading = setup.job.is_some() || setup.replanning.is_some();
     let progress = setup.job.as_ref().map(Job::progress).unwrap_or_default();
     let (mut chose, mut removed) = (None, None);
-    let (mut make, mut cancel, mut pick, mut again) = (false, false, false, false);
+    let (mut make, mut cancel, mut pick, mut editing) = (false, false, false, false);
     egui::Modal::new(egui::Id::new("new_piano_library"))
         .frame(crate::sheet::frame(&ctx.style().visuals))
         .show(ctx, |ui| {
@@ -1494,11 +1483,8 @@ pub fn dialog(
                 });
                 ui.add_space(crate::sheet::GAP);
                 ui.horizontal(|ui| {
-                    crate::document::skip_hits(ui, &mut setup.limit);
-                    again = ui
-                        .add_enabled(setup.may_run_again(), egui::Button::new("Run again"))
-                        .on_hover_text("Finds the hits again with this Skip hits")
-                        .clicked();
+                    let limit = crate::document::skip_hits(ui, &mut setup.limit);
+                    editing = limit.has_focus() || limit.dragged();
                     if setup.files.len() > 1 {
                         ui.add_space(16.0);
                         chose = read_as(ui, setup.have, setup.have.is_some() || !reading);
@@ -1541,9 +1527,6 @@ pub fn dialog(
                 },
             );
         });
-    if again {
-        setup.run_again(ctx);
-    }
     if let Some(have) = chose {
         setup.choose(have, ctx);
     }
@@ -1551,8 +1534,8 @@ pub fn dialog(
         setup.remove(at);
         setup.read(ctx);
     }
-    // A note set by dragging is read once the drag ends.
-    let held = ctx.input(|input| input.pointer.any_down());
+    // A note or Skip hits is read once it is let go: a drag ended, or typing left.
+    let held = editing || ctx.input(|input| input.pointer.any_down());
     let settled = setup.settled(ctx, held);
     let create = make && !pick && settled && setup.refusal().is_none();
     if pick {
@@ -2440,7 +2423,7 @@ pub(crate) mod tests {
         assert!(found.marks[1].is_some(), "marked as the note set");
 
         setup.limit = 20.0;
-        setup.run_again(&crate::testing::context());
+        assert!(!setup.settled(&crate::testing::context(), false));
         read_through(&mut setup);
         let found = setup.found.as_ref().unwrap();
         assert_eq!(found.marks[0], None, "Skip hits reads them all again");
@@ -2611,7 +2594,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_changed_skip_hits_reads_the_set_again_only_on_run_again() {
+    fn a_changed_skip_hits_reads_the_set_again_once_it_is_let_go() {
         let ctx = egui::Context::default();
         let files = picked(&[
             ("Grand-C3.wav", take(&[(48, -6.0)])),
@@ -2623,16 +2606,15 @@ pub(crate) mod tests {
             setup.follow();
         }
         assert!(setup.settled(&ctx, false));
-        assert!(!setup.may_run_again(), "read at this limit already");
         // As typing 10 passes through 1.
         for typed in [1.0, 10.0] {
             setup.limit = typed;
-            assert!(!setup.settled(&ctx, false), "Create waits for Run again");
-            assert!(setup.job.is_none(), "nothing read while typing");
+            assert!(!setup.settled(&ctx, true), "Create waits while it is held");
+            assert!(setup.job.is_none(), "nothing read while held");
         }
-        setup.run_again(&ctx);
+        assert!(!setup.settled(&ctx, false), "Create waits for the read");
         assert_eq!(setup.read_limit, 10.0);
-        assert!(!setup.may_run_again(), "running");
+        assert!(setup.job.is_some(), "read once let go");
         while setup.job.is_some() {
             setup.follow();
         }

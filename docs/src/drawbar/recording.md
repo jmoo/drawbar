@@ -140,7 +140,7 @@ finished strokes.
    the file names where they name notes (`Ivy-C3.wav`), else from the pitch,
    put back in order where the names number the notes. Change a wrong one there,
    a WAV too quiet to mark included. **pitch reads …** marks a row whose pitch
-   sounds like another note. Lower **Skip hits** and choose **Run again** to mark quieter WAVs.
+   sounds like another note. Lower **Skip hits** to mark quieter WAVs.
 3. Name the session, choose its **Category**, and choose **Create**. drawbar
    copies the WAVs into a new folder, which is the session. The originals are
    never changed.

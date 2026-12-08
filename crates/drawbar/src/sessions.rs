@@ -972,7 +972,7 @@ impl Open {
             .collect();
         let quiet = crate::app::caption(ui.visuals());
         ui.horizontal(|ui| {
-            crate::document::skip_hits(ui, &mut self.limit);
+            _ = crate::document::skip_hits(ui, &mut self.limit);
             // Set how quiet a hit may be, then Detect.
             ui.add_space(8.0);
             let label = match &self.detecting {

@@ -639,12 +639,12 @@ pub const SKIP_HINT: &str = "Detect skips a hit whose level is no more than this
                              quiet hit's hiss rises with it";
 
 /// "Skip hits [54 dB] or less over noise", the limit a hit must stand over the noise to be
-/// kept by Detect; and whether it changed.
-pub(crate) fn skip_hits(ui: &mut egui::Ui, limit: &mut f64) -> bool {
+/// kept by Detect; and the response of its value.
+pub(crate) fn skip_hits(ui: &mut egui::Ui, limit: &mut f64) -> egui::Response {
     let quiet = caption(ui.visuals());
     ui.label(egui::RichText::new("Skip hits").color(quiet))
         .on_hover_text(SKIP_HINT);
-    let changed = ui
+    let value = ui
         .add(
             egui::DragValue::new(limit)
                 .range(0.0..=90.0)
@@ -652,11 +652,10 @@ pub(crate) fn skip_hits(ui: &mut egui::Ui, limit: &mut f64) -> bool {
                 .fixed_decimals(0)
                 .suffix(" dB"),
         )
-        .on_hover_text(SKIP_HINT)
-        .changed();
+        .on_hover_text(SKIP_HINT);
     ui.label(egui::RichText::new("or less over noise").color(quiet))
         .on_hover_text(SKIP_HINT);
-    changed
+    value
 }
 
 /// A take's row under the strip, left to right: Detect, and "Skip hits [54 dB] or less
@@ -671,7 +670,7 @@ fn take_row(
     loud(ui, entity, facts, stage, act);
     if let Some(limit) = facts.extras.limit {
         let mut held = limit;
-        if skip_hits(ui, &mut held) {
+        if skip_hits(ui, &mut held).changed() {
             act.limit = Some(held);
         }
     }
