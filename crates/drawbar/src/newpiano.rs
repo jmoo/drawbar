@@ -11,6 +11,7 @@
 //! session opens on them; a WAV nothing was found in is copied as it is.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use drawbar_format::formats::npno::encode::{parse_stroke_name, Kind, LayerTag, Stem};
 use drawbar_format::formats::npno::Bank;
@@ -797,22 +798,46 @@ pub(crate) fn detect_set(
 struct Counted<'a> {
     progress: &'a Progress,
     wavs: usize,
-    passes: usize,
+    /// Until the shape is known, the most any shape reads each WAV, so the count never
+    /// falls once it is.
+    passes: AtomicUsize,
     reads: std::sync::Mutex<usize>,
 }
 
 impl Counted<'_> {
     /// Count a WAV read once more, and say how many are done.
     fn read(&self) {
+        self.count(1);
+    }
+
+    /// Each WAV is read `passes` times in all, and say how many are done.
+    fn read_each(&self, passes: usize) {
+        self.passes.store(passes, Ordering::Relaxed);
+        self.count(0);
+    }
+
+    fn count(&self, more: usize) {
         // Said under the lock, so threads reading at once never say a lower count last.
         let Ok(mut reads) = self.reads.lock() else {
             return;
         };
-        *reads += 1;
-        let done = (*reads / self.passes.max(1)).min(self.wavs);
+        *reads += more;
+        let passes = self.passes.load(Ordering::Relaxed);
+        let done = (*reads / passes.max(1)).min(self.wavs);
         self.progress
             .say(format!("{done} of {} WAVs processed", self.wavs));
     }
+}
+
+/// How many times each WAV of a set of `shape` is read, once more where each is first
+/// read `alone`.
+fn passes(shape: Shape, alone: bool) -> usize {
+    let placed = match shape {
+        Shape::PerNote => 2,
+        Shape::PerLayer => 1,
+        Shape::Take | Shape::PerRange | Shape::Strokes => 0,
+    };
+    usize::from(alone) + placed
 }
 
 /// The size of the largest of `files`, in bytes.
@@ -970,15 +995,10 @@ fn found_each(
         None => !strokes,
         Some(have) => have == Have::Few,
     };
-    // Each file is planned alone, then as the set places it: of one note per file twice.
     let counted = Counted {
         progress,
         wavs: count,
-        passes: match have {
-            _ if count == 1 => 1,
-            None => 3,
-            Some(_) => 2,
-        },
+        passes: passes(Shape::PerNote, needed).into(),
         reads: std::sync::Mutex::new(0),
     };
     let alone: Vec<Result<Plan, String>> = match needed {
@@ -1023,6 +1043,7 @@ fn found_each(
             return found;
         }
     };
+    counted.read_each(passes(shape, needed));
     let reading = || counted.read();
     if shape == Shape::PerNote {
         return one_each(files, have, pins, limit, known, &reading);
@@ -1700,23 +1721,52 @@ pub(crate) mod tests {
         assert_eq!(first_differing(&same), None);
     }
 
-    /// However many times each WAV is read, the count runs once, from none to all of them.
-    #[test]
-    fn the_count_of_wavs_processed_runs_once_to_all_of_them() {
+    /// What the count says once `files` are read as `have`.
+    fn counted(files: &[(String, Vec<u8>)], have: Option<Have>) -> (Shape, String) {
         let progress = Progress::default();
-        let counted = Counted {
-            progress: &progress,
-            wavs: 2,
-            passes: 3,
-            reads: std::sync::Mutex::new(0),
-        };
-        let said: Vec<String> = (0..7)
-            .map(|_| {
-                counted.read();
-                progress.said().replace(" of 2 WAVs processed", "")
-            })
-            .collect();
-        assert_eq!(said, ["0", "0", "1", "1", "1", "2", "2"]);
+        let found = super::found(files, have, &[], plan::MIN_SNR_DB, &progress);
+        (found.shape, progress.said())
+    }
+
+    #[test]
+    fn the_count_reaches_the_one_wav_of_a_take() {
+        let files = picked(&[("Wurli.wav", take(&[(48, -6.0), (55, -6.0)]))]);
+        let said = (Shape::Take, "1 of 1 WAVs processed".to_string());
+        assert_eq!(counted(&files, None), said);
+    }
+
+    #[test]
+    fn the_count_reaches_every_wav_of_ranges() {
+        let files = picked(&[
+            ("Low.wav", take(&[(48, -6.0), (50, -6.0)])),
+            ("High.wav", take(&[(60, -6.0), (62, -6.0)])),
+        ]);
+        let said = (Shape::PerRange, "2 of 2 WAVs processed".to_string());
+        assert_eq!(counted(&files, None), said, "guessed");
+        assert_eq!(counted(&files, Some(Have::Few)), said, "chosen");
+    }
+
+    #[test]
+    fn the_count_reaches_every_wav_of_layers() {
+        let files = picked(&[
+            ("Loud.wav", take(&[(48, -6.0), (55, -6.0)])),
+            ("Soft.wav", take(&[(48, -24.0), (55, -24.0)])),
+        ]);
+        let said = (Shape::PerLayer, "2 of 2 WAVs processed".to_string());
+        assert_eq!(counted(&files, None), said, "guessed");
+        assert_eq!(counted(&files, Some(Have::Few)), said, "chosen");
+    }
+
+    #[test]
+    fn the_count_reaches_every_wav_of_one_note_each() {
+        let files = picked(&[
+            ("Grand-01.wav", take(&[(48, -6.0)])),
+            ("Grand-02.wav", take(&[(50, -6.0)])),
+            ("Grand-03.wav", take(&[(52, -60.0)])),
+        ]);
+        let said = (Shape::PerNote, "3 of 3 WAVs processed".to_string());
+        assert_eq!(counted(&files, None), said, "guessed");
+        assert_eq!(counted(&files, Some(Have::PerNote)), said, "chosen");
     }
 
     #[test]
