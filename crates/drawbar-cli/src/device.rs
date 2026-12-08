@@ -1271,7 +1271,7 @@ fn send_linking<T: Transport + Recorded>(
 /// has neither.
 fn head(file: &mut impl FileSource) -> std::io::Result<Option<(String, Option<Layout>)>> {
     let len = file.len().min(Generation::V1.body_start());
-    let mut head = vec![0; usize::try_from(len).map_err(std::io::Error::other)?];
+    let mut head = vec![0; len as usize];
     drawbar_usb::block_on(file.read_at(0, &mut head))?;
     let layout = Header::from_prefix(&head)
         .ok()
@@ -2673,8 +2673,9 @@ mod tests {
 
     /// The fixtures are files this project's tools built.
     #[test]
-    fn a_samples_generation_is_read_from_its_header() {
-        let layout = |mut file: &[u8]| head(&mut file).unwrap().and_then(|(_, layout)| layout);
+    fn a_files_tag_and_a_samples_generation_are_read_from_its_header() {
+        let read = |mut file: &[u8]| head(&mut file).unwrap();
+        let held = |tag: &str, layout| Some((tag.to_string(), layout));
         let v2 = include_bytes!("../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp");
         let v3 = include_bytes!("../../drawbar-format/tests/fixtures/nsmp/tone.nsmp3");
         let v4 = include_bytes!("../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp4");
@@ -2687,18 +2688,16 @@ mod tests {
         let mut past = v4.to_vec();
         past[0x14..0x18].copy_from_slice(&nsmp::codec::V5_FROM_VERSION.to_le_bytes());
 
-        assert_eq!(layout(v2), Some(Layout::V2));
-        assert_eq!(layout(v3), Some(Layout::V3));
-        assert_eq!(layout(v4), Some(Layout::V4));
-        assert_eq!(layout(&type_0), Some(Layout::V2), "a type-0 header alone");
-        assert_eq!(layout(piano), None, "only a sample has a generation");
-        assert_eq!(layout(&past), None, "a version no generation claims");
-        assert_eq!(layout(&v4[..0x2b]), None, "a header cut short");
-        assert_eq!(layout(&[]), None, "no bytes");
-
-        let tag = |mut file: &[u8]| head(&mut file).unwrap();
-        assert_eq!(tag(&v4[..12]), Some(("nsmp".into(), None)), "a tag alone");
-        assert_eq!(tag(&v4[..11]), None, "too short for a tag");
+        assert_eq!(read(v2), held("nsmp", Some(Layout::V2)));
+        assert_eq!(read(v3), held("nsmp", Some(Layout::V3)));
+        assert_eq!(read(v4), held("nsmp", Some(Layout::V4)));
+        assert_eq!(read(&type_0), held("nsmp", Some(Layout::V2)), "type 0");
+        assert_eq!(read(piano), held("npno", None), "not a sample");
+        assert_eq!(read(&past), held("nsmp", None), "no generation claims it");
+        assert_eq!(read(&v4[..0x2b]), held("nsmp", None), "a header cut short");
+        assert_eq!(read(&v4[..12]), held("nsmp", None), "a tag alone");
+        assert_eq!(read(&v4[..11]), None, "too short for a tag");
+        assert_eq!(read(&[]), None, "no bytes");
     }
 
     #[test]

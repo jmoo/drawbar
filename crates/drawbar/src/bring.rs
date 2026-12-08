@@ -2663,6 +2663,8 @@ mod tests {
                     bench.workspace.took(1, None, Some(file));
                 }
             }
+            let unchecked = bench.workspace.get(1).unwrap().awaits_check();
+            assert_eq!(unchecked, rests, "only a resting file awaits its check");
             bench.act(vec![Act::SyncAll]);
             assert_eq!(written(&bench), [], "rests: {rests}");
             let (_, said) = bench.log.status();
@@ -2670,7 +2672,11 @@ mod tests {
 
             bench.press();
             let ids: Vec<u64> = written(&bench).iter().map(|(id, _)| *id).collect();
-            assert_eq!(ids, [program], "the sheet no longer sends the sample up");
+            assert_eq!(
+                ids,
+                [program],
+                "rests: {rests}: the sample no longer goes up"
+            );
         }
     }
 
