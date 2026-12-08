@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use drawbar_format::accept::{Acceptance, Family};
+use drawbar_format::cbin::Header;
 use drawbar_format::formats::nsmp::{self, codec::Layout};
 use drawbar_usb::envelope::{self, Positional};
 use drawbar_usb::op;
@@ -835,13 +836,8 @@ pub fn admit(
              the instrument takes a {tag} file"
         ));
     };
-    let (Some(slot), Some(family)) = (class.storage(), Family::from_product(product)) else {
-        return Admit::Warn(format!(
-            "{product} is not in the acceptance table, so nothing here says whether it \
-             takes a {tag} file"
-        ));
-    };
-    match (sample, family.sample_layout()) {
+    let family = Family::from_product(product);
+    match (sample, family.and_then(Family::sample_layout)) {
         (Some(held), Some(plays)) if held != plays => {
             return Admit::Refuse(format!(
                 "this is a {} sample and a {product} plays {} (.{})",
@@ -852,6 +848,12 @@ pub fn admit(
         }
         _ => {}
     }
+    let (Some(slot), Some(family)) = (class.storage(), family) else {
+        return Admit::Warn(format!(
+            "{product} is not in the acceptance table, so nothing here says whether it \
+             takes a {tag} file"
+        ));
+    };
     match family.accepts(slot, tag) {
         Acceptance::Confirmed => Admit::Takes,
         Acceptance::Inferred => Admit::Warn(format!(
@@ -1116,7 +1118,7 @@ fn send_linking<T: Transport + Recorded>(
     // product string, so this is the last check before the write. Bytes with no tag
     // cannot be checked, and `put` has already refused those.
     if let Some(tag) = head_tag(file).map_err(|e| format!("{what}: {e}"))? {
-        let sample = head_layout(file, &tag).map_err(|e| format!("{what}: {e}"))?;
+        let sample = head_layout(file).map_err(|e| format!("{what}: {e}"))?;
         match admit(device.transport().product(), class, &tag, sample) {
             Admit::Takes => {}
             Admit::Warn(why) => ui.warn(why),
@@ -1276,19 +1278,16 @@ fn head_tag(file: &mut impl FileSource) -> std::io::Result<Option<String>> {
     }
 }
 
-/// The generation of the sample instrument `file` holds, from the content version in its
-/// header. `None` for any other file, and for a version no generation claims.
-fn head_layout(file: &mut impl FileSource, tag: &str) -> std::io::Result<Option<Layout>> {
-    if tag != nsmp::FORMAT {
-        return Ok(None);
-    }
-    // `cbin::Header::version`, the u32 at 0x14 of either header type.
-    let mut version = [0; 4];
-    match drawbar_usb::block_on(file.read_at(0x14, &mut version)) {
-        Ok(()) => Ok(Layout::from_version(u32::from_le_bytes(version))),
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
-        Err(e) => Err(e),
-    }
+/// The generation of the sample instrument `file` holds, as [`nsmp::layout_of`] reads its
+/// header. `None` for bytes that do not open with a whole header.
+fn head_layout(file: &mut impl FileSource) -> std::io::Result<Option<Layout>> {
+    // A type-1 header, the longer of the two.
+    let mut head = [0; 0x2c];
+    let len = usize::try_from(file.len()).map_or(head.len(), |len| len.min(head.len()));
+    drawbar_usb::block_on(file.read_at(0, &mut head[..len]))?;
+    Ok(Header::from_prefix(&head[..len])
+        .ok()
+        .and_then(|header| nsmp::layout_of(&header)))
 }
 
 /// What a replace keeps of a slot's occupant until the new object has landed: a synced
@@ -2660,8 +2659,6 @@ mod tests {
         assert!(silent.contains("no product string"), "{silent}");
     }
 
-    /// ⚠️ The instrument stores a sample of another generation and cannot play it, so
-    /// the write is refused in both directions, naming the generation it plays.
     #[test]
     fn a_sample_of_a_generation_the_instrument_does_not_play_is_refused() {
         let refusal =
@@ -2685,20 +2682,35 @@ mod tests {
         assert!(newer.contains("plays v2 (.nsmp)"), "{newer}");
     }
 
-    /// The offset and byte order of the content version are read here and nowhere else on
-    /// the way to a write. The fixtures are files this project's tools built.
+    /// The fixtures are files this project's tools built.
     #[test]
     fn a_samples_generation_is_read_from_its_header() {
-        let layout = |mut file: &[u8], tag| head_layout(&mut file, tag).unwrap();
+        let layout = |mut file: &[u8]| head_layout(&mut file).unwrap();
         let v2 = include_bytes!("../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp");
         let v3 = include_bytes!("../../drawbar-format/tests/fixtures/nsmp/tone.nsmp3");
         let v4 = include_bytes!("../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp4");
+        let program = include_bytes!("../../drawbar-usb/tests/scripts/program/prog_8-14.ne5p");
+        let mut past = v4.to_vec();
+        past[0x14..0x18].copy_from_slice(&nsmp::codec::V5_FROM_VERSION.to_le_bytes());
 
-        assert_eq!(layout(v2, "nsmp"), Some(Layout::V2));
-        assert_eq!(layout(v3, "nsmp"), Some(Layout::V3));
-        assert_eq!(layout(v4, "nsmp"), Some(Layout::V4));
-        assert_eq!(layout(v4, "npno"), None, "only a sample has a generation");
-        assert_eq!(layout(&v4[..0x17], "nsmp"), None, "a header cut short");
+        assert_eq!(layout(v2), Some(Layout::V2));
+        assert_eq!(layout(v3), Some(Layout::V3));
+        assert_eq!(layout(v4), Some(Layout::V4));
+        assert_eq!(layout(program), None, "only a sample has a generation");
+        assert_eq!(layout(&past), None, "a version no generation claims");
+        assert_eq!(layout(&v4[..0x2b]), None, "a header cut short");
+        assert_eq!(layout(&[]), None, "no bytes");
+    }
+
+    #[test]
+    fn a_sample_is_refused_by_generation_in_a_class_the_table_does_not_name() {
+        let answer = admit(
+            Some("Nord Electro 7"),
+            ObjectClass::Unknown(9),
+            "nsmp",
+            Some(Layout::V2),
+        );
+        assert!(matches!(answer, Admit::Refuse(_)), "{answer:?}");
     }
 
     /// ⚠️ The Grand and the Grand 2 play different generations under one product name, so

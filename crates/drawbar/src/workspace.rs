@@ -1146,24 +1146,15 @@ impl LocalEntity {
     }
 
     /// A sample instrument's generation, `v2`, `v3` or `v4`, as [`Layout::generation`]
-    /// spells it, from its decode, the index of the file it rests in, what a read of it
-    /// found, or the header of bytes not decoded yet. `None` for a content version no
-    /// generation claims.
+    /// spells it, from the header of the file it rests in or of its bytes, decoded or
+    /// not, or as a read of it found. `None` for a content version no generation claims.
     pub fn generation(&self) -> Option<&'static str> {
-        match (self.entity.as_deref(), self.rests(), self.remembered()) {
-            (Some(Entity::Sample(sample)), _, _) => sample.layout().ok().map(Layout::generation),
-            (Some(_), _, _) => None,
-            (None, Some(file), _) => match &file.index {
-                ondisk::Index::Sample(index) => Some(index.outline().generation()),
-                ondisk::Index::Piano(_) => None,
-            },
-            (None, None, Some(known)) => known.generation,
-            (None, None, None) => Header::from_prefix(&self.bytes)
-                .ok()
-                .filter(|header| header.tag.as_slice() == nsmp::FORMAT.as_bytes())
-                .and_then(|header| Layout::from_version(header.version))
-                .map(Layout::generation),
-        }
+        let layout = match (self.rests(), self.remembered()) {
+            (Some(file), _) => nsmp::layout_of(file.index.header()),
+            (None, Some(known)) => return known.generation,
+            (None, None) => nsmp::layout_of(&Header::from_prefix(&self.bytes).ok()?),
+        };
+        layout.map(Layout::generation)
     }
 
     /// The format tag, from the decode if there is one and from the container otherwise.
@@ -6324,7 +6315,6 @@ mod tests {
         assert_eq!(workspace.get(1).unwrap().generation(), Some("v4"));
     }
 
-    /// A content version past the generations the codec describes names none of them.
     #[test]
     fn a_sample_past_the_known_generations_is_not_called_v4() {
         let mut bytes =

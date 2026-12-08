@@ -1475,6 +1475,7 @@ fn tag_all(browser: &mut Browser, workspace: &mut Workspace, log: &mut Log, ids:
 /// a file still being checked, one the instrument must not be sent, or a slot not read.
 pub(crate) fn batches(
     writes: &[&crate::bring::Step],
+    state: &DeviceState,
     workspace: &Workspace,
 ) -> Result<Vec<(ObjectClass, Vec<Outgoing>)>, String> {
     let mut by_class: Vec<(ObjectClass, Vec<Outgoing>)> = Vec::new();
@@ -1491,6 +1492,11 @@ pub(crate) fn batches(
         let Some(expect) = step.slot.clone() else {
             return Err(format!("“{name}” waits for its slot to be read."));
         };
+        // ⚠️ The sheet was drawn before this: an asset read since then may be one the
+        // instrument refuses.
+        if let Fit::Refuses(why) = fit(state, entity) {
+            return Err(format!("“{name}” cannot be sent. {why}"));
+        }
         let payload = Payload::of(entity).map_err(|e| format!("“{name}” cannot be sent: {e}."))?;
         let item = Outgoing {
             id: entity.id,
@@ -1914,19 +1920,21 @@ fn send(
         ));
         return;
     }
-    let note = write_note(&device.state, class, entity);
+    let asks = ask && fit(&device.state, entity).allowed();
+    let note = asks
+        .then(|| write_note(&device.state, class, entity))
+        .flatten();
     // The same evidence the queue entry will carry: an unread bank has no occupant to
     // name.
     let holds = Occupancy::of(&device.state, class, at);
-    match (ask, note, holds.occupant()) {
-        (true, Some(note), Some(occupant)) if fit(&device.state, entity).allowed() => browser
-            .ask_replace(
-                &occupant.name,
-                &entity.name,
-                place(class, at),
-                Some(note),
-                Act::Replace { id, class, at },
-            ),
+    match (note, holds.occupant()) {
+        (Some(note), Some(occupant)) => browser.ask_replace(
+            &occupant.name,
+            &entity.name,
+            place(class, at),
+            Some(note),
+            Act::Replace { id, class, at },
+        ),
         _ => {
             enqueue(workspace, device, queue, log, id, class, at);
         }
@@ -2343,8 +2351,6 @@ mod tests {
         assert!(!bench.workspace.get(id).unwrap().is_unsaved());
     }
 
-    /// ⚠️ A view of a sample the instrument cannot play is not written back to its slot,
-    /// and a send of one onto an occupied slot is refused without asking to replace.
     #[test]
     fn a_sample_of_another_generation_is_neither_saved_to_its_slot_nor_asked_about() {
         let mut bench = Bench::new();

@@ -16,10 +16,11 @@ recorded, where the sample plays at its original pitch.
 4. Open the project and shape the zones (see below).
 5. Choose **Build → .nsmp** at the top. The instrument opens in its own tab.
 6. [Send the instrument](sending.md#sync), and play keys on either side of a
-   zone boundary to hear where the sound changes.
+   zone boundary to hear where the sound changes. The build is v2:
+   [check that your instrument plays it](../getting-started/support.md#sample-generations).
 
 The build writes a v2 instrument beside the project and uses the project as it
-is in drawbar, unsaved edits included. [Check which instruments play v2](../getting-started/support.md#sample-generations). A later build gets a numbered name.
+is in drawbar, unsaved edits included. A later build gets a numbered name.
 Keep the project for future changes. It also opens in Nord Sample Editor.
 
 | To change | Do this in the project |

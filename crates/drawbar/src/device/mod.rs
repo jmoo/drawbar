@@ -1086,19 +1086,8 @@ pub fn fit(state: &DeviceState, entity: &LocalEntity) -> Fit {
     let Some(product) = state.product() else {
         return Fit::Unattached;
     };
-    let Some(class) = crate::browser::Kind::of(entity).home() else {
-        return Fit::Takes;
-    };
-    let tag = entity.tag();
-    let resident = || crate::browser::foreign_format(&tag, &state.formats_in(class));
-    let unknown = || match resident() {
-        Some(why) => Fit::Warn(why),
-        None => Fit::Takes,
-    };
-    let (Some(slot), Some(family)) = (class.storage(), Family::from_product(product)) else {
-        return unknown();
-    };
-    match (entity.generation(), family.sample_layout()) {
+    let family = Family::from_product(product);
+    match (entity.generation(), family.and_then(Family::sample_layout)) {
         (Some(held), Some(plays)) if held != plays.generation() => {
             return Fit::Refuses(format!(
                 "This is a {held} sample and a {product} plays {} (.{}).",
@@ -1108,6 +1097,18 @@ pub fn fit(state: &DeviceState, entity: &LocalEntity) -> Fit {
         }
         _ => {}
     }
+    let Some(class) = crate::browser::Kind::of(entity).home() else {
+        return Fit::Takes;
+    };
+    let tag = entity.tag();
+    let resident = || crate::browser::foreign_format(&tag, &state.formats_in(class));
+    let unknown = || match resident() {
+        Some(why) => Fit::Warn(why),
+        None => Fit::Takes,
+    };
+    let (Some(slot), Some(family)) = (class.storage(), family) else {
+        return unknown();
+    };
     match family.accepts(slot, &tag) {
         Acceptance::Confirmed => Fit::Takes,
         Acceptance::Inferred => Fit::Warn(format!(
@@ -3223,8 +3224,6 @@ mod tests {
         }
     }
 
-    /// ⚠️ The instrument stores a sample of another generation and cannot play it, so
-    /// the send is refused in both directions, naming the generation it plays.
     #[test]
     fn a_sample_of_a_generation_the_instrument_does_not_play_is_refused() {
         let ctx = egui::Context::default();
@@ -3246,6 +3245,10 @@ mod tests {
             "Pad.nsmp4",
             include_bytes!("../../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp4"),
         );
+        let unnamed = sample(
+            "Pad.bin",
+            include_bytes!("../../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp"),
+        );
         let refusal = |device: &Device, id| match fit(
             &device.state,
             workspace.get(id).expect("it is on the list"),
@@ -3263,6 +3266,8 @@ mod tests {
         );
         let between = refusal(&device, v3);
         assert!(between.contains("plays v4"), "{between}");
+        let by_content = refusal(&device, unnamed);
+        assert!(by_content.contains("v2 sample"), "{by_content}");
 
         device.pretend_attached();
         let newer = refusal(&device, v4);

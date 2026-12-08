@@ -25,8 +25,9 @@ drawbar-cli sample build marimba.nsmpproj -o marimba.nsmp
 Use 16-bit PCM WAVs at 44.1 kHz, mono or stereo, for `encode` and `build`.
 The project finds relative WAV paths from its own folder. Both commands write
 v2 by default. For v3 or v4, specify `--generation 3` or `--generation 4`
-and acknowledge the playback status with `--unverified`. Choose the
-[generation your instrument plays](../getting-started/support.md#sample-generations). [Sample format support](../getting-started/support.md#files).
+and acknowledge the [playback status](../getting-started/support.md#files)
+with `--unverified`. Choose the
+[generation your instrument plays](../getting-started/support.md#sample-generations).
 
 ## Pianos
 

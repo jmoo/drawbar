@@ -1009,7 +1009,7 @@ pub fn apply(device: &mut Device, workspace: &mut Workspace, log: &mut Log) {
         .partition(|step| step.holds(&device.state, workspace));
     let going = whole(going);
     let writes: Vec<&Step> = going.iter().filter(|step| step.way == Way::Up).collect();
-    let batches = match crate::browser::batches(&writes, workspace) {
+    let batches = match crate::browser::batches(&writes, &device.state, workspace) {
         Ok(batches) => batches,
         Err(why) => {
             log.trouble(format!("Nothing was synced: {why}"));
@@ -2620,6 +2620,43 @@ mod tests {
             .as_ref()
             .expect("back for a second look");
         assert_eq!(sheet.picked, Some(ahead));
+    }
+
+    /// The fixture is a v4 sample this project's tools built.
+    #[test]
+    fn a_sample_read_after_sync_was_pressed_is_not_written_where_the_instrument_refuses_it() {
+        let mut bench = Bench::new();
+        let v4 = include_bytes!("../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp4");
+        let unread = crate::workspace::Saved {
+            id: 1,
+            name: "Pad.nsmp4".into(),
+            path: None,
+            origin: Origin::Fresh,
+            content: crate::workspace::Content::unread(v4.len() as u64),
+            unsaved: None,
+        };
+        bench.workspace.restore(vec![unread], None, &mut bench.log);
+        walked(&mut bench, &[Some(crc(&body()))]);
+        let class = ObjectClass::Sample;
+        bench.device.pretend_geometry(class, &[("Samples", 1)]);
+        bench.device.pretend_lengths(class, 1, &[None]);
+        let id = crate::plays::slot_key(class, "Pad").1.to_string();
+        let plays = crate::fields::apply(&body(), &[("sample_panel.id".into(), id)]);
+        let program = linked(&mut bench, "A.ne5p", plays.unwrap().1, 1, &body());
+        open_read(&mut bench);
+        let sync = Rows::of(&bench.device.state, &bench.workspace, &bench.queue);
+        accept(&mut bench.device, &sync, &bench.workspace);
+        assert_eq!(
+            writes(&bench.device),
+            [program, 1],
+            "unread, the sample names no generation"
+        );
+
+        bench.workspace.took(1, Some(v4.to_vec()), None);
+        bench.act(vec![Act::SyncAll]);
+        assert_eq!(written(&bench), []);
+        let (_, said) = bench.log.status();
+        assert!(said.contains("plays v2 (.nsmp)"), "{said}");
     }
 
     /// A file whose save is undone after its ↑ row was accepted is not written by that
