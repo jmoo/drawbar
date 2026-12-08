@@ -2685,6 +2685,22 @@ mod tests {
         assert!(newer.contains("plays v2 (.nsmp)"), "{newer}");
     }
 
+    /// The offset and byte order of the content version are read here and nowhere else on
+    /// the way to a write. The fixtures are files this project's tools built.
+    #[test]
+    fn a_samples_generation_is_read_from_its_header() {
+        let layout = |mut file: &[u8], tag| head_layout(&mut file, tag).unwrap();
+        let v2 = include_bytes!("../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp");
+        let v3 = include_bytes!("../../drawbar-format/tests/fixtures/nsmp/tone.nsmp3");
+        let v4 = include_bytes!("../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp4");
+
+        assert_eq!(layout(v2, "nsmp"), Some(Layout::V2));
+        assert_eq!(layout(v3, "nsmp"), Some(Layout::V3));
+        assert_eq!(layout(v4, "nsmp"), Some(Layout::V4));
+        assert_eq!(layout(v4, "npno"), None, "only a sample has a generation");
+        assert_eq!(layout(&v4[..0x17], "nsmp"), None, "a header cut short");
+    }
+
     /// ⚠️ The Grand and the Grand 2 play different generations under one product name, so
     /// neither is refused a sample.
     #[test]

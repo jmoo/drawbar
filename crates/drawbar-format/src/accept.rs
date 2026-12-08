@@ -6,8 +6,8 @@
 //! family takes it and how that is known.
 //!
 //! ⚠️ Schema versions are not in the table. Which revisions of a tag an instrument
-//! accepts has not been measured, so a version is never a reason to refuse here. The one
-//! exception is a sample instrument's generation, which [`Family::sample_layout`] names.
+//! accepts has not been measured, so a version is a reason to refuse only where it names
+//! a sample instrument's generation. See [`Family::sample_layout`].
 
 use crate::fields::Library;
 use crate::formats::nsmp::codec::Layout;

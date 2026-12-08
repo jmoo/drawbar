@@ -1056,7 +1056,8 @@ pub enum Fit {
     Takes,
     /// It should land, and this is what has not been checked.
     Warn(String),
-    /// It is another instrument's, and this is why.
+    /// It is another instrument's, or a sample instrument of a generation the instrument
+    /// does not play, and this is why.
     Refuses(String),
 }
 
@@ -3260,7 +3261,8 @@ mod tests {
             older.contains("Nord Electro 7 plays v4 (.nsmp4)"),
             "{older}"
         );
-        assert!(refusal(&device, v3).contains("plays v4"));
+        let between = refusal(&device, v3);
+        assert!(between.contains("plays v4"), "{between}");
 
         device.pretend_attached();
         let newer = refusal(&device, v4);
