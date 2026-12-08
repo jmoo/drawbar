@@ -917,6 +917,11 @@ impl Open {
             return false;
         };
         let view = overview.view.clone();
+        for was in overview.outlines() {
+            if let Some(outline) = read.remove(&was.id) {
+                read.insert(was.id, outline.in_place_of(was));
+            }
+        }
         let mut outlines: Vec<Outline> = (overview.into_outlines().into_iter())
             .filter(|outline| kept(&outline.id) && !read.contains_key(&outline.id))
             .map(|outline| match remark.remove(&outline.id) {
@@ -1769,6 +1774,35 @@ mod tests {
             .outlines()
             .iter()
             .any(|o| o.id == ids[0] && o.stamp == stamp));
+    }
+
+    /// A WAV whose only hit is deleted stays where that hit put it, however often it is
+    /// read again, and moves once it marks another note.
+    #[test]
+    fn a_wav_whose_only_hit_is_deleted_stays_in_its_place() {
+        let (mut workspace, ids, dir) = library(&[("Ivy_C3.wav", 48), ("Ivy_D3.wav", 50)]);
+        let wavs = wavs_in(&dir, &workspace);
+        let mut open = Open::default();
+        let mut marked = |id: u64, marks: wav::Marks, gain: &[(u8, f64)]| {
+            let bytes = wav::with_marks(&take(gain), &marks).unwrap();
+            let cause = crate::workspace::Cause::User;
+            workspace.replace_bytes(id, bytes, cause, &mut Log::default());
+            while !open.refresh(&wavs, &workspace, &Sessions::default()) {}
+            open.overview.as_ref().unwrap().ids()
+        };
+        let (loud, soft) = ([(48, -6.0)], [(48, -12.0)]);
+        marked(ids[0], marking("048-b0-l00"), &loud);
+        let shown = marked(ids[1], marking("050-b0-l00"), &[(50, -6.0)]);
+        assert_eq!(shown, [ids[0], ids[1]]);
+        let none = wav::Marks::default;
+        assert_eq!(marked(ids[0], none(), &loud), [ids[0], ids[1]], "deleted");
+        assert_eq!(
+            marked(ids[0], none(), &soft),
+            [ids[0], ids[1]],
+            "read again"
+        );
+        let moved = marked(ids[0], marking("052-b0-l00"), &soft);
+        assert_eq!(moved, [ids[1], ids[0]]);
     }
 
     /// A WAV relisted unread, as a write leaves it, is read again while the overview

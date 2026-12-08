@@ -55,6 +55,8 @@ pub struct Outline {
     /// The level of each attack and release it marks, as [`leveled`] reads them: none
     /// where its marks changed since its audio was read.
     levels: Option<Vec<(Hit, take::Part, f64)>>,
+    /// The hit it was last placed by: where it stays once its marks name none.
+    placed: Option<Hit>,
 }
 
 impl Outline {
@@ -74,6 +76,7 @@ impl Outline {
             frames: audio.frames(),
             summary: Summary::of(audio),
             levels: Some(leveled(audio, &marked)),
+            placed: None,
             marked,
         }
     }
@@ -118,9 +121,18 @@ impl Outline {
     ) -> Outline {
         let marked = Marked::from_marks(marks);
         Outline {
+            placed: self.place(),
             levels: self.carried(&marked),
             marked,
             stamp,
+            ..self
+        }
+    }
+
+    /// It read again in place of `was`, staying where `was` sat if it marks no hit.
+    pub fn in_place_of(self, was: &Outline) -> Outline {
+        Outline {
+            placed: was.place(),
             ..self
         }
     }
@@ -224,6 +236,12 @@ impl Outline {
             .filter(|hit| self.marked.extent(*hit).is_some())
             .min_by_key(|(note, layer)| (*note, folder::loudness(*layer)))
     }
+
+    /// The hit it is placed by: the first it marks, or where it marks none, the one it
+    /// was last placed by, so deleting a WAV's only hit does not move it.
+    fn place(&self) -> Option<Hit> {
+        self.first().or(self.placed)
+    }
 }
 
 /// A session's WAVs laid end to end in note and layer order, a gap after each.
@@ -238,7 +256,7 @@ pub struct Overview {
 
 impl Overview {
     pub fn of(outlines: Vec<Outline>) -> Overview {
-        let firsts: Vec<_> = outlines.iter().map(Outline::first).collect();
+        let firsts: Vec<_> = outlines.iter().map(Outline::place).collect();
         let order = folder::order(&firsts);
         let gap = outlines.first().map_or(0, |o| gap(o.rate) as usize);
         let (mut tiles, mut at) = (Vec::with_capacity(order.len()), 0);
