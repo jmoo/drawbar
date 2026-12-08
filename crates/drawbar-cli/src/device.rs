@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use drawbar_format::accept::{Acceptance, Family};
-use drawbar_format::cbin::Header;
+use drawbar_format::cbin::{Generation, Header};
 use drawbar_format::formats::nsmp::{self, codec::Layout};
 use drawbar_usb::envelope::{self, Positional};
 use drawbar_usb::op;
@@ -1117,8 +1117,7 @@ fn send_linking<T: Transport + Recorded>(
     // The file names its model in its tag and the instrument names its own in the
     // product string, so this is the last check before the write. Bytes with no tag
     // cannot be checked, and `put` has already refused those.
-    if let Some(tag) = head_tag(file).map_err(|e| format!("{what}: {e}"))? {
-        let sample = head_layout(file).map_err(|e| format!("{what}: {e}"))?;
+    if let Some((tag, sample)) = head(file).map_err(|e| format!("{what}: {e}"))? {
         match admit(device.transport().product(), class, &tag, sample) {
             Admit::Takes => {}
             Admit::Warn(why) => ui.warn(why),
@@ -1267,27 +1266,17 @@ fn send_linking<T: Transport + Recorded>(
     }
 }
 
-/// The format tag in the first bytes of `file`, where they hold one. A file too short to
-/// hold one has none.
-fn head_tag(file: &mut impl FileSource) -> std::io::Result<Option<String>> {
-    let mut head = [0; 12];
-    match drawbar_usb::block_on(file.read_at(0, &mut head)) {
-        Ok(()) => Ok(envelope::unchecked_tag(&head)),
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-/// The generation of the sample instrument `file` holds, as [`nsmp::layout_of`] reads its
-/// header. `None` for bytes that do not open with a whole header.
-fn head_layout(file: &mut impl FileSource) -> std::io::Result<Option<Layout>> {
-    // A type-1 header, the longer of the two.
-    let mut head = [0; 0x2c];
-    let len = usize::try_from(file.len()).map_or(head.len(), |len| len.min(head.len()));
-    drawbar_usb::block_on(file.read_at(0, &mut head[..len]))?;
-    Ok(Header::from_prefix(&head[..len])
+/// The format tag in the first bytes of `file`, where they hold one, and the generation
+/// [`nsmp::layout_of`] reads from a whole header there. A file too short to hold a tag
+/// has neither.
+fn head(file: &mut impl FileSource) -> std::io::Result<Option<(String, Option<Layout>)>> {
+    let len = file.len().min(Generation::V1.body_start());
+    let mut head = vec![0; usize::try_from(len).map_err(std::io::Error::other)?];
+    drawbar_usb::block_on(file.read_at(0, &mut head))?;
+    let layout = Header::from_prefix(&head)
         .ok()
-        .and_then(|header| nsmp::layout_of(&header)))
+        .and_then(|header| nsmp::layout_of(&header));
+    Ok(envelope::unchecked_tag(&head).map(|tag| (tag, layout)))
 }
 
 /// What a replace keeps of a slot's occupant until the new object has landed: a synced
@@ -2685,18 +2674,24 @@ mod tests {
     /// The fixtures are files this project's tools built.
     #[test]
     fn a_samples_generation_is_read_from_its_header() {
-        let layout = |mut file: &[u8]| head_layout(&mut file).unwrap();
+        let layout = |mut file: &[u8]| head(&mut file).unwrap().and_then(|(_, layout)| layout);
         let v2 = include_bytes!("../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp");
         let v3 = include_bytes!("../../drawbar-format/tests/fixtures/nsmp/tone.nsmp3");
         let v4 = include_bytes!("../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp4");
-        let program = include_bytes!("../../drawbar-usb/tests/scripts/program/prog_8-14.ne5p");
+        let piano = include_bytes!("../../drawbar-format/tests/fixtures/demo/drawbar-tine.npno");
+        let mut type_0 = b"CBIN".to_vec();
+        type_0.extend(0u32.to_le_bytes());
+        type_0.extend(b"nsmp");
+        type_0.extend([0; 8]);
+        type_0.extend(200u32.to_le_bytes());
         let mut past = v4.to_vec();
         past[0x14..0x18].copy_from_slice(&nsmp::codec::V5_FROM_VERSION.to_le_bytes());
 
         assert_eq!(layout(v2), Some(Layout::V2));
         assert_eq!(layout(v3), Some(Layout::V3));
         assert_eq!(layout(v4), Some(Layout::V4));
-        assert_eq!(layout(program), None, "only a sample has a generation");
+        assert_eq!(layout(&type_0), Some(Layout::V2), "a type-0 header alone");
+        assert_eq!(layout(piano), None, "only a sample has a generation");
         assert_eq!(layout(&past), None, "a version no generation claims");
         assert_eq!(layout(&v4[..0x2b]), None, "a header cut short");
         assert_eq!(layout(&[]), None, "no bytes");

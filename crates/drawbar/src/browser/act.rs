@@ -1485,6 +1485,11 @@ pub(crate) fn batches(
             continue;
         };
         let name = &entity.name;
+        // ⚠️ The sheet was drawn before this: an asset read since then may be one the
+        // instrument refuses.
+        if let Fit::Refuses(why) = fit(state, entity) {
+            return Err(format!("“{name}” cannot be sent. {why}"));
+        }
         if entity.awaits_check() {
             workspace.check_soon(row.id);
             return Err(format!("“{name}” is still being checked."));
@@ -1492,11 +1497,6 @@ pub(crate) fn batches(
         let Some(expect) = step.slot.clone() else {
             return Err(format!("“{name}” waits for its slot to be read."));
         };
-        // ⚠️ The sheet was drawn before this: an asset read since then may be one the
-        // instrument refuses.
-        if let Fit::Refuses(why) = fit(state, entity) {
-            return Err(format!("“{name}” cannot be sent. {why}"));
-        }
         let payload = Payload::of(entity).map_err(|e| format!("“{name}” cannot be sent: {e}."))?;
         let item = Outgoing {
             id: entity.id,

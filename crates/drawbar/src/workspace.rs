@@ -6316,6 +6316,19 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_sample_resting_in_its_file_names_its_generation() {
+        let v4 = include_bytes!("../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp4");
+        let dir = crate::testing::Temp::new();
+        let file = crate::testing::on_disk(&dir, "Pad.nsmp4", v4);
+        let mut workspace = Workspace::new(egui::Context::default());
+        let id = crate::testing::rest_unchecked(&mut workspace, "Pad.nsmp4", file);
+        let resting = workspace.get(id).unwrap();
+        assert!(resting.rests().is_some() && resting.bytes.is_empty());
+        assert_eq!(resting.generation(), Some("v4"));
+    }
+
+    #[test]
     fn a_sample_past_the_known_generations_is_not_called_v4() {
         let mut bytes =
             include_bytes!("../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp4").to_vec();

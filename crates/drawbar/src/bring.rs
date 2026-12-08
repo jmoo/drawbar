@@ -2657,6 +2657,10 @@ mod tests {
         assert_eq!(written(&bench), []);
         let (_, said) = bench.log.status();
         assert!(said.contains("plays v2 (.nsmp)"), "{said}");
+
+        bench.press();
+        let ids: Vec<u64> = written(&bench).iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, [program], "the sheet no longer sends the sample up");
     }
 
     /// A file whose save is undone after its ↑ row was accepted is not written by that

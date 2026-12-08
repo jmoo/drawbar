@@ -3245,10 +3245,6 @@ mod tests {
             "Pad.nsmp4",
             include_bytes!("../../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp4"),
         );
-        let unnamed = sample(
-            "Pad.bin",
-            include_bytes!("../../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp"),
-        );
         let refusal = |device: &Device, id| match fit(
             &device.state,
             workspace.get(id).expect("it is on the list"),
@@ -3266,8 +3262,6 @@ mod tests {
         );
         let between = refusal(&device, v3);
         assert!(between.contains("plays v4"), "{between}");
-        let by_content = refusal(&device, unnamed);
-        assert!(by_content.contains("v2 sample"), "{by_content}");
 
         device.pretend_attached();
         let newer = refusal(&device, v4);
@@ -3279,6 +3273,32 @@ mod tests {
             let answer = fit(&device.state, workspace.get(id).expect("it is on the list"));
             assert!(answer.allowed(), "{answer:?}");
         }
+    }
+
+    #[test]
+    fn a_sample_not_decoded_yet_is_refused_under_a_name_that_is_not_a_samples() {
+        let ctx = egui::Context::default();
+        let mut workspace = Workspace::new(ctx.clone());
+        let mut device = Device::new(ctx);
+        let v2 = include_bytes!("../../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp");
+        let unread = crate::workspace::Saved {
+            id: 1,
+            name: "Pad.bin".into(),
+            path: None,
+            origin: Origin::Fresh,
+            content: crate::workspace::Content::unread(v2.len() as u64),
+            unsaved: None,
+        };
+        workspace.restore(vec![unread], None, &mut Log::default());
+        workspace.took(1, Some(v2.to_vec()), None);
+        let read = workspace.get(1).expect("it is on the list");
+        assert!(read.reading(), "not decoded yet");
+        let home = crate::browser::Kind::of(read).home();
+        assert_eq!(home, None, "its name gives it no folder");
+
+        device.pretend_attached_as("Nord Electro 7");
+        let answer = fit(&device.state, read);
+        assert!(matches!(answer, Fit::Refuses(_)), "{answer:?}");
     }
 
     /// A write is the strongest evidence of where an asset stands, because this app put

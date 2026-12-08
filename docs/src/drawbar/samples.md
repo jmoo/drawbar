@@ -19,7 +19,7 @@ recorded, where the sample plays at its original pitch.
    zone boundary to hear where the sound changes. The build is v2:
    [check that your instrument plays it](../getting-started/support.md#sample-generations).
 
-The build writes a v2 instrument beside the project and uses the project as it
+The build writes the instrument beside the project and uses the project as it
 is in drawbar, unsaved edits included. A later build gets a numbered name.
 Keep the project for future changes. It also opens in Nord Sample Editor.
 
