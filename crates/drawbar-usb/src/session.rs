@@ -15,8 +15,6 @@
 use std::marker::PhantomData;
 use std::time::Duration;
 
-use drawbar_format::accept::Family;
-
 use crate::error::{Error, Result};
 use crate::transport::Transport;
 use crate::wire::{cmd, ui, Classes, Message, ObjectClass, Service};
@@ -182,15 +180,6 @@ impl<T: Transport, C> Session<'_, T, C> {
     /// The partition this session opened, as the wire addresses it.
     pub fn index(&self) -> u32 {
         self.index
-    }
-
-    /// The instrument's family, from the product string its transport reports. `None`
-    /// where the transport names no product, or one no family matches.
-    pub fn family(&self) -> Option<Family> {
-        self.transport
-            .as_deref()
-            .and_then(|t| t.product())
-            .and_then(Family::from_product)
     }
 
     /// The instrument's partition table, which reads the partition positions replies

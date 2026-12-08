@@ -131,13 +131,6 @@ pub trait Transport {
     async fn write_timeout(&mut self, buf: &[u8], _limit: std::time::Duration) -> Result<bool> {
         self.write(buf).await.map(|()| true)
     }
-
-    /// The product string from the device descriptor, which names the model
-    /// (`drawbar_format::accept::Family::from_product` reads it). `None` where the
-    /// transport has none, and then no model-specific behavior applies.
-    fn product(&self) -> Option<&str> {
-        None
-    }
 }
 
 #[cfg(test)]

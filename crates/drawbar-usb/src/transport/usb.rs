@@ -149,6 +149,13 @@ impl UsbTransport {
         self.interface.interface_number()
     }
 
+    /// The product string from the device descriptor, or `None` if it has none. It
+    /// identifies the instrument (`drawbar_format::accept::Family::from_product` reads it)
+    /// and goes into a recording's header.
+    pub fn product(&self) -> Option<&str> {
+        self.product.as_deref()
+    }
+
     /// Mirror every frame this transport carries into a replay script at `path`.
     ///
     /// The script is written as frames pass, so it stays useful even if the run fails.
@@ -323,11 +330,6 @@ impl UsbTransport {
 }
 
 impl Transport for UsbTransport {
-    /// The descriptor's product string, which also goes into a recording's header.
-    fn product(&self) -> Option<&str> {
-        self.product.as_deref()
-    }
-
     // The terminator is a packet, not a frame, so it is not recorded.
     async fn write(&mut self, buf: &[u8]) -> Result<()> {
         let result = self.write_frame(buf).await;
