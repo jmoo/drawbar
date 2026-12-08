@@ -238,41 +238,46 @@ impl Marked {
     }
 
     /// As [`Marked::boxes`], of `recordings` laid end to end: a box never reaches from one
-    /// into another, so a release in a WAV of its own is boxed apart from its attack.
+    /// into another, so a release in a WAV of its own is boxed apart from its attack, and a
+    /// region in none of them is a box of its own.
     fn boxes_within(&self, recordings: &[(Range<u32>, String)]) -> Vec<Boxed> {
-        let recording = |frames: &Range<u32>| {
-            (recordings.iter()).position(|(span, _)| span.contains(&frames.start))
+        let group = |at: usize, frames: &Range<u32>| match recordings {
+            [] => 0,
+            _ => (recordings.iter())
+                .position(|(span, _)| span.contains(&frames.start))
+                .unwrap_or(recordings.len() + at),
         };
-        let mut boxes: Vec<Boxed> = Vec::new();
-        for mark in &self.regions {
+        let mut boxes: Vec<(usize, Boxed)> = Vec::new();
+        for (at, mark) in self.regions.iter().enumerate() {
+            let key = group(at, &mark.frames);
             let held = mark.hit.and_then(|hit| {
-                (boxes.iter_mut()).find(|boxed| {
-                    boxed.hit == Some(hit) && recording(&boxed.frames) == recording(&mark.frames)
-                })
+                (boxes.iter_mut()).find(|(held, boxed)| *held == key && boxed.hit == Some(hit))
             });
             match held {
-                Some(boxed) => {
+                Some((_, boxed)) => {
                     boxed.frames = boxed.frames.start.min(mark.frames.start)
                         ..boxed.frames.end.max(mark.frames.end);
                     if boxed.text.is_empty() {
                         boxed.text = mark.text.clone();
                     }
                 }
-                None => boxes.push(Boxed {
-                    frames: mark.frames.clone(),
-                    hit: mark.hit,
-                    text: mark.text.clone(),
-                    release: false,
-                }),
+                None => boxes.push((
+                    key,
+                    Boxed {
+                        frames: mark.frames.clone(),
+                        hit: mark.hit,
+                        text: mark.text.clone(),
+                        release: false,
+                    },
+                )),
             }
         }
-        for boxed in boxes.iter_mut().filter(|boxed| boxed.text.is_empty()) {
-            let within = |mark: &&Mark| {
-                boxed.hit.is_some()
-                    && mark.hit == boxed.hit
-                    && recording(&mark.frames) == recording(&boxed.frames)
-            };
-            let first = self.regions.iter().find(within);
+        for (key, boxed) in boxes.iter_mut().filter(|(_, boxed)| boxed.text.is_empty()) {
+            let first = (self.regions.iter().enumerate())
+                .find(|(at, mark)| {
+                    boxed.hit.is_some() && mark.hit == boxed.hit && group(*at, &mark.frames) == *key
+                })
+                .map(|(_, mark)| mark);
             boxed.release = first.is_some_and(|first| first.part == Part::Release);
             boxed.text = match (first, boxed.hit) {
                 (Some(_), Some(hit)) if boxed.release => release_named(hit),
@@ -280,6 +285,7 @@ impl Marked {
                 (None, _) => String::new(),
             };
         }
+        let mut boxes: Vec<Boxed> = boxes.into_iter().map(|(_, boxed)| boxed).collect();
         boxes.sort_by_key(|boxed| boxed.frames.start);
         boxes
     }
@@ -1156,6 +1162,23 @@ mod tests {
                 "{other}"
             );
         }
+    }
+
+    #[test]
+    fn regions_in_no_recording_are_boxed_one_by_one() {
+        let marked = Marked {
+            regions: vec![
+                mark("060-b0-l00", 50..60),
+                mark("062-b0-l00", 120..130),
+                mark("060-b0-l00", 250..260),
+            ],
+            loops: Vec::new(),
+        };
+        let recordings = [(0..40, "C4.wav".into()), (100..200, "D4.wav".into())];
+        let spans: Vec<Range<u32>> = (marked.boxes_within(&recordings).into_iter())
+            .map(|boxed| boxed.frames)
+            .collect();
+        assert_eq!(spans, [50..60, 120..130, 250..260]);
     }
 
     #[test]
