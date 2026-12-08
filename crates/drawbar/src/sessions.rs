@@ -985,8 +985,7 @@ impl Open {
                 Some(run) if run.again.is_none() => "Detecting…".to_string(),
                 _ => "Detect".to_string(),
             };
-            // Detect again listens to the other WAVs too, to place the one it marks: a
-            // count of them would read as marking them all.
+            // ⚠️ Detect again reads every WAV to place one, so a count would overstate it.
             let again_label = match &self.detecting {
                 Some(run) if run.again.is_some() => "Detecting…",
                 _ => "Detect again",
@@ -998,13 +997,13 @@ impl Open {
                 (outlines.iter()).any(|outline| outline.id == picked && outline.marks_a_hit());
             let detect = ui
                 .add_enabled(ready && unmarked, egui::Button::new(label))
-                .on_hover_text("Finds hits in WAVs that have none");
+                .on_hover_text("finds hits in WAVs that have none");
             if detect.clicked() {
                 self.detect(session, workspace);
             }
             let redo = ui
                 .add_enabled(ready && again, egui::Button::new(again_label))
-                .on_hover_text("Replaces the hits in this WAV only");
+                .on_hover_text("replaces the hits in this WAV only");
             if redo.clicked() && self.may_write(&[picked], workspace) {
                 self.asking = Some(picked);
             }

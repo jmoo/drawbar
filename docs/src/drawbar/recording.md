@@ -145,8 +145,8 @@ finished strokes.
    copies the WAVs into a new folder, which is the session. The originals are
    never changed.
 4. The session opens in its own tab: every WAV side by side in note order, and
-   the selected hit below it. A release in a WAV of its own is named as
-   one, such as "C4 l00 release". WAVs with no hits come last. Zoom and scroll as in
+   the selected hit below it. A release in a WAV of its own is named as one,
+   such as "C4 l00 release". WAVs with no hits come last. Zoom and scroll as in
    a take. From here on, drawbar reads notes from the hits, not the file names.
 5. Choose **Detect** at the top to find the notes, layers, loops and releases
    of every WAV that has no hits yet. WAVs with hits stay as they are, and a

@@ -2429,58 +2429,75 @@ pub(crate) mod tests {
         assert!(setup.found.is_some(), "read");
     }
 
-    /// A WAV left out, added or given a note while too quiet leaves the others as read:
-    /// what is found is what reading them all would find, though the bytes of every WAV
-    /// whose layer stands are spoiled, so reading one again would show.
-    #[test]
-    fn a_change_to_one_wav_reads_no_other_again() {
-        let files = picked(&[
+    /// Two WAVs of one note each and one too quiet to mark, read as one note per WAV.
+    fn read_set() -> Setup {
+        let mut setup = Setup::over(picked(&[
             ("Grand-01.wav", take(&[(48, -6.0)])),
             ("Grand-02.wav", take(&[(50, -6.0)])),
             ("Grand-03.wav", take(&[(52, -60.0)])),
-        ]);
-        let mut setup = Setup::over(files.clone());
+        ]));
         setup.have = Some(Have::PerNote);
         read_through(&mut setup);
-        let spoil = |setup: &mut Setup, at: usize| {
-            // Its head still reads, as the formats are compared; its audio would not.
-            let bytes = &mut setup.files[at].1;
-            let start = bytes.windows(4).position(|w| w == b"data").unwrap() + 8;
-            bytes[start..].fill(0);
-        };
-        let first = setup.found.as_ref().unwrap().marks[0].clone();
-        assert!(first.is_some());
+        setup
+    }
 
+    /// Spoil the audio of the WAV at `at`, its head still read as the formats are
+    /// compared, so reading it again would show.
+    fn spoil(setup: &mut Setup, at: usize) {
+        let bytes = &mut setup.files[at].1;
+        let start = bytes.windows(4).position(|w| w == b"data").unwrap() + 8;
+        bytes[start..].fill(0);
+    }
+
+    fn marks(setup: &Setup) -> Vec<Option<String>> {
+        setup.found.as_ref().unwrap().marks.clone()
+    }
+
+    #[test]
+    fn a_wav_left_out_reads_no_other_again() {
+        let mut setup = read_set();
+        let before = marks(&setup);
         spoil(&mut setup, 0);
         setup.remove(1);
         read_through(&mut setup);
-        let found = setup.found.as_ref().unwrap();
-        assert_eq!(found.marks[0], first, "left as read");
-        assert!(found.rows[1].quiet);
+        assert_eq!(marks(&setup)[0], before[0], "left as read");
+        assert!(setup.found.as_ref().unwrap().rows[1].quiet);
+    }
 
+    #[test]
+    fn a_wav_added_is_read_and_no_other_again() {
+        let mut setup = read_set();
+        let before = marks(&setup);
+        spoil(&mut setup, 0);
         setup.add(picked(&[("Grand-04.wav", take(&[(55, -6.0)]))]));
         read_through(&mut setup);
-        let found = setup.found.as_ref().unwrap();
-        assert_eq!(found.marks[0], first, "left as read");
-        assert_eq!(found.rows[2].note, Some(55), "the new one is read");
+        assert_eq!(marks(&setup)[0], before[0], "left as read");
+        let row = &setup.found.as_ref().unwrap().rows[3];
+        assert_eq!(row.note, Some(55), "the new one is read: {row:?}");
+    }
 
-        spoil(&mut setup, 2);
-        let added = found_marks(&setup, 2);
-        setup.pins[1] = Some(52);
+    #[test]
+    fn a_note_set_on_a_quiet_wav_marks_it_and_reads_no_other_again() {
+        let mut setup = read_set();
+        let before = marks(&setup);
+        assert!(before[..2].iter().all(Option::is_some) && before[2].is_none());
+        spoil(&mut setup, 0);
+        spoil(&mut setup, 1);
+        setup.pins[2] = Some(52);
         read_through(&mut setup);
-        let found = setup.found.as_ref().unwrap();
-        assert_eq!((&found.marks[0], &found.marks[2]), (&first, &added));
-        assert!(found.marks[1].is_some(), "marked as the note set");
+        let after = marks(&setup);
+        assert_eq!(after[..2], before[..2], "left as read");
+        assert!(after[2].is_some(), "marked as the note set");
+    }
 
+    #[test]
+    fn a_new_skip_hits_reads_every_wav_again() {
+        let mut setup = read_set();
+        spoil(&mut setup, 0);
         setup.limit = 20.0;
         assert!(!setup.settled(&crate::testing::context(), false));
         read_through(&mut setup);
-        let found = setup.found.as_ref().unwrap();
-        assert_eq!(found.marks[0], None, "Skip hits reads them all again");
-    }
-
-    fn found_marks(setup: &Setup, at: usize) -> Option<String> {
-        setup.found.as_ref()?.marks[at].clone()
+        assert_eq!(marks(&setup)[0], None, "read again");
     }
 
     /// With no note set, one note per WAV places, describes and marks each WAV as the
