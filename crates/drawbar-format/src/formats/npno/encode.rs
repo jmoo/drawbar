@@ -187,6 +187,20 @@ impl Kind {
         Self::ALL.into_iter().find(|kind| kind.word() == word)
     }
 
+    /// How slowly this kind's attack strokes fade at key-up, as the note-off fade falls
+    /// in a straight line from the first `(key, fade)` to the second, held past either:
+    /// the larger, the longer a damper takes, longest in the bass. None for a kind with
+    /// one fade on every key. Measured on vendor libraries of the kind (an upright, a
+    /// grand and a reed piano); not confirmed on hardware.
+    pub fn note_off_slope(self) -> Option<((u8, f64), (u8, f64))> {
+        match self {
+            Kind::Upright => Some(((22, 50.0), (108, 35.0))),
+            Kind::Grand => Some(((22, 35.0), (107, 26.0))),
+            Kind::Wurlitzer => Some(((31, 28.0), (79, 19.0))),
+            _ => None,
+        }
+    }
+
     /// The [`Rules::damper_top`] this kind of instrument has. The acoustic pianos damp up
     /// to a key well below the top of the keyboard and let the rest ring, the reed pianos
     /// damp up to a higher key, and everything else damps every key.
@@ -319,6 +333,19 @@ impl Rules {
         }
     }
 
+    /// These rules with held notes decaying from note-on as their kind's do, or, without,
+    /// each keeping its recording's own decay and its loop holding its level.
+    pub fn decaying(self, decays: bool) -> Rules {
+        Rules {
+            decays,
+            loop_fade: match decays {
+                true => self.kind.loop_fade(),
+                false => 0,
+            },
+            ..self
+        }
+    }
+
     /// Decibels per second the instrument fades a stroke of `bank` by from note-on until
     /// its loop, on top of the stroke's own decay, played on its own `root`: the rate of
     /// the [`DECAYS`] ladder [`build`] states.
@@ -371,9 +398,14 @@ pub struct Recording {
     /// the attack stroke of its root at its layer, both measured as [`build`] measures
     /// a stroke's level, before either was raised. A [`Version::V6`] library
     /// plays such a release at that balance with its attack, as [`release_under`] lifts
-    /// it. Without it a release plays 18 dB under its root's loudest attack, and the
-    /// value is ignored on other strokes and in other libraries.
+    /// it. Without it the releases keep their recorded levels against each other, at
+    /// one trim that sets them 18 dB under their attacks on average; the value is
+    /// ignored on other strokes and in other libraries.
     pub under_attack: Option<f64>,
+    /// How many decibels its audio was raised before it reached here, as [`build`]'s
+    /// leveling raises each stroke to one peak: 0 where it was not. A release whose
+    /// balance with its attack is not known plays at its recorded level less this.
+    pub raised: f64,
 }
 
 /// The fewest frames a loop may hold. Its last [`SEEDS`] frames restate the ones before
@@ -811,7 +843,7 @@ fn rules_record(recording: &Recording, index: usize, rules: &Rules) -> [u8; RECO
     if recording.sustain.is_some() {
         put32(&mut out, REC_DECAY, loop_decay(rules, recording.root));
     }
-    out[REC_NOTE_OFF] = note_off_fade(recording.bank);
+    out[REC_NOTE_OFF] = note_off_fade(recording.bank, rules.kind, recording.root);
     let rate = ladder_rate(rules, recording.bank, recording.root);
     for (entry, value) in ladder(rate).into_iter().enumerate() {
         put32(&mut out, REC_DECAYS + entry * 4, value);
@@ -865,14 +897,23 @@ fn ladder(per_second: f64) -> [u32; DECAYS] {
     std::array::from_fn(|entry| fading(per_second * ((1.0 - entry as f64) / 12.0).exp2()))
 }
 
-/// The fade [`REC_NOTE_OFF`] states for a stroke of `bank`, inside the range vendor
-/// electric pianos hold: 26 to 35 on attack strokes and 46 to 70 on release strokes.
-/// The attack value fades a released note without a click: Confirmed on hardware. The
-/// release value: Inferred from specimens; not confirmed on hardware.
-fn note_off_fade(bank: Bank) -> u8 {
-    match bank {
-        Bank::Attack | Bank::Resonance => 32,
-        Bank::Release => 60,
+/// The fade [`REC_NOTE_OFF`] states for a stroke of `bank` on `root`, of an instrument
+/// of `kind`. A release stroke states 60, inside the 46 to 70 vendor libraries hold:
+/// Inferred from specimens; not confirmed on hardware. An attack or resonance stroke
+/// states its kind's [`Kind::note_off_slope`] at its root. An electric piano's states 40:
+/// at 32, the value vendor electric pianos hold, a Pianet T built from samples with key-up
+/// strokes stopped too abruptly, and 40 was chosen by ear on an Electro 7. Confirmed on
+/// hardware. Every other kind's states 32, which fades a released note without a click:
+/// Confirmed on hardware.
+fn note_off_fade(bank: Bank, kind: Kind, root: u8) -> u8 {
+    match (bank, kind.note_off_slope()) {
+        (Bank::Release, _) => 60,
+        (Bank::Attack | Bank::Resonance, None) if kind == Kind::ElectricPiano => 40,
+        (Bank::Attack | Bank::Resonance, None) => 32,
+        (Bank::Attack | Bank::Resonance, Some(((low, from), (high, to)))) => {
+            let at = (f64::from(root.clamp(low, high) - low)) / f64::from(high - low);
+            (from + (to - from) * at).round_ties_even() as u8
+        }
     }
 }
 
@@ -925,13 +966,15 @@ fn layer_trim(bank: Bank, layer: u8) -> i16 {
     (decibels / Version::V5.trim_step()).round() as i16
 }
 
-/// How far a [`Version::V6`] release stroke is trimmed under its root's
-/// loudest attack stroke, in decibels, as a tester chose it by ear on a Stage 4. On an
-/// Electro 5 such a release plays about 35 dB under the note at key-up. Confirmed on
-/// hardware. Vendor 6.x libraries, whose release audio is as loud as their attacks',
-/// trim their releases about 9 dB over their attacks instead. Inferred from specimens;
-/// not confirmed on hardware.
-const RELEASE_UNDER_ATTACK: f64 = 18.0;
+/// How far under their roots' loudest attack strokes [`Version::V6`] releases whose
+/// balance with their attack is not known are trimmed, on average, in decibels. Chosen by
+/// ear on an Electro 7 for a Pianet set whose releases share one trim (2026-12-03): 18,
+/// once chosen on a Stage 4 when each release was set alone, left most key-offs
+/// unheard; 12 was a little quiet and 6 too loud. On an Electro 5 such a release played
+/// about 35 dB under the note at key-up. Confirmed on hardware. Vendor 6.x libraries,
+/// whose release audio is as loud as their attacks', trim their releases about 9 dB over
+/// their attacks instead. Inferred from specimens; not confirmed on hardware.
+pub const RELEASE_UNDER_ATTACK: f64 = 10.5;
 
 /// The most a release stroke's [`release_under`] lifts it over its recorded level, in
 /// decibels. Leveled all to one peak, quiet key-offs were lifted 25 to 40 dB and their
@@ -995,6 +1038,13 @@ pub fn loudness(
 /// A stroke's playback level is its audio through the instrument's velocity curve, less
 /// its trim, plus the library gain; the layer value and threshold do not change it.
 /// Confirmed on hardware.
+///
+/// Releases whose balance with their attack is not known, as a library's releases in
+/// files of their own are, share one trim over their recorded levels: they keep the
+/// levels they were recorded at against each other, since a bass damper's key-off is
+/// louder than a treble one's and an old instrument's quirks are its own, and sit
+/// [`RELEASE_UNDER_ATTACK`] under their attacks on average. Leveling each one under its
+/// own attack instead buried the bass key-offs of a sample set. [user, 2026-12-03]
 fn level_trims(order: &[&Recording], rules: &Rules) -> Result<Vec<i16>, Error> {
     let levels = order
         .iter()
@@ -1017,6 +1067,24 @@ fn level_trims(order: &[&Recording], rules: &Rules) -> Result<Vec<i16>, Error> {
 
     let lift = f64::from(rules.kind.layer_lift()) / 10.0 / 100.0;
     let step = Version::V6.trim_step();
+    let unbalanced =
+        |recording: &Recording| recording.bank == Bank::Release && recording.under_attack.is_none();
+    // How far each such release was recorded under its root's loudest attack, as that
+    // attack plays: the one trim they share sets the mean of these where one would
+    // have set each.
+    let mut gaps = Vec::new();
+    for (recording, &level) in order.iter().zip(&levels) {
+        if let (true, Some(&(reference, _))) = (
+            unbalanced(recording),
+            loudest.get(&(recording.root, Bank::Attack.code())),
+        ) {
+            gaps.push(reference - (level - recording.raised));
+        }
+    }
+    let shared = match gaps.is_empty() {
+        true => 0.0,
+        false => LAYER_TRIM + RELEASE_UNDER_ATTACK - gaps.iter().sum::<f64>() / gaps.len() as f64,
+    };
     let mut tenths = Vec::with_capacity(order.len());
     for (recording, level) in order.iter().zip(levels) {
         let against = match recording.bank {
@@ -1033,14 +1101,14 @@ fn level_trims(order: &[&Recording], rules: &Rules) -> Result<Vec<i16>, Error> {
             })?;
         let layer_under =
             |layer: u8| LAYER_TRIM - lift * (f64::from(layer) - f64::from(loudest_layer));
-        let under = match (recording.bank, recording.under_attack) {
-            (Bank::Attack | Bank::Resonance, _) => layer_under(recording.layer),
+        let trim = match (recording.bank, recording.under_attack) {
+            (Bank::Attack | Bank::Resonance, _) => layer_under(recording.layer) + level - reference,
             (Bank::Release, Some(recorded)) => {
-                layer_under(recording.layer) + release_under(recorded)
+                layer_under(recording.layer) + release_under(recorded) + level - reference
             }
-            (Bank::Release, None) => LAYER_TRIM + RELEASE_UNDER_ATTACK,
+            (Bank::Release, None) => recording.raised + shared,
         };
-        tenths.push(((under + level - reference) / step).round());
+        tenths.push((trim / step).round());
     }
 
     // A take's release, whose balance with its attack is known, plays quieter on its own
@@ -1648,6 +1716,7 @@ mod tests {
             channels,
             sustain: None,
             under_attack: None,
+            raised: 0.0,
         }
     }
 
@@ -2105,7 +2174,7 @@ mod tests {
     /// the names a vendor version 6 library does, its trims in tenths of a decibel, and a
     /// threshold midway between each layer value and the next louder one's. Layers of
     /// one level are lifted 1.2 dB per 100 of layer value over the root's loudest, as a
-    /// grand's are, and a release of that level is trimmed 18 dB under the loudest.
+    /// grand's are, and a release of that level is trimmed 10.5 dB under the loudest.
     #[test]
     fn a_version_6_library_built_from_rules_states_its_own_scale() {
         let short = tone(6_000, 300.0, 1);
@@ -2137,7 +2206,7 @@ mod tests {
                 (60, 0, 30, 0),
                 (60, 50, 24, 25),
                 (60, 100, 18, 75),
-                (60, 0, 210, 0),
+                (60, 0, 135, 0),
                 (72, 50, 30, 25),
             ]
         );
@@ -2180,15 +2249,15 @@ mod tests {
 
     /// A 6.x library from rules trims each stroke against its root's loudest layer, so a
     /// layer recorded 12 dB softer is boosted by 12 dB and plays at the loudest's level,
-    /// and a release is trimmed 18 dB under it. A harpsichord lifts no layer above that.
+    /// and a release is trimmed 10.5 dB under it. A harpsichord lifts no layer above that.
     /// A 5.x library keeps trimming by layer value.
     #[test]
     fn a_6_x_rule_build_levels_each_stroke_against_its_roots_loudest_layer() {
         let recordings = twelve_decibels_apart();
         assert_eq!(
             trims_at(Version::V6, Kind::Harpsichord, 0, &recordings),
-            [30, -90, 90],
-            "3 dB on the loudest, 3 − 12 on the soft layer, 3 + 18 − 12 on the release"
+            [30, -90, 15],
+            "3 dB on the loudest, 3 − 12 on the soft layer, 3 + 10.5 − 12 on the release"
         );
         assert_eq!(
             trims_at(Version::V5, Kind::Harpsichord, 0, &recordings),
@@ -2208,7 +2277,7 @@ mod tests {
                 DEFAULT_GAIN,
                 &twelve_decibels_apart()
             ),
-            [62, -58, 122]
+            [62, -58, 47]
         );
     }
 
@@ -2228,9 +2297,9 @@ mod tests {
         );
     }
 
-    /// A release from a directory of WAVs, 40 dB under its attack, would need 19 dB of
-    /// boost to play 21 dB under it, 13.2 more than the 5.8 left at +5.0 dB of gain, so
-    /// every stroke gives up the 13.2 dB and the balance holds, as for an attack.
+    /// A release from a directory of WAVs, 40 dB under its attack, would need 26.5 dB of
+    /// boost to play 13.5 dB under it, 20.7 more than the 5.8 left at +5.0 dB of gain, so
+    /// every stroke gives up the 20.7 dB and the balance holds, as for an attack.
     #[test]
     fn a_directory_release_too_quiet_for_the_boost_left_moves_every_trim() {
         let recordings = [
@@ -2239,7 +2308,34 @@ mod tests {
         ];
         assert_eq!(
             trims_at(Version::V6, Kind::Harpsichord, DEFAULT_GAIN, &recordings),
-            [162, -58]
+            [237, -58]
+        );
+    }
+
+    /// Releases in files of their own keep the levels they were recorded at against each
+    /// other: recorded 10 and 30 dB under equal attacks, they share one trim, -6.5 dB, so
+    /// they play 13.5 dB under on average and 20 dB apart, where each was once set 13.5
+    /// under its own attack. One raised 20 dB before coding is trimmed those 20 dB back.
+    #[test]
+    fn directory_releases_share_one_trim_over_their_recorded_levels() {
+        let recordings = [
+            one(60, Bank::Attack, 0, steady(7_962)),
+            one(60, Bank::Release, 0, steady(2_518)),
+            one(64, Bank::Attack, 0, steady(7_962)),
+            one(64, Bank::Release, 0, steady(252)),
+        ];
+        assert_eq!(
+            trims_at(Version::V6, Kind::Harpsichord, 0, &recordings),
+            [30, -65, 30, -65]
+        );
+        let mut raised = recordings.clone();
+        raised[3] = Recording {
+            raised: 20.0,
+            ..one(64, Bank::Release, 0, steady(2_518))
+        };
+        assert_eq!(
+            trims_at(Version::V6, Kind::Harpsichord, 0, &raised),
+            [30, -65, 30, 135]
         );
     }
 
@@ -2443,6 +2539,34 @@ mod tests {
         );
     }
 
+    /// An upright's dampers take longest in the bass, as a vendor upright's strokes
+    /// state: its attack fade falls from the bottom key to the top, held past both, and
+    /// its release fade does not slope.
+    #[test]
+    fn an_upright_s_attack_fades_slower_at_key_up_the_lower_its_root() {
+        let fade = |bank, root| note_off_fade(bank, Kind::Upright, root);
+        assert_eq!(
+            [21, 22, 65, 108].map(|root| fade(Bank::Attack, root)),
+            [50, 50, 42, 35]
+        );
+        assert_eq!(fade(Bank::Release, 21), fade(Bank::Release, 108));
+        assert_eq!(note_off_fade(Bank::Attack, Kind::ElectricPiano, 21), 40);
+        assert_eq!(note_off_fade(Bank::Attack, Kind::Clavinet, 21), 32);
+    }
+
+    /// A name of [`MAX_NAME_LEN`] bytes builds; one byte more does not fit beside the
+    /// separator.
+    #[test]
+    fn a_name_of_the_most_bytes_builds_and_one_more_is_refused() {
+        use crate::formats::npno::MAX_NAME_LEN;
+        let rules = Rules::new(Version::V6, Kind::Grand);
+        let strokes = [one(60, Bank::Attack, 0, tone(6_000, 300.0, 1))];
+        let name = "x".repeat(MAX_NAME_LEN);
+        assert!(build(&rules, &Options::new(&name), &strokes).is_ok());
+        let longer = "x".repeat(MAX_NAME_LEN + 1);
+        assert!(build(&rules, &Options::new(&longer), &strokes).is_err());
+    }
+
     #[test]
     fn a_rule_written_stroke_fades_out_at_note_off() {
         let short = tone(6_000, 300.0, 1);
@@ -2464,8 +2588,8 @@ mod tests {
         assert_eq!(
             fades,
             [
-                (Some(Bank::Attack), 32),
-                (Some(Bank::Resonance), 32),
+                (Some(Bank::Attack), 40),
+                (Some(Bank::Resonance), 40),
                 (Some(Bank::Release), 60)
             ]
         );

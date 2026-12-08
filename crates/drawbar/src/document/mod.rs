@@ -25,8 +25,10 @@ pub mod capability;
 pub mod controls;
 mod field;
 mod header;
+pub(crate) use header::{BUILD_PIANO, SKIP_HINT};
 mod hit;
 pub mod keys;
+pub(crate) mod overview;
 mod panel;
 pub(crate) mod piano;
 mod project;
@@ -313,6 +315,19 @@ pub struct Document {
     /// Acts waiting for the edits of assets resting in their files to be saved into
     /// those files.
     saving: Vec<Saving>,
+    /// Whether the document is a WAV shown under its set's overview: the set's own row
+    /// then holds Detect and Build, and the WAV shows its picked hit's editor alone.
+    pub(crate) in_set: bool,
+    /// In a set, the hits its other WAVs mark, each with the file name of the WAV that
+    /// marks it, so a hit is not named as one of them.
+    pub(crate) taken: Vec<(overview::Hit, String)>,
+    /// In a set, the releases its other WAVs mark, each with the WAV marking it, by id.
+    pub(crate) releases: Vec<(overview::Hit, u64)>,
+    /// In a set, how far under its root's loudest attack the build plays each release
+    /// of it in a WAV that does not mark its attack, by hit and WAV id.
+    pub(crate) release_unders: Vec<((overview::Hit, u64), f64)>,
+    /// A pick the overview asked of a WAV, applied once that WAV is open.
+    picking: Option<(u64, overview::Pick)>,
 }
 
 /// An act waiting for edits to be saved: each asset it carries that held one, with the
@@ -325,6 +340,22 @@ struct Saving {
 }
 
 impl Document {
+    /// Which way the open WAV of a set stepped past its first or last hit, once.
+    pub fn take_step(&mut self) -> Option<bool> {
+        self.open.as_mut()?.wav.as_mut()?.stepped.take()
+    }
+
+    /// The hit the WAV `id` has picked, where it is the document open.
+    pub fn hit_of(&self, id: u64) -> Option<overview::Hit> {
+        let open = self.open.as_ref().filter(|open| open.id == id)?;
+        open.wav.as_ref()?.view.picked
+    }
+
+    /// Pick `pick` in the WAV `id` once it is open, as a click in its set's overview asks.
+    pub fn pick(&mut self, id: u64, pick: overview::Pick) {
+        self.picking = Some((id, pick));
+    }
+
     /// Draw the open tab's document: the header full bleed, and the body under it.
     pub fn ui(
         &mut self,
@@ -359,6 +390,12 @@ impl Document {
         let shape = asset.shape;
 
         if self.opened() != Some(id) {
+            // In a project the hit view keeps its zoom from one WAV to the next, as it
+            // does from one hit to the next in one WAV.
+            let zoom = (self.open.as_ref())
+                .and_then(|open| open.wav.as_ref())
+                .and_then(wav::State::zoom)
+                .filter(|_| self.in_set);
             self.park();
             let parked = self.parked.remove(&id);
             self.open = Some(Opened::new(
@@ -367,6 +404,10 @@ impl Document {
                 self.renaming(asset.entity),
                 parked,
             ));
+            let opened = self.open.as_mut().and_then(|open| open.wav.as_mut());
+            if let (Some(zoom), Some(state)) = (zoom, opened) {
+                state.zoom_to(zoom);
+            }
             self.advanced.leave();
             // ⚠️ Leaving the tab stops playback: a WAV still playing over another
             // document has no control on screen to stop it.
@@ -430,6 +471,7 @@ impl Document {
                 },
                 None => header::Extras::default(),
             },
+            Shape::Wav if self.in_set => header::Extras::default(),
             Shape::Wav => match self.open.as_ref().and_then(|open| open.wav.as_ref()) {
                 Some(held) if !viewing => header::Extras {
                     loud: Some(wav::detect_loud(held)),
@@ -447,6 +489,50 @@ impl Document {
             | Shape::Undecoded => extras(asset, device, workspace, pending),
         };
 
+        if let Some(held) = (self.open.as_mut())
+            .filter(|open| self.picking.is_some_and(|(at, _)| at == open.id))
+            .and_then(|open| open.wav.as_mut())
+        {
+            if let Some((_, pick)) = self.picking.take() {
+                held.pick(pick);
+            }
+        }
+        if let Some(held) = self.open.as_mut().and_then(|open| open.wav.as_mut()) {
+            held.in_set = self.in_set;
+            held.taken = match self.in_set {
+                true => self.taken.clone(),
+                false => Vec::new(),
+            };
+            // A hit whose release another WAV of the set marks plays with it, as the
+            // build plays them: the release is read again only where it changed.
+            let lender = (held.wants_release().filter(|_| self.in_set))
+                .and_then(|hit| wav::release_for(hit, &self.releases))
+                .and_then(|(hit, id)| Some((workspace.get(id)?, hit)));
+            match lender {
+                Some((entity, hit)) => {
+                    let from = (entity.id, entity.stamp, hit);
+                    if held.borrowed.as_ref().map(|borrowed| borrowed.from) != Some(from) {
+                        held.borrowed = wav::borrow(entity, hit);
+                    }
+                    let under = (self.release_unders.iter())
+                        .find(|(at, _)| *at == (hit, entity.id))
+                        .map(|(_, under)| *under);
+                    if let (Some(borrowed), Some(under)) = (held.borrowed.as_mut(), under) {
+                        borrowed.under = under;
+                    }
+                }
+                None => held.borrowed = None,
+            }
+            // A set of one note per WAV finds an added hit's key-up only where a damper
+            // fell, as its own shape line says.
+            let per_note = held.shape() == Some(drawbar_format::take::folder::SetShape::PerNote);
+            held.detect.one_note = self.in_set && per_note;
+            // A WAV picked in a set shows its first hit, as the overview stands in for the
+            // lane it would be picked from.
+            if self.in_set {
+                held.pick_first();
+            }
+        }
         let renaming = self.renaming(entity);
         let Some(open) = self.open.as_mut() else {
             return Wants::default();
@@ -2998,7 +3084,13 @@ mod tests {
                         ui.make_persistent_id(egui::Id::new(PAGE))
                             .with(egui::Id::new(SCROLL)),
                     ));
-                    tabs.ui(ui, &workspace, true, &mut Vec::new());
+                    tabs.ui(
+                        ui,
+                        &workspace,
+                        &crate::folders::Folders::default(),
+                        true,
+                        &mut Vec::new(),
+                    );
                     ui.separator();
                     document.ui(
                         ui,
@@ -3933,9 +4025,13 @@ mod tests {
         }
         assert_eq!(
             said.iter().filter(|word| *word == "G4 v00").count(),
-            2,
-            "named in the take and over the hit: {said:?}"
+            1,
+            "named in the take: {said:?}"
         );
+        // And over the hit, its note and its layer in a box each.
+        for shown in ["Note", "G4", "Layer", "00"] {
+            assert!(said.iter().any(|word| word == shown), "{shown}: {said:?}");
+        }
         let picked = open.state().wav.as_ref().unwrap().view.picked;
         assert_eq!(
             picked,
@@ -3962,6 +4058,66 @@ mod tests {
         let view = &open.state().wav.as_ref().unwrap().view;
         assert_eq!(view.picked, picked, "a gain keeps the pick");
         assert_eq!(view.shown(rate * 60.0), shown, "and the view");
+    }
+
+    /// A layer typed in the Layer box renames the hit when the Note box is clicked next,
+    /// as when the box is left any other way, and a note typed then renames it too.
+    /// [user, 2026-12-05: "if i click layer but then go back and click note, the layer
+    /// change is lost"]
+    #[test]
+    fn a_layer_typed_then_the_note_box_clicked_renames_the_hit() {
+        use drawbar_format::formats::npno::encode::LayerTag;
+        use drawbar_format::wav as prep;
+        let audio = prep::Audio {
+            rate: 35_002,
+            channels: 1,
+            samples: vec![0.1; 35_002 * 40],
+        };
+        let bytes = prep::write(&audio, prep::Encoding::Int { bits: 24 }).unwrap();
+        let marks = prep::Marks {
+            regions: vec![prep::Region {
+                start: 35_002 * 10,
+                frames: 35_002 * 20,
+                label: "067-b0-v00".into(),
+            }],
+            loops: Vec::new(),
+        };
+        let bytes = prep::with_marks(&bytes, &marks).unwrap();
+        let mut open = Open::file("Wurli take.wav", bytes);
+        open.twice();
+        let said = open.painted(Vec::new());
+        open.frame(testing::click(testing::where_(&said, "G4 v00").center()));
+        open.twice();
+        let picked = |open: &mut Open| open.state().wav.as_ref().unwrap().view.picked;
+        assert_eq!(picked(&mut open), Some((67, LayerTag::Value(0))));
+        let retyped = |typed: &str| {
+            let mut events = vec![testing::key(egui::Key::End)];
+            events.extend((0..3).map(|_| testing::key(egui::Key::Backspace)));
+            events.push(egui::Event::Text(typed.into()));
+            events
+        };
+
+        let said = open.painted(Vec::new());
+        open.frame(testing::click(testing::where_(&said, "00").center()));
+        open.frame(retyped("05"));
+        let said = open.painted(Vec::new());
+        open.frame(testing::click(testing::where_(&said, "G4").center()));
+        open.twice();
+        assert_eq!(
+            picked(&mut open),
+            Some((67, LayerTag::Value(5))),
+            "the layer"
+        );
+
+        open.frame(retyped("A3"));
+        let said = open.painted(Vec::new());
+        open.frame(testing::click(testing::where_(&said, "05").center()));
+        open.twice();
+        assert_eq!(
+            picked(&mut open),
+            Some((57, LayerTag::Value(5))),
+            "then the note"
+        );
     }
 
     /// Build piano library… starts a piano draft holding the take as it is now; on a

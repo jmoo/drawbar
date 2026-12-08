@@ -298,12 +298,15 @@ pub struct Log {
     pressed: Option<Undo>,
 }
 
+/// What the status strip says with nothing to say.
+const READY: &str = "Ready.";
+
 impl Default for Log {
     fn default() -> Log {
         Log {
             entries: VecDeque::new(),
             clock: 0.0,
-            status: (Level::Info, "Ready.".to_string()),
+            status: (Level::Info, READY.to_string()),
             next: 0,
             pressed: None,
         }
@@ -340,6 +343,18 @@ impl Log {
         let text = text.into();
         self.status = (Level::Error, text.clone());
         self.push(Level::Error, text);
+    }
+
+    /// Say something in the status strip only, while it lasts: not recorded in the log.
+    pub fn show(&mut self, text: impl Into<String>) {
+        self.status = (Level::Info, text.into());
+    }
+
+    /// Take back what [`Log::show`] said, where the status strip still says it.
+    pub fn unsay(&mut self, text: &str) {
+        if self.status.1 == text {
+            self.status = (Level::Info, READY.to_string());
+        }
     }
 
     pub fn status(&self) -> (Level, &str) {

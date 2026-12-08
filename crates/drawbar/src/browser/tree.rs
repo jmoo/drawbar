@@ -12,7 +12,7 @@ use drawbar_usb::{Location, ObjectClass};
 use eframe::egui;
 
 use super::act::{spare_slot, Act, Bulk, LOAD_ON_INSTRUMENT, SYNC};
-use super::drag::{kinds_present, qualifier, Item, Kept, Kind, Onto};
+use super::drag::{qualifier, Item, Kept, Kind, Onto};
 use super::row::{row, Cells, Drawn, STEP};
 use super::{Ask, Browser, Click, Verb};
 use crate::device::{read_only, Device, DeviceState};
@@ -775,7 +775,7 @@ impl Browser {
             }
         }
         below.push(Line::End(Section::Places));
-        let kinds = kinds_present(workspace, &device.state);
+        let kinds = self.kinds(workspace, &device.state);
         if worth_choosing(&kinds) {
             below.push(Line::Header(Section::Kinds));
             if self.sections.kinds {
@@ -1116,7 +1116,10 @@ impl Browser {
             &Cells {
                 indent: indent(depth, true),
                 open: Some(self.open.contains(&Branch::Folder(id))),
-                glyph: Some(Glyph::Folder),
+                glyph: Some(match self.projects.holds(id) {
+                    true => Kind::PianoProject.glyph(),
+                    false => Glyph::Folder,
+                }),
                 name: &name,
                 count: Some(self.folders.count(Some(id), workspace).to_string()),
                 child: true,
@@ -1125,7 +1128,11 @@ impl Browser {
             },
         );
         self.drop_zone(ui, &drawn.response, Onto::Group(id), acts);
-        if drawn.response.clicked() {
+        // A double click opens the folder as its piano project, where it is one: the
+        // click before it already selected it.
+        if drawn.response.double_clicked() && !on_triangle(&drawn) {
+            acts.push(Act::Open(item));
+        } else if drawn.response.clicked() {
             match on_triangle(&drawn) {
                 true => self.twist(Branch::Folder(id)),
                 false => {
@@ -2023,6 +2030,7 @@ pub fn tag_items(ui: &mut egui::Ui, tags: &Tags, picked: &[u64], acts: &mut Vec<
 
 #[cfg(test)]
 mod tests {
+    use super::super::drag::kinds_present;
     use super::*;
     use crate::testing::{self, context, words, Bench};
     use crate::workspace::Fresh;
@@ -2427,6 +2435,36 @@ mod tests {
             .into_iter()
             .find(|word| word.text == name)
             .map(|word| word.rect)
+    }
+
+    /// A double click on a folder asks to open it, as its piano project where it is one;
+    /// a single click only selects it.
+    #[test]
+    fn a_double_click_on_a_folder_opens_it() {
+        let mut bench = Bench::new();
+        let Bench {
+            browser, workspace, ..
+        } = &mut bench;
+        browser
+            .folders
+            .named_or_made(&LibPath::root(), "Ivy", workspace)
+            .unwrap();
+        let ivy = (browser.folders)
+            .id_of(&LibPath::parse("Ivy").unwrap())
+            .unwrap();
+        let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+        let at = painted_at(&output, "Ivy")
+            .expect("the folder's row")
+            .center();
+        let opens = |acts: &[Act]| {
+            (acts.iter()).any(|act| matches!(act, Act::Open(Item::Folder(id)) if *id == ivy))
+        };
+        let once = vec![testing::button(at, true), testing::button(at, false)];
+        let (_, acts) = frame(&mut bench, on_screen(once.clone()), None);
+        assert!(!opens(&acts), "a single click only selects it");
+        let twice = [once.clone(), once].concat();
+        let (_, acts) = frame(&mut bench, on_screen(twice), None);
+        assert!(opens(&acts));
     }
 
     #[test]

@@ -1263,10 +1263,12 @@ impl DrawbarApp {
 
     /// The browser card: this computer and the instrument. Not drawn at all while hidden.
     pub(crate) fn browser_card(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
-        self.shell.filter.keep_kinds(&crate::browser::kinds_present(
-            &self.workspace,
-            &self.device.state,
-        ));
+        let library = self.library_key();
+        let browser = &mut self.browser;
+        if (browser.projects).refresh(&browser.folders, &self.workspace, library.as_deref()) {
+            ctx.request_repaint();
+        }
+        (self.shell.filter).keep_kinds(&browser.kinds(&self.workspace, &self.device.state));
         // ⚠️ Set while the browser is hidden too: the library's table and the keyboard
         // click through the same selection.
         self.browser.followed = self.described().is_none() || self.picks_front();

@@ -7,6 +7,10 @@ own WAV, [build from individual files](pianos.md#a-new-library) instead.
 
 The whole recording is the *take*. Each strike in it is a *hit*.
 
+Recorded each note, or each velocity layer, as a WAV of its own? Make a
+[piano project](#a-folder-of-recordings) of them instead: drawbar checks the
+whole set at once.
+
 ## Try the practice take
 
 <a class="button" href="../assets/tine-take.wav" download>Download the practice WAV</a>
@@ -90,8 +94,11 @@ takes it back. These buttons change only the view.
   already taken.
 - **A note needs a loop or release.** Select the hit, choose **Add ▸ Loop** or
   **Add ▸ Release**, and adjust the markers.
+- **A short note should die away rather than hold.** Select the hit and choose
+  **Add ▸ Fade**, then drag where the fade starts. A hit loops or fades, never
+  both: delete its loop to add a fade, or its fade to add a loop.
 
-**Delete** removes a hit, loop or release mark. The recording stays intact.
+**Delete** removes a hit, loop, fade or release mark. The recording stays intact.
 
 ## Build and try the piano
 
@@ -106,6 +113,38 @@ takes it back. These buttons change only the view.
 5. In the WAV tab, choose **Save** to keep the marks and the cleaning choice
    for next time.
 6. [Trim or send the piano](pianos.md#trim-to-fit).
+
+## A folder of recordings
+
+A *piano project* is a folder of WAVs that drawbar checks and builds as one
+piano: one WAV per note struck, one per velocity layer, one per range of keys,
+or finished strokes.
+
+1. Choose **New ▸ Piano project…** and pick the WAVs. **Add WAVs…** adds
+   more, from another folder.
+2. Check **What do you have?**. drawbar guesses from the files; choosing
+   another reads them again. Each row says what was found, such as
+   **C1, layer 2 of 3**.
+3. Name the project, choose its **Category**, and choose **Create**. drawbar
+   copies the WAVs into a new folder, which is the project. The originals are
+   never changed.
+4. The project opens in its own tab: every WAV side by side in note order, and
+   the selected hit below it. Zoom and scroll as in a take.
+5. Choose **Detect** at the top to find every WAV's notes, layers, loops and
+   releases as one set. The button counts the WAVs as it goes.
+6. Click a hit to check it below, as in
+   [Check a hit by ear](#check-a-hit-by-ear), and fix it as in
+   [Correct a note or loop](#correct-a-note-or-loop): **Add** and **Delete**
+   work on the selected WAV's hits, loops, fades and releases. Click where no
+   hit is to add one there. The left and right arrows step through the hits and
+   on to the next WAV.
+7. Choose **Save all** to keep the marks, then **Build piano library…**.
+   **Clean audio** and **Don't decay long notes** work as for a
+   [single take](#build-and-try-the-piano) and a
+   [new library](pianos.md#a-new-library).
+
+To open the project again, open any of its WAVs under **This computer**.
+Closing its tab with unsaved WAVs asks whether to save or discard them.
 
 ## Adjust a WAV's level
 

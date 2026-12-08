@@ -6,6 +6,7 @@ mod marks;
 mod pcm16;
 mod settings;
 
+use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
 
 pub use gain::{int_samples, scale, scaled};
@@ -109,44 +110,128 @@ fn u32_at(bytes: &[u8], at: usize) -> u32 {
 
 /// The top-level chunks of a RIFF/WAVE file, in file order.
 pub(crate) fn chunks(bytes: &[u8]) -> Result<Vec<Chunk>, Error> {
-    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+    let header = |at: u64| Ok(std::array::from_fn(|i| bytes[at as usize + i]));
+    let found = walk(bytes.len() as u64, bytes, header)?;
+    Ok((found.into_iter())
+        .map(|(id, body)| Chunk {
+            id,
+            body: body.start as usize..body.end as usize,
+        })
+        .collect())
+}
+
+/// A chunk as [`walk`] finds it: its id and where its body sits.
+type Walked = ([u8; 4], Range<u64>);
+
+/// The top-level chunks of a RIFF/WAVE file of `len` bytes, in file order, each its id
+/// and its body's place: `head` is the file's first bytes, and `header(at)` the 8 bytes
+/// of the chunk header at `at`, so only headers are read.
+fn walk(
+    len: u64,
+    head: &[u8],
+    mut header: impl FnMut(u64) -> Result<[u8; 8], Error>,
+) -> Result<Vec<Walked>, Error> {
+    if head.len() < 12 || &head[..4] != b"RIFF" || &head[8..12] != b"WAVE" {
         return malformed("not a RIFF/WAVE file");
     }
-    let declared = u32_at(bytes, 4) as usize;
-    if declared.checked_add(8) != Some(bytes.len()) {
+    let declared = u64::from(u32_at(head, 4));
+    if declared + 8 != len {
         return malformed(format!(
-            "RIFF declares {declared} payload bytes but the file is {} bytes",
-            bytes.len()
+            "RIFF declares {declared} payload bytes but the file is {len} bytes"
         ));
     }
     let mut found = Vec::new();
     let mut at = 12;
-    while bytes.len() - at >= 8 {
-        let id: [u8; 4] = std::array::from_fn(|i| bytes[at + i]);
-        let size = u32_at(bytes, at + 4) as usize;
+    while len - at >= 8 {
+        let bytes = header(at)?;
+        let id: [u8; 4] = std::array::from_fn(|i| bytes[i]);
+        let size = u64::from(u32_at(&bytes, 4));
         let body = at + 8;
-        let Some(end) = body.checked_add(size).filter(|&e| e <= bytes.len()) else {
+        let Some(end) = body.checked_add(size).filter(|&e| e <= len) else {
             return malformed(format!(
                 "chunk {} claims {size} bytes but the file ends first",
                 String::from_utf8_lossy(&id)
             ));
         };
-        found.push(Chunk {
-            id,
-            body: body..end,
-        });
+        found.push((id, body..end));
         at = end + size % 2;
-        if at > bytes.len() {
+        if at > len {
             return malformed("an odd-sized chunk has no pad byte");
         }
     }
-    if at != bytes.len() {
-        return malformed(format!(
-            "{} trailing byte(s) do not form a chunk",
-            bytes.len() - at
-        ));
+    if at != len {
+        return malformed(format!("{} trailing byte(s) do not form a chunk", len - at));
     }
     Ok(found)
+}
+
+/// The chunks a [`skim`] reads whole: the format, and those the marks and settings sit
+/// in. Every other chunk's body, the samples' among them, is passed over.
+const SKIMMED: [&[u8; 4]; 5] = [b"fmt ", b"cue ", b"LIST", b"smpl", b"npno"];
+
+/// What a WAV says of itself besides its samples.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Skim {
+    pub format: Format,
+    pub frames: usize,
+    pub marks: Marks,
+    pub settings: Settings,
+}
+
+/// Read a WAV's format, length, marks and settings, as [`layout`], [`read_marks`] and
+/// [`read_settings`] read them, from its chunk headers and the chunks those sit in alone:
+/// every WAV of a set can be known without reading its audio.
+pub fn skim(r: &mut (impl Read + Seek)) -> Result<Skim, Error> {
+    let len = r.seek(SeekFrom::End(0))?;
+    let mut read = |at: u64, n: u64| -> Result<Vec<u8>, Error> {
+        let mut bytes = vec![0; usize::try_from(n).map_err(io::Error::other)?];
+        r.seek(SeekFrom::Start(at))?;
+        r.read_exact(&mut bytes)?;
+        Ok(bytes)
+    };
+    let head = read(0, len.min(12))?;
+    let found = walk(len, &head, |at| {
+        read(at, 8).map(|header| std::array::from_fn(|i| header[i]))
+    })?;
+    let mut kept = head;
+    let mut data = Vec::new();
+    for (id, body) in &found {
+        match id {
+            b"data" => data.push(body.end - body.start),
+            id if SKIMMED.contains(&id) => {
+                let size = body.end - body.start;
+                kept.extend_from_slice(id);
+                kept.extend_from_slice(&(size as u32).to_le_bytes());
+                kept.extend(read(body.start, size)?);
+                if size % 2 == 1 {
+                    kept.push(0);
+                }
+            }
+            _ => {}
+        }
+    }
+    let size = match data[..] {
+        [size] => size,
+        [] => return malformed("no data chunk"),
+        _ => return malformed("more than one data chunk"),
+    };
+    kept.extend_from_slice(b"data\0\0\0\0");
+    let riff = (kept.len() - 8) as u32;
+    kept[4..8].copy_from_slice(&riff.to_le_bytes());
+    let format = layout(&kept)?.format;
+    let block = format.block() as u64;
+    if size % block != 0 {
+        return malformed(format!(
+            "data chunk is {size} bytes, not a whole {block}-byte frame"
+        ));
+    }
+    let frames = usize::try_from(size / block).map_err(io::Error::other)?;
+    Ok(Skim {
+        format,
+        frames,
+        marks: marks::marks_of(&kept, frames)?,
+        settings: read_settings(&kept)?,
+    })
 }
 
 /// The one chunk of `id`, if there is one; a second is refused.
@@ -467,6 +552,98 @@ pub(crate) fn riff<T: Copy>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::take::folder::SetShape;
+
+    /// A reader that counts the bytes read through it.
+    struct Counted<'a> {
+        inner: io::Cursor<&'a [u8]>,
+        read: usize,
+    }
+
+    impl Read for Counted<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.read += n;
+            Ok(n)
+        }
+    }
+
+    impl Seek for Counted<'_> {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.inner.seek(to)
+        }
+    }
+
+    fn skimmed(bytes: &[u8]) -> (Result<Skim, Error>, usize) {
+        let mut counted = Counted {
+            inner: io::Cursor::new(bytes),
+            read: 0,
+        };
+        (skim(&mut counted), counted.read)
+    }
+
+    /// A stereo take of `frames` with a region, a loop, settings and an odd-sized chunk
+    /// no reader here knows.
+    fn marked_take(frames: usize) -> Vec<u8> {
+        let samples = (0..frames * 2).map(|i| (i % 200) as f32 / 400.0).collect();
+        let audio = Audio {
+            rate: 48_000,
+            channels: 2,
+            samples,
+        };
+        let mut bytes = write(&audio, Encoding::Int { bits: 24 }).unwrap();
+        marks::push_chunk(&mut bytes, b"bext", b"odd");
+        let riff = (bytes.len() - 8) as u32;
+        bytes[4..8].copy_from_slice(&riff.to_le_bytes());
+        let marks = Marks {
+            regions: vec![Region {
+                start: 100,
+                frames: 5_000,
+                label: "060-b0-l00".into(),
+            }],
+            loops: vec![Loop::forward(2_000, 4_000)],
+        };
+        let bytes = with_marks(&bytes, &marks).unwrap();
+        let settings = Settings {
+            kind: Some("grand".into()),
+            shape: Some(SetShape::PerNote),
+            ..Settings::default()
+        };
+        with_settings(&bytes, &settings).unwrap()
+    }
+
+    #[test]
+    fn a_skim_reads_what_the_whole_file_says_without_its_samples() {
+        let bytes = marked_take(100_000);
+        let (skimmed, read) = skimmed(&bytes);
+        let layout = layout(&bytes).unwrap();
+        assert_eq!(
+            skimmed.unwrap(),
+            Skim {
+                format: layout.format,
+                frames: layout.frames(),
+                marks: read_marks(&bytes).unwrap(),
+                settings: read_settings(&bytes).unwrap(),
+            }
+        );
+        assert!(read < 1_000, "{read} of {} bytes read", bytes.len());
+    }
+
+    #[test]
+    fn a_skim_refuses_what_a_whole_read_refuses() {
+        let bytes = marked_take(10_000);
+        let (cut, _) = skimmed(&bytes[..bytes.len() - 3]);
+        assert!(cut.is_err(), "a file shorter than its RIFF says");
+        let (wrong, _) = skimmed(b"RIFX\0\0\0\0WAVE");
+        assert!(wrong.is_err());
+
+        let mut twice = bytes.clone();
+        marks::push_chunk(&mut twice, b"data", &[0; 6]);
+        let riff = (twice.len() - 8) as u32;
+        twice[4..8].copy_from_slice(&riff.to_le_bytes());
+        assert!(layout(&twice).is_err());
+        assert!(skimmed(&twice).0.is_err(), "two data chunks");
+    }
 
     fn audio(channels: u16, samples: &[f32]) -> Audio {
         Audio {

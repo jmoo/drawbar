@@ -624,6 +624,11 @@ fn right(
     }
 }
 
+/// What the too-quiet limit beside Detect says on hover.
+pub const SKIP_HINT: &str = "Detect skips a hit whose level is no more than this over the \
+                             take's noise: the build raises every layer to one level, and a \
+                             quiet hit's hiss rises with it";
+
 /// The label of a take's button that starts a piano library from it.
 pub const BUILD_PIANO: &str = "Build piano library…";
 
@@ -641,9 +646,7 @@ fn take_row(
     loud(ui, entity, facts, stage, act);
     if let Some(limit) = facts.extras.limit {
         let mut held = limit;
-        let hint = "Detect skips a hit whose level is no more than this over the take's \
-                    noise: the build raises every layer to one level, and a quiet hit's \
-                    hiss rises with it";
+        let hint = SKIP_HINT;
         ui.label(egui::RichText::new("Skip hits").color(quiet))
             .on_hover_text(hint);
         let changed = ui
@@ -1199,7 +1202,9 @@ pub(super) fn badge(entity: &LocalEntity) -> (String, String) {
         | Kind::Performance
         | Kind::LeadBank
         | Kind::SampleLibrary
-        | Kind::PipeLibrary => (tag, sentence),
+        | Kind::PipeLibrary
+        // A folder, so no file is one.
+        | Kind::PianoProject => (tag, sentence),
     }
 }
 

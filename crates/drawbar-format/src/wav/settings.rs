@@ -8,6 +8,7 @@ use super::marks::push_chunk;
 use super::{chunks, layout, only};
 use crate::error::{malformed, out_of_bounds, Error};
 use crate::take::detect::Floor;
+use crate::take::folder::SetShape;
 
 /// The chunk the settings sit in.
 const ID: &[u8; 4] = b"npno";
@@ -19,9 +20,14 @@ pub struct Settings {
     pub kind: Option<String>,
     /// Whether the build cleans the take's regions of its hum and hiss.
     pub clean: Option<bool>,
+    /// Whether its held notes decay from note-on as its kind's do: off, each keeps its
+    /// recording's own decay and its loop holds its level.
+    pub decays: Option<bool>,
     /// How the build reads the take's noise floor before cleaning it, as prep read it:
     /// a one-note file's on its quietest stretch, since its note fills most of it.
     pub floor: Option<Floor>,
+    /// What the set it was made in is, which makes the folder it sits in a set.
+    pub shape: Option<SetShape>,
     /// The `key=value` lines this version does not know, in their order, written back
     /// after the ones it does.
     pub others: Vec<String>,
@@ -36,11 +42,17 @@ impl Settings {
         if let Some(clean) = self.clean {
             lines.push_str(&format!("clean={}\n", if clean { "on" } else { "off" }));
         }
+        if let Some(decays) = self.decays {
+            lines.push_str(&format!("decays={}\n", if decays { "on" } else { "off" }));
+        }
         if let Some(floor) = self.floor {
             lines.push_str(match floor {
                 Floor::Take => "floor=take\n",
                 Floor::OneNote => "floor=one-note\n",
             });
+        }
+        if let Some(shape) = self.shape {
+            lines.push_str(&format!("shape={}\n", shape.name()));
         }
         for line in &self.others {
             lines.push_str(line);
@@ -81,6 +93,15 @@ pub fn read_settings(bytes: &[u8]) -> Result<Settings, Error> {
                     _ => return malformed(format!("npno chunk says clean={value}, not on or off")),
                 })
             }
+            "decays" => {
+                settings.decays = Some(match value {
+                    "on" => true,
+                    "off" => false,
+                    _ => {
+                        return malformed(format!("npno chunk says decays={value}, not on or off"))
+                    }
+                })
+            }
             "floor" => {
                 settings.floor = Some(match value {
                     "take" => Floor::Take,
@@ -91,6 +112,12 @@ pub fn read_settings(bytes: &[u8]) -> Result<Settings, Error> {
                         ))
                     }
                 })
+            }
+            "shape" => {
+                let Some(shape) = SetShape::named(value) else {
+                    return malformed(format!("npno chunk says shape={value}, not a set's shape"));
+                };
+                settings.shape = Some(shape);
             }
             _ => settings.others.push(line.to_string()),
         }
@@ -163,6 +190,7 @@ mod tests {
         let settings = Settings {
             kind: Some("wurlitzer".into()),
             clean: Some(false),
+            decays: Some(false),
             ..Settings::default()
         };
         let saved = with_settings(&bytes, &settings).unwrap();
@@ -206,6 +234,11 @@ mod tests {
         let riff = (bad.len() - 8) as u32;
         bad[4..8].copy_from_slice(&riff.to_le_bytes());
         assert!(read_settings(&bad).is_err());
+        let mut bad = bytes[..].to_vec();
+        push_chunk(&mut bad, ID, b"shape=pile\n");
+        let riff = (bad.len() - 8) as u32;
+        bad[4..8].copy_from_slice(&riff.to_le_bytes());
+        assert!(read_settings(&bad).is_err());
         let refused = Settings {
             kind: Some("a=b".into()),
             ..Settings::default()
@@ -230,12 +263,13 @@ mod tests {
         let mut read = read_settings(&odd).unwrap();
         read.clean = Some(true);
         read.floor = Some(Floor::OneNote);
+        read.shape = Some(SetShape::PerNote);
         let saved = with_settings(&odd, &read).unwrap();
         let chunks = chunks(&saved).unwrap();
         let body = only(&chunks, ID).unwrap().unwrap().body.clone();
         assert_eq!(
             &saved[body],
-            b"kind=grand\nclean=on\nfloor=one-note\ntempo=fast\nmood=calm\n"
+            b"kind=grand\nclean=on\nfloor=one-note\nshape=per-note\ntempo=fast\nmood=calm\n"
         );
     }
 }

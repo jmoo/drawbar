@@ -35,6 +35,8 @@ pub enum Command {
     Redo,
     New(Fresh),
     FromWavs(Making),
+    /// New ▸ Piano project…: WAVs prepared for a piano library.
+    PianoProject,
     NewFolder,
     /// Open another folder as the library.
     PickLibrary,
@@ -128,6 +130,7 @@ pub fn label(command: Command) -> String {
         Command::FromWavs(making) => {
             return format!("{} (.{})…", making.item().0, making.extension());
         }
+        Command::PianoProject => crate::newpiano::MENU_ITEM,
         Command::NewFolder => "New folder",
         Command::PickLibrary => OPEN_FOLDER,
         Command::Recent(_) => "Recent library",
@@ -176,6 +179,7 @@ fn hint(command: Command) -> Option<&'static str> {
     match command {
         Command::New(kind) => kind.note(),
         Command::FromWavs(making) => Some(making.item().1),
+        Command::PianoProject => Some(crate::newpiano::MENU_HINT),
         Command::NewFolder => {
             Some("a folder in the library on this computer; the instrument never sees it")
         }
@@ -217,6 +221,7 @@ fn made(command: Command) -> Option<Act> {
     match command {
         Command::New(kind) => Some(Act::New(kind)),
         Command::FromWavs(making) => Some(Act::NewFromWavs(making)),
+        Command::PianoProject => Some(Act::NewPianoProject),
         Command::NewFolder => Some(Act::NewFolder),
         _ => None,
     }
@@ -344,6 +349,8 @@ fn new_entries() -> Vec<Entry> {
         })
         .collect();
     entries.extend(Making::FROM_WAVS.map(|making| Do(Command::FromWavs(making))));
+    // Beside New ▸ Piano library, the last of them.
+    entries.push(Do(Command::PianoProject));
     entries.push(Rule);
     entries.extend(Fresh::LOOSE.map(|kind| Do(Command::New(kind))));
     entries.push(Do(Command::NewFolder));
@@ -533,6 +540,7 @@ impl DrawbarApp {
             Command::Import
             | Command::New(_)
             | Command::FromWavs(_)
+            | Command::PianoProject
             | Command::NewFolder
             | Command::Guide
             | Command::WhatsNew
@@ -760,7 +768,7 @@ impl DrawbarApp {
         match command {
             Command::Import => acts.push(Act::OpenFiles),
             Command::Undo | Command::Redo => self.undoing.extend(self.aim(command)),
-            Command::New(_) | Command::FromWavs(_) | Command::NewFolder => {
+            Command::New(_) | Command::FromWavs(_) | Command::PianoProject | Command::NewFolder => {
                 acts.extend(made(command))
             }
             Command::PickLibrary => acts.push(Act::PickLibrary),

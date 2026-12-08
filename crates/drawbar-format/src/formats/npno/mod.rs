@@ -368,6 +368,10 @@ pub struct Change {
 /// The character the `Name#Variant` field splits on. Neither half may hold it.
 pub const NAME_SEPARATOR: char = '#';
 
+/// The longest name, in bytes, a library with no variant holds: the `Name#Variant` field
+/// less its separator.
+pub const MAX_NAME_LEN: usize = TextField::COMBINED.capacity() - NAME_SEPARATOR.len_utf8();
+
 /// A fixed-width, NUL-padded text field in the prefix.
 #[derive(Clone, Copy)]
 struct TextField {

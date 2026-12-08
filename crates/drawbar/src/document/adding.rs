@@ -8,6 +8,7 @@ use std::ops::Range;
 use drawbar_format::formats::npno::encode::{self, LayerTag};
 use drawbar_format::formats::npno::Bank;
 use drawbar_format::take::detect::{self, Envelope};
+use drawbar_format::take::sustain::{self, SustainOptions};
 use drawbar_format::wav::Audio;
 
 use super::take::{Hit, Marked, Part};
@@ -110,7 +111,21 @@ fn frames_of(audio: &Audio) -> usize {
 /// at `place`; where no key-up is, it lasts [`ATTACK`]; where no pitch is, it is named
 /// by the hit nearest it, or as middle C. Neither it nor its release runs past the
 /// start of the next stroke the take marks.
+#[cfg(test)]
 pub fn hit(audio: &Audio, marked: &Marked, place: u32) -> Added {
+    hit_named(audio, marked, place, None, false)
+}
+
+/// As [`hit`], where its pitch is not read named by `note`, the note found for the
+/// recording it is in, before the nearest root the take marks. In a recording of
+/// `one_note` its key-up is found as Detect finds one there: only where a damper fell.
+pub fn hit_named(
+    audio: &Audio,
+    marked: &Marked,
+    place: u32,
+    note: Option<u8>,
+    one_note: bool,
+) -> Added {
     let rate = f64::from(audio.rate.max(1));
     let secs = |seconds: f64| (seconds * rate) as usize;
     let total = frames_of(audio).max(1);
@@ -171,7 +186,11 @@ pub fn hit(audio: &Audio, marked: &Marked, place: u32) -> Added {
                 .unwrap_or(window.env.db.len());
             onset = window.frame(start);
             stop = window.frame(next).min(total);
-            keyup = detect::keyup(&window.env, start, next).map(|at| window.frame(at));
+            let keyup_of = match one_note {
+                true => detect::damped_keyup,
+                false => detect::keyup,
+            };
+            keyup = keyup_of(&window.env, start, next).map(|at| window.frame(at));
             let body = onset - window.from;
             let heard =
                 (body + secs(0.05)).min(window.x.len())..(body + secs(0.55)).min(window.x.len());
@@ -187,11 +206,17 @@ pub fn hit(audio: &Audio, marked: &Marked, place: u32) -> Added {
         .min(stop.max(onset + 1))
         .min(next)
         .clamp(onset + 1, total);
-    let release = bounded_release(audio, marked, onset as u32..end as u32);
+    // A note recorded alone has a release only where its damper fell; one let ring
+    // into its floor has none to cut.
+    let release = match one_note && keyup.is_none() {
+        true => None,
+        false => bounded_release(audio, marked, onset as u32..end as u32),
+    };
     let root = pitch
         .map(|midi| midi.round())
         .filter(|midi| (21.0..=108.0).contains(midi))
         .map(|midi| midi as u8)
+        .or(note)
         .or_else(|| nearest_root(marked, onset as u32))
         .unwrap_or(MIDDLE_C);
     let hit = (
@@ -255,6 +280,46 @@ pub fn release(audio: &Audio, attack_start: u32, keyup: u32) -> Option<Range<u32
         .unwrap_or(fallback)
         .clamp(keyup + 1, total);
     Some(keyup as u32..end as u32)
+}
+
+/// A loop to drag, in an attack over `attack` of MIDI `root`, end excluded: where the
+/// build's loop search places one, as Detect does; else [`default_loop`].
+pub fn found_loop(audio: &Audio, attack: &Range<u32>, root: u8) -> Range<u32> {
+    let secs = |seconds: f64| (seconds * f64::from(audio.rate.max(1))) as usize;
+    // From before the attack, so the window's floor is the take's quiet, not the tail's.
+    let from = (attack.start as usize).saturating_sub(secs(BEFORE));
+    Window::of(audio, from..attack.end as usize)
+        .and_then(|window| {
+            let at = (attack.start as usize - window.from).min(window.x.len());
+            let options = SustainOptions::default();
+            let floor = window.env.floor();
+            sustain::find_loop(&window.x[at..], audio.rate, root, floor, &options)
+        })
+        .and_then(|found| found.sample_loop(attack.start as usize))
+        .map(|found| found.start..found.end + 1)
+        .unwrap_or_else(|| default_loop(attack, audio.rate))
+}
+
+/// A fade to drag, in an attack over `attack` of MIDI `root`, end excluded: from where
+/// Detect would start one ([`sustain::find_fade`]) to the attack's end; else from
+/// two-thirds of the way in.
+pub fn found_fade(audio: &Audio, attack: &Range<u32>, root: u8) -> Range<u32> {
+    let secs = |seconds: f64| (seconds * f64::from(audio.rate.max(1))) as usize;
+    let from = (attack.start as usize).saturating_sub(secs(BEFORE));
+    let len = attack.end - attack.start;
+    let start = Window::of(audio, from..attack.end as usize)
+        .map(|window| {
+            let at = (attack.start as usize - window.from).min(window.x.len());
+            let options = SustainOptions::default();
+            let floor = window.env.floor();
+            let fade = sustain::find_fade(&window.x[at..], audio.rate, root, floor, &options);
+            attack.start + fade as u32
+        })
+        .unwrap_or(attack.start + len * 2 / 3);
+    start.clamp(
+        attack.start + 1,
+        attack.end.saturating_sub(1).max(attack.start + 1),
+    )..attack.end
 }
 
 /// A loop to drag, in an attack over `attack`: a quarter-second, or less on a short
@@ -443,6 +508,28 @@ mod tests {
 
     /// Two A3 strikes, at 1 s and, 8 dB softer, at 4 s, each as [`take`] plays its one:
     /// two layers, where two of one level would be one.
+    /// Add ▸ Fade starts where Detect would, after the strike settles and inside the
+    /// attack, and ends with the attack, even over silence.
+    #[test]
+    fn an_added_fade_lies_inside_its_attack_to_its_end() {
+        let attack = RATE..RATE * 3;
+        let fade = found_fade(&take(0.5), &attack, 57);
+        assert_eq!(fade.end, attack.end);
+        assert!(fade.start > attack.start + RATE / 10, "{fade:?}");
+        assert!(fade.start < attack.end, "{fade:?}");
+        let silent = Audio {
+            rate: RATE,
+            channels: 1,
+            samples: vec![0.0; RATE as usize * 6],
+        };
+        let fade = found_fade(&silent, &attack, 57);
+        assert_eq!(fade.end, attack.end);
+        assert!(
+            fade.start > attack.start && fade.start < attack.end,
+            "{fade:?}"
+        );
+    }
+
     fn two_strikes() -> Audio {
         let one = take(0.5);
         let mut samples = one.samples[..RATE as usize * 4].to_vec();
@@ -559,6 +646,38 @@ mod tests {
         assert!(release(&audio, RATE, RATE * 2 - 1).is_some());
     }
 
+    /// ⚠️ A note recorded alone, ringing past the attack's 3 s with no damper falling,
+    /// gets no release made up after it; in a take of many notes it still gets one.
+    #[test]
+    fn a_hit_added_in_a_one_note_recording_has_a_release_only_where_a_damper_fell() {
+        let samples = (0..RATE as usize * 8)
+            .map(|i| {
+                let t = i as f32 / RATE as f32;
+                match t {
+                    t if t < 1.0 => 0.0,
+                    t => 0.5 * (-(t - 1.0) * 0.3).exp() * (std::f32::consts::TAU * 220.0 * t).sin(),
+                }
+            })
+            .collect();
+        let audio = Audio {
+            rate: RATE,
+            channels: 1,
+            samples,
+        };
+        let marked = Marked::default();
+        let alone = hit_named(&audio, &marked, RATE, None, true);
+        assert_eq!(alone.attack.end - alone.attack.start, RATE * 3, "{alone:?}");
+        assert_eq!(alone.release, None);
+        let in_a_take = hit_named(&audio, &marked, RATE, None, false);
+        assert!(in_a_take.release.is_some(), "{in_a_take:?}");
+        let rung = take(0.5);
+        let damped = hit_named(&rung, &marked, RATE, None, true);
+        assert!(
+            damped.release.is_some(),
+            "the damper's fall at 3 s: {damped:?}"
+        );
+    }
+
     /// A take at a rate whose Nyquist is under the pitch search's top still names its
     /// hit: an 880 Hz note (A5) at 8 kHz.
     #[test]
@@ -607,6 +726,9 @@ mod tests {
         assert_eq!(added.release.map(|r| r.len()), Some(RATE as usize / 2));
         let alone = hit(&audio, &Marked::default(), RATE);
         assert_eq!(alone.hit.0, MIDDLE_C);
+        // ⚠️ The note found for its recording names it before its neighbour does.
+        let found = hit_named(&audio, &marked, RATE, Some(42), false);
+        assert_eq!(found.hit.0, 42, "named by its own recording's note");
     }
 
     /// A note whose layers are named by index takes the next index, not a value: the

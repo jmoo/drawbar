@@ -18,11 +18,13 @@ use crate::bring::{Rows, Sign, Synced};
 use crate::browser::{qualifier, Act, Browser, Item, Kept, Kind, Qualifier};
 use crate::device::{fit, place_of, read_only, Device, DeviceState, Linked};
 use crate::filter::{Filter, Narrow, Place, State};
+use crate::folders::Folders;
 use crate::icon::{painted, Glyph};
 use crate::link::{Standing, There};
 use crate::panel::{cut, list_width, pill_at, row_ink, view_header, Track, ROW_INSET};
 use crate::plays::Catalog;
 use crate::queue::Queue;
+use crate::sets::Projects;
 use crate::shell::Shell;
 use crate::strings::{counted, folder, place, shown};
 use crate::tags::Tags;
@@ -104,8 +106,16 @@ impl Where {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Needs {
     Nothing,
-    Named { class: ObjectClass, name: String },
-    Wanted { class: ObjectClass, id: u32 },
+    Named {
+        class: ObjectClass,
+        name: String,
+    },
+    Wanted {
+        class: ObjectClass,
+        id: u32,
+    },
+    /// A piano project's folder, which plays nothing: how many WAVs it holds.
+    Wavs(usize),
 }
 
 impl Needs {
@@ -117,6 +127,8 @@ impl Needs {
             Needs::Wanted { class, id } => {
                 format!("{} {id:#010x}", Kind::from_class(*class).chip())
             }
+            Needs::Wavs(1) => "1 WAV".to_string(),
+            Needs::Wavs(count) => format!("{count} WAVs"),
         }
     }
 
@@ -131,6 +143,7 @@ impl Needs {
                 "It plays a {} that is not here ({id:#010x}).",
                 Kind::from_class(*class).chip()
             ),
+            Needs::Wavs(_) => format!("The project's recordings: {}.", self.text()),
         }
     }
 
@@ -332,6 +345,50 @@ fn local(
         modified: entity.modified(),
         needs: wanted(entity, catalog),
     }
+}
+
+/// The row of the piano project in the folder `id`: its WAVs' bytes, their latest time,
+/// and how many there are. None where the folder is gone.
+pub fn project_row(id: u64, folders: &Folders, workspace: &Workspace) -> Option<Row> {
+    let dir = folders.path_of(id)?;
+    let wavs: Vec<&LocalEntity> = (crate::sets::wavs_in(dir, workspace).into_iter())
+        .filter_map(|wav| workspace.get(wav))
+        .collect();
+    Some(Row {
+        item: Item::Folder(id),
+        kind: Kind::PianoProject,
+        qualifier: None,
+        name: dir.leaf().to_string(),
+        tags: 0,
+        unsaved: wavs.iter().any(|wav| wav.is_unsaved()),
+        where_: Where::Computer,
+        at: None,
+        faint: true,
+        mark: None,
+        said: String::new(),
+        size: wavs.iter().map(|wav| wav.size()).sum(),
+        modified: wavs.iter().filter_map(|wav| wav.modified()).max(),
+        needs: Needs::Wavs(wavs.len()),
+    })
+}
+
+/// The rows of the piano projects, where the filter asks for them: they are on this
+/// computer, wear no tag and need nothing of Sync.
+pub(crate) fn project_rows(
+    filter: &Filter,
+    projects: &Projects,
+    folders: &Folders,
+    workspace: &Workspace,
+) -> Vec<Row> {
+    let none = BTreeSet::new();
+    if filter.kind != Some(Kind::PianoProject)
+        || !filter.admits(Kind::PianoProject, Place::Computer, &none, None)
+    {
+        return Vec::new();
+    }
+    (projects.folders())
+        .filter_map(|id| project_row(id, folders, workspace))
+        .collect()
 }
 
 fn slot(class: ObjectClass, at: Location, info: &ProgramInfo, device: &DeviceState) -> Row {
@@ -874,6 +931,9 @@ struct Sources {
     device: u64,
     queue: Vec<(crate::queue::Waiting, bool)>,
     tags: u64,
+    /// Which folders are piano projects, and the list's revision while the table shows
+    /// them, since their rows read their WAVs.
+    projects: (u64, Option<u64>),
     filter: Filter,
     query: String,
     by: Column,
@@ -887,6 +947,7 @@ impl Sources {
         device: &Device,
         queue: &Queue,
         tags: &Tags,
+        projects: &Projects,
         shell: &Shell,
     ) -> Sources {
         let filter = &shell.filter;
@@ -898,6 +959,10 @@ impl Sources {
             device: device.revision(),
             queue: queue.shape().collect(),
             tags: tags.revision(),
+            projects: (
+                projects.revision(),
+                (filter.kind == Some(Kind::PianoProject)).then(|| workspace.revision()),
+            ),
             filter: filter.clone(),
             query: shell.omnibox.clone(),
             by: library.by,
@@ -969,10 +1034,18 @@ impl Library {
     ) -> Vec<Act> {
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut acts = Vec::new();
-        let sources = Sources::of(self, workspace, device, queue, browser.tags(), shell);
+        let sources = Sources::of(
+            self,
+            workspace,
+            device,
+            queue,
+            browser.tags(),
+            &browser.projects,
+            shell,
+        );
         let table = match self.table.take() {
             Some(table) if table.sources == sources => table,
-            _ => self.build(sources, workspace, device, queue, browser.tags(), shell),
+            _ => self.build(sources, workspace, device, queue, browser, shell),
         };
         let counts = self.synced(workspace, device, queue).counts();
         header(ui, counts, browser.tags(), &shell.filter, &mut acts);
@@ -988,7 +1061,7 @@ impl Library {
         workspace: &Workspace,
         device: &Device,
         queue: &Queue,
-        tags: &Tags,
+        browser: &Browser,
         shell: &Shell,
     ) -> Table {
         #[cfg(test)]
@@ -996,7 +1069,14 @@ impl Library {
             self.built += 1;
         }
         let sync = self.synced(workspace, device, queue);
-        let held = rows(workspace, &device.state, tags, &shell.filter, &sync);
+        let filter = &shell.filter;
+        let mut held = rows(workspace, &device.state, browser.tags(), filter, &sync);
+        held.extend(project_rows(
+            filter,
+            &browser.projects,
+            &browser.folders,
+            workspace,
+        ));
         let held = arrange(held, &shell.omnibox, self.by, self.order);
         Table {
             sources,
@@ -1071,15 +1151,16 @@ impl Library {
                 let tags = browser.tags();
                 let rows: Vec<Row> = shown
                     .iter()
-                    .filter_map(|item| {
-                        row_with(
+                    .filter_map(|item| match item {
+                        Item::Folder(id) => project_row(*id, &browser.folders, workspace),
+                        _ => row_with(
                             *item,
                             workspace,
                             &device.state,
                             tags,
                             (&kept, instrument, catalog),
                             &sync,
-                        )
+                        ),
                     })
                     .collect();
                 workspace.in_view(rows.iter().filter_map(|row| row.item.local()));
@@ -1513,7 +1594,8 @@ fn paint(
 
     // A table row drags like a tree row, with the same payload, so it has the same drop
     // targets and meaning.
-    if response.dragged() {
+    // A project's folder row is only there to open the project: it carries nothing.
+    if response.dragged() && !matches!(row.item, Item::Folder(_)) {
         if let Some(head) = browser.held(row.item, workspace, &device.state) {
             let carried = browser.carrying(head, &row.name, workspace, &device.state);
             egui::DragAndDrop::set_payload(ui.ctx(), carried);
