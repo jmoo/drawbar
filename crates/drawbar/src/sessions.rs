@@ -628,6 +628,8 @@ struct Open {
     refused: Vec<String>,
     /// The WAVs of a write of takes whose answer was lost since then, by name.
     unknown: Vec<String>,
+    /// The WAVs whose unsaved edits Detect last would not run over.
+    unsaved: Vec<u64>,
     /// Detect running over the session, the limit it was given, and what it last said.
     detecting: Option<Run>,
     /// What the last Detect found, or why it found nothing.
@@ -651,6 +653,7 @@ impl Default for Open {
             waiting: Vec::new(),
             refused: Vec::new(),
             unknown: Vec::new(),
+            unsaved: Vec::new(),
             detecting: None,
             found: None,
         }
@@ -988,10 +991,6 @@ impl Open {
                 Some(run) if run.again.is_some() => "Detecting…",
                 _ => "Detect again",
             };
-            let without_hits: Vec<u64> = (self.overview.iter().flat_map(Overview::outlines))
-                .filter(|outline| !outline.marks_a_hit())
-                .map(|outline| outline.id)
-                .collect();
             let outlines = self.overview.as_ref().map_or(&[][..], Overview::outlines);
             let ready = self.detecting.is_none() && !outlines.is_empty();
             let unmarked = outlines.iter().any(|outline| !outline.marks_a_hit());
@@ -1000,8 +999,8 @@ impl Open {
             let detect = ui
                 .add_enabled(ready && unmarked, egui::Button::new(label))
                 .on_hover_text("Finds hits in WAVs that have none");
-            if detect.clicked() && self.may_write(&without_hits, workspace) {
-                self.start(session, workspace, None);
+            if detect.clicked() {
+                self.detect(session, workspace);
             }
             let redo = ui
                 .add_enabled(ready && again, egui::Button::new(again_label))
@@ -1038,6 +1037,10 @@ impl Open {
                 let ink = crate::app::bad(ui.visuals());
                 ui.label(egui::RichText::new(said).small().color(ink));
             }
+        }
+        if let Some(said) = self.save_first(workspace) {
+            let ink = crate::app::bad(ui.visuals());
+            ui.label(egui::RichText::new(said).small().color(ink));
         }
         let waiting = self.waits_for(workspace);
         if !waiting.is_empty() {
@@ -1131,20 +1134,46 @@ impl Open {
         }
     }
 
-    /// Whether Detect may write into `wavs`: where any holds an unsaved edit, which the
-    /// write would be refused for once Detect had run, the row names it instead.
-    fn may_write(&mut self, wavs: &[u64], workspace: &Workspace) -> bool {
-        let unsaved: Vec<&str> = (wavs.iter())
-            .filter_map(|id| workspace.get(*id))
-            .filter(|entity| entity.is_unsaved())
-            .map(|entity| entity.name.as_str())
+    /// Detect on the WAVs that have no hits, as its button asks.
+    fn detect(&mut self, session: &Session, workspace: &mut Workspace) {
+        let without_hits: Vec<u64> = (self.overview.iter().flat_map(Overview::outlines))
+            .filter(|outline| !outline.marks_a_hit())
+            .map(|outline| outline.id)
             .collect();
-        if unsaved.is_empty() {
+        if self.may_write(&without_hits, workspace) {
+            self.start(session, workspace, None);
+        }
+    }
+
+    /// Whether Detect may write into `wavs`: none holds an unsaved edit, which the write
+    /// would be refused for once Detect had run. Those that do are kept for the row to
+    /// name.
+    fn may_write(&mut self, wavs: &[u64], workspace: &Workspace) -> bool {
+        self.unsaved = (wavs.iter().copied())
+            .filter(|id| workspace.get(*id).is_some_and(|entity| entity.is_unsaved()))
+            .collect();
+        if self.unsaved.is_empty() {
             return true;
         }
         self.refused.clear();
-        self.found = Some(Err(format!("Save or revert {} first", unsaved.join(", "))));
+        self.found = None;
         false
+    }
+
+    /// "Save or revert “Ivy_C3.wav” first", while a WAV Detect would not run over still
+    /// holds an unsaved edit.
+    fn save_first(&mut self, workspace: &Workspace) -> Option<String> {
+        self.unsaved
+            .retain(|id| workspace.get(*id).is_some_and(|entity| entity.is_unsaved()));
+        let names: Vec<&str> = (self.unsaved.iter())
+            .filter_map(|id| Some(workspace.get(*id)?.name.as_str()))
+            .collect();
+        (!names.is_empty()).then(|| {
+            format!(
+                "Save or revert {} first",
+                crate::strings::quoted_some(&names, 3)
+            )
+        })
     }
 
     /// Start Detect on the session's WAVs marking no hit, or on `again` alone, whatever
@@ -1933,26 +1962,33 @@ mod tests {
         assert_eq!(tabs.detecting().count(), 0);
     }
 
-    /// Detect does not run on a WAV whose unsaved edit would refuse what it finds.
+    /// Detect does not run on a WAV whose unsaved edit would refuse what it finds, and
+    /// names it until it is saved.
     #[test]
     fn detect_asks_for_an_unsaved_wav_to_be_saved_before_it_runs() {
-        let (mut workspace, ids, _, _, mut open) = drawn_session();
+        let (mut workspace, ids, session, sessions, mut open) = drawn_session();
         for id in &ids {
             workspace.mark_saved(*id);
         }
-        assert!(open.may_write(&ids, &workspace));
-        assert_eq!(open.found, None);
         let bytes = workspace.get(ids[0]).unwrap().whole().unwrap().into_owned();
         let marked = wav::with_marks(&bytes, &marking("048-b0-v00")).unwrap();
         let mut log = Log::default();
         workspace.replace_bytes(ids[0], marked, crate::workspace::Cause::User, &mut log);
         assert!(workspace.get(ids[0]).unwrap().is_unsaved());
-        assert!(!open.may_write(&ids[..1], &workspace));
-        let name = &workspace.get(ids[0]).unwrap().name;
+
+        open.detect(&session, &mut workspace);
+        assert!(open.detecting.is_none(), "Detect did not start");
         assert_eq!(
-            open.found,
-            Some(Err(format!("Save or revert {name} first")))
+            open.save_first(&workspace).as_deref(),
+            Some("Save or revert “Ivy_C3.wav” first")
         );
+
+        workspace.mark_saved(ids[0]);
+        assert_eq!(open.save_first(&workspace), None, "saved: the line goes");
+        let wavs = wavs_in(&LibPath::parse("Ivy").unwrap(), &workspace);
+        assert!((0..10).any(|_| open.refresh(&wavs, &workspace, &sessions)));
+        open.detect(&session, &mut workspace);
+        assert!(open.detecting.is_some(), "Detect starts");
     }
 
     /// What Detect found is said only once its write lands: a refused write says only
