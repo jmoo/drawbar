@@ -903,7 +903,7 @@ pub(crate) fn planned(
     Ok(match shape {
         Shape::PerLayer => set::plan(files.len(), set::Shape::PerLayer, options, &[], read)
             .map_err(|why| why.to_string())?,
-        Shape::PerNote => set::per_note(files.len(), &one_each, &[], threads, read),
+        Shape::PerNote => set::per_note(files.len(), &one_each, &[], read),
         Shape::Take | Shape::PerRange | Shape::Strokes => each_alone(alone),
     })
 }
@@ -2543,7 +2543,7 @@ pub(crate) mod tests {
         ]);
         let names: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
         let options = per_note_options(plan::MIN_SNR_DB);
-        let planned = set::per_note(files.len(), &options, &names, 1, |i| read_mono(&files, i));
+        let planned = set::per_note(files.len(), &options, &names, |i| read_mono(&files, i));
         let found = one_each(
             &files,
             Some(Have::PerNote),
