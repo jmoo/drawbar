@@ -1145,8 +1145,8 @@ impl Open {
     }
 
     /// Whether Detect may write into `wavs`: none holds an unsaved edit, which the write
-    /// would be refused for once Detect had run. Those that do are kept for the row to
-    /// name.
+    /// would be refused for. Those that do are kept for the row to name. It is asked of
+    /// the WAVs Detect marks before it runs, and of every WAV its takes change after.
     fn may_write(&mut self, wavs: &[u64], workspace: &Workspace) -> bool {
         self.unsaved = (wavs.iter().copied())
             .filter(|id| workspace.get(*id).is_some_and(|entity| entity.is_unsaved()))
@@ -1155,6 +1155,7 @@ impl Open {
             return true;
         }
         self.refused.clear();
+        self.unknown.clear();
         self.found = None;
         false
     }
@@ -1294,13 +1295,18 @@ impl Open {
                 return;
             }
             Ok(Some(takes)) => {
+                let said = crate::document::wav::detected_said(&found.set.found, run.limit);
+                let ids: Vec<u64> = takes.iter().map(|(id, _)| *id).collect();
+                if !self.may_write(&ids, workspace) {
+                    self.detecting = None;
+                    return;
+                }
                 let outlines = self.overview.as_ref().map_or(&[][..], Overview::outlines);
-                for (id, _) in &takes {
-                    if let Some(outline) = outlines.iter().find(|outline| outline.id == *id) {
-                        self.queued.insert(*id, outline.stamp);
+                for id in ids {
+                    if let Some(outline) = outlines.iter().find(|outline| outline.id == id) {
+                        self.queued.insert(id, outline.stamp);
                     }
                 }
-                let said = crate::document::wav::detected_said(&found.set.found, run.limit);
                 match takes.is_empty() {
                     true => Some(Ok(said)),
                     false => {
@@ -1988,6 +1994,63 @@ mod tests {
         assert!((0..10).any(|_| open.refresh(&wavs, &workspace, &sessions)));
         open.detect(&session, &mut workspace);
         assert!(open.detecting.is_some(), "Detect starts");
+    }
+
+    /// Detect writes nothing where a WAV it would change holds an unsaved edit, though
+    /// that WAV was marked already and Detect only names its layer again.
+    #[test]
+    fn detect_writes_nothing_where_a_marked_wav_it_renames_is_unsaved() {
+        let (mut workspace, ids, _, sessions, mut open) = drawn_session();
+        let bytes = workspace.get(ids[0]).unwrap().whole().unwrap().into_owned();
+        let marked = wav::with_marks(&bytes, &marking("048-b0-v00")).unwrap();
+        let mut log = Log::default();
+        workspace.replace_bytes(ids[0], marked, crate::workspace::Cause::User, &mut log);
+        assert!(workspace.get(ids[0]).unwrap().is_unsaved());
+        let wav = |id: u64, held: Vec<(u8, LayerTag)>| Wav {
+            id,
+            name: workspace.get(id).unwrap().name.clone(),
+            stamp: workspace.get(id).unwrap().bytes_stamp,
+            marked: !held.is_empty(),
+            labeled: held.clone(),
+            held,
+        };
+        let wavs = vec![
+            wav(ids[0], vec![(48, LayerTag::Value(0))]),
+            wav(ids[1], Vec::new()),
+        ];
+        let found = Found {
+            set: crate::newpiano::SetDetected {
+                marks: vec![None, None],
+                found: crate::work::Detected {
+                    value: String::new(),
+                    kept: 0,
+                    too_quiet: 0,
+                    notes: 0,
+                },
+            },
+            relabels: vec![
+                vec![(48, LayerTag::Value(0), LayerTag::Value(40))],
+                Vec::new(),
+            ],
+        };
+        open.unknown = vec!["Ivy_D3.wav".into()];
+        open.detecting = Some(Run {
+            detecting: Detecting::start(wavs, crate::newpiano::Shape::PerNote, 54.0),
+            limit: 54.0,
+            said: String::new(),
+            again: None,
+            found: Some(found),
+        });
+        open.follow(&egui::Context::default(), &workspace, &sessions);
+        assert!(
+            open.detecting.is_none() && open.writes.is_empty(),
+            "nothing written"
+        );
+        assert!(open.unknown.is_empty(), "the last write's line goes");
+        assert_eq!(
+            open.save_first(&workspace).as_deref(),
+            Some("Save or revert “Ivy_C3.wav” first")
+        );
     }
 
     /// What Detect found is said only once its write lands: a refused write says only
