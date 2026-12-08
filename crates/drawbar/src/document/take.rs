@@ -111,10 +111,16 @@ fn hit_told((root, tag): Hit) -> String {
     )
 }
 
+/// `C4 v22 release`: a release whose attack is in another WAV, as the lane names it.
+pub(super) fn release_named(hit: Hit) -> String {
+    format!("{} release", named(hit))
+}
+
 /// What a box says on hover: its hit's note and layer, or else its label as the file
 /// holds it, which is its text.
 fn told(boxed: &Boxed) -> String {
     match boxed.hit {
+        Some(hit) if boxed.text == release_named(hit) => format!("{} · release", hit_told(hit)),
         Some(hit) => hit_told(hit),
         None => boxed.text.clone(),
     }
@@ -226,11 +232,22 @@ impl Marked {
     /// What the lane draws: a box around each hit's regions, named by its attack, and
     /// one around each region that names no stroke, in take order.
     pub fn boxes(&self) -> Vec<Boxed> {
+        self.boxes_within(&[])
+    }
+
+    /// As [`Marked::boxes`], of `recordings` laid end to end: a box never reaches from one
+    /// into another, so a release in a WAV of its own is boxed apart from its attack.
+    fn boxes_within(&self, recordings: &[(Range<u32>, String)]) -> Vec<Boxed> {
+        let recording = |frames: &Range<u32>| {
+            (recordings.iter()).position(|(span, _)| span.contains(&frames.start))
+        };
         let mut boxes: Vec<Boxed> = Vec::new();
         for mark in &self.regions {
-            let held = mark
-                .hit
-                .and_then(|hit| boxes.iter_mut().find(|boxed| boxed.hit == Some(hit)));
+            let held = mark.hit.and_then(|hit| {
+                (boxes.iter_mut()).find(|boxed| {
+                    boxed.hit == Some(hit) && recording(&boxed.frames) == recording(&mark.frames)
+                })
+            });
             match held {
                 Some(boxed) => {
                     boxed.frames = boxed.frames.start.min(mark.frames.start)
@@ -247,11 +264,17 @@ impl Marked {
             }
         }
         for boxed in boxes.iter_mut().filter(|boxed| boxed.text.is_empty()) {
-            let first =
-                (self.regions.iter()).find(|mark| boxed.hit.is_some() && mark.hit == boxed.hit);
-            if let Some(first) = first {
-                boxed.text = first.label.clone();
-            }
+            let within = |mark: &&Mark| {
+                boxed.hit.is_some()
+                    && mark.hit == boxed.hit
+                    && recording(&mark.frames) == recording(&boxed.frames)
+            };
+            let first = self.regions.iter().find(within);
+            let text = first.map(|first| match (first.part, first.hit) {
+                (Part::Release, Some(hit)) => release_named(hit),
+                _ => first.label.clone(),
+            });
+            boxed.text = text.unwrap_or_default();
         }
         boxes.sort_by_key(|boxed| boxed.frames.start);
         boxes
@@ -417,6 +440,8 @@ pub struct View {
     /// The frame clicked where no sample is, which the close lane shows and a sample is
     /// added at; none while a sample is picked.
     pub place: Option<u32>,
+    /// The frame last clicked, which says which WAV of an overview a click was in.
+    pub clicked: Option<u32>,
     /// Where on the scroll bar's thumb it was grabbed, in frames from its start.
     grab: Option<f64>,
     /// How far from linear toward log the lane's scale is drawn, in steps.
@@ -592,7 +617,7 @@ pub(super) fn ui_faded(
     let total = source.frames() as f64;
     let none = Marked::default();
     let marks = marked.as_ref().unwrap_or(&none);
-    let boxes = marks.boxes();
+    let boxes = marks.boxes_within(recordings);
     let shown = view.shown(total);
 
     ui.horizontal_wrapped(|ui| {
@@ -665,13 +690,12 @@ pub(super) fn ui_faded(
     }
     if response.clicked() {
         if let Some(at) = response.interact_pointer_pos() {
-            match under(at).and_then(|boxed| boxed.hit) {
-                Some(hit) => (view.picked, view.place) = (Some(hit), None),
-                None => {
-                    let frame = frame_at(at.x).clamp(0.0, (total - 1.0).max(0.0));
-                    (view.picked, view.place) = (None, Some(frame as u32));
-                }
-            }
+            let frame = frame_at(at.x).clamp(0.0, (total - 1.0).max(0.0)) as u32;
+            view.clicked = Some(frame);
+            (view.picked, view.place) = match under(at).and_then(|boxed| boxed.hit) {
+                Some(hit) => (Some(hit), None),
+                None => (None, Some(frame)),
+            };
         }
     }
     if let Some(boxed) = response.hover_pos().and_then(under) {
@@ -695,7 +719,11 @@ pub(super) fn ui_faded(
             egui::pos2(right, rect.bottom()),
         )
     };
-    let picked = |boxed: &Boxed| boxed.hit.is_some() && boxed.hit == view.picked;
+    let picked = |boxed: &Boxed| {
+        boxed.hit.is_some()
+            && boxed.hit == view.picked
+            && !(faded.iter()).any(|frames| frames.contains(&boxed.frames.start))
+    };
     let part = |boxed: &Boxed| match boxed.hit {
         Some(_) => Part::Attack,
         None => Part::Other,
@@ -1406,7 +1434,7 @@ mod tests {
                 (0..50, "intro"),
                 (100..700, "C4 v22"),
                 (800..1200, "G4 v00"),
-                (1300..1400, "072-b2-v00"),
+                (1300..1400, "C5 v00 release"),
             ]
         );
     }

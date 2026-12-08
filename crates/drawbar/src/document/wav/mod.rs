@@ -30,8 +30,9 @@ mod tests;
 
 pub(in crate::document) use detected::detect_loud;
 pub(crate) use detected::said as detected_said;
+pub use detected::Detect;
 use detected::DETECT_ASK_WIDTH;
-pub use detected::{Detect, DETECT_REPLACES};
+use detected::DETECT_REPLACES;
 use edits::*;
 pub(crate) use edits::{detected_marks, detected_value};
 pub use laid::{Ground, Take};

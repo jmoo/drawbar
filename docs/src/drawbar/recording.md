@@ -140,12 +140,13 @@ finished strokes.
    the file names where they name notes (`Ivy-C3.wav`), else from the pitch,
    put back in order where the names number the notes. Change a wrong one there,
    a WAV too quiet to mark included. **pitch reads …** marks a row whose pitch
-   sounds like another note. Lower **Skip hits** to mark quieter WAVs.
+   sounds like another note. Lower **Skip hits** and choose **Run again** to mark quieter WAVs.
 3. Name the session, choose its **Category**, and choose **Create**. drawbar
    copies the WAVs into a new folder, which is the session. The originals are
    never changed.
 4. The session opens in its own tab: every WAV side by side in note order, and
-   the selected hit below it. WAVs with no hits come last. Zoom and scroll as in
+   the selected hit below it. A release in a WAV of its own is named as
+   one, such as "C4 l00 release". WAVs with no hits come last. Zoom and scroll as in
    a take. From here on, drawbar reads notes from the hits, not the file names.
 5. Choose **Detect** at the top to find the notes, layers, loops and releases
    of every WAV that has no hits yet. WAVs with hits stay as they are, and a
@@ -153,8 +154,8 @@ finished strokes.
    button counts the WAVs as it goes. To find one WAV's hits again, select it
    and choose **Detect again**; where it finds none, the WAV's hits are cleared.
    Detect writes what it finds into the files at once, and one **Undo** puts
-   them all back. While a WAV it changes has unsaved edits, it writes nothing
-   and names that WAV under the buttons.
+   them all back. A WAV it would change must be saved or reverted first:
+   drawbar names it under the buttons.
 6. Click a hit to check it below, as in
    [Check a hit by ear](#check-a-hit-by-ear), and fix it as in
    [Correct a note or loop](#correct-a-note-or-loop): **Add** and **Delete**

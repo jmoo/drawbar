@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use drawbar_format::formats::npno::encode::{
     parse_stroke_name, stroke_name, LayerTag, Stem, FADE_SUFFIX,
 };
+use drawbar_format::take;
 use drawbar_format::take::detect::Hit;
 use drawbar_format::take::layers::{self, Placed};
 use drawbar_format::take::plan::{self, Fate, Plan, PlanOptions, SetLayer};
@@ -297,25 +298,33 @@ impl Work for DetectEach {
     fn run(self, progress: &Progress) -> Vec<Result<Each, String>> {
         let base = base(self.shape, f64::from_bits(self.min_snr_db));
         let (first, of) = (self.first, self.of);
-        (self.files.into_iter().enumerate())
-            .map(|(at, (name, bytes, step, marked))| {
-                progress.say(format!("Detecting {} of {of}", first + at + 1));
-                let bytes = bytes.into_inner().unwrap_or_default();
-                if step == Step::Named {
-                    return Ok(Each::named(&name, &bytes));
-                }
-                if let Some(why) = crate::document::wav::web_refusal(bytes.len()) {
-                    return Err(why);
-                }
-                let audio = wav::read(&bytes).map_err(|e| e.to_string())?;
-                let mut options = step.options(&base);
-                if marked {
-                    options.min_snr_db = 0.0;
-                }
-                let plan = plan::plan(&plan::mono(&audio), audio.rate, &options);
-                Ok(Each::of(&plan, step))
+        let files: Vec<(String, Vec<u8>, Step, bool)> = (self.files.into_iter())
+            .map(|(name, bytes, step, marked)| {
+                (name, bytes.into_inner().unwrap_or_default(), step, marked)
             })
-            .collect()
+            .collect();
+        let largest = (files.iter().map(|(_, bytes, _, _)| bytes.len()).max()).unwrap_or(0);
+        let started = std::sync::Mutex::new(first);
+        take::each_on(take::at_once(largest), files.len(), |at| {
+            if let Ok(mut started) = started.lock() {
+                *started += 1;
+                progress.say(format!("Detecting {} of {of}", *started));
+            }
+            let (name, bytes, step, marked) = &files[at];
+            if *step == Step::Named {
+                return Ok(Each::named(name, bytes));
+            }
+            if let Some(why) = crate::document::wav::web_refusal(bytes.len()) {
+                return Err(why);
+            }
+            let audio = wav::read(bytes).map_err(|e| e.to_string())?;
+            let mut options = step.options(&base);
+            if *marked {
+                options.min_snr_db = 0.0;
+            }
+            let plan = plan::plan(&plan::mono(&audio), audio.rate, &options);
+            Ok(Each::of(&plan, *step))
+        })
     }
 }
 

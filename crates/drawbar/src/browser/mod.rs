@@ -246,6 +246,8 @@ pub struct Browser {
     open: BTreeSet<Branch>,
     /// A slot to scroll to and select, once the branches holding it have been laid out.
     jump: Option<(ObjectClass, Location)>,
+    /// A folder to scroll to, once its row is laid out.
+    arrive: Option<u64>,
     rows: Rows,
     synced: crate::bring::Synced,
     /// Acts waiting for the assets they read to be read, in the order they were asked.
@@ -273,6 +275,7 @@ impl Default for Browser {
             sections: Sections::default(),
             open: BTreeSet::from([Branch::Computer, Branch::Instrument]),
             jump: None,
+            arrive: None,
             rows: Rows::default(),
             synced: crate::bring::Synced::default(),
             held: Vec::new(),
@@ -449,6 +452,22 @@ impl Browser {
         };
         self.sections.places = true;
         self.open.extend(branches);
+    }
+
+    /// Select `folder`, open it and the folders above it, and scroll to it.
+    pub(crate) fn go_to_folder(&mut self, folder: u64) {
+        let Some(mut dir) = self.folders.path_of(folder).cloned() else {
+            return;
+        };
+        self.sections.places = true;
+        self.open.insert(Branch::Computer);
+        while !dir.is_root() {
+            self.open
+                .extend(self.folders.id_of(&dir).map(Branch::Folder));
+            dir = dir.parent();
+        }
+        self.select(Item::Folder(folder));
+        self.arrive = Some(folder);
     }
 
     /// Apply a click on a row to the selection.
