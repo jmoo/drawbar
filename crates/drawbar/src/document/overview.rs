@@ -182,26 +182,26 @@ impl Outline {
         self.name.rsplit(['/', '\\']).next().unwrap_or(&self.name)
     }
 
-    /// What its tile is labeled: the notes it holds, `C4 l00` or `C4 l00, l01`, or its
-    /// file name where it marks none, so a WAV left out stands out.
+    /// What its tile is labeled: the notes it holds, `C4 l00` or `C4 l00, l01`, a release
+    /// whose attack is elsewhere named as its box is (`C4 l00 release`), or its file name
+    /// where it marks none, so a WAV left out stands out.
     fn label(&self) -> String {
         let mut by_note: Vec<(u8, Vec<String>)> = Vec::new();
-        for (note, layer) in self.marked.order() {
+        for boxed in self.marked.boxes() {
+            let Some((note, layer)) = boxed.hit else {
+                continue;
+            };
+            let named = match boxed.release {
+                true => format!("{} release", take::layer(layer)),
+                false => take::layer(layer),
+            };
             match by_note.last_mut() {
-                Some((last, layers)) if *last == note => layers.push(take::layer(layer)),
-                _ => by_note.push((note, vec![take::layer(layer)])),
+                Some((last, layers)) if *last == note => layers.push(named),
+                _ => by_note.push((note, vec![named])),
             }
         }
         if by_note.is_empty() {
             return self.leaf().to_string();
-        }
-        let hits: Vec<take::Boxed> = (self.marked.boxes().into_iter())
-            .filter(|boxed| boxed.hit.is_some())
-            .collect();
-        if let [boxed] = &hits[..] {
-            if boxed.release {
-                return boxed.text.clone();
-            }
         }
         (by_note.into_iter())
             .map(|(note, layers)| {
@@ -560,18 +560,26 @@ mod tests {
     }
 
     #[test]
-    fn a_wav_holding_a_release_alone_is_labeled_as_its_box_is_named() {
-        let overview = Overview::of(vec![outline(
-            1,
-            "C4 up.wav",
-            2000,
-            0.25,
-            &["060-b2-l00", "noise"],
-        )]);
-        let boxes = overview.outlines()[0].marked.boxes();
-        let named: Vec<&str> = boxes.iter().map(|boxed| boxed.text.as_str()).collect();
-        assert!(named.contains(&"C4 l00 release"), "{named:?}");
+    fn a_wav_holding_releases_alone_is_labeled_in_its_boxes_words() {
+        let overview = Overview::of(vec![
+            outline(1, "C4 up.wav", 2000, 0.25, &["060-b2-l00", "noise"]),
+            outline(2, "C4 ups.wav", 2000, 0.25, &["060-b2-l00", "060-b2-l01"]),
+        ]);
+        let named = |at: usize| -> Vec<String> {
+            let boxes = overview.outlines()[at].marked.boxes();
+            boxes.into_iter().map(|boxed| boxed.text).collect()
+        };
+        assert!(
+            named(0).contains(&"C4 l00 release".to_string()),
+            "{:?}",
+            named(0)
+        );
         assert_eq!(overview.outlines()[0].label(), "C4 l00 release");
+        assert_eq!(named(1), ["C4 l00 release", "C4 l01 release"]);
+        assert_eq!(
+            overview.outlines()[1].label(),
+            "C4 l00 release, l01 release"
+        );
     }
 
     /// A release in a WAV of its own has its attack's note and layer, and is still a box of
