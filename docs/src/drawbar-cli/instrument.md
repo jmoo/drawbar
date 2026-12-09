@@ -13,7 +13,8 @@ drawbar-cli program list
 drawbar-cli program get 7:4 -o patch.ne5p
 ```
 
-`status` shows what the instrument holds. Use `--json` for scripts.
+`status` shows what the instrument holds. `--json` prints it as a JSON array
+with one object per class, for scripts.
 Choose an occupied address from `list` in place of `7:4`. Without `-o`,
 `get` prints a summary. With it, you have a file you can [inspect](files.md)
 or [edit](editing.md) independently of the keyboard.

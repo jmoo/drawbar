@@ -26,6 +26,19 @@ switch, such as the amount and the enable switch for transpose, set both.
 song, sample instrument or Sample Editor project. Piano libraries have
 [editing and trimming options of their own](libraries.md#pianos).
 
+## List fields for a script
+
+`--fields --json` prints the same list as one JSON array, with one object per
+field:
+
+```json
+{"path":"center_panel.transpose","value":"0","accepts":["-6","-5","-4","-3","-2","-1","0","1","2","3","4","5","6"]}
+```
+
+`value` is spelled as `--set` takes it. `accepts` holds every value the field
+takes, and is empty where `--fields` describes the values instead of listing
+them. Errors go to stderr as plain text.
+
 ## Songs, samples and projects
 
 ```sh

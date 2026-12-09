@@ -963,6 +963,8 @@ dependencies = [
  "dialoguer",
  "drawbar-format",
  "drawbar-usb",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
