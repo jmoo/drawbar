@@ -56,6 +56,15 @@ pub fn at_once(frames: usize, rate: u32) -> usize {
     (PLANNING_BYTES / each).clamp(1, MOST_THREADS)
 }
 
+/// How many tracking blocks of a take `frames` long at `rate` Hz [`hum::find`] transforms
+/// at once: as many as fit in half a gigabyte beside the rest of what planning the take
+/// holds.
+pub(crate) fn blocks_at_once(frames: usize, rate: u32) -> usize {
+    let held = frames.saturating_mul(PLANNING_BYTES_PER_FRAME);
+    let block = hum::block_points(rate).saturating_mul(PLANNING_BYTES_PER_POINT);
+    (PLANNING_BYTES.saturating_sub(held) / block).clamp(1, MOST_THREADS)
+}
+
 /// `job` of each of `0..n`, in order. Natively the jobs share up to [`MOST_THREADS`]
 /// threads; in the browser, which has none, they run one after another. Each job's
 /// result is the same either way.
@@ -97,21 +106,7 @@ pub fn each_on<T: Send>(most: usize, n: usize, job: impl Fn(usize) -> T + Sync) 
             return done.into_iter().map(|(_, result)| result).collect();
         }
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    let _within = Within(IN_JOB.replace(true));
     (0..n).map(job).collect()
-}
-
-/// Whether the thread ran a job of [`each`] before one began on it, which it is again
-/// once that one ends.
-#[cfg(not(target_arch = "wasm32"))]
-struct Within(bool);
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Drop for Within {
-    fn drop(&mut self) {
-        IN_JOB.set(self.0);
-    }
 }
 
 #[cfg(test)]
@@ -164,11 +159,13 @@ mod tests {
     }
 
     #[test]
-    fn jobs_inside_a_job_run_alone_on_one_thread() {
-        let nested = super::each_on(1, 2, |_| {
-            let outer = std::thread::current().id();
-            super::each(4, |_| std::thread::current().id() == outer)
-        });
-        assert!(nested.into_iter().flatten().all(|same| same));
+    fn a_take_s_hum_blocks_are_transformed_few_enough_at_once_to_hold_half_a_gigabyte() {
+        // A 44.1 kHz block is 2 Mi points: 68 MiB, 7 in 512 MiB.
+        assert_eq!(super::blocks_at_once(0, 44_100), 7);
+        // A 96 kHz block is 4 Mi points: 136 MiB, 3 in 512 MiB.
+        assert_eq!(super::blocks_at_once(0, 96_000), 3);
+        // 5 Mi frames × 40 B = 200 MiB held beside them: 312 MiB, 4 blocks.
+        assert_eq!(super::blocks_at_once(5 << 20, 44_100), 4);
+        assert_eq!(super::blocks_at_once(usize::MAX, u32::MAX), 1);
     }
 }

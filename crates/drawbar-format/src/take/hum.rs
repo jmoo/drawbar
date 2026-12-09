@@ -160,7 +160,8 @@ pub fn find(x: &[f64], rate: u32, env: &Envelope) -> Result<Hum, NoHum> {
     }
     let nf = block_points(rate);
     let plan = fft::Plan::new(nf);
-    let track: Vec<(f64, f64)> = crate::take::each(blocks, |i| {
+    let most = crate::take::blocks_at_once(x.len(), rate);
+    let track: Vec<(f64, f64)> = crate::take::each_on(most, blocks, |i| {
         let start = i * block;
         let spec = detect::spectrum(&x[start..start + block], &plan);
         let mut found: Vec<f64> = Vec::new();
