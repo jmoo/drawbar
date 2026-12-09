@@ -1172,8 +1172,24 @@ pub fn dialog(
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.label("Name");
-            ui.add(egui::TextEdit::singleline(&mut draft.name).desired_width(240.0));
+            let mut shown = egui::TextEdit::singleline(&mut draft.name)
+                .desired_width(240.0)
+                .show(ui);
+            let typed = draft.name.clone();
             making.fit(&mut draft.name);
+            // A piano drops a refused character mid-name, so the cursor keeps only the
+            // letters before it that the fit kept.
+            if let Some(range) = shown.cursor_range.filter(|_| draft.name != typed) {
+                let kept = |at: egui::text::CCursor| {
+                    let mut before: String = typed.chars().take(at.index).collect();
+                    making.fit(&mut before);
+                    egui::text::CCursor::new(before.chars().count())
+                };
+                let range =
+                    egui::text::CCursorRange::two(kept(range.secondary), kept(range.primary));
+                shown.state.cursor.set_char_range(Some(range));
+                shown.state.store(ui.ctx(), shown.response.id);
+            }
             if making == Making::Piano {
                 ui.add_space(12.0);
                 ui.label(crate::document::audition::CATEGORY);
@@ -1604,9 +1620,9 @@ mod tests {
         );
     }
 
-    /// The name the New dialog's Name box holds after `events` reach it, with its cursor at
-    /// the end of the name a WAV called `file` starts it on.
-    fn name_box_after(making: Making, file: &str, events: Vec<egui::Event>) -> String {
+    /// The name the New dialog's Name box holds after each frame of `frames` reaches it,
+    /// with its cursor at the end of the name a WAV called `file` starts it on.
+    fn name_box_after(making: Making, file: &str, frames: Vec<Vec<egui::Event>>) -> String {
         let ctx = crate::testing::context();
         let mut workspace = Workspace::new(ctx.clone());
         let (mut folders, mut log) = (Folders::default(), Log::default());
@@ -1625,7 +1641,9 @@ mod tests {
             crate::testing::where_(&said, &shown).center(),
         ));
         frame(vec![crate::testing::key(egui::Key::End)]);
-        frame(events);
+        frames.into_iter().for_each(|events| {
+            frame(events);
+        });
         workspace.draft_mut().unwrap().name.clone()
     }
 
@@ -1635,20 +1653,20 @@ mod tests {
         let typed = name_box_after(
             Making::Instrument,
             "Marimba.wav",
-            vec![egui::Event::Text(long.clone())],
+            vec![vec![egui::Event::Text(long.clone())]],
         );
         assert_eq!(typed, format!("Marimba{}", "x".repeat(MAX_NAME_LEN - 7)));
         let pasted = name_box_after(
             Making::Instrument,
             "Marimba.wav",
-            vec![egui::Event::Paste(long.clone())],
+            vec![vec![egui::Event::Paste(long.clone())]],
         );
         assert_eq!(pasted, typed);
 
         let accented = name_box_after(
             Making::Instrument,
             "Marimba.wav",
-            vec![egui::Event::Text("é".repeat(MAX_NAME_LEN))],
+            vec![vec![egui::Event::Text("é".repeat(MAX_NAME_LEN))]],
         );
         assert_eq!(
             accented,
@@ -1659,13 +1677,28 @@ mod tests {
         let project = name_box_after(
             Making::Project,
             "Marimba.wav",
-            vec![egui::Event::Text(long.clone())],
+            vec![vec![egui::Event::Text(long.clone())]],
         );
         assert_eq!(
             project,
             format!("Marimba{long}"),
             "a project's name has no field"
         );
+    }
+
+    #[test]
+    fn a_refused_character_typed_inside_a_piano_name_leaves_the_cursor_where_it_was() {
+        let left = vec![crate::testing::key(egui::Key::ArrowLeft); 3];
+        let text = |typed: &str| vec![egui::Event::Text(typed.into())];
+        let typed = name_box_after(
+            Making::Piano,
+            "Grand.wav",
+            vec![left.clone(), text("ü"), text("x")],
+        );
+        assert_eq!(typed, "Grxand");
+        let paste = vec![egui::Event::Paste("#2".into())];
+        let pasted = name_box_after(Making::Piano, "Grand.wav", vec![left, paste, text("x")]);
+        assert_eq!(pasted, "Gr2xand");
     }
 
     #[test]
@@ -1680,7 +1713,7 @@ mod tests {
         let typed = name_box_after(
             Making::Piano,
             "Grand.wav",
-            vec![egui::Event::Text(format!("Flügel #2 {long}"))],
+            vec![vec![egui::Event::Text(format!("Flügel #2 {long}"))]],
         );
         assert_eq!(
             typed, "GrandFlgel 2 Upright felt clos",
