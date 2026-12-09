@@ -157,6 +157,11 @@ pub fn dot(ui: &mut egui::Ui, color: egui::Color32, size: f32) -> egui::Response
     response
 }
 
+/// Let a frame that asks to be drawn again be drawn as often as a document header needs.
+pub(crate) fn passes(ctx: &egui::Context) {
+    ctx.options_mut(|options| options.max_passes = crate::document::PASSES);
+}
+
 pub struct DrawbarApp {
     pub(crate) workspace: Workspace,
     pub(crate) device: Device,
@@ -276,6 +281,7 @@ impl DrawbarApp {
         // ⚠️ Both themes, not only the visible one: egui keeps a `Style` per theme, and
         // resolving a named text style that a theme lacks panics.
         cc.egui_ctx.all_styles_mut(metrics);
+        passes(&cc.egui_ctx);
         let theme = cc
             .storage
             .and_then(|storage| storage.get_string(ThemeChoice::KEY))
@@ -1136,9 +1142,12 @@ impl eframe::App for DrawbarApp {
             return;
         }
         self.log.tick(ctx);
-        let mut arrived: Vec<browser::Act> = self
-            .workspace
-            .poll(&mut self.log)
+        // A pass drawn again is the same frame, and the library is polled once a frame.
+        let polled = match ctx.current_pass_index() {
+            0 => self.workspace.poll(&mut self.log),
+            _ => Vec::new(),
+        };
+        let mut arrived: Vec<browser::Act> = polled
             .into_iter()
             .map(|(name, bytes)| browser::Act::Import { name, bytes })
             .collect();
@@ -2244,6 +2253,33 @@ mod tests {
         assert_eq!(now.first(), Some(&open), "the open library stays: {now:?}");
         assert!(!now.contains(&elsewhere.0), "{now:?}");
         assert!(elsewhere.0.is_dir() && open.is_dir(), "both folders stay");
+    }
+
+    /// A frame may be drawn as often as a document header asks, and however often it is
+    /// drawn the library is polled once.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_frame_drawn_again_polls_the_library_once() {
+        use eframe::App as _;
+
+        let root = crate::testing::Temp::new();
+        let (ctx, mut app) = opened_over(&root);
+        let before = app.workspace.polls();
+        let mut frame = eframe::Frame::_new_kittest();
+        let output = crate::testing::run(
+            &ctx,
+            crate::testing::screen(egui::vec2(1280.0, 720.0), Vec::new()),
+            |ctx| {
+                app.update(ctx, &mut frame);
+                ctx.request_discard("a header still settling");
+            },
+        );
+        assert_eq!(
+            output.platform_output.num_completed_passes,
+            crate::document::PASSES.get(),
+            "the frame was drawn as often as a header may ask"
+        );
+        assert_eq!(app.workspace.polls(), before + 1);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
