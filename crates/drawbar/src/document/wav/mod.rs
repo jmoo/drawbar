@@ -13,7 +13,7 @@ use drawbar_format::wav::{self, Audio, Encoding, Layout};
 use eframe::egui;
 
 use super::controls::Sets;
-use super::header::{Body, Cell};
+use super::header::Cell;
 use super::{adding, audition, hit, sample, take};
 use crate::app;
 use crate::browser::Kind;
@@ -362,12 +362,12 @@ pub fn stated(entity: &LocalEntity, held: Option<&Take>) -> Vec<Cell> {
     vec![
         Cell {
             label: "Audio",
-            body: Body::Read(facts(&layout)),
+            value: facts(&layout),
             hint: "the rate, channels, bit depth and length the file declares",
         },
         Cell {
             label: "Take",
-            body: Body::Read(take),
+            value: take,
             hint: "the hits, regions and loops the file marks; a raw take, as recorded, has none",
         },
     ]

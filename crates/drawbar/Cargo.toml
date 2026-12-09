@@ -7,9 +7,24 @@ license.workspace = true
 repository.workspace = true
 version = "0.14.0"
 
-# The browser suite the Nix build runs headless in Chromium and Firefox.
 [package.metadata.nix]
+# The browser suite the Nix build runs headless in Chromium and Firefox.
 browserTests = ["web"]
+# What the Nix build reads besides Rust, manifests and `tests/fixtures`.
+files = [
+  # The About box's test compares its copy against this.
+  "../LICENSE",
+  # The vendored glyphs and fonts, which drawbar `include_bytes!`s.
+  "assets",
+  # The page's icon, which a test holds to the titlebar's mark.
+  "favicon.svg",
+  # The page, whose small-screen gate a test holds to the shell's.
+  "index.html",
+  # The license texts the About box `include_str!`s.
+  "licenses",
+  # The collector's schema, which a test holds to the rows drawbar sends.
+  "telemetry.json",
+]
 
 [lib]
 # `cdylib` is what wasm-bindgen consumes; `rlib` is what the native binary links.
@@ -128,7 +143,7 @@ js-sys = "0.3"
 # The library's storage in the browser, which the library's worker performs.
 toshokan = { path = "../toshokan", version = "0.3.0", features = ["web"] }
 # Exact: `wasm-bindgen-cli` must match this version, and the Nix build takes the CLI
-# nixpkgs ships, so this pin follows nixpkgs (see overlay.nix).
+# nixpkgs ships, so this pin follows nixpkgs (see web.nix).
 wasm-bindgen = "=0.2.121"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = [

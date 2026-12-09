@@ -16,7 +16,6 @@ use crate::log::Log;
 use crate::queue::Queue;
 use crate::rewrite::Edit;
 use crate::strings;
-use crate::tags::Tags;
 use crate::workspace::{Cause, LocalEntity, VerifyState, Working, Workspace};
 
 mod adding;
@@ -45,7 +44,7 @@ use advanced::Advanced;
 use controls::{Ctx, Sets};
 
 pub(crate) use header::action;
-pub use header::{Body, Cell, Click, Extras, Face, Ink, Loud, SizeLine, Stage, StateLine, Tone};
+pub use header::{Cell, Click, Extras, Face, Ink, Loud, SizeLine, Stage, StateLine, Tone};
 pub use sample::note_picker;
 
 /// The body's scroll id. See [`crate::tabs::SCROLL`].
@@ -149,11 +148,10 @@ fn shape(entity: &LocalEntity) -> Shape {
     }
 }
 
-/// The window state a document reads: the send queue and this computer's tags.
+/// The window state a document reads.
 pub struct Around<'a> {
     pub queue: &'a Queue,
     pub sync: &'a crate::bring::Rows,
-    pub tags: &'a Tags,
     pub builds: &'a crate::builds::Builds,
     pub folders: &'a crate::folders::Folders,
 }
@@ -550,7 +548,6 @@ impl Document {
                 device: &device.state,
                 queue: around.queue,
                 sync: around.sync,
-                tags: around.tags,
                 view: viewing,
                 renaming,
                 shape,
@@ -1893,7 +1890,6 @@ mod tests {
         device: Device,
         log: Log,
         queue: Queue,
-        tags: Tags,
         builds: crate::builds::Builds,
         document: Document,
         id: u64,
@@ -1935,7 +1931,6 @@ mod tests {
                 ctx,
                 log: Log::default(),
                 queue: Queue::default(),
-                tags: Tags::default(),
                 builds: crate::builds::Builds::default(),
                 document: Document::default(),
                 id: 0,
@@ -2068,7 +2063,6 @@ mod tests {
                         &Around {
                             sync: &Rows::default(),
                             queue: &self.queue,
-                            tags: &self.tags,
                             builds: &self.builds,
                             folders: &crate::folders::Folders::default(),
                         },
@@ -2680,37 +2674,9 @@ mod tests {
         );
     }
 
-    /// Tags show as chips on the identity row, and a program with none has no tags
-    /// cell.
-    #[test]
-    fn the_identity_row_shows_the_assets_tags() {
-        let mut open = Open::fresh(Fresh::Program);
-        let said = open.twice();
-        assert!(
-            !said.iter().any(|word| word == "TAGS"),
-            "no tags, so no cell: {said:?}"
-        );
-
-        let friday = open.tags.make("Friday — Blue Room").unwrap();
-        let organ = open.tags.make("Organ-heavy").unwrap();
-        for tag in [friday, organ] {
-            open.tags.set(open.id, tag, true);
-        }
-        let said = open.twice();
-        assert!(said.iter().any(|word| word == "TAGS"), "{said:?}");
-        for worn in ["Friday — Blue Room", "Organ-heavy"] {
-            assert!(said.iter().any(|word| word == worn), "{worn}: {said:?}");
-        }
-    }
-
     /// The bottom-right corner of the page a document draws in, which is inside a
     /// note's box only if the box fills the page.
     const PAGE_CORNER: egui::Pos2 = egui::pos2(SCREEN.x - 24.0, SCREEN.y - 24.0);
-
-    /// An empty send queue and no tags.
-    fn alone() -> (Queue, Tags) {
-        (Queue::default(), Tags::default())
-    }
 
     fn render_view(sets: &[(&str, &str)], kind: Fresh, face: Face) {
         let mut open = Open::fresh(kind);
@@ -3109,7 +3075,7 @@ mod tests {
         } = Bench::new();
         let mut document = Document::default();
         let mut tabs = crate::tabs::Tabs::default();
-        let (queue, tags) = alone();
+        let queue = Queue::default();
 
         let id = workspace.create(Fresh::Program, &mut log).unwrap();
         tabs.open(id);
@@ -3152,7 +3118,6 @@ mod tests {
                         &Around {
                             sync: &Rows::default(),
                             queue: &queue,
-                            tags: &tags,
                             builds: &crate::builds::Builds::default(),
                             folders: &crate::folders::Folders::default(),
                         },
@@ -3427,7 +3392,7 @@ mod tests {
         } = Bench::new();
         let mut document = Document::default();
 
-        let (queue, tags) = alone();
+        let queue = Queue::default();
 
         let first = workspace.create(Fresh::Program, &mut log).unwrap();
         let second = workspace.create(Fresh::Program, &mut log).unwrap();
@@ -3444,7 +3409,6 @@ mod tests {
                         &Around {
                             sync: &Rows::default(),
                             queue: &queue,
-                            tags: &tags,
                             builds: &crate::builds::Builds::default(),
                             folders: &crate::folders::Folders::default(),
                         },
