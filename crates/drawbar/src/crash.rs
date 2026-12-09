@@ -6,6 +6,9 @@
 //! message, location and backtrace reads `~`. Panics at one location whose messages
 //! differ only in their digits are the same panic: a repeat rewrites its report and
 //! counts it.
+//!
+//! Only the hook writes a report. Beside it the UI thread keeps the count it offered, and
+//! a report is pending while its count is higher.
 
 use std::fs;
 use std::io;
@@ -43,6 +46,8 @@ static HOME: OnceLock<String> = OnceLock::new();
 static TAIL: Mutex<String> = Mutex::new(String::new());
 /// How many reports this process has written.
 static WRITTEN: AtomicUsize = AtomicUsize::new(0);
+/// Names each staged write of this process apart.
+static STAGED: AtomicUsize = AtomicUsize::new(0);
 
 /// A panic as a report keeps it.
 #[derive(Clone, Debug)]
@@ -173,7 +178,7 @@ fn keep(dir: &Path, panic: &Panic, tail: &str) -> io::Result<PathBuf> {
 
 /// Write `text` at `path` whole: staged beside it, then moved into place.
 fn replace(path: &Path, text: &str) -> io::Result<()> {
-    let n = WRITTEN.load(Ordering::Relaxed);
+    let n = STAGED.fetch_add(1, Ordering::Relaxed);
     let staged = path.with_extension(format!("{}.{n}.tmp", std::process::id()));
     fs::write(&staged, text)?;
     fs::rename(&staged, path).inspect_err(|_| {
@@ -190,7 +195,7 @@ fn written(panic: &Panic, tail: &str, count: u64) -> String {
         false => String::new(),
     };
     format!(
-        "{TITLE}\ncount: {count}\noffered: no\nversion: {}\ntarget: {} {}\nthread: {}\n\
+        "{TITLE}\ncount: {count}\nversion: {}\ntarget: {} {}\nthread: {}\n\
          location: {}\n\nmessage:\n{message}\n{}\nbacktrace:\n{backtrace}\n{}\nlog:\n{}{log}",
         crate::sheet::VERSION,
         std::env::consts::ARCH,
@@ -203,25 +208,34 @@ fn written(panic: &Panic, tail: &str, count: u64) -> String {
     )
 }
 
-/// Let the reports in `dir` written longest ago go, past the newest [`KEPT`] and
-/// `written`.
+/// Let the reports in `dir` written longest ago go, with what was offered of them, past
+/// the newest [`KEPT`] and `written`.
 fn prune(dir: &Path, written: &Path) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    let mut reports: Vec<(bool, std::time::SystemTime, PathBuf)> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "txt"))
-        .filter_map(|path| {
-            let at = fs::metadata(&path).and_then(|meta| meta.modified()).ok()?;
-            Some((path == written, at, path))
-        })
+    let mut reports: Vec<(bool, std::time::SystemTime, PathBuf)> = files(dir, REPORT)
+        .filter_map(|path| Some((path == written, modified(&path)?, path)))
         .collect();
     reports.sort_by(|a, b| b.cmp(a));
     for (_, _, path) in reports.into_iter().skip(KEPT) {
-        let _ = fs::remove_file(path);
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension(OFFERED));
     }
+}
+
+const REPORT: &str = "txt";
+const OFFERED: &str = "offered";
+
+/// The files in `dir` named with `extension`.
+fn files(dir: &Path, extension: &'static str) -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(move |path| path.extension().is_some_and(|ext| ext == extension))
+}
+
+fn modified(path: &Path) -> Option<std::time::SystemTime> {
+    fs::metadata(path).and_then(|meta| meta.modified()).ok()
 }
 
 /// The value of `name` among a report's lines before its first blank one, if `text` is
@@ -236,32 +250,35 @@ fn header<'a>(text: &'a str, name: &str) -> Option<&'a str> {
         .find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
 }
 
-/// The newest report in `dir` not yet offered, and where it is.
-fn pending(dir: &Path) -> Option<(PathBuf, String)> {
-    fs::read_dir(dir)
-        .ok()?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "txt"))
-        .filter_map(|path| {
-            let text = fs::read_to_string(&path).ok()?;
-            let at = fs::metadata(&path).and_then(|meta| meta.modified()).ok()?;
-            (header(&text, "offered") == Some("no")).then_some((at, path, text))
-        })
-        .max_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)))
-        .map(|(_, path, text)| (path, text))
+/// A report whose count is higher than the count offered of it, none being 0.
+struct Pending {
+    at: std::time::SystemTime,
+    path: PathBuf,
+    count: u64,
+    text: String,
 }
 
-/// Mark the report at `path` offered, so it is not offered again until it repeats.
-fn offered(path: &Path) -> io::Result<()> {
-    let text = fs::read_to_string(path)?;
-    if header(&text, "offered") != Some("no") {
-        return Ok(());
-    }
-    replace(
-        path,
-        &text.replacen("\noffered: no\n", "\noffered: yes\n", 1),
-    )
+/// The reports in `dir` not yet offered at their count, newest first.
+fn pending(dir: &Path) -> Vec<Pending> {
+    let count = |text: &str| header(text, "count")?.parse::<u64>().ok();
+    let mut pending: Vec<Pending> = files(dir, REPORT)
+        .filter_map(|path| {
+            let text = fs::read_to_string(&path).ok()?;
+            let count = count(&text)?;
+            let offered = fs::read_to_string(path.with_extension(OFFERED))
+                .ok()
+                .and_then(|offered| offered.trim().parse::<u64>().ok())
+                .unwrap_or(0);
+            (count > offered).then_some(Pending {
+                at: modified(&path)?,
+                path,
+                count,
+                text,
+            })
+        })
+        .collect();
+    pending.sort_by(|a, b| (b.at, &b.path).cmp(&(a.at, &a.path)));
+    pending
 }
 
 /// The reports the UI thread offers, and what it shares with the hook.
@@ -269,8 +286,8 @@ pub struct Watch {
     dir: Option<PathBuf>,
     /// [`WRITTEN`] when the folder was last looked in.
     seen: Option<usize>,
-    /// The report the sheet shows, until it closes.
-    showing: Option<PathBuf>,
+    /// The reports pending when the sheet opened, at the counts they had, until it closes.
+    showing: Vec<(PathBuf, u64)>,
     /// The log's length and serial when its tail was last shared.
     shared: Option<(usize, u64)>,
 }
@@ -285,15 +302,15 @@ impl Watch {
         Watch {
             dir,
             seen: None,
-            showing: None,
+            showing: Vec::new(),
             shared: None,
         }
     }
 
-    /// The newest report not yet offered, while none is: looked for once at start, and
+    /// The newest pending report, while none is showing: looked for once at start, and
     /// again after each report this process writes. Missing or unreadable reports are none.
     pub fn due(&mut self) -> Option<String> {
-        if self.showing.is_some() {
+        if !self.showing.is_empty() {
             return None;
         }
         let written = WRITTEN.load(Ordering::Acquire);
@@ -301,15 +318,17 @@ impl Watch {
             return None;
         }
         self.seen = Some(written);
-        let (path, text) = pending(self.dir.as_deref()?)?;
-        self.showing = Some(path);
-        Some(text)
+        let pending = pending(self.dir.as_deref()?);
+        let newest = pending.first()?.text.clone();
+        self.showing = pending.into_iter().map(|p| (p.path, p.count)).collect();
+        Some(newest)
     }
 
-    /// The sheet that offered the report closed, sent or not: it is not offered again.
+    /// The sheet that offered the newest report closed, sent or not: every report pending
+    /// when it opened is offered, at the count it had then.
     pub fn settle(&mut self) {
-        if let Some(path) = self.showing.take() {
-            let _ = offered(&path);
+        for (path, count) in self.showing.drain(..) {
+            let _ = replace(&path.with_extension(OFFERED), &count.to_string());
         }
     }
 
@@ -389,7 +408,6 @@ mod tests {
         let text = fs::read_to_string(path).expect("written");
         for part in [
             "count: 1\n",
-            "offered: no\n",
             &format!("version: {}\n", crate::sheet::VERSION),
             "thread: main\n",
             "location: drawbar/src/app.rs:1:2\n",
@@ -437,9 +455,16 @@ mod tests {
             file.set_modified(at).expect("dated");
             paths.push(path);
         }
+        let mut watch = Watch::at(Some(dir.0.clone()));
+        watch.due().expect("offered");
+        watch.settle();
         keep(&dir.0, &panic("b.rs:1:1", "x"), "").expect("kept");
-        assert_eq!(reports(&dir).len(), KEPT, "{:?}", reports(&dir));
-        assert!(!paths[0].exists(), "the oldest went");
+        assert_eq!(files(&dir.0, REPORT).count(), KEPT, "{:?}", reports(&dir));
+        assert!(!paths[0].exists(), "the oldest went, offered or not");
+        assert!(
+            !paths[0].with_extension(OFFERED).exists(),
+            "with what was offered of it"
+        );
         assert!(paths[1..].iter().all(|path| path.exists()), "the rest stay");
     }
 
@@ -487,18 +512,45 @@ mod tests {
     }
 
     #[test]
+    fn a_repeat_while_its_sheet_is_open_is_offered_again() {
+        let dir = Temp::new();
+        keep(&dir.0, &panic("a.rs:1:1", "x"), "").expect("kept");
+        let mut watch = Watch::at(Some(dir.0.clone()));
+        watch.due().expect("offered");
+        keep(&dir.0, &panic("a.rs:1:1", "x"), "").expect("kept");
+        watch.settle();
+        let again = Watch::at(Some(dir.0.clone())).due();
+        assert!(again.is_some_and(|text| text.contains("count: 2\n")));
+    }
+
+    #[test]
+    fn of_several_pending_the_newest_is_offered_and_closing_its_sheet_settles_them_all() {
+        let dir = Temp::new();
+        let older = keep(&dir.0, &panic("a.rs:1:1", "older"), "").expect("kept");
+        let file = fs::File::options().write(true).open(&older).expect("open");
+        file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .expect("dated");
+        keep(&dir.0, &panic("b.rs:1:1", "newer"), "").expect("kept");
+        let mut watch = Watch::at(Some(dir.0.clone()));
+        let offered = watch.due().expect("offered");
+        assert!(offered.contains("newer"), "{offered}");
+        watch.settle();
+        assert_eq!(Watch::at(Some(dir.0.clone())).due(), None);
+    }
+
+    #[test]
     fn a_missing_unreadable_or_corrupt_folder_offers_nothing() {
         let dir = Temp::new();
         assert_eq!(Watch::at(Some(dir.at("missing"))).due(), None);
         assert_eq!(Watch::at(None).due(), None);
         fs::write(dir.at("garbled.txt"), [0xff, 0xfe, 0x00]).expect("written");
-        fs::write(dir.at("other.txt"), "not a report\noffered: no\n").expect("written");
+        fs::write(dir.at("other.txt"), "not a report\ncount: 1\n").expect("written");
         assert_eq!(Watch::at(Some(dir.0.clone())).due(), None);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let locked = dir.at("locked.txt");
-            fs::write(&locked, format!("{TITLE}\ncount: 1\noffered: no\n")).expect("written");
+            fs::write(&locked, format!("{TITLE}\ncount: 1\n")).expect("written");
             fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("locked");
             assert_eq!(
                 Watch::at(Some(dir.0.clone())).due(),
