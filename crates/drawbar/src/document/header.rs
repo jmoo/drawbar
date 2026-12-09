@@ -297,7 +297,6 @@ pub(super) struct Facts<'a> {
 /// What the header's controls asked for this frame.
 #[derive(Default)]
 pub(super) struct Clicked {
-    pub revert: bool,
     pub export: bool,
     /// Whether the document is to be sent to a slot the user picks.
     pub pick: bool,
@@ -571,9 +570,8 @@ fn right(
     // A take's Detect and its limit have a row of their own, under this one.
     let loads_loud = facts.extras.limit.is_none() && loud(ui, entity, facts, stage, act);
 
-    // Right to left: Export is drawn first so that Revert sits to its left.
     let words = stage == Stage::Full;
-    let quiet_pill = |ui: &mut egui::Ui, glyph, label: &str, live| {
+    let quiet_pill = |ui: &mut egui::Ui, glyph, label: &str| {
         pill(
             ui,
             Pill {
@@ -588,7 +586,7 @@ fn right(
                     false => 5.0,
                 },
                 height: CONTROL,
-                live,
+                live: true,
             },
         )
     };
@@ -597,25 +595,17 @@ fn right(
             "the panel plays {} as the instrument holds it; nothing here is sent",
             place(class, at)
         );
-        act.load = quiet_pill(ui, Glyph::Keyboard, LOAD_ON_INSTRUMENT, true)
+        act.load = quiet_pill(ui, Glyph::Keyboard, LOAD_ON_INSTRUMENT)
             .on_hover_text(hint(LOAD_ON_INSTRUMENT, &why, words))
             .clicked()
             .then_some((class, at));
     }
-    act.export = quiet_pill(ui, Glyph::ArrowDownToLine, "Export…", true)
+    act.export = quiet_pill(ui, Glyph::ArrowDownToLine, "Export…")
         .on_hover_text(hint(
             "Export…",
             "a copy on this computer, under a name you pick",
             words,
         ))
-        .clicked();
-    let unsaved = entity.is_unsaved();
-    let why = match unsaved {
-        true => "back to the bytes it was last saved as",
-        false => "nothing has changed since it was saved",
-    };
-    act.revert = quiet_pill(ui, Glyph::RotateCcw, "Revert", unsaved)
-        .on_hover_text(hint("Revert", why, words))
         .clicked();
 
     if facts.faces.len() > 1 {

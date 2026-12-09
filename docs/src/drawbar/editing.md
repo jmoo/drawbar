@@ -20,7 +20,7 @@ Audio files have their own editors. See [sample instruments](samples.md),
    |---|---|
    | Change the library file | **File ▸ Save** |
    | Keep the new version as a separate file | **Export…** in the document header |
-   | Go back to the last save | **Revert** |
+   | Go back to the last save | **File ▸ Revert** |
 
 5. To hear the program on the keyboard, [sync it to a slot](sending.md#sync),
    then load that slot.

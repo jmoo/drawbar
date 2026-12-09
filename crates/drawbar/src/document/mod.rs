@@ -585,10 +585,6 @@ impl Document {
                 workspace.draft_from(crate::newproject::Making::Piano, files);
             }
         }
-        if act.revert {
-            self.revert(id, workspace, log);
-            return wants;
-        }
         // The take's cards in the dock ran earlier this frame.
         sets.append(&mut self.docked);
         if !sets.is_empty() {
@@ -2230,9 +2226,21 @@ mod tests {
                 assert!(has("Basic"), "{kind:?} in {dark}: {said:?}");
                 assert!(has("Advanced"), "{kind:?} in {dark}: {said:?}");
                 assert!(has("Send to…"), "the loud action: {said:?}");
-                assert!(has("Revert") && has("Export…"), "the quiet ones: {said:?}");
+                assert!(has("Export…"), "the quiet one: {said:?}");
             }
         }
+    }
+
+    /// An unsaved document's header has no Revert, whose arrow reads as Undo: File ▸
+    /// Revert reverts it.
+    #[test]
+    fn an_unsaved_documents_header_leaves_revert_to_the_file_menu() {
+        let mut open = Open::fresh(Fresh::Program);
+        open.set(&[("center_panel.organ_type", "Vox")]);
+        assert!(open.entity().is_unsaved());
+        let said = open.twice();
+        assert!(said.iter().any(|word| word == "Export…"), "{said:?}");
+        assert!(!said.iter().any(|word| word == "Revert"), "{said:?}");
     }
 
     /// The controls hold the right edge, and the words on the left wrap to a row below
@@ -2274,15 +2282,7 @@ mod tests {
         }
         // The controls, and the glyphs painted where their icons would load. The kind
         // glyph at the far left is the only glyph that is not a control.
-        const CONTROLS: [&str; 7] = [
-            "Send",
-            "Send to…",
-            "Save",
-            "Basic",
-            "Advanced",
-            "Revert",
-            "Export…",
-        ];
+        const CONTROLS: [&str; 6] = ["Send", "Send to…", "Save", "Basic", "Advanced", "Export…"];
         type Placed<'a> = Vec<&'a (String, egui::Rect)>;
         let (right, left): (Placed, Placed) = header.iter().partition(|(word, rect)| {
             CONTROLS.contains(&word.as_str()) || (word == "⚠" && rect.left() > 300.0)
@@ -3869,10 +3869,7 @@ mod tests {
                 == prep::read(&bytes).unwrap().samples
         );
 
-        // The header's Revert gives the file back as it was.
-        let said = open.painted(Vec::new());
-        open.frame(testing::click(testing::where_(&said, "Revert").center()));
-        open.frame(Vec::new());
+        open.act(vec![crate::browser::Act::Revert(open.id)]);
         assert!(open.entity().bytes == bytes, "reverted: the file as it was");
         assert!(!open.entity().is_unsaved());
     }
