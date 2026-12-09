@@ -8,7 +8,7 @@
 //! counts it.
 //!
 //! Only the hook writes a report. Beside it the UI thread keeps the count it offered, and
-//! a report is pending while its count is higher.
+//! a report is pending while its count differs.
 
 use std::fs;
 use std::io;
@@ -281,12 +281,13 @@ fn header<'a>(text: &'a str, name: &str) -> Option<&'a str> {
         .find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
 }
 
-/// A report whose count is higher than the count offered of it, none being 0.
+/// A report that can be offered whose count differs from the count offered of it, none
+/// being 0. A count below the one offered is a report made again after it went.
 struct Pending {
     at: std::time::SystemTime,
     path: PathBuf,
     count: u64,
-    text: String,
+    crash: Crash,
 }
 
 /// The reports in `dir` not yet offered at their count, newest first.
@@ -300,11 +301,11 @@ fn pending(dir: &Path) -> Vec<Pending> {
                 .ok()
                 .and_then(|offered| offered.trim().parse::<u64>().ok())
                 .unwrap_or(0);
-            (count > offered).then_some(Pending {
+            (count != offered).then_some(Pending {
                 at: modified(&path)?,
+                crash: offer(&text)?,
                 path,
                 count,
-                text,
             })
         })
         .collect();
@@ -350,7 +351,7 @@ impl Watch {
         }
         self.seen = Some(written);
         let pending = pending(self.dir.as_deref()?);
-        let newest = offer(&pending.first()?.text)?;
+        let newest = pending.first()?.crash.clone();
         self.showing = pending.into_iter().map(|p| (p.path, p.count)).collect();
         Some(newest)
     }
@@ -358,7 +359,7 @@ impl Watch {
     /// The sheet that offered the newest report closed, sent or not: every report pending
     /// when it opened is offered, at the count it had then.
     pub fn settle(&mut self) {
-        for (path, count) in self.showing.drain(..) {
+        for (path, count) in self.showing.drain(..).filter(|(path, _)| path.exists()) {
             let _ = replace(&path.with_extension(OFFERED), &count.to_string());
         }
     }
@@ -601,25 +602,63 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_unreadable_or_corrupt_folder_offers_nothing() {
+    fn a_report_pruned_while_its_sheet_is_open_is_offered_when_it_happens_again() {
+        let dir = Temp::new();
+        let x = panic("x.rs:1:1", "x");
+        let path = keep(&dir.0, &x, "").expect("kept");
+        let file = fs::File::options().write(true).open(&path).expect("open");
+        file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .expect("dated");
+        let mut watch = Watch::at(Some(dir.0.clone()));
+        watch.due().expect("x offered");
+        for n in 0..KEPT {
+            keep(&dir.0, &panic(&format!("b.rs:{n}:1"), "b"), "").expect("kept");
+        }
+        assert!(!path.exists(), "x went");
+        watch.settle();
+        keep(&dir.0, &x, "").expect("kept again");
+        let again = Watch::at(Some(dir.0.clone())).due().expect("offered");
+        assert!(
+            again.report.contains("location: x.rs:1:1"),
+            "{}",
+            again.report
+        );
+    }
+
+    #[test]
+    fn a_newest_report_that_cannot_be_offered_leaves_the_next_offered() {
+        let dir = Temp::new();
+        let older = keep(&dir.0, &panic("a.rs:1:1", "older"), "").expect("kept");
+        let file = fs::File::options().write(true).open(&older).expect("open");
+        file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .expect("dated");
+        fs::write(dir.at("cut.txt"), format!("{TITLE}\ncount: 1\n")).expect("written");
+        fs::write(dir.at("other.txt"), "not a report\ncount: 1\n").expect("written");
+        fs::write(dir.at("garbled.txt"), [0xff, 0xfe, 0x00]).expect("written");
+        let offered = Watch::at(Some(dir.0.clone())).due().expect("offered");
+        assert!(offered.report.contains("older"), "{}", offered.report);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_report_leaves_the_next_offered() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Temp::new();
+        let older = keep(&dir.0, &panic("a.rs:1:1", "older"), "").expect("kept");
+        let file = fs::File::options().write(true).open(&older).expect("open");
+        file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .expect("dated");
+        let locked = keep(&dir.0, &panic("b.rs:1:1", "locked"), "").expect("kept");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("locked");
+        let offered = Watch::at(Some(dir.0.clone())).due().expect("offered");
+        assert!(offered.report.contains("older"), "{}", offered.report);
+    }
+
+    #[test]
+    fn a_missing_folder_or_one_that_is_a_file_offers_nothing() {
         let dir = Temp::new();
         assert_eq!(Watch::at(Some(dir.at("missing"))).due(), None);
         assert_eq!(Watch::at(None).due(), None);
-        fs::write(dir.at("garbled.txt"), [0xff, 0xfe, 0x00]).expect("written");
-        fs::write(dir.at("other.txt"), "not a report\ncount: 1\n").expect("written");
-        assert_eq!(Watch::at(Some(dir.0.clone())).due(), None);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let locked = dir.at("locked.txt");
-            fs::write(&locked, format!("{TITLE}\ncount: 1\n")).expect("written");
-            fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("locked");
-            assert_eq!(
-                Watch::at(Some(dir.0.clone())).due(),
-                None,
-                "an unreadable report"
-            );
-        }
         let file = dir.at("file");
         fs::write(&file, "").expect("written");
         assert_eq!(Watch::at(Some(file.clone())).due(), None);
