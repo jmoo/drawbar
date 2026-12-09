@@ -68,6 +68,9 @@ pub enum Command {
     Sync,
     Unqueue,
     Guide,
+    /// Open the guide's page on installing the desktop app.
+    #[cfg(target_arch = "wasm32")]
+    DesktopApp,
     WhatsNew,
     Welcome,
     ReportProblem,
@@ -159,6 +162,8 @@ pub fn label(command: Command) -> String {
         Command::Sync => "Sync…",
         Command::Unqueue => "Leave out of Sync",
         Command::Guide => "User guide",
+        #[cfg(target_arch = "wasm32")]
+        Command::DesktopApp => "Get the desktop app",
         Command::WhatsNew => "What's new",
         Command::Welcome => "Welcome",
         Command::ReportProblem => "Report a problem…",
@@ -268,14 +273,16 @@ pub fn menus(platform: Platform) -> Vec<Menu> {
                 .collect(),
         ),
     ];
-    let mut help = vec![
-        Do(C::Guide),
+    let mut help = vec![Do(C::Guide)];
+    #[cfg(target_arch = "wasm32")]
+    help.push(Do(C::DesktopApp));
+    help.extend([
         Do(C::WhatsNew),
         Do(C::Welcome),
         Rule,
         Do(C::ReportProblem),
         Do(C::SendFeedback),
-    ];
+    ]);
     // The desktop sends no usage counts, so it has no switch for them.
     #[cfg(target_arch = "wasm32")]
     help.push(Do(C::ShareUsage));
@@ -542,6 +549,8 @@ impl DrawbarApp {
             | Command::Welcome
             | Command::CopyLog
             | Command::About => plain,
+            #[cfg(target_arch = "wasm32")]
+            Command::DesktopApp => plain,
             Command::PickLibrary => match crate::libraries::picking() {
                 Picking::On => plain,
                 Picking::TurnedOff => Offer {
@@ -820,6 +829,11 @@ impl DrawbarApp {
             Command::Sync => acts.push(Act::Sync(None)),
             Command::Unqueue => acts.extend(self.queued_picks().into_iter().map(Act::Unqueue)),
             Command::Guide => ctx.open_url(egui::OpenUrl::new_tab(crate::shell::GUIDE)),
+            #[cfg(target_arch = "wasm32")]
+            Command::DesktopApp => ctx.open_url(egui::OpenUrl::new_tab(format!(
+                "{}getting-started/install.html#on-the-desktop",
+                crate::shell::GUIDE
+            ))),
             Command::WhatsNew => self.whats_new(ctx),
             Command::Welcome => self.splash.open_welcome(),
             Command::ReportProblem => {
