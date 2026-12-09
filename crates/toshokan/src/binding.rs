@@ -628,6 +628,56 @@ fn walk<'a>(layout: Rc<Layout>, dir: RelPath, scan: Scan) -> flow::Fallible<'a, 
     })
 }
 
+/// The directories at any depth under each of `trees` that hold nothing, as
+/// listing them now finds them; none under a tree a listing of which fails. An
+/// entry the layout does not hold counts as something. Requests only
+/// [`crate::Io::ListStat`], one per directory.
+pub(crate) fn empty_dirs<'a>(
+    layout: &Layout,
+    trees: Vec<RelPath>,
+) -> flow::Fallible<'a, BTreeSet<RelPath>> {
+    let layout = Rc::new(layout.clone());
+    fold(
+        trees.into_iter(),
+        BTreeSet::new(),
+        move |mut empty, tree| {
+            holding(Rc::clone(&layout), tree).then(move |listed| {
+                if let Ok((_, found)) = listed {
+                    empty.extend(found);
+                }
+                ok(empty)
+            })
+        },
+    )
+}
+
+/// Whether `dir` holds anything, and the directories under it that hold nothing.
+fn holding<'a>(layout: Rc<Layout>, dir: RelPath) -> flow::Fallible<'a, (bool, Vec<RelPath>)> {
+    flow::list_stat(Root::Folder, &dir).and_then(move |entries| {
+        let found = (false, Vec::new());
+        fold(
+            entries.into_iter(),
+            found,
+            move |(held, mut empty), (name, meta)| {
+                let path = dir.join(&name).expect("a listed name is one component");
+                match meta.kind {
+                    _ if !layout.holds(&path) => ok((true, empty)),
+                    Kind::File => ok((true, empty)),
+                    Kind::Directory => {
+                        holding(Rc::clone(&layout), path.clone()).map_ok(move |(holds, under)| {
+                            if !holds {
+                                empty.push(path);
+                            }
+                            empty.extend(under);
+                            (held || holds, empty)
+                        })
+                    }
+                }
+            },
+        )
+    })
+}
+
 /// `scan` with the file `meta` describes at `path`; unchanged unless it is a file.
 fn found(mut scan: Scan, path: RelPath, meta: Meta) -> Scan {
     if meta.kind == Kind::File {

@@ -594,7 +594,13 @@ impl Orphaned<'_> {
                     .collect();
             }
             Settlement::RolledBack => {
-                for step in steps[..progress.done].iter().rev() {
+                // Directory steps do not count toward progress, so a removal after the
+                // last move done may have run: its directory is made again.
+                let removed = steps[progress.done..]
+                    .iter()
+                    .rev()
+                    .filter(|step| matches!(step, EffectStep::RemoveDir { .. }));
+                for step in removed.chain(steps[..progress.done].iter().rev()) {
                     self.undo(step)?;
                 }
             }

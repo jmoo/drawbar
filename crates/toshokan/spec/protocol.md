@@ -465,8 +465,9 @@ and a `file` op for each entity whose file it moves; the files under it no
 entity is bound to have no facts, and it logs no `path` op for them. A commit
 reports each tree it moved, and each directory it was to remove that the
 folder still holds: moving file by file, it moves only the files the last scan
-listed, and a file put there since keeps its directory. Undo moves the tree back
-as a tree move of its own, with a precondition on the identity of each entity's
+listed, and a file put there since keeps its directory. It logs no `dir` op for
+the directories it makes or removes, as a single `rename` would not. Undo moves
+the tree back as a tree move of its own, with a precondition on the identity of each entity's
 file the move carried, in place of renaming each file back: a single `rename`
 where directories rename, file by file elsewhere, which then removes each
 directory under `to`, and `to`, left holding nothing. A file no entity is bound
@@ -540,8 +541,9 @@ A save over a file is `to_trash` then `place`; a save where nothing is, `place`;
 a trash, `to_trash`; a rename, `rename`, refused when something is at the
 destination; restoring a trash item over a file, `to_trash` then `from_trash`. A
 directory moves by one `rename` where the backend renames directories, otherwise
-by a `make_dir` of its new name, one `rename` per file the last scan saw, then
-`remove_dir` deepest first. A
+by a `make_dir` of its new name and of each directory under it that holds nothing
+when the commit lists the tree, one `rename` per file the last scan saw, then
+`remove_dir` of each directory it emptied and of its old name, deepest first. A
 `to_trash` whose path holds nothing when it runs is skipped, as there is nothing to
 keep, and a `place` or `rename` makes the directories its destination needs, so a
 save into a folder removed meanwhile makes it again.
@@ -738,8 +740,8 @@ the user, as an intent of its own: to finish, it carries out the remaining steps
 a `to_trash` whose path holds nothing, and logs the facts the record planned and
 its file ops with the record's `replaces`; to
 roll back, it reverses the done ones, skipping a file it would trash that is not
-there; to dismiss, it changes no file. Finishing or rolling back is refused, and
-changes nothing, where a step would move what the folder no longer holds.
+there, and makes again each directory a later step removes; to dismiss, it
+changes no file. Finishing or rolling back is refused, and changes nothing, where a step would move what the folder no longer holds.
 Finishing checks each `to_trash` source the folder holds against its `held`
 contents as a precondition, and is refused where it holds anything else; so is
 finishing or rolling back a step that puts a file where the folder holds one no
