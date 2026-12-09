@@ -468,7 +468,7 @@ pub fn library_items(
         Picking::Absent => {}
     }
     if offers_recent(folders) {
-        menu::button(ui, crate::menu::RECENT, |ui| {
+        menu::list_button(ui, crate::menu::RECENT, |ui| {
             for library in &folders.libraries {
                 if marked(ui, &library.name, library.open) {
                     acts.extend(recent(folders, library));
@@ -2062,6 +2062,54 @@ mod tests {
         let said = words(&output);
         let hint = crate::libraries::TURNED_OFF;
         assert!(said.iter().any(|word| word == hint), "{said:?}");
+    }
+
+    /// The sidebar's Open recent, with more libraries than the window has room for,
+    /// scrolls to its last library.
+    #[test]
+    fn a_long_open_recent_in_the_sidebar_scrolls_to_its_last_library() {
+        let ctx = context();
+        let mut folders = Folders::default();
+        folders.libraries = (0..40)
+            .map(|n| crate::folders::Library {
+                root: format!("library {n:02}").into(),
+                name: format!("Library {n:02}"),
+                open: n == 0,
+            })
+            .collect();
+        let screen = egui::vec2(800.0, 400.0);
+        let frame = |events: Vec<egui::Event>| {
+            let mut acts = Vec::new();
+            let output = testing::run(&ctx, testing::screen(screen, events), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    library_items(ui, &folders, Picking::Absent, &mut acts);
+                });
+            });
+            testing::painted(&output)
+                .into_iter()
+                .filter(|word| word.clip.intersects(word.rect))
+                .collect::<Vec<_>>()
+        };
+        let recent = testing::where_(&frame(Vec::new()), crate::menu::RECENT).center();
+        frame(testing::click(recent));
+        let said = (0..3).fold(Vec::new(), |_, _| frame(Vec::new()));
+        let first = testing::where_(&said, "Library 01");
+        assert!(
+            !said.iter().any(|word| word.text == "Library 39"),
+            "all 40 fit"
+        );
+
+        frame(vec![
+            egui::Event::PointerMoved(first.center()),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -10_000.0),
+                modifiers: egui::Modifiers::default(),
+            },
+        ]);
+        let said = (0..10).fold(Vec::new(), |_, _| frame(Vec::new()));
+        let last = testing::where_(&said, "Library 39");
+        assert!(last.bottom() <= screen.y, "{last:?} is past the window");
     }
 
     /// ⚠️ A row shows the sound's name without its format tag. The name the workspace

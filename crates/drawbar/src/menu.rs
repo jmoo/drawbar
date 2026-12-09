@@ -1148,6 +1148,13 @@ pub(crate) fn list_button<'a>(
     }
 }
 
+/// `anchor`'s menu, whose lines are a [`scrolled`] list.
+pub(crate) fn list_popup(anchor: &egui::Response, contents: impl FnOnce(&mut egui::Ui)) {
+    egui::Popup::menu(anchor)
+        .close_behavior(lists_close())
+        .show(|ui| scrolled(ui, contents));
+}
+
 /// The config of a menu holding a [`scrolled`] list.
 fn lists(ui: &egui::Ui) -> egui::containers::menu::MenuConfig {
     egui::containers::menu::MenuConfig::find(ui).close_behavior(lists_close())
