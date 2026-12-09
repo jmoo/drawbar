@@ -24,7 +24,10 @@ and an email address if you give one. You decide whether to include recent
 errors, details of the build and connected instrument, and an activity log
 that names your files. A problem report starts with all three attachments
 selected. Feedback starts with none. Review the preview before sending.
-The form works even when usage sharing is off. This guide's
+After a crash, the desktop app keeps a crash report in its own data folder,
+never in your library, and offers it as a further attachment. It holds the
+error, where in drawbar's code it happened, and the newest activity log
+entries. The form works even when usage sharing is off. This guide's
 [feedback form](feedback.md) sends what you write, an email address if you give
 one, and a note that it came from the guide.
 

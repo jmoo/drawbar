@@ -5989,6 +5989,34 @@ fn a_library_that_stops_answering_is_asked_about_and_let_go() {
 }
 
 #[test]
+fn a_library_whose_thread_panics_leaves_a_report_naming_where_that_is_offered() {
+    let reports = Temp::new();
+    crate::crash::keep_here(Some(reports.0.clone()));
+    let root = Temp::new();
+    let mut session = Session::open(&root);
+    session.store.fault(Fault::Trap);
+    session.store.rescan();
+    for _ in 0..1000 {
+        if session.store.stopped().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    crate::crash::keep_here(None);
+    assert!(session.store.stopped().is_some(), "the thread stopped");
+    let offered = crate::crash::Watch::at(Some(reports.0.clone())).due();
+    let offered = offered.expect("a report is offered");
+    assert!(
+        offered.contains("location: drawbar/src/store/native.rs:"),
+        "{offered}"
+    );
+    assert!(
+        offered.contains("the library's thread was made to fault"),
+        "{offered}"
+    );
+}
+
+#[test]
 fn a_library_whose_thread_stops_says_so_and_is_let_go() {
     let root = Temp::new();
     let mut session = Session::open(&root);

@@ -35,11 +35,12 @@ const LONGEST: usize = 5_000;
 const CONTACT: usize = 200;
 
 /// The most entries of the activity log a report carries.
-const ENTRIES: usize = 200;
+pub(crate) const ENTRIES: usize = 200;
 
 /// The most of the activity log a report carries, newest kept, in characters. Held under
-/// the collector's limit for the field, `log` in `js/telemetry/src/check.js`.
-const LOG: usize = 60_000;
+/// the collector's limit for the field, `log` in `js/telemetry/src/check.js`, with a crash
+/// report ahead of it.
+pub(crate) const LOG: usize = 60_000;
 
 /// How long to wait before trying again once a send found no one, in seconds.
 const RETRY: f64 = 15.0;
@@ -119,12 +120,15 @@ pub struct Report {
     with_faults: bool,
     with_build: bool,
     with_log: bool,
+    with_crash: bool,
     /// Whether the reader has changed an attachment, after which a change of kind leaves
     /// them as they are.
     handpicked: bool,
     /// What went wrong recently and what this build is, read when the sheet opens.
     faults: Vec<String>,
     build: String,
+    /// The crash report it offers, which goes ahead of the activity log.
+    crash: Option<String>,
     /// What Send took, which every retry sends again unchanged, so the report the
     /// collector keeps under [`Report::id`] is the one the reader sent. Thawed by a
     /// refusal, since nothing was kept.
@@ -153,9 +157,19 @@ impl Report {
             handpicked: false,
             faults: telemetry::recent(),
             build: build_lines(device, workspace, store),
+            crash: None,
+            with_crash: false,
             frozen: None,
             state: State::Drafting,
         }
+    }
+
+    /// This sheet, offering `crash` checked.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn with_crash(mut self, crash: String) -> Report {
+        self.crash = Some(crash);
+        self.with_crash = true;
+        self
     }
 
     fn send(&mut self, ctx: &egui::Context, log: &Log) {
@@ -214,8 +228,16 @@ impl Report {
                 &attached(self.with_faults, &self.faults.join("\n")),
             ),
             ("build", &attached(self.with_build, &self.build)),
-            ("log", &attached(self.with_log, tail)),
+            ("log", &self.log(tail)),
         ])
+    }
+
+    /// The crash report and the activity log's `tail`, as far as each is attached.
+    fn log(&self, tail: &str) -> String {
+        let crash = self.crash.as_deref().filter(|_| self.with_crash);
+        let tail = self.with_log.then_some(tail);
+        let parts: Vec<&str> = [crash, tail].into_iter().flatten().collect();
+        parts.join("\n\n")
     }
 
     /// The body to send: the one already frozen, or this one, frozen now.
@@ -360,6 +382,9 @@ impl Report {
                 )
                 .changed();
             self.handpicked |= picked;
+            if self.crash.is_some() {
+                ui.checkbox(&mut self.with_crash, "The crash report");
+            }
         });
         egui::CollapsingHeader::new("What will be sent")
             .id_salt("report-preview")
@@ -430,8 +455,9 @@ impl Report {
                 self.build
             ));
         }
-        if self.with_log {
-            out.push_str(&format!("\n{tail}"));
+        let log = self.log(&tail);
+        if !log.is_empty() {
+            out.push_str(&format!("\n{log}"));
         }
         out
     }
@@ -513,7 +539,7 @@ fn files(workspace: &Workspace, store: Option<&Store>) -> String {
 
 /// The last `most` characters of `text`, starting on a line of its own where one is
 /// in reach.
-fn newest(text: &str, most: usize) -> String {
+pub(crate) fn newest(text: &str, most: usize) -> String {
     let skip = text.chars().count().saturating_sub(most);
     if skip == 0 {
         return text.to_string();
@@ -653,6 +679,21 @@ mod tests {
     }
 
     #[test]
+    fn a_crash_report_goes_ahead_of_the_log_and_shows_until_it_is_unchecked() {
+        let mut report = report(State::Drafting).with_crash("location: a.rs:1:2".to_string());
+        let log = Log::default();
+        let body = report.body(&electro(), "connected");
+        assert!(
+            body.contains("\"log\":\"location: a.rs:1:2\\n\\nconnected\""),
+            "{body}"
+        );
+        assert!(report.preview(&log).contains("location: a.rs:1:2"));
+        report.with_crash = false;
+        assert!(!report.body(&electro(), "").contains("a.rs:1:2"));
+        assert!(!report.preview(&log).contains("a.rs:1:2"));
+    }
+
+    #[test]
     fn a_refusal_thaws_the_body_since_nothing_was_kept() {
         let mut report = report(sending(Some(Err(Undelivered::Refused(413)))));
         report.frozen = Some(Frozen {
@@ -700,6 +741,8 @@ mod tests {
             handpicked: false,
             faults: vec!["put: transport".to_string()],
             build: "Version: 0.10.0\n".to_string(),
+            crash: None,
+            with_crash: false,
             frozen: None,
             state,
         }

@@ -178,6 +178,8 @@ pub struct DrawbarApp {
     pub(crate) about: bool,
     /// The report sheet while it is showing. Not kept between sessions.
     pub(crate) report: Option<crate::report::Report>,
+    #[cfg(not(target_arch = "wasm32"))]
+    crashes: crate::crash::Watch,
     /// Where this build runs, and who draws the window's frame on this run.
     pub(crate) platform: Platform,
     pub(crate) chrome: crate::platform::Frame,
@@ -310,6 +312,8 @@ impl DrawbarApp {
             splash: crate::splash::Splash::new(&cc.egui_ctx),
             about: false,
             report: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            crashes: crate::crash::Watch::installed(),
             platform: Platform::current(),
             chrome: crate::platform::Frame::of(Platform::current()),
             #[cfg(target_os = "macos")]
@@ -927,6 +931,23 @@ impl DrawbarApp {
         self.switch_library(ctx, crate::store::Root::Private);
     }
 
+    /// Offer the report of a crash, last time or just now, while no report sheet is open.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn offer_crash(&mut self) {
+        self.crashes.share(&self.log);
+        if self.report.is_some() {
+            return;
+        }
+        let Some(crash) = self.crashes.due() else {
+            return;
+        };
+        self.log
+            .trouble("drawbar ran into a bug and kept a report of it.");
+        let report =
+            crate::report::Report::problem(&self.device, &self.workspace, self.store.as_ref());
+        self.report = Some(report.with_crash(crash));
+    }
+
     /// Put the library just opened first among the recent ones.
     #[cfg(not(target_arch = "wasm32"))]
     fn opened(&mut self) {
@@ -1264,7 +1285,13 @@ impl eframe::App for DrawbarApp {
                 self.store.as_ref(),
             ));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.offer_crash();
         crate::report::dialog(ctx, &mut self.report, &self.log);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.report.is_none() {
+            self.crashes.settle();
+        }
 
         // Before the panels, so an editor open this frame still has focus when Escape is
         // handled. An overlay takes Escape for itself: the activity log, the zoom popover,

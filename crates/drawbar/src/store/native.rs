@@ -225,7 +225,13 @@ impl Backend {
         let queued = Arc::new(AtomicUsize::new(0));
         #[cfg(test)]
         let left = queued.clone();
+        #[cfg(test)]
+        let reports = crate::crash::here();
         let worker = std::thread::spawn(move || {
+            #[cfg(test)]
+            if let Some(reports) = reports {
+                crate::crash::keep_here(Some(reports));
+            }
             // toshokan's library stays on the thread that opened it. A look at the folder
             // that hangs is a command that shows no life.
             living.run(true);
