@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use drawbar_format::accept::{self, Slot};
 use drawbar_format::cbin::{Cbin, Generation, Header};
+use drawbar_format::formats::nsmp::{self, codec::Layout};
 use drawbar_format::formats::{ne5, ns2, ns3, ns4, nsmpproj};
 use drawbar_format::{Entity, OrganPreset, PianoPreset, Program, Synth};
 use drawbar_usb::{Location, ObjectClass};
@@ -1165,20 +1166,16 @@ impl LocalEntity {
         self.saved.print()
     }
 
-    /// A sample instrument's generation, `v2`, `v3` or `v4`, as
-    /// [`drawbar_format::Sample::generation`] spells it, from its decode, the index of the
-    /// file it rests in, or what a read of it found.
+    /// A sample instrument's generation, `v2`, `v3` or `v4`, as [`Layout::generation`]
+    /// spells it, from the header of the file it rests in or of its bytes, decoded or
+    /// not, or as a read of it found. `None` for a content version no generation claims.
     pub fn generation(&self) -> Option<&'static str> {
-        match (self.entity.as_deref(), self.rests(), self.remembered()) {
-            (Some(Entity::Sample(sample)), _, _) => Some(sample.generation()),
-            (Some(_), _, _) => None,
-            (None, Some(file), _) => match &file.index {
-                ondisk::Index::Sample(index) => Some(index.outline().generation()),
-                ondisk::Index::Piano(_) => None,
-            },
-            (None, None, Some(known)) => known.generation,
-            (None, None, None) => None,
-        }
+        let layout = match (self.rests(), self.remembered()) {
+            (Some(file), _) => nsmp::layout_of(file.index.header()),
+            (None, Some(known)) => return known.generation,
+            (None, None) => nsmp::layout_of(&Header::from_prefix(&self.bytes).ok()?),
+        };
+        layout.map(Layout::generation)
     }
 
     /// The format tag, from the decode if there is one and from the container otherwise.
@@ -6788,6 +6785,52 @@ mod tests {
                 "{what}: (unread, rests, unsaved, reading, size, slot, held whole)"
             );
         }
+    }
+
+    /// ⚠️ A send is refused by generation, and bytes can be sent before their decode has
+    /// finished, so the header answers until the decode does.
+    #[test]
+    fn a_samples_generation_is_known_before_its_decode_finishes() {
+        let v4 = include_bytes!("../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp4");
+        let (mut workspace, mut log) = restored(Content::unread(v4.len() as u64), None);
+        assert_eq!(workspace.get(1).unwrap().generation(), None, "unread");
+
+        workspace.took(1, Some(v4.to_vec()), None);
+        let read = workspace.get(1).unwrap();
+        assert!(read.reading(), "not decoded yet");
+        assert_eq!(read.generation(), Some("v4"));
+
+        workspace.settle_files(&mut log);
+        assert_eq!(workspace.get(1).unwrap().generation(), Some("v4"));
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_sample_resting_in_its_file_names_its_generation() {
+        let v4 = include_bytes!("../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp4");
+        let dir = crate::testing::Temp::new();
+        let file = crate::testing::on_disk(&dir, "Pad.nsmp4", v4);
+        let mut workspace = Workspace::new(egui::Context::default());
+        let id = crate::testing::rest_unchecked(&mut workspace, "Pad.nsmp4", file);
+        let resting = workspace.get(id).unwrap();
+        assert!(resting.rests().is_some(), "it rests in its file");
+        assert_eq!(resting.bytes.len(), 0, "no bytes held");
+        assert_eq!(resting.generation(), Some("v4"));
+    }
+
+    #[test]
+    fn a_sample_past_the_known_generations_is_not_called_v4() {
+        let mut bytes =
+            include_bytes!("../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp4").to_vec();
+        bytes[0x14..0x18].copy_from_slice(&nsmp::codec::V5_FROM_VERSION.to_le_bytes());
+        let (mut workspace, mut log) = restored(Content::unread(bytes.len() as u64), None);
+
+        workspace.took(1, Some(bytes), None);
+        assert_eq!(workspace.get(1).unwrap().generation(), None, "undecoded");
+        workspace.settle_files(&mut log);
+        let decoded = workspace.get(1).unwrap();
+        assert!(matches!(decoded.entity.as_deref(), Some(Entity::Sample(_))));
+        assert_eq!(decoded.generation(), None);
     }
 
     #[test]

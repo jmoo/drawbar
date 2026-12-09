@@ -13,7 +13,7 @@ use eframe::egui;
 
 use crate::app::{accent, caption, tint, ui as ui_text, warn};
 use crate::browser::{cell_ink, Act, Browser, Held, Item, Kind, Onto};
-use crate::device::{occupancy, read_only, Device};
+use crate::device::{read_only, Device};
 use crate::icon::{painted, Glyph};
 use crate::panel::{
     cut, list_width, row_ink, tonal_button, view_header, Track, GAP, GLYPH, PAD, ROW_INSET,
@@ -103,7 +103,6 @@ const SMALL: f32 = 12.0;
 const NAME: f32 = 13.0;
 const TEXT: f32 = 12.0;
 const MONO: f32 = 11.5;
-const READOUT: f32 = 10.5;
 
 /// The gap between two columns of a list.
 const LIST_GAP: f32 = 12.0;
@@ -193,16 +192,7 @@ impl Keyboard {
         else {
             return nothing(ui, "Nothing read yet.");
         };
-        let held = slots.iter().filter(|slot| slot.is_some()).count();
-        let incoming = (0..slots.len())
-            .filter(|index| {
-                queue
-                    .waiting(class, Location::from_user(bank, *index as u32 + 1))
-                    .is_some()
-            })
-            .count();
-        let said = sentence(held, slots.len(), incoming);
-        if let Some(picked) = bank_row(ui, bank, &banks, &said) {
+        if let Some(picked) = bank_row(ui, bank, &banks) {
             self.banks.insert(class, picked);
         }
 
@@ -331,16 +321,6 @@ fn ago(seconds: f64) -> String {
 /// button reads it again.
 fn switcher(ui: &mut egui::Ui, device: &Device, on: ObjectClass, acts: &mut Vec<Act>) {
     let classes = device.state.classes();
-    let rooms: Vec<Option<String>> = classes
-        .iter()
-        .map(|class| {
-            occupancy(
-                *class,
-                &device.state.inventory,
-                device.state.allocation_unit(*class),
-            )
-        })
-        .collect();
     let canvas = crate::app::canvas(ui.visuals());
     band(ui, |ui| {
         egui::Frame::new()
@@ -350,17 +330,11 @@ fn switcher(ui: &mut egui::Ui, device: &Device, on: ObjectClass, acts: &mut Vec<
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::splat(TRACK_GAP);
-                    for (class, room) in classes.iter().zip(&rooms) {
-                        let picked = segment(
-                            ui,
-                            Kind::from_class(*class).glyph(),
-                            device.state.folder_name(*class),
-                            room.as_deref(),
-                            *class == on,
-                        )
-                        .clicked();
-                        if picked {
-                            acts.push(Act::ShowClass(*class));
+                    for class in classes {
+                        let glyph = Kind::from_class(class).glyph();
+                        let word = device.state.folder_name(class);
+                        if segment(ui, glyph, word, class == on).clicked() {
+                            acts.push(Act::ShowClass(class));
                         }
                     }
                 });
@@ -368,15 +342,9 @@ fn switcher(ui: &mut egui::Ui, device: &Device, on: ObjectClass, acts: &mut Vec<
     });
 }
 
-/// One segment of the switcher: a glyph, a word, and an optional monospace readout after
-/// it. The shown folder's segment is raised off the track.
-fn segment(
-    ui: &mut egui::Ui,
-    glyph: Glyph,
-    word: &str,
-    readout: Option<&str>,
-    on: bool,
-) -> egui::Response {
+/// One segment of the switcher: a glyph and a word. The shown folder's segment is raised
+/// off the track.
+fn segment(ui: &mut egui::Ui, glyph: Glyph, word: &str, on: bool) -> egui::Response {
     let visuals = ui.visuals().clone();
     let painter = ui.painter().clone();
     let word = painter.layout_no_wrap(
@@ -384,15 +352,7 @@ fn segment(
         ui_text().resolve(ui.style()),
         egui::Color32::PLACEHOLDER,
     );
-    let readout = readout.map(|held| {
-        painter.layout_no_wrap(
-            held.to_string(),
-            egui::FontId::monospace(READOUT),
-            egui::Color32::PLACEHOLDER,
-        )
-    });
-    let counted = readout.as_ref().map_or(0.0, |held| GAP + held.size().x);
-    let width = SEGMENT_PAD + GLYPH + GAP + word.size().x + counted + SEGMENT_PAD;
+    let width = SEGMENT_PAD + GLYPH + GAP + word.size().x + SEGMENT_PAD;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, SEGMENT), egui::Sense::click());
 
     let ink = match (on, response.hovered()) {
@@ -421,28 +381,16 @@ fn segment(
         ink,
     );
     x += GLYPH + GAP;
-    let word_width = word.size().x;
     painter.galley(
         egui::pos2(x, rect.center().y - word.size().y / 2.0),
         word,
         ink,
     );
-    if let Some(readout) = readout {
-        painter.galley(
-            egui::pos2(
-                x + word_width + GAP,
-                rect.center().y - readout.size().y / 2.0,
-            ),
-            readout,
-            ink.gamma_multiply(0.75),
-        );
-    }
     response
 }
 
-/// The bank row: the folder's banks, and what the shown one holds. Returns the bank
-/// clicked, if any.
-fn bank_row(ui: &mut egui::Ui, on: u32, banks: &[u32], said: &str) -> Option<u32> {
+/// The bank row: the folder's banks. Returns the bank clicked, if any.
+fn bank_row(ui: &mut egui::Ui, on: u32, banks: &[u32]) -> Option<u32> {
     let mut picked = None;
     band(ui, |ui| {
         let quiet = caption(ui.visuals());
@@ -455,7 +403,6 @@ fn bank_row(ui: &mut egui::Ui, on: u32, banks: &[u32], said: &str) -> Option<u32
                 }
             }
         });
-        ui.label(egui::RichText::new(said).size(TEXT).color(quiet));
     });
     picked
 }
@@ -491,15 +438,6 @@ fn square(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
         egui::Color32::PLACEHOLDER,
     );
     response
-}
-
-/// What a bank holds and what is queued for it.
-pub fn sentence(held: usize, slots: usize, incoming: usize) -> String {
-    let said = format!("{held} of {slots} slots hold something");
-    match incoming {
-        0 => said,
-        n => format!("{said} · {n} incoming"),
-    }
 }
 
 /// A map slot's state: what it holds, and what is about to happen to it.
@@ -687,19 +625,6 @@ fn list(
     if banks.is_empty() {
         return nothing(ui, "Nothing read yet.");
     }
-    // A library partition fills by bytes, not slots, so its free space decides whether
-    // the next send fits.
-    if let Some(held) = class
-        .is_library()
-        .then(|| room::meter(class, &device.state, queue, workspace))
-        .flatten()
-    {
-        egui::TopBottomPanel::bottom("keyboard_room")
-            .resizable(false)
-            .frame(egui::Frame::new())
-            .show_inside(ui, |ui| boxed(ui, |ui| meter(ui, class, device, held)));
-    }
-
     let slots: Vec<(Location, Option<&ProgramInfo>)> = banks
         .iter()
         .flat_map(|bank| {
@@ -922,40 +847,6 @@ fn played_by(name: &str, workspace: &Workspace) -> Option<String> {
     (!played.is_empty()).then(|| played.join(", "))
 }
 
-/// A library partition's meter: how full it is, and how much space is left.
-fn meter(ui: &mut egui::Ui, class: ObjectClass, device: &Device, held: room::Meter) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = GAP;
-        let unit = device.state.allocation_unit(class);
-        if let Some(room) = occupancy(class, &device.state.inventory, unit) {
-            ui.label(egui::RichText::new(room).monospace().size(MONO));
-        }
-        if let Some(free) = room::free_space(class, &device.state) {
-            ui.label(egui::RichText::new(free).text_style(ui_text()).weak());
-        }
-    });
-    room::bar(ui, held);
-}
-
-/// A box of its own under a list, padded like the bands above it.
-fn boxed<R>(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::Frame::new()
-        .fill(ui.visuals().window_fill)
-        .corner_radius(CARD_RADIUS)
-        .inner_margin(12)
-        .outer_margin(egui::Margin {
-            left: VIEW_PAD as i8,
-            right: VIEW_PAD as i8,
-            top: 12,
-            bottom: 14,
-        })
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 5.0;
-            contents(ui)
-        })
-        .inner
-}
-
 /// The full description of a slot, shown on hover.
 fn hint(view: &View, at: Location, info: Option<&ProgramInfo>, state: State) -> String {
     let where_ = place(view.class, at);
@@ -1016,7 +907,7 @@ fn gestures(
         browser.pick(ui, item, view.list);
     }
     if name.is_some() {
-        response.clone().context_menu(|ui| {
+        crate::menu::context(response, |ui| {
             browser.menu(ui, item, view.workspace, view.device, view.queue, acts)
         });
     }
@@ -1211,6 +1102,44 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_switcher_names_each_folder_without_how_full_it_is() {
+        let mut bench = bench();
+        let mut keyboard = Keyboard::default();
+        bench.tabs.show(Spot::Keyboard);
+        bench.tabs.keyboard_on(ObjectClass::Program);
+        let room =
+            crate::device::occupancy(ObjectClass::Sample, &bench.device.state.inventory, None);
+        assert_eq!(room.as_deref(), Some("84 items"));
+
+        let said = testing::words(&draw(900.0, Vec::new(), &mut keyboard, &mut bench));
+        assert!(said.contains(&"Samples".to_string()), "{said:?}");
+        assert!(!said.contains(&"84 items".to_string()), "{said:?}");
+    }
+
+    #[test]
+    fn a_library_folder_lists_what_it_holds_without_how_full_it_is() {
+        let mut bench = bench();
+        let mut keyboard = Keyboard::default();
+        bench.tabs.show(Spot::Keyboard);
+        bench.tabs.keyboard_on(ObjectClass::Sample);
+        let Bench {
+            device,
+            queue,
+            workspace,
+            ..
+        } = &bench;
+        let metered = room::meter(ObjectClass::Sample, &device.state, queue, workspace);
+        assert!(metered.is_some(), "the Room card has a meter to draw");
+
+        let said = testing::words(&draw(900.0, Vec::new(), &mut keyboard, &mut bench));
+        assert!(said.contains(&"Rhodes MkI".to_string()), "{said:?}");
+        let full = said
+            .iter()
+            .find(|word| word.contains("items") || word.contains("free"));
+        assert_eq!(full, None, "{said:?}");
+    }
+
     /// A click on a bank's square shows that bank's slots in the map.
     #[test]
     fn a_click_on_a_bank_square_shows_that_bank() {
@@ -1309,16 +1238,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn the_bank_sentence_counts_what_is_there_and_what_is_coming() {
-        assert_eq!(sentence(12, 50, 0), "12 of 50 slots hold something");
-        assert_eq!(
-            sentence(12, 50, 4),
-            "12 of 50 slots hold something · 4 incoming"
-        );
-        assert_eq!(sentence(0, 50, 0), "0 of 50 slots hold something");
     }
 
     /// Seconds up to a minute, then minutes, and never negative if the clock steps back

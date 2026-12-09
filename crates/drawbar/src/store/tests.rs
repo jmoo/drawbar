@@ -390,7 +390,6 @@ impl Session {
                     &crate::document::Around {
                         queue,
                         sync: &sync,
-                        tags: &browser.tags,
                         builds,
                         folders: &browser.folders,
                     },

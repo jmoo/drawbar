@@ -20,7 +20,6 @@ use crate::panel::caps;
 use crate::queue::Queue;
 use crate::room;
 use crate::strings::{counted, display_name, folder, kind_word, place, tagged};
-use crate::tags::Tags;
 use crate::workspace::{LocalEntity, Origin};
 
 /// The strip's minimum height, its padding at each end, and the gap between two of its
@@ -33,11 +32,10 @@ const GAP: f32 = 10.0;
 const CONTROL: f32 = 20.0;
 const RADIUS: f32 = crate::app::CONTROL_RADIUS as f32;
 
-/// The glyph sizes: the kind, a face or a quiet action, the loud action, a tag chip.
+/// The glyph sizes: the kind, a face or a quiet action, the loud action.
 const KIND: f32 = 15.0;
 const SMALL: f32 = 11.0;
 const LOUD: f32 = 12.0;
-const TAG: f32 = 10.0;
 
 /// The state dot's box, which holds a 6 px dot (see [`claim`]).
 const DOT: f32 = 8.0;
@@ -60,9 +58,8 @@ const VARIANT: f32 = 84.0;
 /// The text size of a name the instrument owns, which is drawn as text with no box.
 const FIXED: f32 = 12.5;
 
-/// The identity row's indent, measured from the strip's outer edge, and its own height.
+/// The identity row's indent, measured from the strip's outer edge.
 const INDENT: f32 = 37.0;
-const CHIP: f32 = 18.0;
 
 /// Which face of a document is showing.
 ///
@@ -270,22 +267,14 @@ pub struct Extras {
     pub piano: Option<bool>,
 }
 
-/// One cell of the identity row: a MICRO-caps label and the value beside it.
+/// One cell of the identity row: a MICRO-caps label and the value the file states.
+///
+/// No cell is editable because no header-level field of any format has a setter: the
+/// sample's category and sub name are stated by the file and only read here.
 pub struct Cell {
     pub label: &'static str,
-    pub body: Body,
+    pub value: String,
     pub hint: &'static str,
-}
-
-/// What a cell shows beside its label.
-///
-/// No kind is editable because no header-level field of any format has a setter: the
-/// sample's category and sub name are stated by the file and only read here.
-pub enum Body {
-    /// One chip per label the list puts on this asset.
-    Chips(Vec<String>),
-    /// A value the file states, which is read-only here.
-    Read(String),
 }
 
 /// Everything the strip draws from besides the asset itself.
@@ -295,7 +284,6 @@ pub(super) struct Facts<'a> {
     pub device: &'a DeviceState,
     pub queue: &'a Queue,
     pub sync: &'a Rows,
-    pub tags: &'a Tags,
     /// Whether this is a view of the instrument's own copy, not an asset held here.
     pub view: bool,
     /// The name and variant a piano library's plan will save, from
@@ -344,7 +332,7 @@ pub(super) fn ui(
     let key = ui.id().with(("least widths", entity.id));
     let mut learned: Learned = ui.data(|data| data.get_temp(key)).unwrap_or_default();
     let stage = staged(width, &learned.least);
-    let cells = identity(entity, facts.tags, facts.take);
+    let cells = identity(entity, facts.take);
     let visuals = ui.visuals().clone();
     let mut act = Clicked::default();
 
@@ -855,15 +843,7 @@ fn row(ui: &mut egui::Ui, cells: &[Cell], stage: Stage) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 7.0;
                 ui.label(caps(cell.label).color(caption(ui.visuals())));
-                ui.spacing_mut().item_spacing.x = 4.0;
-                match &cell.body {
-                    Body::Chips(chips) => {
-                        for text in chips {
-                            chip(ui, text);
-                        }
-                    }
-                    Body::Read(value) => read(ui, value),
-                }
+                read(ui, &cell.value);
             })
             .response
             .on_hover_text(cell.hint);
@@ -884,26 +864,6 @@ fn read(ui: &mut egui::Ui, value: &str) {
             .font(egui::FontId::monospace(READ))
             .color(ui.visuals().weak_text_color()),
     );
-}
-
-/// One tag chip, in the accent stroke and ink of the inspector's chips, and shorter
-/// than the strip's controls.
-fn chip(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let ink = accent(ui.visuals());
-    pill(
-        ui,
-        Pill {
-            glyph: Some((Glyph::Tag, TAG, ink)),
-            label: Some(text),
-            ink,
-            mono: false,
-            stroke: ink,
-            dashed: false,
-            pad: 6.0,
-            height: CHIP,
-            live: false,
-        },
-    )
 }
 
 /// What one button on the strip is made of.
@@ -1531,23 +1491,8 @@ fn over(
 ///
 /// ⚠️ An empty cell is left out, and a kind with no cells has no row: an indented empty
 /// line under the name reads as a field that failed to draw.
-fn identity(entity: &LocalEntity, tags: &Tags, take: Option<&wav::Take>) -> Vec<Cell> {
+fn identity(entity: &LocalEntity, take: Option<&wav::Take>) -> Vec<Cell> {
     let mut cells = Vec::new();
-    if Kind::of(entity) == Kind::Program {
-        let worn: Vec<String> = tags
-            .worn(entity.id)
-            .iter()
-            .filter_map(|tag| tags.name_of(*tag))
-            .map(str::to_string)
-            .collect();
-        if !worn.is_empty() {
-            cells.push(Cell {
-                label: "Tags",
-                body: Body::Chips(worn),
-                hint: "what this computer's list labels it with",
-            });
-        }
-    }
     cells.extend(sample::stated_of(entity));
     cells.extend(wav::stated(entity, take));
     cells
@@ -1841,14 +1786,13 @@ mod tests {
         assert_eq!(tagged("notes.txt", "list"), "list.txt");
     }
 
-    fn facts<'a>(device: &'a DeviceState, queue: &'a Queue, tags: &'a Tags) -> Facts<'a> {
+    fn facts<'a>(device: &'a DeviceState, queue: &'a Queue) -> Facts<'a> {
         Facts {
             faces: &[Face::Basic],
             showing: Face::Basic,
             device,
             queue,
             sync: Box::leak(Box::default()),
-            tags,
             view: false,
             renaming: (None, None),
             shape: Shape::Fields,
@@ -1861,7 +1805,7 @@ mod tests {
     /// editor's ink.
     #[test]
     fn an_editors_own_state_phrase_stands_in_its_own_ink() {
-        let (queue, tags) = (Queue::default(), Tags::default());
+        let queue = Queue::default();
         let device = crate::device::Device::new(egui::Context::default());
         let (mut workspace, mut log) = workspace();
         let id = workspace.create(Fresh::Program, &mut log).unwrap();
@@ -1869,7 +1813,7 @@ mod tests {
         *edited.last_mut().expect("a byte to move") ^= 0xff;
         workspace.replace_bytes(id, edited, crate::workspace::Cause::User, &mut log);
 
-        let mut facts = facts(&device.state, &queue, &tags);
+        let mut facts = facts(&device.state, &queue);
         let held = state(workspace.get(id).unwrap(), &facts).expect("an unsaved document");
         assert_eq!((held.words.as_str(), held.ink), ("edited", Ink::Warn));
 
@@ -1960,7 +1904,7 @@ mod tests {
     /// The strip says nothing of a saved document's slot: the place badge does.
     #[test]
     fn a_saved_document_states_nothing_of_how_it_stands_with_its_slot() {
-        let (queue, tags) = (Queue::default(), Tags::default());
+        let queue = Queue::default();
         let (mut workspace, mut log) = workspace();
         let class = ObjectClass::SetList;
         let bytes = Fresh::SetList.bytes().unwrap();
@@ -1980,7 +1924,7 @@ mod tests {
             .mark,
             Some(Mark::Attention)
         );
-        assert!(state(entity, &facts(&device.state, &queue, &tags)).is_none());
+        assert!(state(entity, &facts(&device.state, &queue)).is_none());
     }
 
     /// A piano ahead of its slot is sent like anything else, unless its partition has no

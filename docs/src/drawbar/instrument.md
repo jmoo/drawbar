@@ -73,8 +73,9 @@ If it can't, the activity log tells you where to find the copy. [Recover a sound
 If a browser tab was open during a drawbar update, reload it before replacing
 a sound. Until it can keep a recovery copy, drawbar writes only to empty slots.
 
-A damaged piano or sample fails verification and cannot be sent. If a piano is
-too large for the free memory, [trim it to fit](pianos.md#trim-to-fit).
+A damaged piano or sample fails verification and cannot be sent. Neither can a
+sample of a [generation the instrument does not play](../getting-started/support.md#sample-generations).
+If a piano is too large for the free memory, [trim it to fit](pianos.md#trim-to-fit).
 
 For the hardware on which transfers and recovery have been tested, see
 [What is supported](../getting-started/support.md#usb).
