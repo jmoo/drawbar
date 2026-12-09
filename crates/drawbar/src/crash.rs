@@ -635,6 +635,26 @@ mod tests {
     }
 
     #[test]
+    fn a_report_the_hook_writes_mid_session_is_offered_at_once() {
+        let dir = Temp::new();
+        let mut watch = Watch::at(Some(dir.0.clone()));
+        assert_eq!(watch.due(), None, "nothing at start");
+        let reports = dir.0.clone();
+        let panicked = std::thread::spawn(move || {
+            keep_here(Some(reports));
+            panic!("made to panic mid-session");
+        })
+        .join();
+        assert!(panicked.is_err(), "the thread panicked");
+        let offered = watch.due().expect("offered at once");
+        assert!(
+            offered.report.contains("made to panic mid-session"),
+            "{}",
+            offered.report
+        );
+    }
+
+    #[test]
     fn a_report_pruned_while_its_sheet_is_open_is_offered_when_it_happens_again() {
         let dir = Temp::new();
         let x = panic("x.rs:1:1", "x");
@@ -645,7 +665,11 @@ mod tests {
         let mut watch = Watch::at(Some(dir.0.clone()));
         watch.due().expect("x offered");
         for n in 0..KEPT {
-            keep(&dir.0, &panic(&format!("b.rs:{n}:1"), "b"), "").expect("kept");
+            let b = keep(&dir.0, &panic(&format!("b.rs:{n}:1"), "b"), "").expect("kept");
+            let file = fs::File::options().write(true).open(&b).expect("open");
+            let at =
+                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1 + n as u64);
+            file.set_modified(at).expect("dated");
         }
         assert!(!path.exists(), "x went");
         watch.settle();
