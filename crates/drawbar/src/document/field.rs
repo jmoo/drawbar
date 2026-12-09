@@ -2398,19 +2398,34 @@ mod tests {
     }
 
     #[test]
-    fn a_caption_is_as_wide_with_its_edited_dot_as_without() {
-        let width = |edited: bool| -> f32 {
+    fn a_caption_holds_its_edited_dot_and_is_as_wide_without_it() {
+        let drawn = |edited: bool| -> (egui::Rect, Vec<egui::Rect>) {
             let ctx = testing::context();
-            let mut width = 0.0;
-            testing::run(&ctx, headless(Vec::new()), |ctx| {
+            let mut caption = egui::Rect::NOTHING;
+            let output = testing::run(&ctx, headless(Vec::new()), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let drawn = ui.scope(|ui| named_caption(ui, "organ_a_volume", edited, ""));
-                    width = drawn.response.rect.width();
+                    caption = drawn.response.rect;
                 });
             });
-            width
+            let ink = crate::app::warn(&ctx.style().visuals);
+            let lit = testing::shapes(&output)
+                .into_iter()
+                .filter_map(|(shape, _)| match shape {
+                    egui::Shape::Circle(dot) if dot.fill == ink => Some(dot.visual_bounding_rect()),
+                    _ => None,
+                })
+                .collect();
+            (caption, lit)
         };
-        assert_eq!(width(true), width(false));
+        let (edited, lit) = drawn(true);
+        let (unchanged, unlit) = drawn(false);
+        assert_eq!(edited.width(), unchanged.width());
+        assert_eq!(unlit, []);
+        assert!(
+            matches!(lit.as_slice(), [dot] if edited.contains_rect(*dot)),
+            "{lit:?} in {edited:?}"
+        );
     }
 
     /// Enter and leaving the box both commit; Escape leaves the file as it was.
