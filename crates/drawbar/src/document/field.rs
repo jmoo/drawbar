@@ -1003,17 +1003,18 @@ fn named_caption(ui: &mut egui::Ui, path: &str, edited: bool, note: &str) {
     let response = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.add(egui::Label::new(
+            let name = ui.add(egui::Label::new(
                 egui::RichText::new(strings::label(path).to_uppercase())
                     .font(egui::FontId::proportional(LABEL))
                     .color(quiet),
             ));
-            // The dot keeps its place while it is not lit, so an edit moves no cell.
-            let ink = match edited {
-                true => app::warn(ui.visuals()),
-                false => egui::Color32::TRANSPARENT,
-            };
-            app::dot(ui, ink, DOT);
+            if edited {
+                // Painted in the gap after the name and given no room, so an edit moves
+                // no cell.
+                let center = name.rect.right_center() + egui::vec2(4.0 + DOT / 2.0, 0.0);
+                ui.painter()
+                    .circle_filled(center, DOT / 2.0 - 1.0, app::warn(ui.visuals()));
+            }
         })
         .response;
     let hint = match note {
