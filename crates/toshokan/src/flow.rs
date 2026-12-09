@@ -965,7 +965,8 @@ mod tests {
         blocking::run(&mut disk.clone(), flow.task())
     }
 
-    /// Reads every byte of a file, as an identity of the whole contents does.
+    /// Reads every byte of a file, and tells files apart by their names as well as their
+    /// contents.
     struct Whole;
 
     impl Identify for Whole {
@@ -973,11 +974,31 @@ mod tests {
             vec![Range { offset: 0, len }]
         }
 
-        fn digest(&self, _: &RelPath, len: u64) -> Box<dyn crate::env::Digest> {
+        fn digest(&self, path: &RelPath, len: u64) -> Box<dyn crate::env::Digest> {
             let mut hasher = blake3::Hasher::new();
+            hasher.update(path.as_str().as_bytes());
             hasher.update(&len.to_be_bytes());
             Box::new(crate::env::Blake3(hasher))
         }
+    }
+
+    #[test]
+    fn a_file_read_a_chunk_at_a_time_is_identified_as_the_file_it_is_named() {
+        let disk = MemDisk::new();
+        let large: Vec<u8> = (0..(2 * CHUNK + 5)).map(|n| n as u8).collect();
+        disk.perform(Io::Create {
+            root: Root::Folder,
+            path: path("item"),
+            bytes: large.clone(),
+        })
+        .unwrap();
+        let identify: Rc<dyn Identify> = Rc::new(Whole);
+        let files = vec![(path("item"), path("big.sum"), large.len() as u64)];
+        let found = run(&disk, identities(Root::Folder, files, &identify));
+        assert_eq!(
+            found.unwrap(),
+            [Some(Whole.of_bytes(&path("big.sum"), &large))]
+        );
     }
 
     #[test]
