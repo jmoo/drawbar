@@ -295,9 +295,6 @@ impl Setup {
             };
             found.marks[at] = None;
             found.notes[at] = unmarked_note(Some(known), &self.files[at].0);
-            if let Some(known) = &mut self.known[at] {
-                known.layer = None;
-            }
             let Some(now) = now else {
                 found.rows[at] = unplaced_row(known);
                 continue;
