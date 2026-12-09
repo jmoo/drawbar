@@ -1257,7 +1257,7 @@ impl<'a> Library<'a> {
                 }
                 .into());
             }
-            if key > usize::from(root + MOST_ABOVE_ROOT) {
+            if key > usize::from(root) + usize::from(MOST_ABOVE_ROOT) {
                 return Err(ParseError::OutOfBounds {
                     value: format!("key {key}"),
                     bound: format!("the keys at most {MOST_ABOVE_ROOT} semitone above root {root}"),
@@ -2071,6 +2071,14 @@ mod tests {
 
         library.set_key_root(61, None).unwrap();
         assert_eq!(library.key_root(61).unwrap(), None);
+
+        let mut highest = Build::new();
+        highest.takes.push(take(127, Bank::Attack, 0, 1));
+        let piano = highest.piano();
+        let mut library = piano.library().unwrap();
+        library.set_key_root(127, Some(127)).unwrap();
+        library.set_key_root(126, Some(127)).unwrap();
+        assert_eq!(library.keys_for(127), [126, 127]);
     }
 
     #[test]
