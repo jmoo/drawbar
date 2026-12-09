@@ -413,12 +413,12 @@ impl DrawbarApp {
     }
 
     /// Bring the macOS menu bar's items up to date as the frame ends, and with them the
-    /// steps its Undo and Redo name.
+    /// steps its Undo and Redo name. A command `admit` drops is disabled.
     #[cfg(target_os = "macos")]
-    fn show_menu_bar(&mut self, ctx: &egui::Context) {
+    fn show_menu_bar(&mut self, ctx: &egui::Context, admit: fn(crate::menu::Command) -> bool) {
         self.named = (self.timeline.aim_undo(), self.timeline.aim_redo());
         if let Some(mut bar) = self.menubar.take() {
-            bar.refresh(|command| self.offer_now(ctx, command));
+            bar.refresh(|command| self.offer_admitted(ctx, command, admit));
             self.menubar = Some(bar);
         }
     }
@@ -433,8 +433,7 @@ impl DrawbarApp {
         // A press in a frame not drawn is never seen, so the gesture it began must not
         // join the one before it.
         self.timeline.close();
-        let zooms =
-            |command: crate::menu::Command| matches!(command, crate::menu::Command::Zoom(_));
+        let zooms = crate::menu::zooms;
         let mut acts = Vec::new();
         #[cfg(target_os = "macos")]
         self.menu_bar_picks(ctx, frame, zooms, &mut acts);
@@ -445,7 +444,7 @@ impl DrawbarApp {
             self.pick_zoom(ctx, frame, zoom);
         }
         #[cfg(target_os = "macos")]
-        self.show_menu_bar(ctx);
+        self.show_menu_bar(ctx, zooms);
     }
 
     /// Copy anything dropped on the window into the library, in the folder it was dropped
@@ -1283,9 +1282,10 @@ impl eframe::App for DrawbarApp {
         if !self.store.as_ref().is_some_and(Store::listing) {
             acts.extend(self.workspace.take_demos().map(browser::Act::Demos));
         }
+        let admit: fn(crate::menu::Command) -> bool = |_| true;
         #[cfg(target_os = "macos")]
-        self.menu_bar_picks(ctx, frame, |_| true, &mut acts);
-        self.shortcuts(ctx, frame, |_| true, &mut acts);
+        self.menu_bar_picks(ctx, frame, admit, &mut acts);
+        self.shortcuts(ctx, frame, admit, &mut acts);
         self.browser.dialog(ctx, &mut acts);
         self.changing(ctx);
         self.backdrop(ctx);
@@ -1339,7 +1339,7 @@ impl eframe::App for DrawbarApp {
         self.record(ctx, began);
         self.undo_asked(ctx);
         #[cfg(target_os = "macos")]
-        self.show_menu_bar(ctx);
+        self.show_menu_bar(ctx, admit);
         self.device
             .keep_occupants_in(self.store.as_ref().and_then(Store::tmp));
         // Last, so a command the user just requested takes the protocol's single slot
