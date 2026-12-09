@@ -41,8 +41,6 @@ pub enum Act {
     /// Pick the WAVs a new project or instrument is built from. It is built once the
     /// dialog has each file's root key; see [`crate::newproject`].
     NewFromWavs(Making),
-    /// Read the whole instrument again: every class, its geometry and its focus.
-    Resync,
     ReadAgain(ObjectClass),
     Open(Item),
     /// A view of a slot becomes an asset on this computer.
@@ -343,7 +341,6 @@ impl Act {
             | Act::Demos(_)
             | Act::New(_)
             | Act::NewFromWavs(_)
-            | Act::Resync
             | Act::ReadAgain(_)
             | Act::Import { .. }
             | Act::Take { .. }
@@ -662,10 +659,6 @@ pub fn apply(
                 }
             }
             Act::NewFromWavs(making) => workspace.pick_wavs(making),
-            Act::Resync => {
-                device.resync();
-                log.say("Reading the instrument again…");
-            }
             Act::ReadAgain(class) => device.read_class(class),
             Act::Keep(id) => {
                 workspace.keep(id, log);
@@ -3860,7 +3853,7 @@ mod tests {
             .device
             .pretend_scanned(ObjectClass::Program, 7, &["Africa Split"]);
 
-        bench.act(vec![Act::Resync]);
+        bench.act(vec![Act::Sync(None)]);
         for class in bench.device.state.classes() {
             let progress = bench.device.state.scan.progress(class);
             assert!(

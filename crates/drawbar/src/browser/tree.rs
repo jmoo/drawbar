@@ -1454,28 +1454,12 @@ impl Browser {
                 }
             }
         }
-        let reading = device
-            .state
-            .classes()
-            .into_iter()
-            .filter_map(|class| device.state.scan.progress(class))
-            .any(|progress| progress.running);
         // What this row stands for on this computer: every asset that stands for a slot.
         let off_it = Browser::standing_for(workspace, |entity| {
             crate::device::slot_of(&device.state, entity).is_some()
         });
         menu::context(&drawn.response, |ui| {
             self.set_menu(ui, &off_it, workspace, device, acts, |_, ui, acts| {
-                if ui
-                    .add_enabled(!reading, egui::Button::new("Read everything again"))
-                    .on_disabled_hover_text("already reading")
-                    .clicked()
-                {
-                    acts.push(Act::Resync);
-                    ui.close();
-                }
-                offer(ui, "Sync…", None, Act::Sync(None), acts);
-                ui.separator();
                 offer(ui, "Disconnect", None, Act::Disconnect, acts);
             });
         });
@@ -2247,6 +2231,39 @@ mod tests {
             matches!(acts.as_slice(), [Act::DeleteHidden(path)] if *path == cover),
             "{acts:?}"
         );
+    }
+
+    /// The instrument's menu leaves reading and syncing to the top bar's Sync.
+    #[test]
+    fn the_instrument_rows_menu_offers_disconnect_and_leaves_sync_to_the_top_bar() {
+        let mut bench = Bench::new();
+        bench
+            .device
+            .pretend_scanned(ObjectClass::Program, 1, &["Africa Split"]);
+        let product = bench.device.state.product().unwrap().to_string();
+        frame(&mut bench, on_screen(Vec::new()), None);
+        let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+        let row = painted_at(&output, &product)
+            .expect("the instrument's row")
+            .center();
+        let secondary = |pressed| egui::Event::PointerButton {
+            pos: row,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let opened = vec![
+            egui::Event::PointerMoved(row),
+            secondary(true),
+            secondary(false),
+        ];
+        frame(&mut bench, on_screen(opened), None);
+        let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+        let said = words(&output);
+        assert!(said.iter().any(|word| word == "Disconnect"), "{said:?}");
+        for gone in ["Read everything again", "Sync…"] {
+            assert!(!said.iter().any(|word| word == gone), "{gone}: {said:?}");
+        }
     }
 
     /// Drawing the tree asks every folder row for its count and its contents, and none
