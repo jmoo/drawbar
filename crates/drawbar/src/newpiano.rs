@@ -294,6 +294,7 @@ impl Setup {
                 continue;
             };
             found.marks[at] = None;
+            found.notes[at] = unmarked_note(Some(known), &self.files[at].0);
             if let Some(known) = &mut self.known[at] {
                 known.layer = None;
             }
@@ -1380,9 +1381,7 @@ fn one_each(
     let notes = (known.iter().zip(&marks).zip(files))
         .map(|((known, marks), (path, _))| match marks {
             Some(_) => None,
-            None => (known.as_ref().ok())
-                .and_then(|known| known.loudest?.1)
-                .or_else(|| folder::named_note(path)),
+            None => unmarked_note(known.as_ref().ok(), path),
         })
         .collect();
     Found {
@@ -1390,6 +1389,12 @@ fn one_each(
         known: known.into_iter().map(Result::ok).collect(),
         ..made(have, Shape::PerNote, rows, marks)
     }
+}
+
+/// The note of a one-note file at `path` left unmarked: its loudest hit's, else the one
+/// its name states.
+fn unmarked_note(known: Option<&Known>, path: &str) -> Option<u8> {
+    (known.and_then(|known| known.loudest?.1)).or_else(|| folder::named_note(path))
 }
 
 /// The row of a one-note file the set did not place: too quiet, or with no note found.
@@ -2594,6 +2599,17 @@ pub(crate) mod tests {
             "{:?}",
             found.rows[2]
         );
+    }
+
+    #[test]
+    fn a_marked_quiet_wav_whose_note_is_let_go_still_shows_its_note() {
+        let mut setup = read_set();
+        setup.pins[2] = Some(52);
+        read_through(&mut setup);
+        assert!(setup.found.as_ref().unwrap().marks[2].is_some());
+        setup.pins[2] = None;
+        assert!(setup.replace(&crate::testing::context()), "placed again");
+        assert_eq!(setup.shown_note(2), Some(52));
     }
 
     /// One frame of the sheet `setup` in `ctx`, open over a workspace, given `events`.
