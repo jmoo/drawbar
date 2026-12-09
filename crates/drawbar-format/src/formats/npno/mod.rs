@@ -1242,7 +1242,8 @@ impl<'a> Library<'a> {
     /// That the instrument follows a rewritten map: Confirmed on hardware. An Electro 5
     /// played keys routed one semitone above their root, and 6 and 12 below it. A key
     /// routed two above was silent, and the instrument stopped answering USB until it
-    /// was power cycled. No other model, and no distance past two, was tried.
+    /// was power cycled. A key 15 below sounded once and was silent once, with no hang.
+    /// No other model, and no distance past two above, was tried.
     ///
     /// That a key routed to nothing is silent: Inferred from specimens; not confirmed
     /// on hardware.
