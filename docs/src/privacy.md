@@ -27,8 +27,8 @@ selected. Feedback starts with none. Review the preview before sending.
 After a crash, the desktop app keeps a crash report in its own data folder,
 never in your library, and offers it as a further attachment. It holds the
 error, where in drawbar's code it happened, and the newest activity log
-entries, which go only while the activity log is attached. The form works even
-when usage sharing is off. This guide's [feedback form](feedback.md) sends what
+entries, which go only while the activity log is attached. The error itself can
+name a file. The form works even when usage sharing is off. This guide's [feedback form](feedback.md) sends what
 you write, an email address if you give one, and a note that it came from the
 guide.
 

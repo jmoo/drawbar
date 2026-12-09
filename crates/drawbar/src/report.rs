@@ -105,7 +105,7 @@ struct Frozen {
 }
 
 /// A crash report as the sheet offers it. Its `log` names files, and goes only with the
-/// activity log.
+/// activity log; its `report` holds the panic's message, which can name a file too.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Crash {
     pub report: String,
