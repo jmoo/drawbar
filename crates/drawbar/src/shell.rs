@@ -2329,7 +2329,7 @@ mod tests {
         let _ = words_at(&ctx, &mut app, screen, testing::click(pill));
         let _ = settled(&ctx, &mut app, screen);
         let said = words_at(&ctx, &mut app, screen, Vec::new());
-        for item in ["Disconnect", "Read everything"] {
+        for item in ["Disconnect", "Sync…"] {
             assert!(
                 said.iter().any(|word| word.text == item),
                 "{item}: {said:?}"
@@ -2839,27 +2839,39 @@ mod tests {
         );
     }
 
-    /// ⚠️ ⌘R is bound with or without an instrument, so it never falls through to
-    /// anything else that would take it.
+    /// Sync reads the whole instrument before it compares, so the Instrument menu offers
+    /// no read of everything, and ⌘R is left to the browser.
     #[test]
-    fn the_read_everything_shortcut_is_taken_with_nothing_attached() {
+    fn reading_the_whole_instrument_is_left_to_sync() {
         let ctx = egui::Context::default();
         let mut app = app(&ctx, None);
-        let reload = |event: &egui::Event| match event {
-            egui::Event::Key { key, .. } => *key == egui::Key::R,
-            _ => false,
-        };
-        let left = |ctx: &egui::Context| ctx.input(|input| input.events.iter().any(reload));
-        let command_r = || pressed(egui::Key::R, egui::Modifiers::COMMAND);
-
-        let _ = drawn(&ctx, &mut app);
-        let _ = frame_of(&ctx, &mut app, SCREEN, vec![command_r()]);
-        assert!(!left(&ctx), "⌘R reached the tab with nothing attached");
-
         attach(&mut app);
-        let _ = drawn(&ctx, &mut app);
-        let _ = frame_of(&ctx, &mut app, SCREEN, vec![command_r()]);
-        assert!(!left(&ctx), "⌘R reached the tab with one attached");
+        let product = app.device.state.product().unwrap().to_string();
+        let screen = egui::vec2(1440.0, 900.0);
+        let _ = settled(&ctx, &mut app, screen);
+        let said = words_at(&ctx, &mut app, screen, Vec::new());
+        let pill = testing::where_(&said, &product).center();
+        let _ = words_at(&ctx, &mut app, screen, testing::click(pill));
+        let _ = settled(&ctx, &mut app, screen);
+        let said = words_at(&ctx, &mut app, screen, Vec::new());
+        let has = |item: &str| said.iter().any(|word| word.text.starts_with(item));
+        assert!(has("Sync…"), "the Instrument menu is open: {said:?}");
+        assert!(!has("Read everything"), "{said:?}");
+
+        let command_r = pressed(egui::Key::R, egui::Modifiers::COMMAND);
+        let _ = frame_of(&ctx, &mut app, SCREEN, vec![command_r]);
+        let left = ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::R,
+                        ..
+                    }
+                )
+            })
+        });
+        assert!(left, "⌘R was taken by the app");
     }
 
     /// Where the inspector painted `word`, if it did.

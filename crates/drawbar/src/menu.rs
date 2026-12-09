@@ -62,7 +62,6 @@ pub enum Command {
     Theme(ThemeChoice),
     Connect,
     Disconnect,
-    ReadEverything,
     ReadAgain,
     Sync,
     Unqueue,
@@ -153,7 +152,6 @@ pub fn label(command: Command) -> String {
         Command::Theme(choice) => choice.name(),
         Command::Connect => "Connect…",
         Command::Disconnect => "Disconnect",
-        Command::ReadEverything => "Read everything",
         Command::ReadAgain => "Read again",
         Command::Sync => "Sync…",
         Command::Unqueue => "Leave out of Sync",
@@ -317,7 +315,6 @@ fn instrument_entries() -> Vec<Entry> {
         Do(C::Connect),
         Do(C::Disconnect),
         Rule,
-        Do(C::ReadEverything),
         Do(C::ReadAgain),
         Rule,
         Do(C::Sync),
@@ -379,7 +376,6 @@ pub fn shortcut(command: Command, platform: Platform, mac: bool) -> Option<egui:
         Command::Browser => command_and(With::ALT, Key::B),
         Command::Inspector => command_and(With::ALT, Key::I),
         Command::Activity => command_and(With::ALT, Key::L),
-        Command::ReadEverything => Shortcut::new(With::COMMAND, Key::R),
         Command::Sync => command_and(With::SHIFT, Key::S),
         // A browser zooms its page with these, so the web build leaves them to it.
         Command::Zoom(step) if platform.windowed() => Shortcut::new(
@@ -436,7 +432,7 @@ pub fn key_text(command: Command, platform: Platform, mac: bool) -> Option<Strin
 /// document and lose its revert. A bound key is consumed whether or not its command is
 /// offered now, so it never falls through to a shorter one. In a browser, `index.html`
 /// also keeps each of these keys from the browser's own action.
-const KEYED: [Command; 17] = [
+const KEYED: [Command; 16] = [
     Command::Sync,
     Command::Redo,
     Command::Undo,
@@ -446,7 +442,6 @@ const KEYED: [Command; 17] = [
     Command::Activity,
     Command::Import,
     Command::Save,
-    Command::ReadEverything,
     Command::CloseTab,
     Command::Quit,
     Command::Keyboard,
@@ -655,9 +650,7 @@ impl DrawbarApp {
                     ..plain
                 })?
             }
-            Command::Disconnect | Command::ReadEverything | Command::Sync => {
-                attached.then_some(plain)?
-            }
+            Command::Disconnect | Command::Sync => attached.then_some(plain)?,
             Command::ReadAgain => {
                 let class = self.open_class().filter(|_| attached)?;
                 relabeled(format!("Read {} again", folder(class)))
@@ -810,7 +803,6 @@ impl DrawbarApp {
             Command::Theme(choice) => self.pick_theme(ctx, frame, choice),
             Command::Connect => acts.push(Act::Connect),
             Command::Disconnect => acts.push(Act::Disconnect),
-            Command::ReadEverything => acts.push(Act::Resync),
             Command::ReadAgain => acts.extend(self.open_class().map(Act::ReadAgain)),
             Command::Sync => acts.push(Act::Sync(None)),
             Command::Unqueue => acts.extend(self.queued_picks().into_iter().map(Act::Unqueue)),
@@ -1443,9 +1435,8 @@ mod tests {
         held.join("+")
     }
 
-    /// ⚠️ A browser acts on ⌘R and the rest even when the app takes them: it would reload
-    /// the page out from under unsaved work. Every key the web build binds is kept from
-    /// it.
+    /// ⚠️ A browser acts on ⌘S and the rest even when the app takes them: it would save
+    /// the page instead of the document. Every key the web build binds is kept from it.
     #[test]
     fn the_page_keeps_every_key_the_web_build_binds_from_the_browser() {
         let page = include_str!("../index.html");

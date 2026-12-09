@@ -1526,7 +1526,7 @@ impl Browser {
                 offer(
                     ui,
                     "Read this folder again",
-                    Some("Read everything reads the whole instrument; this reads one folder"),
+                    None,
                     Act::ReadAgain(class),
                     acts,
                 );

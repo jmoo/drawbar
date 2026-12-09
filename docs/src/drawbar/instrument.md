@@ -29,8 +29,8 @@ The instrument has a folder for each kind of sound it holds, such as
 **7:4** means bank 7, slot 4, as on the panel. The **Keyboard** tab shows the
 same slots bank by bank, empty ones included.
 
-To refresh the listing after changes on the keyboard, choose **Instrument ▸
-Read everything**. A folder drawbar doesn't recognize is listed but read-only.
+Sync reads the whole instrument again before it compares. To read one folder
+again, right-click it and choose **Read this folder again**. A folder drawbar doesn't recognize is listed but read-only.
 
 ## Work with a slot
 

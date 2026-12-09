@@ -273,7 +273,6 @@ fn accelerator(command: Command) -> Option<KeyAccelerator> {
         egui::Key::L => "l",
         egui::Key::O => "o",
         egui::Key::Q => "q",
-        egui::Key::R => "r",
         egui::Key::S => "s",
         egui::Key::W => "w",
         egui::Key::Z => "z",
