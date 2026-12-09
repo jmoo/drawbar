@@ -982,9 +982,8 @@ impl DrawbarApp {
             .ui(ui, |ui| {
                 drop_down_style(ui);
                 let flat = egui::Id::new("menu_flat_height");
-                let room = ui.ctx().screen_rect().bottom() - ui.min_rect().top() - MENU_FOOT;
                 let tall = ui.ctx().data(|data| data.get_temp::<f32>(flat));
-                if tall.is_some_and(|tall| tall > room) {
+                if tall.is_some_and(|tall| tall > room(ui)) {
                     for menu in &menus {
                         button(ui, menu.title, |ui| {
                             drop_down_style(ui);
@@ -1045,12 +1044,14 @@ impl DrawbarApp {
                     }
                     rule_if(ui, &mut owed_rule);
                     submenu(ui, RECENT, |ui| {
-                        for (command, offer) in &recent {
-                            if self.item(ui, *command, offer) {
-                                self.run(ui.ctx(), frame, *command, acts);
-                                ui.close();
+                        scrolled(ui, |ui| {
+                            for (command, offer) in &recent {
+                                if self.item(ui, *command, offer) {
+                                    self.run(ui.ctx(), frame, *command, acts);
+                                    ui.close();
+                                }
                             }
-                        }
+                        })
                     });
                     drawn = true;
                 }
@@ -1104,6 +1105,19 @@ pub fn button<'a, R>(
         false => MenuButton::new(atoms).ui(ui, contents),
     };
     egui::InnerResponse::new(inner.map(|inner| inner.inner), response)
+}
+
+/// The height a menu starting where `ui` does has before [`MENU_FOOT`] above the window's
+/// bottom edge.
+fn room(ui: &egui::Ui) -> f32 {
+    ui.ctx().screen_rect().bottom() - ui.min_rect().top() - MENU_FOOT
+}
+
+/// A menu's `contents`, scrolling where they would run past the [`room`] it has.
+pub(crate) fn scrolled(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+    egui::ScrollArea::vertical()
+        .max_height(room(ui))
+        .show(ui, contents);
 }
 
 /// `response`'s context menu, at least [`CONTEXT`] wide.

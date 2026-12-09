@@ -1386,22 +1386,24 @@ impl Browser {
             return;
         }
         menu::button(ui, "Move to folder", |ui| {
-            for folder in self.folders.all() {
-                if marked(ui, folder.path.as_str(), filed == Some(folder.id)) {
-                    acts.push(Act::File {
-                        id,
-                        folder: Some(folder.id),
-                    });
+            menu::scrolled(ui, |ui| {
+                for folder in self.folders.all() {
+                    if marked(ui, folder.path.as_str(), filed == Some(folder.id)) {
+                        acts.push(Act::File {
+                            id,
+                            folder: Some(folder.id),
+                        });
+                    }
                 }
-            }
-            ui.separator();
-            if ui
-                .add_enabled(filed.is_some(), egui::Button::new("Out to the top level"))
-                .clicked()
-            {
-                acts.push(Act::File { id, folder: None });
-                ui.close();
-            }
+                ui.separator();
+                if ui
+                    .add_enabled(filed.is_some(), egui::Button::new("Out to the top level"))
+                    .clicked()
+                {
+                    acts.push(Act::File { id, folder: None });
+                    ui.close();
+                }
+            })
         });
     }
 
@@ -1413,7 +1415,9 @@ impl Browser {
                 .on_disabled_hover_text("nothing checked is on this computer");
             return;
         }
-        menu::button(ui, "Tag", |ui| tag_items(ui, &self.tags, picked, acts));
+        menu::button(ui, "Tag", |ui| {
+            menu::scrolled(ui, |ui| tag_items(ui, &self.tags, picked, acts))
+        });
     }
 
     fn instrument_row(

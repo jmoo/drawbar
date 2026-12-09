@@ -3578,6 +3578,78 @@ mod tests {
         assert_eq!((name.as_str(), make), ("Sunday", &true));
     }
 
+    /// A row's Move to folder, with more folders than the window has room for, stays in
+    /// the window and scrolls to its last line.
+    #[test]
+    fn move_to_folder_scrolls_where_its_folders_would_run_past_the_window() {
+        use crate::workspace::Fresh;
+
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx, None);
+        let id = app.workspace.create(Fresh::Program, &mut app.log).unwrap();
+        app.workspace.rename(id, "Africa Split.ne5p".into());
+        let shelf = crate::store::LibPath::root().join("Shelf");
+        app.browser.folders.add(shelf.clone());
+        for n in 0..60 {
+            app.browser.folders.add(shelf.join(&format!("Box {n:02}")));
+        }
+
+        let mut run = |events: Vec<egui::Event>| -> Vec<testing::Word> {
+            let mut frame = eframe::Frame::_new_kittest();
+            let output = testing::run(&ctx, testing::screen(SCREEN, events), |ctx| {
+                app.update(ctx, &mut frame)
+            });
+            testing::painted(&output)
+                .into_iter()
+                .filter(|word| word.clip.intersects(word.rect))
+                .collect()
+        };
+        let shown = |seen: &[testing::Word], text: &str| {
+            seen.iter()
+                .find(|word| word.text == text)
+                .map(|word| word.rect)
+        };
+        run(Vec::new());
+        let seen = run(Vec::new());
+        let row = testing::where_(&seen, "Africa Split").center();
+        let secondary = |pressed| egui::Event::PointerButton {
+            pos: row,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(vec![
+            egui::Event::PointerMoved(row),
+            secondary(true),
+            secondary(false),
+        ]);
+        let seen = run(Vec::new());
+        run(testing::click(
+            testing::where_(&seen, "Move to folder").center(),
+        ));
+        let seen = run(Vec::new());
+        let first = shown(&seen, "Shelf/Box 00").expect("the menu is open");
+        assert!(shown(&seen, "Out to the top level").is_none(), "all 60 fit");
+        for word in seen.iter().filter(|word| word.text.starts_with("Shelf/")) {
+            assert!(
+                word.rect.bottom() <= SCREEN.y,
+                "{word:?} is past the window"
+            );
+        }
+
+        run(vec![
+            egui::Event::PointerMoved(first.center()),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -10_000.0),
+                modifiers: egui::Modifiers::default(),
+            },
+        ]);
+        let seen = (0..10).fold(Vec::new(), |_, _| run(Vec::new()));
+        let last = shown(&seen, "Out to the top level").expect("scrolled to the last line");
+        assert!(last.bottom() <= SCREEN.y, "{last:?} is past the window");
+    }
+
     /// A question raised outside the browser is asked with the browser hidden.
     #[test]
     fn the_library_asks_before_deleting_with_the_browser_shut() {
