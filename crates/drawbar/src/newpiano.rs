@@ -320,15 +320,18 @@ impl Setup {
         true
     }
 
-    /// Read the set again where Skip hits changed, every WAV anew, or place it again where
-    /// a note set changed, once neither is `held` and the read or placing in flight has
-    /// answered; and say whether the set is read and nothing is read or placed again, as
-    /// Create waits for.
+    /// Read the set where nothing is read yet or Skip hits changed, every WAV anew where it
+    /// did, or place it again where a note set changed, once nothing is `held` and the read
+    /// or placing in flight has answered; and say whether the set is read and nothing is
+    /// read or placed again, as Create waits for.
     fn settled(&mut self, ctx: &egui::Context, held: bool) -> bool {
         let idle = |setup: &Setup| !held && setup.job.is_none() && setup.replanning.is_none();
         if self.limit != self.read_limit && idle(self) {
             self.read_limit = self.limit;
             self.known.fill(None);
+            self.read(ctx);
+        }
+        if self.found.is_none() && idle(self) {
             self.read(ctx);
         }
         if self.pins != self.read_with && idle(self) && !self.replace(ctx) {
@@ -347,11 +350,10 @@ impl Setup {
     }
 
     /// Read the set again as `have`, every note set let go.
-    fn choose(&mut self, have: Have, ctx: &egui::Context) {
+    fn choose(&mut self, have: Have) {
         self.have = Some(have);
         self.pins = vec![None; self.files.len()];
         self.forget();
-        self.read(ctx);
     }
 
     /// Whether the set is read as it stands now: no note or Skip hits changed since, which
@@ -1488,9 +1490,6 @@ pub fn dialog(
 ) -> Option<u64> {
     let setup = workspace.piano_setup_mut()?;
     setup.follow();
-    if setup.found.is_none() {
-        setup.read(ctx);
-    }
     let reading = setup.job.is_some() || setup.replanning.is_some();
     let progress = setup.job.as_ref().map(Job::progress).unwrap_or_default();
     let (mut chose, mut removed) = (None, None);
@@ -1556,11 +1555,10 @@ pub fn dialog(
             );
         });
     if let Some(have) = chose {
-        setup.choose(have, ctx);
+        setup.choose(have);
     }
     if let Some(at) = removed {
         setup.remove(at);
-        setup.read(ctx);
     }
     // A note or Skip hits is read once it is let go: a drag ended, or typing left.
     let held = editing || ctx.input(|input| input.pointer.any_down());
@@ -2205,7 +2203,7 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         assert!(setup.replace(&ctx));
         assert!(setup.replanning.is_some());
-        setup.choose(Have::Strokes, &ctx);
+        setup.choose(Have::Strokes);
         assert_eq!(setup.pins, [None, None]);
         assert!(setup.job.is_none(), "the read waits for the plan in flight");
         while setup.replanning.is_some() {
@@ -2585,6 +2583,41 @@ pub(crate) mod tests {
             "{:?}",
             found.rows[2]
         );
+    }
+
+    /// One frame of the sheet `setup` in `ctx`, open over a workspace, given `events`.
+    fn sheet_frame(
+        ctx: &egui::Context,
+        setup: &mut Setup,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let mut workspace = Workspace::new(ctx.clone());
+        workspace.new_piano_setup();
+        std::mem::swap(workspace.piano_setup_mut().unwrap(), setup);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let (mut folders, mut log) = (Folders::default(), Log::default());
+        let output = ctx.run(input, |ctx| {
+            dialog(ctx, &mut workspace, &mut folders, &mut log);
+        });
+        std::mem::swap(workspace.piano_setup_mut().unwrap(), setup);
+        output
+    }
+
+    #[test]
+    fn a_set_not_read_yet_is_read_at_the_skip_hits_set_since() {
+        let ctx = crate::testing::context();
+        let mut setup = Setup::over(picked(&[("Grand-01.wav", take(&[(48, -6.0)]))]));
+        setup.limit = 20.0;
+        sheet_frame(&ctx, &mut setup, Vec::new());
+        assert_eq!(setup.read_limit, 20.0);
+        assert!(setup.job.is_some(), "read");
     }
 
     #[test]
