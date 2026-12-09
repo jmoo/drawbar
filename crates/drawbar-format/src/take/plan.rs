@@ -180,12 +180,11 @@ pub fn plan(mono: &[f64], rate: u32, options: &PlanOptions) -> Plan {
                 None => (None, None),
             };
             let over_db = hit.level_db - floor;
-            let fate = if note.is_none() {
-                Fate::Skipped
-            } else if quiet.rests() && over_db < options.min_snr_db {
-                Fate::TooQuiet { over_db }
-            } else {
-                Fate::Chosen(Choice::Extra)
+            let too_quiet = quiet.rests() && over_db < options.min_snr_db;
+            let fate = match (skipped(hit), too_quiet, note) {
+                (true, _, _) | (false, false, None) => Fate::Skipped,
+                (false, true, _) => Fate::TooQuiet { over_db },
+                (false, false, Some(_)) => Fate::Chosen(Choice::Extra),
             };
             Planned {
                 hit: hit.clone(),
@@ -489,6 +488,23 @@ mod tests {
         assert!(
             matches!(fates.as_slice(), [Fate::TooQuiet { .. }]),
             "{fates:?}"
+        );
+    }
+
+    /// A hit with no pitch is held to the limit as any other: a 150 Hz file has no band to
+    /// read one in.
+    #[test]
+    fn a_quiet_hit_with_no_pitch_is_too_quiet() {
+        let rate = 150;
+        let x = take(rate, 60.0, &[(1.0, 0.0, -56.0, 30.0)], -80.0);
+        let plan = plan(&x, rate, &one_note());
+        let unskipped: Vec<(Option<f64>, &Fate)> = (plan.hits.iter())
+            .filter(|p| p.fate != Fate::Skipped)
+            .map(|p| (p.hit.pitch, &p.fate))
+            .collect();
+        assert!(
+            matches!(unskipped[..], [(None, Fate::TooQuiet { .. })]),
+            "{unskipped:?}"
         );
     }
 

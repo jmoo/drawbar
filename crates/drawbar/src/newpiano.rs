@@ -2097,6 +2097,51 @@ pub(crate) mod tests {
         assert!(found.marks[1].is_some(), "marked");
     }
 
+    /// A quiet strike in a 150 Hz WAV, which has no band to read a pitch in.
+    fn unpitched() -> Vec<u8> {
+        let rate = 150;
+        let mut seed = 0x2545_f491_u32;
+        let samples = (0..rate * 60)
+            .map(|i| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                let hiss = (f64::from(seed) / f64::from(u32::MAX) - 0.5) * 2e-4;
+                let t = (f64::from(i) / f64::from(rate) - 1.0).max(0.0);
+                let tone = 10f64.powf(-56.0 / 20.0) * (-t * 0.7).exp() * (t * 50.0).sin();
+                (hiss + f64::from(u8::from(i >= rate)) * tone) as f32
+            })
+            .collect();
+        let audio = wav::Audio {
+            rate,
+            channels: 1,
+            samples,
+        };
+        wav::write(&audio, wav::Encoding::Float { bits: 32 }).unwrap()
+    }
+
+    /// A quiet WAV whose pitch cannot be read is not placed by the note its name proposes,
+    /// but one set by hand places and marks it.
+    #[test]
+    fn a_quiet_wav_with_no_pitch_is_marked_only_as_a_note_set_by_hand() {
+        let files = picked(&[("Ivy-C1.wav", unpitched()), ("Ivy-D1.wav", unpitched())]);
+        let found = |pins: &[Option<u8>]| {
+            let have = Some(Have::PerNote);
+            super::found(&files, have, pins, plan::MIN_SNR_DB, &Progress::default())
+        };
+        let named = found(&[]);
+        assert!(named.rows.iter().all(|row| row.quiet), "{:?}", named.rows);
+        assert_eq!(named.marks, [None, None]);
+        let set = found(&[Some(24), None]);
+        assert_eq!(said(&set)[0], "C1, layer 1 of 1");
+        assert!(set.marks[0].is_some(), "marked as the note set");
+        assert!(
+            set.rows[1].quiet && set.marks[1].is_none(),
+            "{:?}",
+            set.rows[1]
+        );
+    }
+
     #[test]
     fn the_summary_counts_wavs_and_those_too_quiet_for_skip_hits() {
         assert_eq!(summary_said(1, 0), "1 WAV");
