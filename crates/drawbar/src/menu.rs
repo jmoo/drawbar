@@ -1546,20 +1546,32 @@ mod tests {
     }
 
     /// ⚠️ A browser acts on ⌘S and the rest even when the app takes them: it would save
-    /// the page instead of the document. Every key the web build binds is kept from it.
+    /// the page instead of the document. Every key the web build binds is kept from it,
+    /// and no other key is, so the browser's own keys, reload among them, still work.
     #[test]
-    fn the_page_keeps_every_key_the_web_build_binds_from_the_browser() {
+    fn the_page_keeps_the_keys_the_web_build_binds_from_the_browser_and_no_others() {
         let page = include_str!("../index.html");
-        for mac in [true, false] {
-            let bound = KEYED
-                .iter()
-                .filter_map(|command| shortcut(*command, Platform::Web, mac))
-                .chain([search_key()]);
-            for keys in bound {
-                let name = format!("\"{}\"", page_name(keys));
-                assert!(page.contains(&name), "index.html does not take {name}");
-            }
-        }
+        let (_, list) = page
+            .split_once("const TAKEN = new Set([")
+            .expect("the list");
+        let (list, _) = list.split_once("])").expect("its end");
+        let taken: std::collections::BTreeSet<&str> = list
+            .split(',')
+            .map(|key| key.trim().trim_matches('"'))
+            .filter(|key| !key.is_empty())
+            .collect();
+        let bound: std::collections::BTreeSet<String> = [true, false]
+            .into_iter()
+            .flat_map(|mac| {
+                KEYED
+                    .iter()
+                    .filter_map(move |command| shortcut(*command, Platform::Web, mac))
+                    .chain([search_key()])
+            })
+            .map(page_name)
+            .collect();
+        let bound: std::collections::BTreeSet<&str> = bound.iter().map(String::as_str).collect();
+        assert_eq!(taken, bound);
     }
 
     /// ⚠️ A key with more modifiers is matched before any key it contains, or egui's

@@ -170,6 +170,19 @@ mod tests {
     }
 
     #[test]
+    fn a_list_of_the_open_and_the_default_library_holds_no_others() {
+        let (default, pack, other) = (at("Music/drawbar"), at("Cello Pack"), at("Other"));
+        let mut recent = Recent::default();
+        recent.opened(&default);
+        recent.opened(&pack);
+        assert!(!recent.holds_others(Some(&pack), Some(&default)));
+        assert!(recent.holds_others(Some(&pack), None));
+        recent.opened(&other);
+        assert!(recent.holds_others(Some(&pack), Some(&default)));
+        assert!(recent.holds_others(Some(&other), Some(&default)));
+    }
+
+    #[test]
     fn the_default_library_is_always_offered_and_the_open_one_is_checked() {
         let (default, pack) = (at("Music/drawbar"), at("Cello Pack"));
         let mut recent = Recent::default();

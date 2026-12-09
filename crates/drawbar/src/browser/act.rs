@@ -3852,9 +3852,12 @@ mod tests {
         bench
             .device
             .pretend_scanned(ObjectClass::Program, 7, &["Africa Split"]);
+        bench.device.pretend_partitions(&crate::device::ELECTRO5);
+        let classes = bench.device.state.classes();
+        assert!(classes.len() > 1, "{classes:?}");
 
         bench.act(vec![Act::Sync(None)]);
-        for class in bench.device.state.classes() {
+        for class in classes {
             let progress = bench.device.state.scan.progress(class);
             assert!(
                 progress.is_some_and(|progress| progress.running),
