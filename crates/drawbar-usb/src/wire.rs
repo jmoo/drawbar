@@ -1035,6 +1035,16 @@ impl ObjectClass {
     pub fn reports_dependencies(self) -> bool {
         !matches!(self, ObjectClass::Live | ObjectClass::Settings)
     }
+
+    /// Whether [`cmd::SELECT`] can switch the panel to an object of this class.
+    ///
+    /// An Electro 5 loads a program. Confirmed on hardware.
+    ///
+    /// An Electro 7 refuses Settings with status `0x15`. Reported by a tester; not
+    /// confirmed on an Electro 5. The other classes are assumed to load, untested.
+    pub fn loads_live(self) -> bool {
+        self != ObjectClass::Settings
+    }
 }
 
 /// What [`cmd::STATUS`] reports, for whichever [`ObjectClass`] the session opened.
@@ -1229,6 +1239,30 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn every_class_but_settings_loads_live() {
+        let table = [
+            (ObjectClass::Piano, true),
+            (ObjectClass::Sample, true),
+            (ObjectClass::Program, true),
+            (ObjectClass::SetList, true),
+            (ObjectClass::Live, true),
+            (ObjectClass::Settings, false),
+            (ObjectClass::OrganPreset, true),
+            (ObjectClass::PianoPreset, true),
+            (ObjectClass::SynthPreset, true),
+            (ObjectClass::Unknown(9), true),
+        ];
+        let named: Vec<ObjectClass> = table.iter().map(|(class, _)| *class).collect();
+        assert!(
+            ObjectClass::NAMED.iter().all(|class| named.contains(class)),
+            "the table names every class"
+        );
+        for (class, loads) in table {
+            assert_eq!(class.loads_live(), loads, "{class:?}");
+        }
+    }
 
     fn partitions(names: &[&str]) -> Vec<Partition> {
         (0..)

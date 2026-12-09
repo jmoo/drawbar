@@ -1431,7 +1431,8 @@ pub(crate) fn action(entity: &LocalEntity, device: &DeviceState) -> Option<Loud>
                 )
             })
         }
-        (Standing::Same | Standing::Unread, _) => Some(idle(format!(
+        (Standing::Same, _) => Some(idle("the keyboard holds the same".to_string())),
+        (Standing::Unread, _) => Some(idle(format!(
             "{} has not been found on the keyboard yet",
             folder(class)
         ))),
@@ -2005,6 +2006,34 @@ mod tests {
         let held = action(workspace.get(id).unwrap(), &device.state).unwrap();
         assert_eq!(held.tone, Tone::Ready, "{}", held.hint);
         assert_eq!(held.click, Click::Sync);
+    }
+
+    #[test]
+    fn settings_in_sync_is_not_offered_load_on_instrument() {
+        use crate::device::Device;
+
+        let (mut workspace, mut log) = workspace();
+        let class = ObjectClass::Settings;
+        let at = Location { bank: 0, slot: 0 };
+        let id = workspace.ingest(
+            "Settings.ne5s".into(),
+            Origin::Fresh,
+            Fresh::Settings.bytes().unwrap(),
+            &mut log,
+        );
+        let print = workspace.get(id).unwrap().saved_print().unwrap();
+        let mut device = Device::new(egui::Context::default());
+        device.pretend_bodies(class, 1, &[Some(("Settings", print.crc))]);
+        link_at(&mut workspace, &device.state, id, class, (at, ""), print);
+
+        let entity = workspace.get(id).unwrap();
+        let held = action(entity, &device.state).unwrap();
+        assert_eq!(
+            (held.label.as_str(), held.tone, held.click),
+            (SEND_TO, Tone::Idle, Click::Nothing)
+        );
+        assert_eq!(held.hint, "the keyboard holds the same");
+        assert_eq!(loads(entity, &device.state), None, "no quiet pill either");
     }
 
     #[test]
