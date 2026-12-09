@@ -5965,6 +5965,85 @@ mod tests {
         assert!(!root.at("Copy.nsmp").exists(), "nothing lands");
     }
 
+    /// Storage that adds up the bytes the folder's reads return.
+    struct Reads {
+        inner: Counted<Blocking>,
+        bytes: std::cell::Cell<u64>,
+    }
+
+    impl Fs for Reads {
+        fn capabilities(&self, root: toshokan::io::Root) -> toshokan::io::Capabilities {
+            self.inner.capabilities(root)
+        }
+
+        async fn perform(&self, io: toshokan::Io) -> toshokan::io::IoResult {
+            let folder = io.root() == Root::Folder;
+            let done = self.inner.perform(io).await;
+            let read: u64 = match &done {
+                Ok(Reply::Bytes(bytes)) if folder => bytes.len() as u64,
+                Ok(Reply::ReadMany(each)) if folder => {
+                    each.iter().flatten().map(|bytes| bytes.len() as u64).sum()
+                }
+                _ => 0,
+            };
+            self.bytes.set(self.bytes.get() + read);
+            done
+        }
+    }
+
+    #[test]
+    fn a_save_over_a_nord_file_reads_its_head_and_tail_not_its_whole_length() {
+        let root = Temp::new();
+        let len = 8 << 20;
+        fs::write(root.at("Big.ne5p"), vec![b'a'; len]).unwrap();
+        let mut unopened = native::keeper(
+            &root.0,
+            &root.local(),
+            Arc::default(),
+            Box::new(SystemClock),
+        );
+        let (inner, env) = unopened.unopened.take().unwrap();
+        let fs = Reads {
+            inner,
+            bytes: std::cell::Cell::new(0),
+        };
+        let mut keeper = super::Keeper::new(fs, env);
+        let mut run = |cmd| {
+            let mut answers = Vec::new();
+            drawbar_usb::block_on(keeper.run(cmd, &mut |event| answers.push(event)));
+            answers
+        };
+        run(Cmd::Open);
+        run(Cmd::Rescan);
+        let listed = keeper.library.as_ref().unwrap().view();
+        let listed = listed.listed(&RelPath::new("Big.ne5p").unwrap()).unwrap();
+        let expect = Expect::Listed {
+            len: listed.len,
+            modified: listed.modified,
+        };
+        storage_of(&keeper.library).unwrap().bytes.set(0);
+        let mut answers = Vec::new();
+        let save = Cmd::Intent(Intent::Save {
+            id: 1,
+            path: path("Big.ne5p"),
+            bytes: b"saved".to_vec(),
+            expect,
+            came: None,
+        });
+        drawbar_usb::block_on(keeper.run(save, &mut |event| answers.push(event)));
+        assert!(
+            answers
+                .iter()
+                .any(|event| matches!(event, Event::Committed { .. })),
+            "{answers:?}"
+        );
+        let read = storage_of(&keeper.library).unwrap().bytes.get();
+        assert!(
+            read < len as u64 / 16,
+            "a save over {len} bytes read {read} bytes of the folder"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_path_through_a_linked_folder_is_refused() {

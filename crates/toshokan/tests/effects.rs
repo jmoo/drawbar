@@ -14,6 +14,7 @@ use common::{
 use toshokan::blocking::{self, Backend};
 use toshokan::crash::Streams;
 use toshokan::effects::{self, EffectStep, Moves};
+use toshokan::env::{Blake3, Digest};
 use toshokan::error::{Invalid, Mismatch};
 use toshokan::io::{Capabilities, IoError, Range, CHUNK};
 use toshokan::log::{Displaced, FileFact};
@@ -21,7 +22,8 @@ use toshokan::pending::PendingRecord;
 use toshokan::plan::{Content, Expect, FileChange, Piece, Splice};
 use toshokan::recovery;
 use toshokan::{
-    EntityId, Error, Io, IoResult, MemDisk, Nonce, Operation, Refusal, RelPath, Root, Step,
+    EntityId, Error, Identify, Io, IoResult, MemDisk, Nonce, Operation, Refusal, RelPath, Root,
+    Step,
 };
 
 const E: EntityId = EntityId::from_u128(0xe);
@@ -925,6 +927,106 @@ fn a_restore_over_a_file_trashes_it_first() {
         [EffectStep::ToTrash { path: p, .. }, EffectStep::FromTrash { item, path: q }]
             if *p == path("a") && *q == path("a") && *item == Nonce::from_u128(5)
     ));
+}
+
+/// Identifies a file named `*.sum` by its first and last two bytes, as one that
+/// carries its own checksum, and any other file by all of its bytes.
+struct ByName;
+
+fn summed(path: &RelPath) -> bool {
+    path.as_str().ends_with(".sum")
+}
+
+impl Identify for ByName {
+    fn ranges(&self, path: &RelPath, len: u64) -> Vec<Range> {
+        if !summed(path) {
+            return vec![Range { offset: 0, len }];
+        }
+        let edge = len.min(2);
+        vec![
+            Range {
+                offset: 0,
+                len: edge,
+            },
+            Range {
+                offset: len - edge,
+                len: edge,
+            },
+        ]
+    }
+
+    fn digest(&self, path: &RelPath, len: u64) -> Box<dyn Digest> {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&[u8::from(summed(path))]);
+        hasher.update(&len.to_le_bytes());
+        Box::new(Blake3(hasher))
+    }
+}
+
+/// Commits `changes` whole, saving `contents`, with each file the effects observe
+/// identified by [`ByName`].
+fn commit_by_name(
+    d: &mut impl Driven,
+    changes: &[FileChange],
+    contents: Vec<Fill>,
+    bindings: &toshokan::binding::Bindings,
+    seed: u64,
+) -> effects::Applied {
+    let run = common::prepare(d, WRITER, changes, contents, bindings, &mut env(seed))
+        .unwrap()
+        .unwrap();
+    let record = Rc::clone(&run.record);
+    let apply = effects::apply(&layout(), run.plan.record, record, 0, Rc::new(ByName));
+    let applied = d.run(apply).unwrap();
+    common::close(d, WRITER, run.plan.record).unwrap();
+    d.run(effects::finish(&layout(), run.plan.record, &run.record))
+        .unwrap();
+    applied
+}
+
+#[test]
+fn a_displaced_file_is_logged_with_the_identity_it_had_at_its_path() {
+    let d = &mut common::BlockingMem(MemDisk::new());
+    put(d, &[("a.sum", b"old saved"), ("b.sum", b"trashed")]);
+    let logged = |applied: &effects::Applied| {
+        let displaced = applied.displaced.iter();
+        let logged = displaced.map(|item| (item.from.to_string(), item.identity));
+        logged.collect::<Vec<_>>()
+    };
+    let at = |text: &str, bytes: &[u8]| (text.to_owned(), ByName.of_bytes(&path(text), bytes));
+
+    let save = save_over("a.sum", b"old saved");
+    let new = vec![Fill::Bytes(b"new saved".to_vec())];
+    let saved = commit_by_name(d, &[save], new, &bound(&[]), 1);
+    assert_eq!(
+        logged(&saved),
+        [at("a.sum", b"old saved")],
+        "a save over a file"
+    );
+
+    let trash = FileChange::Trash {
+        entity: E,
+        expect: Expect::Holds(identity(b"trashed")),
+    };
+    let trashed = commit_by_name(d, &[trash], vec![], &bound(&[(E, "b.sum")]), 2);
+    assert_eq!(
+        logged(&trashed),
+        [at("b.sum", b"trashed")],
+        "a move to the trash"
+    );
+
+    let restore = FileChange::Restore {
+        entity: E,
+        item: trashed.displaced[0].item,
+        to: path("a.sum"),
+        expect: Expect::Holds(identity(b"new saved")),
+    };
+    let restored = commit_by_name(d, &[restore], vec![], &bound(&[]), 3);
+    assert_eq!(
+        logged(&restored),
+        [at("a.sum", b"new saved")],
+        "a restore over a file, as an undo of a save makes"
+    );
 }
 
 /// The largest bytes one request carries: those an operation asks for, or those

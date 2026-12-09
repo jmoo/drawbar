@@ -244,9 +244,9 @@ it, and its entry is kept as one holding a member the reader does not know. A
 `{"path","identity","len"}` with an optional `modified`, the backend's
 modification time, compared only for equality. Each member of `displaced` is
 `{"item","from","identity","len"}`: the trash item's nonce, the library path the
-bytes left, their identity and length. An op of another name, missing a member,
-or with an observed write holding a member the reader does not know, is kept and
-unknown.
+bytes left, their identity as a file at that path, and their length. An op of
+another name, missing a member, or with an observed write holding a member the
+reader does not know, is kept and unknown.
 
 A run, which `take` and `runs` name, is `{"writer","from","first"?,"last","tip"?}`:
 the writer's entries numbered from `from` to `last` on `last`'s chain, the first

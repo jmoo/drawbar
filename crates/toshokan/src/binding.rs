@@ -562,7 +562,10 @@ pub(crate) fn identified<'a>(
     identify: &Rc<dyn Identify>,
 ) -> flow::Fallible<'a, (Scan, Vec<RelPath>, flow::Unread)> {
     let paths: Vec<RelPath> = unknown.iter().map(|(path, _)| path.clone()).collect();
-    flow::each_identity(Root::Folder, unknown, identify).map_ok(move |identities| {
+    let unknown = unknown
+        .into_iter()
+        .map(|(path, len)| (path.clone(), path, len));
+    flow::each_identity(Root::Folder, unknown.collect(), identify).map_ok(move |identities| {
         let (mut read, mut unreadable) = (Vec::new(), Vec::new());
         for (path, identity) in paths.into_iter().zip(identities) {
             match identity {
