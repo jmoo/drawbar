@@ -4,7 +4,7 @@
 mod common;
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use common::{
@@ -382,7 +382,17 @@ fn run_effects(
     bindings: &toshokan::binding::Bindings,
 ) -> Result<(Rc<PendingRecord>, effects::Applied), Error> {
     let caps = backend.capabilities(Root::Folder);
-    let plan = Rc::new(effects::resolve(changes, bindings, &layout(), caps, &mut env(1)).unwrap());
+    let plan = Rc::new(
+        effects::resolve(
+            changes,
+            bindings,
+            &BTreeSet::new(),
+            &layout(),
+            caps,
+            &mut env(1),
+        )
+        .unwrap(),
+    );
     let record = Rc::new(PendingRecord::new(WRITER, "Save", entry(HEAD), &plan));
     let prepare = effects::prepare(&layout(), Rc::clone(&plan), Rc::clone(&record), identify());
     let sources: Vec<Box<dyn blocking::Source<Refusing>>> = vec![Box::new(saved.to_vec())];
@@ -478,6 +488,7 @@ fn where_moves_copy_a_long_file_moves_a_chunk_at_a_time() {
         effects::resolve(
             &[rename],
             &bound(&[(E, "a")]),
+            &BTreeSet::new(),
             &layout(),
             common::COPYING,
             &mut env(1),
@@ -535,7 +546,15 @@ fn where_moves_copy_a_source_appended_to_while_it_is_copied_stays_until_settling
     };
     let caps = common::COPYING;
     let plan = Rc::new(
-        effects::resolve(&[rename], &bound(&[(E, "a")]), &layout(), caps, &mut env(1)).unwrap(),
+        effects::resolve(
+            &[rename],
+            &bound(&[(E, "a")]),
+            &BTreeSet::new(),
+            &layout(),
+            caps,
+            &mut env(1),
+        )
+        .unwrap(),
     );
     let record = Rc::new(PendingRecord::new(WRITER, "Rename", entry(HEAD), &plan));
     let prepare = effects::prepare(&layout(), Rc::clone(&plan), Rc::clone(&record), identify());
@@ -664,6 +683,7 @@ fn without_directory_renames_a_tree_moves_file_by_file_and_removes_its_directori
     let plan = effects::resolve(
         std::slice::from_ref(&tree),
         &bindings,
+        &BTreeSet::new(),
         &layout(),
         caps,
         &mut env(1),
@@ -805,6 +825,7 @@ fn an_intent_is_refused_for_overlapping_or_reserved_paths() {
         let resolved = effects::resolve(
             &changes,
             &bindings,
+            &BTreeSet::new(),
             &layout(),
             Capabilities::ALL,
             &mut env(1),
@@ -881,6 +902,7 @@ fn where_names_fold_case_paths_that_differ_only_in_case_overlap() {
         let resolved = effects::resolve(
             &changes,
             &bindings,
+            &BTreeSet::new(),
             &layout(),
             Capabilities::ALL,
             &mut folding(),
@@ -899,7 +921,14 @@ fn where_names_fold_case_paths_that_differ_only_in_case_overlap() {
         (vec![make_dir, tree("Organ", "P")], common::COPYING),
     ];
     for (changes, caps) in allowed {
-        let resolved = effects::resolve(&changes, &bindings, &layout(), caps, &mut folding());
+        let resolved = effects::resolve(
+            &changes,
+            &bindings,
+            &BTreeSet::new(),
+            &layout(),
+            caps,
+            &mut folding(),
+        );
         assert!(resolved.is_ok(), "{changes:?}, {caps:?}: {resolved:?}");
     }
 }
@@ -915,6 +944,7 @@ fn a_restore_over_a_file_trashes_it_first() {
     let plan = effects::resolve(
         &[restore],
         &bound(&[]),
+        &BTreeSet::new(),
         &layout(),
         Capabilities::ALL,
         &mut env(1),
@@ -989,6 +1019,7 @@ fn a_saved_file_streams_into_staging_without_passing_through_the_core() {
         effects::resolve(
             &[save_over("big.npno", &big)],
             &bound(&[]),
+            &BTreeSet::new(),
             &layout(),
             Capabilities::ALL,
             &mut env(1),
@@ -1075,6 +1106,7 @@ fn a_fill_that_fails_leaves_no_writes_for_a_later_request_to_land() {
     let plan = effects::resolve(
         &[save_over("a.syx", b"short")],
         &bound(&[]),
+        &BTreeSet::new(),
         &layout(),
         Capabilities::ALL,
         &mut env(1),
@@ -1142,8 +1174,17 @@ fn where_renames_may_replace_a_file_made_at_a_destination_after_the_checks_is_ke
         content: Content(0),
         expect: Expect::Absent,
     };
-    let plan =
-        Rc::new(effects::resolve(&[save], &bound(&[]), &layout(), racy, &mut env(1)).unwrap());
+    let plan = Rc::new(
+        effects::resolve(
+            &[save],
+            &bound(&[]),
+            &BTreeSet::new(),
+            &layout(),
+            racy,
+            &mut env(1),
+        )
+        .unwrap(),
+    );
     let record = Rc::new(PendingRecord::new(WRITER, "Save", entry(HEAD), &plan));
     let mut intruder = Intruder {
         disk: disk.clone(),

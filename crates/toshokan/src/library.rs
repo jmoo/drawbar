@@ -96,6 +96,8 @@ pub struct Library {
     /// The directories below the root a scan of every file just listed, until a
     /// refresh reports them.
     walked: Option<Vec<RelPath>>,
+    /// The directories below the root the scans listed, as `scan` holds the files.
+    dirs: BTreeSet<RelPath>,
     /// The identities scans read that no fact gives, as the local root should keep
     /// them.
     remembered: Scan,
@@ -275,6 +277,7 @@ impl Library {
             listing: None,
             unlisted: Vec::new(),
             walked: None,
+            dirs: BTreeSet::new(),
             remembered,
             unkept: false,
             unscanned: Unscanned::default(),
@@ -787,6 +790,7 @@ impl Library {
         self.reader.shed();
         self.facts = Facts::default();
         self.scan = Scan::default();
+        self.dirs.clear();
         self.unrelisted.clear();
         self.bind_due = false;
         self.bindings = Arc::default();
@@ -859,6 +863,7 @@ impl Library {
         let effects = effects::resolve(
             &plan.files,
             &self.bindings,
+            &self.dirs,
             &self.layout,
             self.capabilities,
             &mut self.env,
@@ -1275,7 +1280,7 @@ impl Library {
         }
     }
 
-    fn scan_task(&self) -> Task<'static, Result<Scan>> {
+    fn scan_task(&self) -> Task<'static, Result<binding::Seen>> {
         binding::list_all(&self.layout).task()
     }
 
@@ -2002,6 +2007,7 @@ fn walked<'a, L: BorrowMut<Library> + 'a>(library: L) -> Fallible<'a, L> {
             let known = library.borrow_mut();
             let walk = known.walking.take();
             known.walked = walk.as_ref().map(Walk::dirs);
+            known.dirs = known.walked.iter().flatten().cloned().collect();
             let mut unlisted = walk.map(Walk::unlisted).unwrap_or_default();
             unlisted.extend(unreadable.into_iter().map(|(path, _)| path));
             unlisted.sort();
@@ -2050,7 +2056,8 @@ fn remember<'a, L: BorrowMut<Library> + 'a>(library: L, read: Vec<RelPath>) -> F
 
 /// Once entries are durable, scans again only `paths`, and binds.
 fn rescan_paths(library: &mut Library, paths: Vec<RelPath>) -> Fallible<'_, &mut Library> {
-    let listed = binding::relist(&library.layout, &library.scan, paths.clone()).task();
+    let (layout, scan, dirs) = (&library.layout, &library.scan, &library.dirs);
+    let listed = binding::relist(layout, scan, dirs, paths.clone()).task();
     rebind_logged(library, listed, paths)
 }
 
@@ -2074,7 +2081,7 @@ fn unscanned(
 /// Identities it fails to keep in the local root are kept after the next scan.
 fn rebind_logged<'a>(
     library: &'a mut Library,
-    listed: Task<'static, Result<Scan>>,
+    listed: Task<'static, Result<binding::Seen>>,
     unsure: Vec<RelPath>,
 ) -> Fallible<'a, &'a mut Library> {
     if let Some(walking) = library.walking.as_mut() {
@@ -2082,7 +2089,8 @@ fn rebind_logged<'a>(
     }
     flow::run(listed).then(move |listed| {
         let identified = match listed {
-            Ok(mut scan) => {
+            Ok((mut scan, dirs)) => {
+                library.dirs = dirs;
                 let names = &*library.env.names;
                 let unknown = binding::resolve(&mut scan, &library.facts, &library.scan, names);
                 binding::identified(scan, unknown, &library.env.identify)
@@ -2116,15 +2124,14 @@ fn reidentify(library: &mut Library) -> Fallible<'_, &mut Library> {
     }
 }
 
-/// The library paths `steps` move files from and to.
+/// The library paths `steps` move files from and to, and make or remove
+/// directories at.
 fn moved_paths(steps: &[EffectStep]) -> Vec<RelPath> {
-    let moves = steps.iter().filter(|step| {
-        !matches!(
-            step,
-            EffectStep::MakeDir { .. } | EffectStep::RemoveDir { .. }
-        )
-    });
-    moves.flat_map(EffectStep::library_paths).cloned().collect()
+    steps
+        .iter()
+        .flat_map(EffectStep::library_paths)
+        .cloned()
+        .collect()
 }
 
 /// The directory of a layout newer than this build's, where the library's root holds

@@ -308,8 +308,8 @@ sees, every fact is bound again:
    coarse clock or a tool that sets the time back allows, keeps the identity read
    before until its length or time moves: a binding can then take it for what it
    held. A precondition is never fooled, since it reads the identity at the
-   check. After a commit, only the paths its file effects moved files from and to
-   are listed again. Identities are read by the same rule, of every file whose
+   check. After a commit, only the paths its file effects moved files from and to,
+   and made or removed directories at, are listed again. Identities are read by the same rule, of every file whose
    identity is unread and now decides a binding, such as a file of the length of
    a file fact the commit wrote whose file is not at its path: that file may be
    the entity's, moved. A refresh scans again only the paths named by the file facts
@@ -464,8 +464,9 @@ file at each path under it the last scan listed. A tree move logs a `tree` op,
 and a `file` op for each entity whose file it moves; the files under it no
 entity is bound to have no facts, and it logs no `path` op for them. A commit
 reports each tree it moved, and each directory it was to remove that the
-folder still holds: moving file by file, it moves only the files the last scan
-listed, and a file put there since keeps its directory. Undo moves the tree back
+folder still holds: moving file by file, it moves only the files and makes only
+the directories the last scan listed, and a file put there since keeps its
+directory. Undo moves the tree back
 as a tree move of its own, with a precondition on the identity of each entity's
 file the move carried, in place of renaming each file back: a single `rename`
 where directories rename, file by file elsewhere, which then removes each
@@ -540,8 +541,10 @@ A save over a file is `to_trash` then `place`; a save where nothing is, `place`;
 a trash, `to_trash`; a rename, `rename`, refused when something is at the
 destination; restoring a trash item over a file, `to_trash` then `from_trash`. A
 directory moves by one `rename` where the backend renames directories, otherwise
-by a `make_dir` of its new name, one `rename` per file the last scan saw, then
-`remove_dir` deepest first. A
+by a `make_dir` of its new name and of each directory under it the last scan
+saw that holds none of its files, one `rename` per file the last scan saw, then
+`remove_dir` of each directory under it the last scan saw, and of its old name,
+deepest first. A
 `to_trash` whose path holds nothing when it runs is skipped, as there is nothing to
 keep, and a `place` or `rename` makes the directories its destination needs, so a
 save into a folder removed meanwhile makes it again.
