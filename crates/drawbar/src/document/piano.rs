@@ -475,11 +475,11 @@ struct Root {
 }
 
 impl Root {
-    /// The highest key a drag may route to it: as far above it as the format allows, or
-    /// as far as the file already routes to it.
-    fn reach(&self) -> u8 {
-        let above = self.note.saturating_add(npno::MOST_ABOVE_ROOT);
-        self.keys.iter().copied().fold(above, u8::max)
+    /// Whether a drag may route `key` to it: a key the format lets it play, or one the
+    /// file already routes to it, which the plan then leaves as the file has it.
+    fn takes(&self, key: u8) -> bool {
+        usize::from(key) <= usize::from(self.note) + usize::from(npno::MOST_ABOVE_ROOT)
+            || self.keys.contains(&key)
     }
 }
 
@@ -1846,7 +1846,6 @@ impl Summary {
                     kept: mb(line.kept),
                     original: mb(line.held),
                     in_range: line.in_range,
-                    reach: facts.roots[index].reach(),
                     hint: format!(
                         "root {} answers {}–{} · {} of {}",
                         note::name(line.note),
@@ -2022,7 +2021,8 @@ impl State {
             .rows
             .selected
             .and_then(|root| of_root.iter().position(|held| *held == root));
-        let acted = keys::size_cells(&mut inner, SPAN, &summary.cells, picked);
+        let takes = |cell: usize, key: u8| facts.roots[of_root[cell]].takes(key);
+        let acted = keys::size_cells(&mut inner, SPAN, &summary.cells, picked, takes);
         let keyboard = egui::Rect::from_min_size(
             inner.next_widget_position(),
             egui::vec2(inner.available_width().max(1.0), keys::KEYBOARD_H),
@@ -3506,9 +3506,9 @@ mod tests {
     const ROOTS: [u8; 3] = [48, 60, 72];
     const LAYERS: [u8; 3] = [0, 30, 60];
 
-    /// A library shaped like a small vendor one: three roots of three attack layers,
-    /// one of them also carrying a pedal-resonance and a release stroke, and a map that
-    /// answers every key from A0 to C8.
+    /// Three roots of three attack layers, one of them also carrying a pedal-resonance
+    /// and a release stroke, and a map that sends each key from A0 to C8 to the nearest
+    /// root.
     ///
     /// Each stroke has a different block count, so a figure read from the wrong stroke
     /// comes out wrong.
@@ -3932,8 +3932,8 @@ mod tests {
     fn drag(facts: &Facts, plan: &mut Plan, cell: usize, edge: keys::Edge, note: u8) {
         let summary = Summary::of(facts, plan, None);
         let was: Vec<(u8, u8)> = summary.cells.iter().map(|c| (c.low, c.top)).collect();
-        let reach: Vec<u8> = summary.cells.iter().map(|c| c.reach).collect();
-        let now = keys::boundary(&was, &reach, SPAN, cell, edge, note);
+        let takes = |cell: usize, key: u8| facts.roots[summary.of_root[cell]].takes(key);
+        let now = keys::boundary(&was, SPAN, cell, edge, note, takes);
         reroute(facts, plan, &summary.of_root, &was, &now);
     }
 
@@ -3962,6 +3962,88 @@ mod tests {
         drag(&facts, &mut moved, 2, keys::Edge::Low, 80);
         drag(&facts, &mut moved, 2, keys::Edge::Top, 90);
         assert!(moved.is_empty(), "{moved:?}");
+    }
+
+    /// The test library with its map replaced: each run of keys plays the root beside it.
+    fn mapped(routes: &[(RangeInclusive<u8>, u8)]) -> Vec<u8> {
+        let mut built = built();
+        built.map = routes
+            .iter()
+            .flat_map(|(keys, root)| keys.clone().map(move |key| (key, *root)))
+            .collect();
+        built.bytes().unwrap()
+    }
+
+    /// A map `piano edit --map` could write before routes this far above a root were
+    /// refused: root 60's keys start two semitones above it.
+    fn routed_far_above() -> Vec<u8> {
+        mapped(&[(SPAN.low..=62, 48), (63..=65, 60), (66..=SPAN.high, 72)])
+    }
+
+    #[test]
+    fn a_low_edge_dragged_down_stops_where_the_plan_can_still_be_saved() {
+        let saved = routed_far_above();
+        let facts = Facts::of(&saved).unwrap();
+        let mut moved = plan();
+        drag(&facts, &mut moved, 1, keys::Edge::Low, 55);
+        assert!(moved.is_empty(), "key 62 is two above root 60: {moved:?}");
+        planned(&saved, &moved).unwrap();
+    }
+
+    #[test]
+    fn a_top_edge_dragged_down_gives_the_root_above_only_keys_it_may_play() {
+        let saved = routed_far_above();
+        let facts = Facts::of(&saved).unwrap();
+        let mut moved = plan();
+        drag(&facts, &mut moved, 0, keys::Edge::Top, 55);
+        assert!(moved.is_empty(), "key 62 is two above root 60: {moved:?}");
+    }
+
+    #[test]
+    fn a_root_with_two_runs_takes_no_key_between_them_past_a_semitone_above_it() {
+        let saved = mapped(&[
+            (SPAN.low..=49, 48),
+            (50..=55, 60),
+            (56..=62, 48),
+            (63..=65, 60),
+            (66..=SPAN.high, 72),
+        ]);
+        let facts = Facts::of(&saved).unwrap();
+        let mut moved = plan();
+        let upper_run_of_60 = 3;
+        drag(&facts, &mut moved, upper_run_of_60, keys::Edge::Low, 57);
+        assert!(moved.is_empty(), "key 62 is two above root 60: {moved:?}");
+    }
+
+    /// Every plan one drag of any edge to any key can make is one a save accepts.
+    #[test]
+    fn no_single_drag_makes_a_plan_that_save_refuses() {
+        let maps = [
+            bytes(),
+            routed_far_above(),
+            mapped(&[
+                (SPAN.low..=49, 48),
+                (50..=55, 60),
+                (56..=62, 48),
+                (63..=65, 60),
+                (66..=SPAN.high, 72),
+            ]),
+        ];
+        for saved in maps {
+            let facts = Facts::of(&saved).unwrap();
+            let cells = Summary::of(&facts, &plan(), None).cells.len();
+            for cell in 0..cells {
+                for edge in [keys::Edge::Low, keys::Edge::Top] {
+                    for note in SPAN.low..=SPAN.high {
+                        let mut moved = plan();
+                        drag(&facts, &mut moved, cell, edge, note);
+                        if let Err(why) = planned(&saved, &moved) {
+                            panic!("cell {cell} {edge:?} to {note}: {why}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// A root the file already routes keys far above can be dragged back up as far as

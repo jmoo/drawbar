@@ -412,9 +412,8 @@ const BAND_KEYS: u8 = 2;
 /// ⚠️ The neighbor is the next row along the keyboard, not the next index: a lane draws
 /// its rows in file order, which is not keyboard order.
 ///
-/// An edge with nowhere to land, because the row or its neighbor is already down to
-/// [`Room::fewest`] keys, leaves every bound unchanged instead of stepping onto the next
-/// row. No row's top is dragged past `reach` of that row.
+/// The edge moves one key at a time toward `note`, and stops before the first step that
+/// would give any row a key `takes` refuses it.
 fn dragged(
     bounds: &[(u8, u8)],
     span: Span,
@@ -422,7 +421,55 @@ fn dragged(
     edge: Edge,
     note: u8,
     room: Room,
-    reach: impl Fn(usize) -> u8,
+    takes: impl Fn(usize, u8) -> bool,
+) -> Vec<(u8, u8)> {
+    let Some(&(low, top)) = bounds.get(row) else {
+        return bounds.to_vec();
+    };
+    let from = match edge {
+        Edge::Top => top,
+        Edge::Low => low,
+    };
+    let steps: Vec<u8> = match note.cmp(&from) {
+        std::cmp::Ordering::Greater => (from + 1..=note).collect(),
+        std::cmp::Ordering::Less => (note..from).rev().collect(),
+        std::cmp::Ordering::Equal => vec![note],
+    };
+    let mut kept = bounds.to_vec();
+    for step in steps {
+        let next = placed(bounds, span, row, edge, step, room);
+        if !gains_only(bounds, &next, &takes) {
+            break;
+        }
+        kept = next;
+    }
+    kept
+}
+
+/// Whether every key a row holds in `next` and not in `bounds` is one `takes` gives it.
+fn gains_only(bounds: &[(u8, u8)], next: &[(u8, u8)], takes: impl Fn(usize, u8) -> bool) -> bool {
+    next.iter()
+        .zip(bounds)
+        .enumerate()
+        .all(|(row, (&(low, top), &(was_low, was_top)))| {
+            (low..=top)
+                .filter(|key| !(was_low..=was_top).contains(key))
+                .all(|key| takes(row, key))
+        })
+}
+
+/// Where an edge dragged straight to `note` lands, and what moves with it.
+///
+/// An edge with nowhere to land, because the row or its neighbor is already down to
+/// [`Room::fewest`] keys, leaves every bound unchanged instead of stepping onto the next
+/// row.
+fn placed(
+    bounds: &[(u8, u8)],
+    span: Span,
+    row: usize,
+    edge: Edge,
+    note: u8,
+    room: Room,
 ) -> Vec<(u8, u8)> {
     let mut next = bounds.to_vec();
     let (span_low, span_high) = span.ends();
@@ -444,7 +491,6 @@ fn dragged(
                 (Some(above), false) => next[above].0.saturating_sub(1),
                 (None, _) => span_high,
             };
-            let ceiling = ceiling.min(reach(row));
             let floor = low.saturating_add(apart);
             if floor > ceiling {
                 return next;
@@ -467,11 +513,7 @@ fn dragged(
                 (Some(below), false) => next[below].1.saturating_add(1),
                 (None, _) => span_low,
             };
-            let ceiling = match (below, room.shared) {
-                (Some(below), true) => reach(below).saturating_add(1),
-                _ => u8::MAX,
-            };
-            let ceiling = ceiling.min(top.saturating_sub(apart));
+            let ceiling = top.saturating_sub(apart);
             if floor > ceiling {
                 return next;
             }
@@ -502,7 +544,7 @@ fn clamped(
         shared: edges == Edges::TopOnly,
         fewest: BAND_KEYS,
     };
-    dragged(bounds, span, zone, edge, note, room, |_| span.ends().1)
+    dragged(bounds, span, zone, edge, note, room, |_, _| true)
 }
 
 /// The zone lane: one band per zone, the keys between them hatched.
@@ -793,8 +835,6 @@ pub struct SizeCell {
     pub original: f32,
     /// Whether a range trim still reaches this root.
     pub in_range: bool,
-    /// The highest key a drag may route to this root.
-    pub reach: u8,
     pub hint: String,
 }
 
@@ -814,30 +854,32 @@ const TRIMMED: f32 = 0.05;
 /// The two roots on either side of a boundary share it: what one gives up the other
 /// takes, and neither is left without a key. The outer end of the lowest or highest root
 /// has no neighbor, so it covers or uncovers keys instead. `bounds` may be in any order;
-/// the neighbor is the next cell along the keyboard, not the next index. No cell's top
-/// passes its `reach`.
+/// the neighbor is the next cell along the keyboard, not the next index. The boundary
+/// stops before giving a cell a key `takes` refuses it.
 pub fn boundary(
     bounds: &[(u8, u8)],
-    reach: &[u8],
     span: Span,
     cell: usize,
     edge: Edge,
     note: u8,
+    takes: impl Fn(usize, u8) -> bool,
 ) -> Vec<(u8, u8)> {
     let room = Room {
         shared: true,
         fewest: 1,
     };
-    dragged(bounds, span, cell, edge, note, room, |cell| reach[cell])
+    dragged(bounds, span, cell, edge, note, room, takes)
 }
 
 /// The size lane: one cell per root, with its kept megabytes as a bar inside a dashed
 /// outline of its untrimmed size, and a handle at each end of the keys it covers.
+/// `takes` says which keys a drag may give each cell; see [`boundary`].
 pub fn size_cells(
     ui: &mut egui::Ui,
     span: Span,
     cells: &[SizeCell],
     selected: Option<usize>,
+    takes: impl Fn(usize, u8) -> bool,
 ) -> Option<BandAct> {
     let width = ui.available_width().max(1.0);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, CELLS_H), egui::Sense::click());
@@ -933,7 +975,6 @@ pub fn size_cells(
     }
 
     let bounds: Vec<(u8, u8)> = cells.iter().map(|cell| (cell.low, cell.top)).collect();
-    let reach: Vec<u8> = cells.iter().map(|cell| cell.reach).collect();
     let (act, grabs) = drag_edges(
         ui,
         &painter,
@@ -946,7 +987,7 @@ pub fn size_cells(
             let subject = format!("root {}", cells[index].name);
             edge_hint(&subject, "key", bounds[index], edge, "")
         },
-        |index, edge, note| boundary(&bounds, &reach, span, index, edge, note),
+        |index, edge, note| boundary(&bounds, span, index, edge, note, &takes),
     );
     answered(&response, hint, act, &grabs, |at| {
         row_at(rect, span, &bounds, at.x).map(BandAct::Pick)
@@ -1842,7 +1883,6 @@ mod tests {
             kept,
             original,
             in_range: true,
-            reach: u8::MAX,
             hint: String::new(),
         }
     }
@@ -1856,7 +1896,7 @@ mod tests {
         for (keys, shown) in [(3u8, false), (4, true)] {
             let cells = [size_cell(60, 60 + keys - 1, 1.0, 1.0)];
             let (output, _, _) = frame(&ctx, Vec::new(), CELLS_H, |ui| {
-                size_cells(ui, span, &cells, None)
+                size_cells(ui, span, &cells, None, |_, _| true)
             });
             let said: Vec<String> = words(&output);
             assert_eq!(
@@ -1877,7 +1917,7 @@ mod tests {
         let span = Span { low: 48, high: 95 };
         let cells = [size_cell(60, 71, 0.5, 2.0), size_cell(72, 83, 2.0, 2.0)];
         let (output, _, _) = frame(&ctx, Vec::new(), CELLS_H, |ui| {
-            size_cells(ui, span, &cells, None)
+            size_cells(ui, span, &cells, None, |_, _| true)
         });
         let said = testing::painted(&output);
         let ink = |text: &str| {
@@ -1895,7 +1935,7 @@ mod tests {
         let ctx = context();
         let span = Span { low: 48, high: 95 };
         let cells = [size_cell(48, 59, 1.0, 1.0), size_cell(60, 71, 1.0, 1.0)];
-        let lane = |ui: &mut egui::Ui| size_cells(ui, span, &cells, None);
+        let lane = |ui: &mut egui::Ui| size_cells(ui, span, &cells, None, |_, _| true);
         let (_, rect, _) = frame(&ctx, Vec::new(), CELLS_H, lane);
         let at = egui::pos2(
             (span.x_of(rect, 60) + span.x_after(rect, 71)) / 2.0,
@@ -1909,59 +1949,61 @@ mod tests {
     fn a_dragged_root_boundary_moves_keys_from_one_root_to_the_next() {
         let span = Span { low: 48, high: 95 };
         let bounds = [(48, 59), (60, 71), (72, 95)];
-        let anywhere = [u8::MAX; 3];
 
-        let up = boundary(&bounds, &anywhere, span, 1, Edge::Top, 77);
+        let up = boundary(&bounds, span, 1, Edge::Top, 77, anywhere);
         assert_eq!((up[1], up[2]), ((60, 77), (78, 95)));
         assert_eq!(up[0], bounds[0], "and the root below is left alone");
 
-        let down = boundary(&bounds, &anywhere, span, 1, Edge::Low, 55);
+        let down = boundary(&bounds, span, 1, Edge::Low, 55, anywhere);
         assert_eq!((down[0], down[1]), ((48, 54), (55, 71)));
 
         // Neither root may be left without a key.
         assert_eq!(
-            boundary(&bounds, &anywhere, span, 1, Edge::Top, 127)[2],
+            boundary(&bounds, span, 1, Edge::Top, 127, anywhere)[2],
             (95, 95)
         );
         assert_eq!(
-            boundary(&bounds, &anywhere, span, 1, Edge::Low, 0)[0],
+            boundary(&bounds, span, 1, Edge::Low, 0, anywhere)[0],
             (48, 48)
         );
         assert_eq!(
-            boundary(&bounds, &anywhere, span, 1, Edge::Low, 127)[1],
+            boundary(&bounds, span, 1, Edge::Low, 127, anywhere)[1],
             (71, 71)
         );
 
         // The outer ends have no root to share with: they cover and uncover keys.
-        assert_eq!(boundary(&bounds, &anywhere, span, 0, Edge::Low, 48), bounds);
+        assert_eq!(boundary(&bounds, span, 0, Edge::Low, 48, anywhere), bounds);
         assert_eq!(
-            boundary(&bounds, &anywhere, span, 2, Edge::Top, 90)[2],
+            boundary(&bounds, span, 2, Edge::Top, 90, anywhere)[2],
             (72, 90)
         );
     }
 
+    fn anywhere(_: usize, _: u8) -> bool {
+        true
+    }
+
     #[test]
-    fn a_dragged_root_boundary_stops_at_the_reach_of_the_root_taking_the_keys() {
+    fn a_dragged_root_boundary_stops_before_the_first_key_a_root_may_not_take() {
         let span = Span { low: 48, high: 95 };
         let bounds = [(48, 59), (60, 71), (72, 95)];
-        let reach = [59, 73, 95];
+        // Each root takes the keys up to a semitone above its own, and key 66 nowhere.
+        let takes = |cell: usize, key: u8| key != 66 && key <= [49, 61, 73][cell];
 
+        let up = boundary(&bounds, span, 1, Edge::Top, 77, takes);
+        assert_eq!(up, bounds, "root 1 already holds every key it may take");
+        let down = boundary(&bounds, span, 1, Edge::Top, 50, takes);
         assert_eq!(
-            boundary(&bounds, &reach, span, 1, Edge::Top, 77)[1],
-            (60, 73)
+            (down[1], down[2]),
+            ((60, 66), (67, 95)),
+            "root 2 may not take 66"
         );
+        let low = boundary(&bounds, span, 2, Edge::Low, 50, takes);
+        assert_eq!((low[1], low[2]), ((60, 66), (67, 95)));
         assert_eq!(
-            boundary(&bounds, &reach, span, 2, Edge::Low, 80)[1],
-            (60, 73)
-        );
-        assert_eq!(
-            boundary(&bounds, &reach, span, 1, Edge::Low, 50)[1],
-            (50, 71)
-        );
-        assert_eq!(
-            boundary(&bounds, &reach, span, 0, Edge::Top, 70),
-            bounds,
-            "a root already at its reach takes no key above it"
+            boundary(&bounds, span, 1, Edge::Low, 40, takes)[1],
+            (49, 71),
+            "a root takes keys below it"
         );
     }
 
