@@ -1675,6 +1675,7 @@ mod tests {
         let opened = draft_name(Making::Piano, &[format!("{long}.wav")]);
         assert_eq!(opened, "Upright felt close mics, octav");
         assert_eq!(check_name(&opened), Ok(()));
+        assert_eq!(draft_name(Making::Piano, &["ü#.wav".into()]), "Untitled");
 
         let typed = name_box_after(
             Making::Piano,
