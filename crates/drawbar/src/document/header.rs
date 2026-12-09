@@ -262,9 +262,6 @@ pub struct Extras {
     pub loud: Option<Loud>,
     /// The too-quiet limit Detect uses, in dB, beside the loud action of a take.
     pub limit: Option<f64>,
-    /// A take's **Build piano library…**, right of Detect: whether the take marks
-    /// samples to build from.
-    pub piano: Option<bool>,
 }
 
 /// One cell of the identity row: a MICRO-caps label and the value the file states.
@@ -307,8 +304,6 @@ pub(super) struct Clicked {
     pub build: bool,
     pub sync: bool,
     pub detect: bool,
-    /// Build piano library… was clicked.
-    pub piano: bool,
     /// The too-quiet limit, where it was changed.
     pub limit: Option<f64>,
     /// The slot the panel is to play, where Load on instrument was clicked.
@@ -626,11 +621,34 @@ fn right(
     }
 }
 
-/// The label of a take's button that starts a piano library from it.
-pub const BUILD_PIANO: &str = "Build piano library…";
+/// What the too-quiet limit beside Detect says on hover.
+pub const SKIP_HINT: &str = "Detect skips a hit whose level is no more than this over the \
+                             take's noise: the build raises every layer to one level, and a \
+                             quiet hit's hiss rises with it";
 
-/// A take's row under the strip, left to right: Detect, "Skip hits [54 dB] or less
-/// over noise", and Build piano library….
+/// "Skip hits [54 dB] or less over noise", the limit a hit must stand over the noise to be
+/// kept by Detect; and whether it changed.
+pub(crate) fn skip_hits(ui: &mut egui::Ui, limit: &mut f64) -> bool {
+    let quiet = caption(ui.visuals());
+    ui.label(egui::RichText::new("Skip hits").color(quiet))
+        .on_hover_text(SKIP_HINT);
+    let changed = ui
+        .add(
+            egui::DragValue::new(limit)
+                .range(0.0..=90.0)
+                .speed(0.5)
+                .fixed_decimals(0)
+                .suffix(" dB"),
+        )
+        .on_hover_text(SKIP_HINT)
+        .changed();
+    ui.label(egui::RichText::new("or less over noise").color(quiet))
+        .on_hover_text(SKIP_HINT);
+    changed
+}
+
+/// A take's row under the strip, left to right: Detect, and "Skip hits [54 dB] or less
+/// over noise".
 fn take_row(
     ui: &mut egui::Ui,
     entity: &LocalEntity,
@@ -638,56 +656,12 @@ fn take_row(
     stage: Stage,
     act: &mut Clicked,
 ) {
-    let visuals = ui.visuals().clone();
-    let quiet = caption(&visuals);
     loud(ui, entity, facts, stage, act);
     if let Some(limit) = facts.extras.limit {
         let mut held = limit;
-        let hint = "Detect skips a hit whose level is no more than this over the take's \
-                    noise: the build raises every layer to one level, and a quiet hit's \
-                    hiss rises with it";
-        ui.label(egui::RichText::new("Skip hits").color(quiet))
-            .on_hover_text(hint);
-        let changed = ui
-            .add(
-                egui::DragValue::new(&mut held)
-                    .range(0.0..=90.0)
-                    .speed(0.5)
-                    .fixed_decimals(0)
-                    .suffix(" dB"),
-            )
-            .on_hover_text(hint)
-            .changed();
-        ui.label(egui::RichText::new("or less over noise").color(quiet))
-            .on_hover_text(hint);
-        if changed {
+        if skip_hits(ui, &mut held) {
             act.limit = Some(held);
         }
-    }
-    if let Some(marks) = facts.extras.piano {
-        let why = match marks {
-            true => "opens New ▸ Piano library with this take in it, as it is now",
-            false => "Detect first, or mark the take's hits by hand",
-        };
-        act.piano = pill(
-            ui,
-            Pill {
-                glyph: Some((Glyph::Piano, SMALL, quiet)),
-                label: Some(BUILD_PIANO),
-                ink: match marks {
-                    true => visuals.text_color(),
-                    false => quiet,
-                },
-                mono: false,
-                stroke: visuals.widgets.noninteractive.bg_stroke.color,
-                dashed: !marks,
-                pad: 7.0,
-                height: CONTROL,
-                live: marks,
-            },
-        )
-        .on_hover_text(why)
-        .clicked();
     }
 }
 
@@ -1201,7 +1175,9 @@ pub(super) fn badge(entity: &LocalEntity) -> (String, String) {
         | Kind::Performance
         | Kind::LeadBank
         | Kind::SampleLibrary
-        | Kind::PipeLibrary => (tag, sentence),
+        | Kind::PipeLibrary
+        // A folder, so no file is one.
+        | Kind::Session => (tag, sentence),
     }
 }
 

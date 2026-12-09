@@ -12,7 +12,7 @@ use drawbar_usb::{Location, ObjectClass};
 use eframe::egui;
 
 use super::act::{spare_slot, Act, Bulk, LOAD_ON_INSTRUMENT, SYNC};
-use super::drag::{kinds_present, qualifier, Item, Kept, Kind, Onto};
+use super::drag::{qualifier, Item, Kept, Kind, Onto};
 use super::row::{row, Cells, Drawn, STEP};
 use super::{Ask, Browser, Click, Verb};
 use crate::device::{read_only, Device, DeviceState};
@@ -613,6 +613,7 @@ impl Browser {
                     );
                 }
                 self.land_jump(ui, &rows, area);
+                self.land_arrival(ui, &rows, area);
                 let below = area.top() + rows.height() + rows.spacing;
                 self.empty_below(ui, area.with_min_y(below));
             });
@@ -673,6 +674,18 @@ impl Browser {
         self.jump = None;
         self.selection.only(item);
         ui.scroll_to_rect(rows.rect(line, area), Some(egui::Align::Center));
+    }
+
+    /// Scroll to the folder gone to, at the top so what it holds shows under it, once its
+    /// line is laid out.
+    fn land_arrival(&mut self, ui: &egui::Ui, rows: &Rows, area: egui::Rect) {
+        let Some(folder) = self.arrive else {
+            return;
+        };
+        if let Some(line) = rows.position(Item::Folder(folder)) {
+            self.arrive = None;
+            ui.scroll_to_rect(rows.rect(line, area), Some(egui::Align::TOP));
+        }
     }
 
     /// F2 renames the row selected alone, wherever in the tree it is.
@@ -775,7 +788,7 @@ impl Browser {
             }
         }
         below.push(Line::End(Section::Places));
-        let kinds = kinds_present(workspace, &device.state);
+        let kinds = self.kinds(workspace, &device.state);
         if worth_choosing(&kinds) {
             below.push(Line::Header(Section::Kinds));
             if self.sections.kinds {
@@ -1116,7 +1129,10 @@ impl Browser {
             &Cells {
                 indent: indent(depth, true),
                 open: Some(self.open.contains(&Branch::Folder(id))),
-                glyph: Some(Glyph::Folder),
+                glyph: Some(match self.sessions.holds(id) {
+                    true => Kind::Session.glyph(),
+                    false => Glyph::Folder,
+                }),
                 name: &name,
                 count: Some(self.folders.count(Some(id), workspace).to_string()),
                 child: true,
@@ -1125,7 +1141,11 @@ impl Browser {
             },
         );
         self.drop_zone(ui, &drawn.response, Onto::Group(id), acts);
-        if drawn.response.clicked() {
+        // A double click opens the folder as its session, where it is one: the
+        // click before it already selected it.
+        if drawn.response.double_clicked() && !on_triangle(&drawn) {
+            acts.push(Act::Open(item));
+        } else if drawn.response.clicked() {
             match on_triangle(&drawn) {
                 true => self.twist(Branch::Folder(id)),
                 false => {
@@ -2025,6 +2045,7 @@ pub fn tag_items(ui: &mut egui::Ui, tags: &Tags, picked: &[u64], acts: &mut Vec<
 
 #[cfg(test)]
 mod tests {
+    use super::super::drag::kinds_present;
     use super::*;
     use crate::testing::{self, context, words, Bench};
     use crate::workspace::Fresh;
@@ -2431,6 +2452,36 @@ mod tests {
             .map(|word| word.rect)
     }
 
+    /// A double click on a folder asks to open it, as its session where it is one;
+    /// a single click only selects it.
+    #[test]
+    fn a_double_click_on_a_folder_opens_it() {
+        let mut bench = Bench::new();
+        let Bench {
+            browser, workspace, ..
+        } = &mut bench;
+        browser
+            .folders
+            .named_or_made(&LibPath::root(), "Ivy", workspace)
+            .unwrap();
+        let ivy = (browser.folders)
+            .id_of(&LibPath::parse("Ivy").unwrap())
+            .unwrap();
+        let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+        let at = painted_at(&output, "Ivy")
+            .expect("the folder's row")
+            .center();
+        let opens = |acts: &[Act]| {
+            (acts.iter()).any(|act| matches!(act, Act::Open(Item::Folder(id)) if *id == ivy))
+        };
+        let once = vec![testing::button(at, true), testing::button(at, false)];
+        let (_, acts) = frame(&mut bench, on_screen(once.clone()), None);
+        assert!(!opens(&acts), "a single click only selects it");
+        let twice = [once.clone(), once].concat();
+        let (_, acts) = frame(&mut bench, on_screen(twice), None);
+        assert!(opens(&acts));
+    }
+
     #[test]
     fn a_tree_of_thousands_of_rows_paints_only_the_rows_in_view() {
         let mut bench = Bench::new();
@@ -2621,6 +2672,43 @@ mod tests {
             bench.browser.selection.sole(),
             Some(Item::Slot { class, at })
         );
+    }
+
+    /// Going to a folder selects it, opens it and those above it, and scrolls to it.
+    #[test]
+    fn going_to_a_folder_opens_it_and_scrolls_it_into_view() {
+        let mut bench = Bench::new();
+        sounds(&mut bench, 500);
+        let root = LibPath::root();
+        let mut last = 0;
+        for _ in 0..100 {
+            last = bench.browser.folders.make(&root, &bench.workspace);
+        }
+        let outer = bench.browser.folders.path_of(last).unwrap().clone();
+        let inner = bench.browser.folders.make(&outer, &bench.workspace);
+        bench.browser.go_to_folder(inner);
+        assert_eq!(bench.browser.selection.sole(), Some(Item::Folder(inner)));
+        for folder in [last, inner] {
+            assert!(bench.browser.open.contains(&Branch::Folder(folder)));
+        }
+
+        // Far down the list, however names that end in numbers are ordered.
+        let far = (bench.browser.folders.id_of(&root.join("New folder 99"))).unwrap();
+        bench.browser.go_to_folder(far);
+        let name = "New folder 99";
+        let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+        let shown = painted_at(&output, name).filter(|rect| rect.bottom() <= SCREEN.y);
+        assert!(shown.is_none(), "it starts out of view");
+        let mut seen = None;
+        for _ in 0..120 {
+            let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+            seen = painted_at(&output, name).filter(|rect| rect.bottom() <= SCREEN.y);
+            if seen.is_some() && bench.browser.arrive.is_none() {
+                break;
+            }
+        }
+        assert!(seen.is_some(), "the folder is never scrolled into view");
+        assert_eq!(bench.browser.arrive, None, "scrolled to once");
     }
 
     /// A drag from one row onto a folder row, both reached by scrolling, files the asset

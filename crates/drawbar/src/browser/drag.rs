@@ -49,6 +49,9 @@ pub enum Kind {
     /// A WAV file: audio a project plays, or an instrument is encoded from. No
     /// instrument has a folder for it.
     Wav,
+    /// A folder whose WAVs make a session. No file is one: the table lists the folder
+    /// itself, and opening it opens the session.
+    Session,
     /// Bytes that did not decode, or a file drawbar does not open.
     Other,
 }
@@ -71,7 +74,7 @@ const HOMES: [(Kind, ObjectClass); 9] = [
 
 impl Kind {
     /// Every kind, in the order any list of kinds uses.
-    pub const ALL: [Kind; 17] = [
+    pub const ALL: [Kind; 18] = [
         Kind::Program,
         Kind::SetList,
         Kind::Sample,
@@ -88,6 +91,7 @@ impl Kind {
         Kind::Project,
         Kind::Text,
         Kind::Wav,
+        Kind::Session,
         Kind::Other,
     ];
 
@@ -186,6 +190,7 @@ impl Kind {
             Kind::Project => "project",
             Kind::Text => "note",
             Kind::Wav => "WAV",
+            Kind::Session => "session",
             Kind::Other => "file",
         }
     }
@@ -205,6 +210,7 @@ impl Kind {
                 Kind::Project => "Sample Editor projects",
                 Kind::Text => "Notes",
                 Kind::Wav => "WAVs",
+                Kind::Session => "Sessions",
                 _ => "Other",
             },
         }
@@ -229,6 +235,7 @@ impl Kind {
             Kind::Project => Glyph::FolderGit2,
             Kind::Text => Glyph::FileText,
             Kind::Wav => Glyph::FileAudio,
+            Kind::Session => Glyph::FolderKanban,
             Kind::Other => Glyph::HardDrive,
         }
     }
@@ -539,6 +546,11 @@ mod tests {
     fn a_note_a_wav_and_a_file_nothing_reads_are_kinds_of_name() {
         assert_eq!(tagged("Set list.TXT"), Some(("txt", Kind::Text)));
         assert_eq!(tagged("C3.WAV"), Some(("wav", Kind::Wav)));
+        assert_eq!(
+            tagged("Grand.drawbar-piano"),
+            None,
+            "no longer a file drawbar opens"
+        );
         assert_eq!(
             Kind::Wav.home(),
             None,

@@ -1372,12 +1372,12 @@ pub fn ui(ui: &mut egui::Ui, state: &mut State, snapshot: &Snapshot, sets: &mut 
         strip(ui, |ui| {
             ui.add_enabled_ui(snapshot.zones_editable, |ui| {
                 cell(ui, "Root key", 72.0, |ui| {
-                    if let Some(note) = note_picker(ui, ("root", n), zone.root_key) {
+                    if let Some(note) = note_picker(ui, ("root", n), Some(zone.root_key)) {
                         sets.push((format!("zone{n}.root_key"), note::name(note)));
                     }
                 });
                 cell(ui, "Top note", 72.0, |ui| {
-                    if let Some(note) = note_picker(ui, ("top", n), zone.top_note) {
+                    if let Some(note) = note_picker(ui, ("top", n), Some(zone.top_note)) {
                         sets.push((format!("zone{n}.top_note"), note::name(note)));
                     }
                 });
@@ -1386,7 +1386,7 @@ pub fn ui(ui: &mut egui::Ui, state: &mut State, snapshot: &Snapshot, sets: &mut 
                 Some(low) => {
                     ui.add_enabled_ui(snapshot.zones_editable, |ui| {
                         cell(ui, "Low note", 72.0, |ui| {
-                            if let Some(note) = note_picker(ui, ("low", n), low) {
+                            if let Some(note) = note_picker(ui, ("low", n), Some(low)) {
                                 sets.push((format!("zone{n}.low_note"), note::name(note)));
                             }
                         });
@@ -2102,20 +2102,30 @@ pub fn offsets(snapshot: &Snapshot) -> Vec<Offset> {
     rows
 }
 
-/// A MIDI note as a name: `C4` is middle C. Typing a number works too.
-pub fn note_picker(ui: &mut egui::Ui, id: (&str, usize), note: u8) -> Option<u8> {
-    let mut value = note as f64;
+/// A MIDI note as a name: `C4` is middle C. Typing a number works too. With no note it
+/// shows `?`, a drag starting from middle C, and any note typed is picked.
+pub fn note_picker(ui: &mut egui::Ui, id: (&str, usize), note: Option<u8>) -> Option<u8> {
+    let mut value = f64::from(note.unwrap_or(60));
+    let typed = std::cell::Cell::new(false);
     let response = ui.push_id(id, |ui| {
         ui.add(
             egui::DragValue::new(&mut value)
                 .range(0.0..=127.0)
                 .speed(0.2)
-                .custom_formatter(|n, _| note::name(n as u8))
-                .custom_parser(|text| note::parse(text).ok().map(|n| n as f64)),
+                .custom_formatter(|n, _| match note {
+                    None => "?".to_string(),
+                    Some(_) => note::name(n as u8),
+                })
+                .custom_parser(|text| {
+                    let parsed = note::parse(text).ok().map(f64::from);
+                    typed.set(parsed.is_some());
+                    parsed
+                }),
         )
     });
     let picked = value.round() as u8;
-    (response.inner.changed() && picked != note).then_some(picked)
+    let changed = response.inner.changed() && Some(picked) != note;
+    (changed || (note.is_none() && typed.get())).then_some(picked)
 }
 
 #[cfg(test)]

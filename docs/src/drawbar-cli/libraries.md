@@ -100,7 +100,8 @@ drawbar-cli piano verify wurli.npno
 its listing for misidentified pitches, skipped strikes and poor loop matches.
 You can open that WAV in drawbar to [hear and adjust the cuts](../drawbar/recording.md#check-a-hit-by-ear)
 before building. Each WAV `prep` writes says what kind of set it was prepared
-in. PCM takes from
+in, so a folder of them opens in drawbar as a
+[session](../drawbar/recording.md#a-folder-of-recordings). PCM takes from
 8 to 32 bits and floating-point takes are accepted. A take at another rate is
 resampled to 35,002 Hz.
 

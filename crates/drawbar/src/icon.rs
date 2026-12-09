@@ -1,6 +1,7 @@
 //! The vendored Lucide glyphs and how they are drawn.
 //!
 //! The art in `assets/icons` is Lucide 0.469.0 under the ISC license beside it.
+//! `piano-keys.svg`, a few keys with their black keys filled, is drawbar's own in its style.
 //! `scripts/icons.py` outlines its strokes into `drawbar-icons.ttf`, one glyph per entry
 //! of the `glyphs!` list at U+E000 plus its position, and [`install`] teaches egui to
 //! rasterize them white so a tint multiplies to the requested color. Sizes in use are
@@ -73,6 +74,7 @@ glyphs! {
     FileText => "file-text.svg",
     Folder => "folder.svg",
     FolderGit2 => "folder-git-2.svg",
+    FolderKanban => "folder-kanban.svg",
     FolderOpen => "folder-open.svg",
     Gauge => "gauge.svg",
     Github => "github.svg",
@@ -99,6 +101,7 @@ glyphs! {
     PanelRightOpen => "panel-right-open.svg",
     Pencil => "pencil.svg",
     Piano => "piano.svg",
+    PianoKeys => "piano-keys.svg",
     Plug => "plug.svg",
     Plus => "plus.svg",
     RefreshCw => "refresh-cw.svg",

@@ -1,6 +1,7 @@
 //! What the browser asks for, and [`apply`], which runs it against the workspace, the
 //! device and the tabs.
 
+use drawbar_format::formats::npno::encode::Kind as PianoKind;
 use drawbar_usb::{Location, ObjectClass};
 
 use super::drag::{Item, Kind};
@@ -41,6 +42,7 @@ pub enum Act {
     /// Pick the WAVs a new project or instrument is built from. It is built once the
     /// dialog has each file's root key; see [`crate::newproject`].
     NewFromWavs(Making),
+    NewPianoLibrary,
     /// Read the whole instrument again: every class, its geometry and its focus.
     Resync,
     ReadAgain(ObjectClass),
@@ -91,7 +93,7 @@ pub enum Act {
     /// Keep an unsaved edit as a new asset beside its file, and take the file as it is on
     /// disk.
     KeepBoth(u64),
-    /// Put bytes over an asset as an unsaved edit: an edit an earlier session kept.
+    /// Put bytes over an asset as an unsaved edit: an edit an earlier run kept.
     Restore {
         id: u64,
         bytes: Vec<u8>,
@@ -99,6 +101,11 @@ pub enum Act {
     /// Build the Sample Editor project `id`, as it is now, into the instrument it
     /// describes, filed beside it; see [`crate::builds`].
     Build(u64),
+    /// Open the Build piano library sheet on the WAV `id`; see [`crate::pianobuild`].
+    BuildPiano(u64),
+    /// Open the sheet that builds the piano library `id` again from the WAVs it was built
+    /// from, once the library is read for the name and format it states.
+    RebuildPiano(u64),
     /// Let go of an asset whose file is gone, with the tags the library kept for it.
     Forget(u64),
     NewFolder,
@@ -325,6 +332,7 @@ impl Act {
             Act::Keep(id)
             | Act::KeepBoth(id)
             | Act::Build(id)
+            | Act::RebuildPiano(id)
             | Act::Send { id, .. }
             | Act::SendTo(id)
             | Act::Retarget { id, .. }
@@ -343,6 +351,8 @@ impl Act {
             | Act::Demos(_)
             | Act::New(_)
             | Act::NewFromWavs(_)
+            | Act::NewPianoLibrary
+            | Act::BuildPiano(_)
             | Act::Resync
             | Act::ReadAgain(_)
             | Act::Import { .. }
@@ -662,6 +672,7 @@ pub fn apply(
                 }
             }
             Act::NewFromWavs(making) => workspace.pick_wavs(making),
+            Act::NewPianoLibrary => workspace.new_piano_setup(),
             Act::Resync => {
                 device.resync();
                 log.say("Reading the instrument again…");
@@ -691,6 +702,10 @@ pub fn apply(
             },
             Act::KeepBoth(id) => keep_both(browser, workspace, log, id),
             Act::Build(id) => builds.start(id, workspace, &browser.folders, log),
+            Act::BuildPiano(id) => workspace.ask_piano_build(crate::pianobuild::Ask::Over(id)),
+            Act::RebuildPiano(id) => {
+                workspace.ask_piano_build(crate::pianobuild::Ask::Rebuild(id));
+            }
             Act::Forget(id) => browser.tags.forget(id),
             Act::NewFolder => new_folder(browser, workspace, None),
             Act::NewFolderIn(parent) => new_folder(browser, workspace, Some(parent)),
@@ -739,8 +754,30 @@ pub fn apply(
                 shell.filter.keep_tags(&browser.tags);
             }
             Act::SendChecked(ids) => queue_all(workspace, device, queue, log, &ids),
-            Act::Open(Item::Folder(_) | Item::Tag(_)) => {}
-            Act::Open(Item::Local(id)) => tabs.open(id),
+            Act::Open(Item::Folder(folder)) => {
+                crate::sessions::open_folder(
+                    folder,
+                    tabs,
+                    workspace,
+                    &browser.folders,
+                    &browser.sessions,
+                    log,
+                );
+            }
+            Act::Open(Item::Tag(_)) => {}
+            Act::Open(Item::Local(id)) => {
+                use crate::sessions::Opening;
+                tabs.waiting = None;
+                tabs.waiting_folder = None;
+                match crate::sessions::opening(id, workspace, &browser.folders, &browser.sessions) {
+                    Opening::Session(folder) => tabs.open_session(folder, id),
+                    Opening::Alone => tabs.open(id),
+                    Opening::Reading => {
+                        tabs.waiting = Some(id);
+                        log.show(crate::sessions::opening_said(workspace, id));
+                    }
+                }
+            }
             // ⚠️ One view per slot prevents divergent copies queued back to one address.
             Act::Open(Item::Slot { class, at }) => match workspace.view_of(class, at) {
                 Some(id) => tabs.open(id),
@@ -1470,7 +1507,7 @@ fn tag_all(browser: &mut Browser, workspace: &mut Workspace, log: &mut Log, ids:
 }
 
 /// The writes of a Sync plan, grouped by folder in plan order, pianos and samples first
-/// so that a program lands after what it plays: a session belongs to a folder. Each
+/// so that a program lands after what it plays: an instrument session belongs to a folder. Each
 /// expects its slot to hold what the sheet showed. Why none can start, where one cannot:
 /// a file still being checked, one the instrument must not be sent, or a slot not read.
 pub(crate) fn batches(
@@ -1599,9 +1636,9 @@ pub(super) fn spare_slot(
     state.first_free(class, &queue.waiting_in(class))
 }
 
-/// The slot an asset is linked to ([`crate::device::owed`]), or else the first free slot
-/// of its folder that nothing in the queue is waiting for: where a piano or sample gone
-/// from the keyboard goes, and an asset with no link.
+/// The slot an asset is linked to ([`crate::device::owed`]), or else where
+/// [`bound_at`] files it: where a piano or sample gone from the keyboard goes, and an
+/// asset with no link.
 ///
 /// ⚠️ Free means read and found empty. A folder no scan has reached offers no slot, for
 /// the reason [`crate::queue::Occupancy`] gives.
@@ -1609,27 +1646,49 @@ pub(crate) fn bound_for(entity: &LocalEntity, state: &DeviceState, queue: &Queue
     bound_at(entity, state, queue, crate::device::owed(state, entity))
 }
 
-/// Where Send to… first puts an asset: a slot its header or origin names that a walk has
-/// read, unless it is the slot the asset is linked to or another asset waits for it, or
-/// else the first free slot of its folder.
+/// Where Send to… first puts an asset: of the slots its header or origin names that a walk
+/// has read, other than the one it is linked to or one another asset waits for, the slot
+/// it came off, whatever that holds; else one holding a sound of its name; else a free
+/// one, for a piano only in a bank of its kind. Failing all three, where [`bound_at`]
+/// files it.
+///
+/// ⚠️ A header names a slot even for a file that never came off one, as a library built
+/// here names the first, so a header alone never picks a slot holding another sound.
 pub(crate) fn first_pick(entity: &LocalEntity, state: &DeviceState, queue: &Queue) -> Bound {
     let linked = crate::device::slot_of(state, entity);
+    let label = crate::device::slot_label(&entity.name);
+    let banks = piano_kind(entity)
+        .map(banks_of)
+        .filter(|banks| !banks.is_empty());
     let named = Kind::of(entity).home().and_then(|class| {
+        let came_off = |at: Location| match entity.origin {
+            Origin::Device {
+                class: from,
+                at: off,
+            } => from == class && off == at,
+            Origin::Rescued { at: off } => off == at,
+            Origin::File(_) | Origin::Fresh => false,
+        };
+        let rank = |at: Location| match state.slot(class, at)? {
+            _ if came_off(at) => Some(0),
+            Some(held) => (label.as_deref() == Some(held.name.trim())).then_some(1),
+            None => banks
+                .is_none_or(|banks| in_bank(state, class, at, banks))
+                .then_some(2),
+        };
         crate::device::named_slots(entity, class)
-            .map(|at| (class, at))
-            .filter(|(class, at)| state.slot(*class, *at).is_some())
-            .filter(|slot| Some(*slot) != linked)
-            .find(|(class, at)| {
-                queue
-                    .waiting(*class, *at)
-                    .is_none_or(|held| held.id == entity.id)
-            })
+            .filter(|at| Some((class, *at)) != linked)
+            .filter(|at| (queue.waiting(class, *at)).is_none_or(|held| held.id == entity.id))
+            .filter_map(|at| Some((rank(at)?, at)))
+            .min_by_key(|(rank, _)| *rank)
+            .map(|(_, at)| (class, at))
     });
     bound_at(entity, state, queue, named)
 }
 
 /// `wanted` for an asset the attached instrument takes, or else the first free slot of
-/// its folder.
+/// its folder: for a piano, in the first of its kind's banks the instrument has with a
+/// free slot.
 fn bound_at(
     entity: &LocalEntity,
     state: &DeviceState,
@@ -1647,9 +1706,58 @@ fn bound_at(
     else {
         return Bound::Nowhere;
     };
-    match spare_slot(state, class, queue) {
+    let taken = queue.waiting_in(class);
+    let filed = piano_kind(entity).and_then(|kind| {
+        banks_of(kind).iter().find_map(|bank| {
+            (state.free_slots(class))
+                .find(|at| !taken.contains(at) && in_bank(state, class, *at, &[bank]))
+        })
+    });
+    match filed.or_else(|| spare_slot(state, class, queue)) {
         Some(at) => Bound::At(class, at),
         None => Bound::Full(class),
+    }
+}
+
+/// Whether `at` lies in a bank the instrument names as one of `banks`.
+fn in_bank(state: &DeviceState, class: ObjectClass, at: Location, banks: &[&str]) -> bool {
+    crate::device::user_bank(at.bank)
+        .and_then(|bank| state.bank_name(class, bank))
+        .is_some_and(|name| banks.iter().any(|bank| name.eq_ignore_ascii_case(bank)))
+}
+
+/// The kind a piano library's file states, from its index or its decode.
+fn piano_kind(entity: &LocalEntity) -> Option<PianoKind> {
+    use drawbar_format::Entity;
+    let code = match (entity.indexed(), entity.entity.as_deref()) {
+        (Some(crate::ondisk::Index::Piano(index)), _) => index.library().kind_code(),
+        (_, Some(Entity::Piano(piano))) => piano.library().ok()?.kind_code(),
+        _ => return None,
+    };
+    PianoKind::from_code(code)
+}
+
+/// The piano banks, by the names instruments give them, that a library of `kind` is filed
+/// in, the likeliest first; empty for a kind no bank is known for, which is filed as a
+/// piano of no known kind is.
+//
+// Bank names: Grand, Upright, EPiano1, EPiano2, Clavinet and Harps on an Electro 5, and
+// Grand, Upright, Electric, Clavinet and Digital on an Electro 7. Confirmed on hardware.
+// Electric grand, electric piano, digital and hybrid on an Electro 7: confirmed on
+// hardware; the vendor's electric grand, digital and hybrid libraries sit in those banks,
+// and Nord Sound Manager filed an electric piano and a hybrid so. Wurlitzer, clavinet,
+// upright and harpsichord on an Electro 7: inferred from specimens, the vendor's libraries
+// of each kind in that bank; not confirmed on hardware. Grand, and every pairing on an
+// Electro 5: inferred from the bank names; not confirmed on hardware.
+fn banks_of(kind: PianoKind) -> &'static [&'static str] {
+    match kind {
+        PianoKind::ElectricGrand | PianoKind::Grand => &["Grand"],
+        PianoKind::Upright => &["Upright"],
+        PianoKind::ElectricPiano | PianoKind::Wurlitzer => &["Electric", "EPiano1", "EPiano2"],
+        PianoKind::Clavinet => &["Clavinet"],
+        PianoKind::Harpsichord => &["Harps", "Clavinet"],
+        PianoKind::DigitalPiano | PianoKind::Hybrid => &["Digital"],
+        PianoKind::Mallet => &[],
     }
 }
 
@@ -3129,7 +3237,7 @@ mod tests {
         assert!(said.contains("goes to Programs 7:1 on Sync"), "{said}");
     }
 
-    /// A session belongs to a folder, so a batch is one command per folder, in queue
+    /// An instrument session belongs to a folder, so a batch is one command per folder, in queue
     /// order.
     #[test]
     fn a_batch_is_grouped_into_one_command_per_folder() {
@@ -4351,6 +4459,177 @@ mod tests {
         assert_eq!(
             first_pick(entity, &bench.device.state, &bench.queue),
             Bound::At(class, at(2))
+        );
+    }
+
+    /// Send to… never opens on a slot a file's header names that holds something else,
+    /// as a library built here names the first: it opens on the first free one, and on
+    /// the named one where that holds the file's namesake.
+    #[test]
+    fn send_to_passes_over_a_header_slot_holding_something_else() {
+        let mut bench = Bench::new();
+        let class = ObjectClass::Program;
+        bench.device.pretend_partitions(&crate::device::ELECTRO5);
+        let mut bytes = Fresh::Program.bytes().unwrap();
+        bytes[12..16].copy_from_slice(&6u32.to_le_bytes());
+        let mut ingest = |name: &str| {
+            bench.workspace.ingest(
+                name.into(),
+                Origin::File(name.into()),
+                bytes.clone(),
+                &mut bench.log,
+            )
+        };
+        let (over, home) = (ingest("Africa Split.ne5p"), ingest("Main Piano.ne5p"));
+        bench
+            .device
+            .pretend_scanned(class, 7, &["Main Piano", "", "Other"]);
+        poll(&mut bench);
+        let pick = |id| {
+            first_pick(
+                bench.workspace.get(id).unwrap(),
+                &bench.device.state,
+                &bench.queue,
+            )
+        };
+        assert_eq!(pick(over), Bound::At(class, at(1)), "the first free slot");
+        assert_eq!(pick(home), Bound::At(class, at(0)), "its namesake's slot");
+    }
+
+    /// Send to… opens on the slot an asset came off before any slot its header names,
+    /// whether that one holds another sound, nothing, or the asset's namesake.
+    #[test]
+    fn send_to_opens_on_the_slot_an_asset_came_off_before_its_header_slot() {
+        let class = ObjectClass::Program;
+        for header in ["Main Piano", "", "Pad"] {
+            let mut bench = Bench::new();
+            bench.device.pretend_partitions(&crate::device::ELECTRO5);
+            let mut bytes = Fresh::Program.bytes().unwrap();
+            bytes[12..16].copy_from_slice(&6u32.to_le_bytes());
+            let id = bench.workspace.ingest(
+                "Pad.ne5p".into(),
+                Origin::Device { class, at: at(2) },
+                bytes,
+                &mut bench.log,
+            );
+            bench
+                .device
+                .pretend_scanned(class, 7, &[header, "", "Other"]);
+            poll(&mut bench);
+            let pick = first_pick(
+                bench.workspace.get(id).unwrap(),
+                &bench.device.state,
+                &bench.queue,
+            );
+            assert_eq!(
+                pick,
+                Bound::At(class, at(2)),
+                "header slot holding {header:?}"
+            );
+        }
+    }
+
+    /// Send to… passes over a slot an asset came off that no walk has read, or that the
+    /// attached instrument does not have.
+    #[test]
+    fn send_to_passes_over_a_slot_it_came_off_that_no_walk_has_read() {
+        let class = ObjectClass::Program;
+        for off in [at(0), Location { bank: 99, slot: 0 }] {
+            let mut bench = Bench::new();
+            bench.device.pretend_partitions(&crate::device::ELECTRO5);
+            let id = bench.workspace.ingest(
+                "Pad.ne5p".into(),
+                Origin::Device { class, at: off },
+                Fresh::Program.bytes().unwrap(),
+                &mut bench.log,
+            );
+            bench.device.pretend_scanned(class, 8, &["", ""]);
+            poll(&mut bench);
+            let pick = first_pick(
+                bench.workspace.get(id).unwrap(),
+                &bench.device.state,
+                &bench.queue,
+            );
+            assert_eq!(pick, Bound::At(class, Location::from_user(8, 1)), "{off:?}");
+        }
+    }
+
+    /// Send to files a piano library in the first bank of its kind that the instrument
+    /// names, with a free slot, and not in the Grand slot a built library's header names;
+    /// a kind whose banks the instrument lacks takes the first free slot, and a kind with
+    /// no known bank the header's slot if free.
+    #[test]
+    fn send_to_files_a_piano_in_its_kinds_bank() {
+        use drawbar_format::formats::npno::{encode::Kind as Of, Piano};
+        let class = ObjectClass::Piano;
+        let picks = |banks: &[&str], grand: &[&str], kinds: &[Of], header: Location| {
+            let mut bench = Bench::new();
+            bench.device.pretend_partitions(&crate::device::ELECTRO5);
+            let geometry: Vec<(&str, u32)> = banks.iter().map(|name| (*name, 2)).collect();
+            bench.device.pretend_geometry(class, &geometry);
+            bench.device.pretend_scanned(class, 1, grand);
+            for bank in 2..=banks.len() as u32 {
+                bench.device.pretend_scanned(class, bank, &["", ""]);
+            }
+            let ids: Vec<u64> = (kinds.iter())
+                .map(|kind| {
+                    let tone =
+                        include_bytes!("../../../drawbar-format/tests/fixtures/npno/tone-v6.npno");
+                    let piano = Piano::read_from(&mut std::io::Cursor::new(&tone[..])).unwrap();
+                    let mut library = piano.library().unwrap();
+                    library.set_kind(*kind);
+                    let mut piano = library.to_piano().unwrap();
+                    let (bank, slot) = (header.bank as u16, header.slot as u16);
+                    piano.file.header.set_slot((bank, slot));
+                    let mut out = std::io::Cursor::new(Vec::new());
+                    piano.write_to(&mut out).unwrap();
+                    let name = format!("{}.npno", kind.word());
+                    (bench.workspace).ingest(name, Origin::Fresh, out.into_inner(), &mut bench.log)
+                })
+                .collect();
+            poll(&mut bench);
+            (ids.iter())
+                .map(|id| {
+                    let entity = bench.workspace.get(*id).unwrap();
+                    assert_eq!(
+                        crate::device::named_slots(entity, class).collect::<Vec<_>>(),
+                        [header]
+                    );
+                    first_pick(entity, &bench.device.state, &bench.queue)
+                })
+                .collect::<Vec<Bound>>()
+        };
+        let at = |bank, slot| Bound::At(class, Location::from_user(bank, slot));
+        let kinds = [
+            Of::ElectricPiano,
+            Of::Harpsichord,
+            Of::Hybrid,
+            Of::Grand,
+            Of::Mallet,
+        ];
+
+        let grand = Location::from_user(1, 1);
+        let electro7 = ["Grand", "Upright", "Electric", "Clavinet", "Digital"];
+        assert_eq!(
+            picks(&electro7, &["", ""], &kinds, grand),
+            [at(3, 1), at(4, 1), at(5, 1), at(1, 1), at(1, 1)],
+            "an Electro 7: Electric, Clavinet, Digital, the header's Grand slot twice"
+        );
+        assert_eq!(
+            picks(
+                &drawbar_format::bundle::ELECTRO5_PIANO_BANKS,
+                &["Taken", ""],
+                &kinds,
+                grand
+            ),
+            [at(3, 1), at(6, 1), at(1, 2), at(1, 2), at(1, 2)],
+            "an Electro 5: EPiano1, Harps, the first free slot thrice"
+        );
+        let upright = Location::from_user(2, 1);
+        assert_eq!(
+            picks(&electro7, &["", ""], &[Of::Mallet, Of::Hybrid], upright),
+            [at(2, 1), at(5, 1)],
+            "a free header slot: a mallet's, but not a hybrid's"
         );
     }
 

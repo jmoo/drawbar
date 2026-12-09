@@ -1,6 +1,6 @@
 //! Which workspace id stands for which file of the library this session.
 //!
-//! A workspace id lives for one session; the library knows a file by the entity bound to
+//! A workspace id lives for one run; the library knows a file by the entity bound to
 //! it, or, for a file nothing is said about, by its path alone.
 
 use std::collections::BTreeMap;

@@ -46,7 +46,7 @@ const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
 /// the change out still.
 const UNFINISHED_STANDS: f64 = 5.0;
 
-/// A change another drawbar left unfinished: when this session first found it, and
+/// A change another drawbar left unfinished: when this run first found it, and
 /// whether the user was told of it.
 struct Unfinished {
     leftover: super::Leftover,
@@ -184,7 +184,7 @@ struct SlotView {
     /// The stamp of the bytes the view was opened over or last sent, and their hash.
     saved: u64,
     base: blake3::Hash,
-    /// Whether the edit an earlier session kept of the slot was read.
+    /// Whether the edit an earlier run kept of the slot was read.
     read: bool,
     /// The stamp of the edit kept, if one is, and the hash it was kept over, once the
     /// keep is answered.
@@ -241,7 +241,7 @@ fn edit_apart(
     Some((id, name))
 }
 
-/// How far a session took up the list an older drawbar kept.
+/// How far a run took up the list an older drawbar kept.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TookUp {
     Not,
@@ -261,6 +261,10 @@ enum Scan {
     /// Answered, and waiting for the files being read again to answer.
     Rechecking,
 }
+
+/// How many WAVs one [`Cmd::Skim`] asks for at most, so a read something needs waits
+/// behind no more than these.
+const SKIMS: usize = 256;
 
 /// How many files one background [`Cmd::Read`] asks for at most, and how many of
 /// their listed bytes. A read something needs runs after it.
@@ -305,7 +309,7 @@ pub struct Store {
     /// The asset each overwrite came from, by the asset it overwrites, whose file the
     /// overwrite's change deletes.
     deleting_with: BTreeMap<u64, u64>,
-    /// The projection in hand follows this session's undo or redo, and says nothing of
+    /// The projection in hand follows this run's undo or redo, and says nothing of
     /// what it finds moved or changed.
     quiet: bool,
     /// Assets read again after an undo or redo changed their files, which take what the
@@ -322,7 +326,7 @@ pub struct Store {
     /// Assets whose file waits for such a change, and is read again once it no longer
     /// does.
     awaiting: BTreeSet<u64>,
-    /// A change of this session's own failed partway and waits for the next change to
+    /// A change of this run's own failed partway and waits for the next change to
     /// finish it. An undo or a redo would reverse that change, not the step it names.
     waits: bool,
     /// Each change, undo or redo sent and not answered, in order.
@@ -341,7 +345,7 @@ pub struct Store {
     /// The drafts sent and not answered yet, in the order sent, as [`Store::drafted`]
     /// holds each once it is kept.
     drafting: VecDeque<(u64, Key, u64, toshokan::Identity)>,
-    /// The drafts an earlier session kept, each put back over its asset once its file is
+    /// The drafts an earlier run kept, each put back over its asset once its file is
     /// read: the key it is kept under, what it holds, whether its file changed since the
     /// draft was made, and the clock it was kept at.
     restoring: BTreeMap<u64, (Key, Draft, Since, u64)>,
@@ -387,7 +391,7 @@ pub struct Store {
     asked_stalled: bool,
     /// The runs of changes kept apart the log has told of.
     kept_runs: BTreeSet<toshokan::log::Run>,
-    /// The unsaved edits an earlier session kept, taken up once a scan lists the files
+    /// The unsaved edits an earlier run kept, taken up once a scan lists the files
     /// they were made over.
     drafts_found: Vec<Result<super::Kept, String>>,
     /// Whether a scan of every file has listed the files since the library opened.
@@ -420,6 +424,8 @@ pub struct Store {
     /// A read something needs is in flight. The next waits for its answer, so whatever is
     /// needed most by then goes first.
     reading: bool,
+    /// A [`Cmd::Skim`] is in flight.
+    skimming: bool,
     /// Each rename sent that has not answered, from and to.
     moving: Vec<(LibPath, LibPath)>,
     /// The files deleted while a change is in flight, with the key each was known by,
@@ -450,11 +456,11 @@ pub struct Store {
     /// The folders that keep the slots' former occupants are to be looked in: the
     /// library has been listed, or a write has left one since.
     rescues_due: bool,
-    /// How far this session took up the list an older drawbar kept.
+    /// How far this run took up the list an older drawbar kept.
     took_up: TookUp,
     /// That take-in, until its change answers.
     taking_in: Option<TakingIn>,
-    /// The assets the list brought this session, which the list is let go only once
+    /// The assets the list brought this run, which the list is let go only once
     /// each holds durably: [`Store::handed_over`].
     brought: BTreeSet<u64>,
     /// Whether the library opened holding a copy that stopped partway as it was opened.
@@ -533,6 +539,7 @@ impl Store {
             fetched: BTreeSet::new(),
             fetching: BTreeSet::new(),
             reading: false,
+            skimming: false,
             moving: Vec::new(),
             deleting: BTreeMap::new(),
             budget: MOST_BYTES,
@@ -801,7 +808,7 @@ impl Store {
     }
 
     /// Ask, for each view of a slot seen for the first time, for the edit an earlier
-    /// session kept of its slot, and where `keep` says, keep each slot view's unsaved
+    /// run kept of its slot, and where `keep` says, keep each slot view's unsaved
     /// edit where it changed since it was last kept, and let go of the edits of views
     /// sent, reverted, closed or kept on this computer. A view keeps no edit of its
     /// own before the answer.
@@ -887,7 +894,7 @@ impl Store {
         }
     }
 
-    /// Put the edit an earlier session kept of a slot back over its view, unless the
+    /// Put the edit an earlier run kept of a slot back over its view, unless the
     /// view was edited since it opened, and ask what to do where the slot changed since
     /// the edit was made.
     fn restore_slot_edit(
@@ -950,7 +957,7 @@ impl Store {
         }
     }
 
-    /// Take in the drafts an earlier session kept: each is put back over its asset once
+    /// Take in the drafts an earlier run kept: each is put back over its asset once
     /// the asset's file is read, which is asked for now.
     fn take_drafts(
         &mut self,
@@ -1188,6 +1195,7 @@ impl Store {
         log: &mut Log,
     ) -> bool {
         self.ask(workspace, browser, queue, log);
+        self.ask_skims(workspace, browser);
         self.ask_tags(workspace, browser, log);
         self.ask_links(workspace, log);
         self.tell_unlisted(workspace, log);
@@ -1390,6 +1398,24 @@ impl Store {
         }
         self.reading = true;
         self.send(Cmd::Read { files, room });
+    }
+
+    /// Ask the backend for the shapes the unread WAVs the browser waits on state, a batch
+    /// at a time, so it can tell which folders are sessions without reading them.
+    fn ask_skims(&mut self, workspace: &Workspace, browser: &mut Browser) {
+        if self.skimming || !self.opened() {
+            return;
+        }
+        let path = |id: u64| {
+            let record = self.records.get(&id)?;
+            (record.holds == Holds::Unread).then(|| record.path.clone())?
+        };
+        let files = browser.sessions.unskimmed(SKIMS, workspace, path);
+        if files.is_empty() {
+            return;
+        }
+        self.skimming = true;
+        self.send(Cmd::Skim(files));
     }
 
     /// How many more bytes the assets may hold whole: the budget, less what they hold and
@@ -1902,6 +1928,16 @@ impl Store {
                 ));
                 self.rescan();
             }
+            Event::Skimmed(answers) => {
+                self.skimming = false;
+                for (id, answer) in &answers {
+                    if let (Err(why), Some(entity)) = (answer, workspace.get(*id)) {
+                        log.warn(format!("{}: its settings did not read: {why}", entity.name));
+                    }
+                }
+                browser.sessions.skimmed(answers);
+                workspace.ctx().request_repaint();
+            }
             Event::Read(answers) => {
                 let rechecked = answers.iter().all(|(id, _)| self.rechecking.contains(id));
                 self.took(answers, workspace, browser, queue, log);
@@ -2064,15 +2100,21 @@ impl Store {
     /// names any.
     fn write(&mut self, intent: Intent, saving: Vec<Saving>) {
         self.sent += 1;
-        self.commit(intent, saving, None);
+        self.commit(intent, saving, None, None);
     }
 
     /// Send a change to the facts, which answers the write of takes `ticket` where it
-    /// is one.
-    fn commit(&mut self, intent: Intent, saving: Vec<Saving>, ticket: Option<u64>) {
+    /// is one, named `label` in the history where one is given.
+    fn commit(
+        &mut self,
+        intent: Intent,
+        saving: Vec<Saving>,
+        ticket: Option<u64>,
+        label: Option<String>,
+    ) {
         let step = match intent.lasting() {
             true => timeline::Asked::Lasting,
-            false => change(intent.describe()),
+            false => change(label.unwrap_or_else(|| intent.describe())),
         };
         let doing = intent.doing();
         self.awaits(Sent {
@@ -2172,7 +2214,7 @@ impl Store {
     }
 
     /// Write everything, waiting for the saves in flight to answer, then let the library
-    /// go. It blocks, so it is for the end of a session.
+    /// go. It blocks, so it is for the end of a run.
     ///
     /// ⚠️ A pass that sent anything is followed by another once its saves have answered,
     /// since a save may leave another asset to remove.
@@ -2677,7 +2719,7 @@ impl Store {
         touched
     }
 
-    /// Follow a tree, or a file no entity is bound to, that this session's undo, redo or
+    /// Follow a tree, or a file no entity is bound to, that this run's undo, redo or
     /// settling moved from `from` to `to`: each asset in it keeps its id, and moves with it.
     fn follow_own(&mut self, from: &LibPath, to: &LibPath, workspace: &mut Workspace) {
         self.ids.moved(from, to);
@@ -2978,7 +3020,7 @@ impl Store {
     /// Bring the assets' links level with the view, but for those whose links changed here
     /// and wait to be sent or answered: once every change has been answered, the view is
     /// all there is. Where the library cannot keep them, what changed here stands for the
-    /// session.
+    /// run.
     fn project_links(&mut self, shown: &Shown, workspace: &mut Workspace) {
         self.take_link_asks(workspace);
         let answered = self.link_asks.is_empty() && self.committing == 0;
@@ -3063,7 +3105,7 @@ impl Store {
             }
         }
         if !files.is_empty() {
-            self.commit(Intent::Link { files }, Vec::new(), None);
+            self.commit(Intent::Link { files }, Vec::new(), None, None);
         }
     }
 
@@ -3120,7 +3162,7 @@ impl Store {
                     let asked = self.asked.remove(0);
                     self.tell_untagged(&asked, workspace, log);
                     if let Some(intent) = intent {
-                        self.commit(intent, Vec::new(), None);
+                        self.commit(intent, Vec::new(), None, None);
                     }
                 }
             }
@@ -3353,7 +3395,7 @@ impl Store {
     }
 
     /// Whether the list of hash `hash` is the library's to keep now: it took the list in,
-    /// this session took the list up, and each asset the list brought this session is
+    /// this run took the list up, and each asset the list brought this run is
     /// written, with its unsaved edit kept where it holds one, or is gone.
     pub fn handed_over(&self, hash: &str, workspace: &Workspace) -> bool {
         let kept = |id: &u64| {
@@ -3369,7 +3411,7 @@ impl Store {
         self.took_up == TookUp::Done && self.has_taken_in(hash) && self.brought.iter().all(kept)
     }
 
-    /// Take the list an older drawbar kept into the library, once a session, as one
+    /// Take the list an older drawbar kept into the library, once a run, as one
     /// change Undo does not take back: once a scan has listed every file, while the
     /// library may be written and no change of drawbar's own waits to be finished. Each
     /// folder is a new one in the library's top level, and each asset a file in its
@@ -3384,7 +3426,7 @@ impl Store {
     /// edit is put back over the file the take-in gave it, as the record in `storage`
     /// names it now, or else brought in as a file of its own beside where it went. Where
     /// another window of this install takes the list in first, or left its take-in
-    /// unfinished, this session sends none and puts the edits back once the library holds
+    /// unfinished, this run sends none and puts the edits back once the library holds
     /// the list.
     pub fn take_in(
         &mut self,
@@ -3553,7 +3595,7 @@ impl Store {
         self.send_batch();
     }
 
-    /// Put back each unsaved edit of the list the library took in, which the session
+    /// Put back each unsaved edit of the list the library took in, which the run
     /// that took it in may have ended before keeping: over the file the take-in gave it,
     /// where the record of the take-in in `storage` names that file and the library holds
     /// it, and as a file of its own beside where it went otherwise. An edit kept since is
@@ -3688,7 +3730,7 @@ impl Store {
 
     /// Let go of what the take-in that wrote nothing brought, and say why: `why`, or the
     /// first reason its parts gave. The list stays where it was kept, for the next
-    /// session to take in.
+    /// run to take in.
     fn not_taken_in(
         &mut self,
         taking: TakingIn,
@@ -4186,11 +4228,13 @@ impl Store {
 
     /// Write each take over its WAV's file, all as one change, which one Undo takes
     /// back, reading the rest of each file by range; or none, where any one cannot be
-    /// written. Returns the ticket that [`Store::take_written`] answers the write by,
-    /// exactly once, and the log says once what was not written.
+    /// written. Named `label` in the history, where one is given. Returns the ticket that
+    /// [`Store::take_written`] answers the write by, exactly once, and the log says once
+    /// what was not written.
     pub fn write_takes(
         &mut self,
         takes: Vec<(u64, crate::document::wav::Take)>,
+        label: Option<&str>,
         workspace: &Workspace,
         log: &mut Log,
     ) -> u64 {
@@ -4240,7 +4284,7 @@ impl Store {
             refused: Vec::new(),
         });
         self.sent += 1;
-        self.commit(intent, Vec::new(), Some(ticket));
+        self.commit(intent, Vec::new(), Some(ticket), label.map(str::to_string));
         ticket
     }
 

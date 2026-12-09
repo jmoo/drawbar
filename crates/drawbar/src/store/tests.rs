@@ -486,6 +486,43 @@ fn a_piano_library_built_from_a_wav_here_lists_it_and_undo_takes_both() {
     assert!(!root.at("Grand.npno").exists(), "the library is gone");
 }
 
+/// A piano library built again over itself, from one of its two WAVs, saves the new
+/// library and names only that WAV in one step of Undo, which puts back both.
+#[test]
+fn a_piano_library_rebuilt_over_itself_names_its_wavs_and_undo_takes_both_back() {
+    let root = Temp::new();
+    fs::write(root.at("Low.wav"), crate::testing::wav_bytes()).unwrap();
+    fs::write(root.at("High.wav"), crate::testing::wav_bytes()).unwrap();
+    let mut session = Session::open(&root);
+    let (low, high) = (session.named("Low.wav"), session.named("High.wav"));
+    let Bench { workspace, log, .. } = &mut session.bench;
+    let first = crate::testing::piano(1);
+    let grand = workspace.ingest("Grand.npno".into(), Origin::Fresh, first.clone(), log);
+    workspace.note_built_from(grand, vec![low, high]);
+    session.decided();
+    let named = |name: &str, wav| crate::workspace::BuiltFrom {
+        name: name.into(),
+        wav: Some(wav),
+    };
+    let both = [named("High.wav", high), named("Low.wav", low)];
+    assert_eq!(session.bench.workspace.built_from(grand), both);
+
+    let Bench { workspace, log, .. } = &mut session.bench;
+    let rebuilt = crate::testing::piano(2);
+    assert!(workspace.save_rebuilt(grand, rebuilt.clone(), log));
+    workspace.note_built_from(grand, vec![low]);
+    session.decided();
+    assert_eq!(root.read("Grand.npno"), rebuilt);
+    assert_eq!(
+        session.bench.workspace.built_from(grand),
+        [named("Low.wav", low)]
+    );
+
+    session.undo();
+    assert_eq!(root.read("Grand.npno"), first, "one undo");
+    assert_eq!(session.bench.workspace.built_from(grand), both);
+}
+
 /// A file took the name of a piano library built here before its save landed: the save
 /// that lands after, under another name, still names the WAV it was built from.
 #[test]
@@ -682,17 +719,17 @@ fn a_piano_library_saved_as_its_wav_is_renamed_waits_for_the_rename_and_names_it
 }
 
 /// A WAV a piano library names is deleted outside drawbar before a save of the library,
-/// over its file or as its first in a project's folder. The save leaves the WAV out,
+/// over its file or as its first in a session's folder. The save leaves the WAV out,
 /// says so once, and is made again where the library is.
 #[test]
 fn a_piano_library_save_that_cannot_name_a_wav_is_made_again_where_it_is() {
     for over in [false, true] {
         let root = Temp::new();
-        fs::create_dir(root.at("Project")).unwrap();
-        fs::write(root.at("Project/Take.wav"), crate::testing::wav_bytes()).unwrap();
+        fs::create_dir(root.at("Ivy")).unwrap();
+        fs::write(root.at("Ivy/Take.wav"), crate::testing::wav_bytes()).unwrap();
         let mut session = Session::open(&root);
         let take = session.named("Take.wav");
-        let at = LibPath::parse("Project/Grand.npno").unwrap();
+        let at = LibPath::parse("Ivy/Grand.npno").unwrap();
         let Bench { workspace, log, .. } = &mut session.bench;
         let grand = workspace.ingest(
             "Grand.npno".into(),
@@ -711,19 +748,19 @@ fn a_piano_library_save_that_cannot_name_a_wav_is_made_again_where_it_is() {
             workspace.mark_saved(grand);
         }
         workspace.note_built_from(grand, vec![take]);
-        fs::remove_file(root.at("Project/Take.wav")).unwrap();
+        fs::remove_file(root.at("Ivy/Take.wav")).unwrap();
         session.decided();
         session.sync();
         session.decided();
         assert_eq!(
             session.path(grand).as_deref(),
-            Some("Project/Grand.npno"),
+            Some("Ivy/Grand.npno"),
             "{over}"
         );
         if over {
-            assert_eq!(root.read("Project/Grand.npno"), piano, "{over}: saved over");
+            assert_eq!(root.read("Ivy/Grand.npno"), piano, "{over}: saved over");
         }
-        assert!(root.at("Project/Grand.npno").exists(), "{over}: saved");
+        assert!(root.at("Ivy/Grand.npno").exists(), "{over}: saved");
         assert_eq!(session.said("does not list “Take.wav”"), 1, "{over}");
         assert_eq!(session.said("changed on disk"), 0, "{over}");
         assert_eq!(session.said("was not saved"), 0, "{over}");
@@ -3606,6 +3643,45 @@ impl Session {
     fn reads(&self) -> usize {
         self.store.asked_files
     }
+}
+
+/// As a library opens, the WAVs it lists are skimmed in their files, so a folder of WAVs
+/// stating one shape is known as a session with none of their audio read.
+#[test]
+fn a_session_is_known_as_the_library_opens_without_reading_its_wavs() {
+    use drawbar_format::wav;
+    let root = Temp::new();
+    fs::create_dir_all(root.at("Ivy")).unwrap();
+    let settings = wav::Settings {
+        shape: Some(drawbar_format::take::folder::SetShape::PerNote),
+        ..wav::Settings::default()
+    };
+    let stated = wav::with_settings(&crate::testing::wav_bytes(), &settings).unwrap();
+    fs::write(root.at("Ivy/C3.wav"), &stated).unwrap();
+    fs::write(root.at("Ivy/D3.wav"), &stated).unwrap();
+    fs::write(root.at("Plain.wav"), crate::testing::wav_bytes()).unwrap();
+
+    let mut session = Session::listed(&root);
+    let ivy = (session.bench.browser.folders)
+        .id_of(&LibPath::parse("Ivy").unwrap())
+        .unwrap();
+    for _ in 0..100 {
+        let Bench {
+            workspace, browser, ..
+        } = &mut session.bench;
+        browser.sessions.refresh(&browser.folders, workspace);
+        if browser.sessions.holds(ivy) {
+            break;
+        }
+        session.poll();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(session.bench.browser.sessions.holds(ivy));
+    let workspace = &session.bench.workspace;
+    assert!(
+        workspace.listed().all(|entity| entity.unread()),
+        "nothing read"
+    );
 }
 
 /// Which projects name a WAV is answered from what was read of them this session,
@@ -6522,11 +6598,11 @@ fn takes_written(region: u32) -> (Vec<u8>, crate::document::wav::Take, Vec<u8>) 
 }
 
 impl Session {
-    /// Write `takes` over their WAVs as the project does, wait for the change, and
+    /// Write `takes` over their WAVs as a session does, wait for the change, and
     /// return how the write ended.
     fn write_takes(&mut self, takes: Vec<(u64, crate::document::wav::Take)>) -> super::Outcome {
         let Bench { workspace, log, .. } = &mut self.bench;
-        let ticket = self.store.write_takes(takes, workspace, log);
+        let ticket = self.store.write_takes(takes, None, workspace, log);
         self.settle();
         let mut written = self.store.take_written();
         assert_eq!(written.len(), 1, "one answer for the write");
@@ -6664,7 +6740,9 @@ fn a_wav_edited_while_its_take_is_written_follows_its_file_as_changed_outside() 
     let mut session = Session::open(&root);
     let a = session.named("a.wav");
     let Bench { workspace, log, .. } = &mut session.bench;
-    session.store.write_takes(vec![(a, take)], workspace, log);
+    session
+        .store
+        .write_takes(vec![(a, take)], None, workspace, log);
     let mut mine = crate::document::wav::Take::of(&file).unwrap();
     mine.settings.clean = Some(false);
     session.bench.workspace.hold_take(a, mine, Cause::User);
@@ -6712,7 +6790,9 @@ fn takes_waiting_on_a_library_that_stops_are_answered_as_not_known() {
     let a = session.named("a.wav");
     session.store.fault(Fault::Trap);
     let Bench { workspace, log, .. } = &mut session.bench;
-    let ticket = session.store.write_takes(vec![(a, take)], workspace, log);
+    let ticket = session
+        .store
+        .write_takes(vec![(a, take)], None, workspace, log);
     for _ in 0..1000 {
         if session.store.stopped().is_some() {
             break;
@@ -6762,7 +6842,7 @@ fn a_write_of_takes_answered_as_its_library_goes_is_handed_over() {
     let Bench { workspace, log, .. } = &mut first.bench;
     let ticket = first
         .store
-        .write_takes(vec![(a, take.clone())], workspace, log);
+        .write_takes(vec![(a, take.clone())], None, workspace, log);
     first.store.patience(std::time::Duration::ZERO);
     let Session {
         store,
@@ -6786,7 +6866,9 @@ fn a_write_of_takes_answered_as_its_library_goes_is_handed_over() {
     let mut second = Session::listed(&root);
     let a = second.named("a.wav");
     let Bench { workspace, log, .. } = &mut second.bench;
-    let next = second.store.write_takes(vec![(a, take)], workspace, log);
+    let next = second
+        .store
+        .write_takes(vec![(a, take)], None, workspace, log);
     assert_ne!(next, ticket, "a new library's ticket is another");
 }
 
@@ -6801,7 +6883,9 @@ fn a_wav_saved_while_its_take_is_written_keeps_the_take_and_the_edit() {
     let mut session = Session::open(&root);
     let a = session.named("a.wav");
     let Bench { workspace, log, .. } = &mut session.bench;
-    session.store.write_takes(vec![(a, take)], workspace, log);
+    session
+        .store
+        .write_takes(vec![(a, take)], None, workspace, log);
     let mut mine = crate::document::wav::Take::of(&file).unwrap();
     mine.settings.clean = Some(false);
     session.bench.workspace.hold_take(a, mine, Cause::User);
@@ -6837,7 +6921,9 @@ fn a_save_held_behind_a_read_again_survives_a_quit() {
     let mut session = Session::open(&root);
     let a = session.named("a.wav");
     let Bench { workspace, log, .. } = &mut session.bench;
-    session.store.write_takes(vec![(a, take)], workspace, log);
+    session
+        .store
+        .write_takes(vec![(a, take)], None, workspace, log);
     let mut mine = crate::document::wav::Take::of(&file).unwrap();
     mine.settings.clean = Some(false);
     session
@@ -7008,7 +7094,9 @@ impl Session {
         let id = self.named(name);
         let held = fs::read(root.at(name)).ok();
         let Bench { workspace, log, .. } = &mut self.bench;
-        let ticket = self.store.write_takes(vec![(id, take)], workspace, log);
+        let ticket = self
+            .store
+            .write_takes(vec![(id, take)], None, workspace, log);
         let written = self.store.take_written();
         let refused = matches!(
             &written[..],
@@ -7146,6 +7234,181 @@ fn a_take_a_wav_already_holds_is_not_written() {
     assert_eq!(after, before, "the file is not written");
     assert!(root.read("a.wav") == file);
     assert_eq!(session.undo_label(), None, "nothing to undo");
+}
+
+/// A WAV of one note, unmarked, stating it is a member of a session of one note per WAV
+/// as Create writes one, and a line no version knows yet.
+fn session_member(note: u8) -> Vec<u8> {
+    use drawbar_format::wav;
+    let settings = wav::Settings {
+        shape: Some(drawbar_format::take::folder::SetShape::PerNote),
+        floor: Some(drawbar_format::take::detect::Floor::OneNote),
+        others: vec!["later=1".to_string()],
+        ..wav::Settings::default()
+    };
+    let bytes = crate::newpiano::tests::take(&[(note, -6.0)]);
+    wav::with_settings(&bytes, &settings).unwrap()
+}
+
+/// Detect run over every WAV of `ids`, each unmarked, and the takes it makes, of what
+/// `sessions` knows the WAVs state.
+fn session_detected(
+    session: &Session,
+    ids: &[u64],
+    sessions: &crate::sessions::Sessions,
+) -> Vec<(u64, crate::document::wav::Take)> {
+    use crate::detecting::{Detecting, Polled, Wav};
+    let workspace = &session.bench.workspace;
+    let wavs = (ids.iter())
+        .map(|id| {
+            let entity = workspace.get(*id).unwrap();
+            Wav {
+                id: *id,
+                name: entity.name.clone(),
+                stamp: entity.bytes_stamp,
+                marked: false,
+                held: Vec::new(),
+                labeled: Vec::new(),
+            }
+        })
+        .collect();
+    let shape = drawbar_format::take::folder::SetShape::PerNote.into();
+    let mut detecting = Detecting::start(wavs, shape, drawbar_format::take::plan::MIN_SNR_DB);
+    let ctx = eframe::egui::Context::default();
+    let found = loop {
+        match detecting.poll(&ctx, |wav| crate::sessions::read_held(workspace, wav)) {
+            Polled::Done(found) => break found.unwrap(),
+            Polled::Running(_) => std::thread::sleep(std::time::Duration::from_millis(1)),
+        }
+    };
+    crate::sessions::detected_takes(detecting.wavs(), &found, None, workspace, sessions)
+        .unwrap()
+        .expect("every WAV is read")
+}
+
+/// A session's Detect writes what it finds into every WAV's file as one change, which
+/// the history names Detect, and one Undo puts every file back.
+#[test]
+fn a_session_detect_writes_its_wavs_and_one_undo_takes_it_back() {
+    let root = Temp::new();
+    let names = ["Ivy_C3.wav", "Ivy_D3.wav", "Ivy_E3.wav"];
+    let files = [48, 50, 52].map(session_member);
+    for (name, file) in names.iter().zip(&files) {
+        fs::write(root.at(name), file).unwrap();
+    }
+    let mut session = Session::open(&root);
+    let ids = names.map(|name| session.named(name));
+    let takes = session_detected(&session, &ids, &crate::sessions::Sessions::default());
+    assert_eq!(takes.len(), 3, "a take for every WAV");
+    let Bench { workspace, log, .. } = &mut session.bench;
+    session
+        .store
+        .write_takes(takes, Some("Detect"), workspace, log);
+    session.settle();
+    let outcome = session.store.take_written().remove(0).outcome;
+    assert_eq!(outcome, super::Outcome::Landed(ids.to_vec()));
+    for (name, note) in names.iter().zip(["048", "050", "052"]) {
+        let written = root.read(name);
+        let marks = drawbar_format::wav::read_marks(&written).unwrap();
+        let labels: Vec<&str> = marks.regions.iter().map(|r| r.label.as_str()).collect();
+        assert!(
+            !labels.is_empty() && labels.iter().all(|label| label.starts_with(note)),
+            "{name} marks its note: {labels:?}"
+        );
+        let settings = drawbar_format::wav::read_settings(&written).unwrap();
+        assert_eq!(
+            settings.shape,
+            Some(drawbar_format::take::folder::SetShape::PerNote),
+            "{name} keeps its shape"
+        );
+    }
+    assert!(ids
+        .iter()
+        .all(|id| !session.bench.workspace.get(*id).unwrap().is_unsaved()));
+    assert_eq!(session.undo_label().as_deref(), Some("Undo Detect"));
+
+    session.undo();
+    session.settle();
+    for (name, file) in names.iter().zip(&files) {
+        assert!(root.read(name) == *file, "{name} is put back");
+    }
+}
+
+/// A session's Detect, of WAVs the library skimmed as it opened, keeps every setting
+/// it does not change: the one-note floor, and lines it does not know.
+#[test]
+fn a_session_detect_keeps_the_settings_it_does_not_change() {
+    use drawbar_format::wav;
+    let root = Temp::new();
+    fs::create_dir_all(root.at("Ivy")).unwrap();
+    let files = [48, 50].map(session_member);
+    for (name, file) in ["Ivy/C3.wav", "Ivy/D3.wav"].iter().zip(&files) {
+        fs::write(root.at(name), file).unwrap();
+    }
+    let mut session = Session::listed(&root);
+    let ivy = (session.bench.browser.folders)
+        .id_of(&LibPath::parse("Ivy").unwrap())
+        .unwrap();
+    for _ in 0..100 {
+        let Bench {
+            workspace, browser, ..
+        } = &mut session.bench;
+        browser.sessions.refresh(&browser.folders, workspace);
+        if browser.sessions.holds(ivy) {
+            break;
+        }
+        session.poll();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(session.bench.browser.sessions.holds(ivy), "skimmed");
+    session.ask_all();
+    let ids = ["C3.wav", "D3.wav"].map(|name| session.named(name));
+    let takes = session_detected(&session, &ids, &session.bench.browser.sessions);
+    assert_eq!(takes.len(), 2);
+    let outcome = session.write_takes(takes);
+    assert_eq!(outcome, super::Outcome::Landed(ids.to_vec()));
+    for name in ["Ivy/C3.wav", "Ivy/D3.wav"] {
+        let written = root.read(name);
+        assert!(
+            !wav::read_marks(&written).unwrap().regions.is_empty(),
+            "{name} is marked"
+        );
+        let settings = wav::read_settings(&written).unwrap();
+        assert_eq!(
+            (settings.floor, settings.others),
+            (
+                Some(drawbar_format::take::detect::Floor::OneNote),
+                vec!["later=1".to_string()]
+            ),
+            "{name}"
+        );
+    }
+}
+
+/// A session's Detect over a member holding unsaved hand edits writes nothing, keeps
+/// the edits, and names the member.
+#[test]
+fn a_session_detect_over_a_member_with_hand_edits_writes_nothing_and_names_it() {
+    let root = Temp::new();
+    let names = ["Ivy_C3.wav", "Ivy_D3.wav"];
+    let files = [48, 50].map(session_member);
+    for (name, file) in names.iter().zip(&files) {
+        fs::write(root.at(name), file).unwrap();
+    }
+    let mut session = Session::open(&root);
+    let ids = names.map(|name| session.named(name));
+    let mut mine = crate::document::wav::Take::of(&files[0]).unwrap();
+    mine.settings.kind = Some("grand".into());
+    (session.bench.workspace).hold_take(ids[0], mine.clone(), Cause::User);
+    let takes = session_detected(&session, &ids, &crate::sessions::Sessions::default());
+    let outcome = session.write_takes(takes);
+    assert_eq!(refused(outcome), [(ids[0], super::Why::Unsaved)]);
+    for (name, file) in names.iter().zip(&files) {
+        assert!(root.read(name) == *file, "{name} is left");
+    }
+    let workspace = &session.bench.workspace;
+    assert_eq!(workspace.take(ids[0]).map(|(held, _)| held), Some(&mine));
+    assert_eq!(session.undo_label(), None, "no change to undo");
 }
 
 /// The library `resting_sample` made, opened again.

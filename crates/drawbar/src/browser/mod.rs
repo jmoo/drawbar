@@ -246,6 +246,8 @@ pub struct Browser {
     open: BTreeSet<Branch>,
     /// A slot to scroll to and select, once the branches holding it have been laid out.
     jump: Option<(ObjectClass, Location)>,
+    /// A folder to scroll to, once its row is laid out.
+    arrive: Option<u64>,
     rows: Rows,
     synced: crate::bring::Synced,
     /// Acts waiting for the assets they read to be read, in the order they were asked.
@@ -256,6 +258,8 @@ pub struct Browser {
     /// Whether the inspector describes the selection. While it does not, a plain click
     /// on a selected row selects it again rather than letting go of it.
     pub(crate) followed: bool,
+    /// The folders that are sessions.
+    pub(crate) sessions: crate::sessions::Sessions,
 }
 
 impl Default for Browser {
@@ -271,16 +275,29 @@ impl Default for Browser {
             sections: Sections::default(),
             open: BTreeSet::from([Branch::Computer, Branch::Instrument]),
             jump: None,
+            arrive: None,
             rows: Rows::default(),
             synced: crate::bring::Synced::default(),
             held: Vec::new(),
             targets: Vec::new(),
             followed: true,
+            sessions: crate::sessions::Sessions::default(),
         }
     }
 }
 
 impl Browser {
+    /// The kinds there is something of, here or on the instrument: [`kinds_present`],
+    /// and sessions where a folder is one.
+    pub fn kinds(&self, workspace: &Workspace, device: &DeviceState) -> Vec<Kind> {
+        let mut kinds = kinds_present(workspace, device);
+        if self.sessions.folders().next().is_some() {
+            kinds.push(Kind::Session);
+            kinds.sort_by_key(|kind| Kind::ALL.iter().position(|each| each == kind));
+        }
+        kinds
+    }
+
     /// Draw the tree and collect what the user asked for.
     pub fn ui(
         &mut self,
@@ -307,6 +324,7 @@ impl Browser {
         self.held.clear();
         self.folders.leave();
         self.tags = Tags::default();
+        self.sessions = crate::sessions::Sessions::default();
         self.open
             .retain(|branch| !matches!(branch, Branch::Folder(_)));
     }
@@ -434,6 +452,22 @@ impl Browser {
         };
         self.sections.places = true;
         self.open.extend(branches);
+    }
+
+    /// Select `folder`, open it and the folders above it, and scroll to it.
+    pub(crate) fn go_to_folder(&mut self, folder: u64) {
+        let Some(mut dir) = self.folders.path_of(folder).cloned() else {
+            return;
+        };
+        self.sections.places = true;
+        self.open.insert(Branch::Computer);
+        while !dir.is_root() {
+            self.open
+                .extend(self.folders.id_of(&dir).map(Branch::Folder));
+            dir = dir.parent();
+        }
+        self.select(Item::Folder(folder));
+        self.arrive = Some(folder);
     }
 
     /// Apply a click on a row to the selection.

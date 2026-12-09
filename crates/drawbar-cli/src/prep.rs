@@ -601,10 +601,9 @@ fn load(path: &std::path::Path, out: &std::path::Path) -> Result<Loaded, String>
 }
 
 /// The take read from `path` with `plan`'s regions, and those regions. It states the
-/// `shape` of the set it was prepped in, so its folder opens in drawbar as a piano
-/// project, and how its floor was read, a file of one note per file's as one note's and
-/// a take's as a take's, whatever an earlier prep wrote, so the build reads it as this
-/// prep did.
+/// `shape` of the set it was prepped in, so its folder opens in drawbar as a session,
+/// and how its floor was read, a file of one note per file's as one note's and a take's
+/// as a take's, whatever an earlier prep wrote, so the build reads it as this prep did.
 fn marked(
     path: &std::path::Path,
     loaded: Loaded,
@@ -1308,7 +1307,7 @@ mod tests {
         assert_eq!(
             settings.shape,
             Some(SetShape::PerNote),
-            "its folder opens as a piano project"
+            "its folder opens as a session"
         );
 
         // The same file prepped again as a take of its own reads its floor as a take's,

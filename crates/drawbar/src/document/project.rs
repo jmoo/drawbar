@@ -392,17 +392,17 @@ fn fields(
     let id = zone.id;
     sample::strip(ui, |ui| {
         sample::cell(ui, "Root key", 72.0, |ui| {
-            if let Some(note) = note_picker(ui, ("proj_root", id as usize), zone.root_key) {
+            if let Some(note) = note_picker(ui, ("proj_root", id as usize), Some(zone.root_key)) {
                 sets.push((format!("zone{id}.root_key"), note::name(note)));
             }
         });
         sample::cell(ui, "Top note", 72.0, |ui| {
-            if let Some(note) = note_picker(ui, ("proj_top", id as usize), zone.top_note) {
+            if let Some(note) = note_picker(ui, ("proj_top", id as usize), Some(zone.top_note)) {
                 sets.push((format!("zone{id}.top_note"), note::name(note)));
             }
         });
         sample::cell(ui, "Bottom note", 72.0, |ui| {
-            if let Some(note) = note_picker(ui, ("proj_btm", id as usize), zone.bottom_note) {
+            if let Some(note) = note_picker(ui, ("proj_btm", id as usize), Some(zone.bottom_note)) {
                 sets.push((format!("zone{id}.bottom_note"), note::name(note)));
             }
         });

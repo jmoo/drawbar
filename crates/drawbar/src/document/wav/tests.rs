@@ -494,6 +494,35 @@ fn pieces_are_added_and_deleted_in_the_marks() {
     assert_eq!(marks.loops.len(), 1, "the other hit's loop stays");
 }
 
+/// A fade is added to a hit with no loop and deleted again, leaving its attack.
+#[test]
+fn a_fade_is_added_and_deleted_in_the_marks() {
+    let bytes = marked_take(&[0.9, 0.3]);
+    let set = |path: String, value: &str| (path, value.to_string());
+    let sets = [
+        set(format!("{ADDED}071-b0-v00"), "60000..70000"),
+        set(format!("{ADDED}071-b0-v00-fade"), "66000..70000"),
+    ];
+    let (out, _) = apply(&bytes, &bytes, &sets).unwrap();
+    let labels = |bytes: &[u8]| {
+        let marks = wav::read_marks(bytes).unwrap();
+        marks
+            .regions
+            .into_iter()
+            .map(|r| r.label)
+            .collect::<Vec<_>>()
+    };
+    assert!(labels(&out).contains(&"071-b0-v00-fade".to_string()));
+    let delete = set(format!("{DELETED}071-b0-v00/fade"), "");
+    let (faceless, _) = apply(&out, &out, &[delete]).unwrap();
+    let left = labels(&faceless);
+    assert!(
+        !left.contains(&"071-b0-v00-fade".to_string()),
+        "the fade is gone"
+    );
+    assert!(left.contains(&"071-b0-v00".to_string()), "its attack stays");
+}
+
 /// What the edits leave the build accepts, as its own check of a take's marks says,
 /// and an edit after which the build would refuse the take is refused when made.
 #[test]
@@ -540,6 +569,63 @@ fn an_edit_the_build_would_refuse_is_refused() {
     assert!(builds(&mended).is_ok());
 }
 
+#[test]
+fn the_last_hit_deletes_leaving_the_take_unmarked() {
+    let delete = [(format!("{DELETED}069-b0-v22/hit"), String::new())];
+    let unmarked = |bytes: &[u8]| {
+        let (out, _) = apply(bytes, bytes, &delete).unwrap();
+        wav::read_marks(&out).unwrap()
+    };
+    let bytes = marked_take(&[0.9, 0.3]);
+    assert_eq!(unmarked(&bytes), wav::Marks::default());
+
+    let mut marks = wav::read_marks(&bytes).unwrap();
+    marks.regions.push(wav::Region {
+        start: 60_000,
+        frames: 10_000,
+        label: "069-b1-v22".into(),
+    });
+    marks.loops.push(wav::Loop::forward(62_000, 65_999));
+    let resonant = wav::with_marks(&bytes, &marks).unwrap();
+    assert_eq!(
+        unmarked(&resonant),
+        wav::Marks::default(),
+        "a looped resonance"
+    );
+}
+
+#[test]
+fn an_edit_leaving_a_loop_or_region_but_no_stroke_is_refused() {
+    let bytes = marked_take(&[0.9, 0.3]);
+    let set = |path: String, value: &str| (path, value.to_string());
+    let stray = [
+        set(format!("{DELETED}069-b0-v22/hit"), ""),
+        set(format!("{ADDED}nonsense"), "100..200"),
+    ];
+    let why = apply(&bytes, &bytes, &stray).unwrap_err();
+    assert!(why.starts_with("the build would refuse this"), "{why}");
+    let looped = [set(DETECTED.to_string(), "loop 100 200")];
+    let why = apply(&bytes, &bytes, &looped).unwrap_err();
+    assert!(why.starts_with("the build would refuse this"), "{why}");
+}
+
+#[test]
+fn a_looped_release_deletes_with_its_loop() {
+    let bytes = marked_take(&[0.9, 0.3]);
+    let mut marks = wav::read_marks(&bytes).unwrap();
+    marks.loops.push(wav::Loop::forward(53_000, 54_999));
+    let looped = wav::with_marks(&bytes, &marks).unwrap();
+    let delete = [(format!("{DELETED}069-b0-v22/release"), String::new())];
+    let (out, _) = apply(&looped, &looped, &delete).unwrap();
+    let left = wav::read_marks(&out).unwrap();
+    assert_eq!(left.regions.len(), 1, "{left:?}");
+    assert_eq!(
+        left.loops,
+        wav::read_marks(&bytes).unwrap().loops,
+        "the attack's loop stays"
+    );
+}
+
 /// A rename relabels every region of the hit, keeps its loop, and refuses a name
 /// the take marks already or one whose layer form the note's other layers do not share.
 #[test]
@@ -562,22 +648,28 @@ fn a_hit_is_renamed_every_region_of_it() {
     let why = apply(&both, &both, &rename("071-b0-l01")).unwrap_err();
     assert!(why.starts_with("the build would refuse this"), "{why}");
     assert!(why.contains("some by value"), "{why}");
+}
 
-    assert_eq!(
-        hit::named("B4 v30"),
-        Ok((
-            71,
-            drawbar_format::formats::npno::encode::LayerTag::Value(30)
-        ))
-    );
-    assert_eq!(
-        hit::named("c4 l01"),
-        Ok((
-            60,
-            drawbar_format::formats::npno::encode::LayerTag::Index(1)
-        ))
-    );
-    assert!(hit::named("B4").is_err() && hit::named("H4 v30").is_err());
+#[test]
+fn a_note_mixing_layer_kinds_is_mended_in_the_layer_box() {
+    use drawbar_format::formats::npno::encode::LayerTag;
+    let bytes = marked_take(&[0.9, 0.3]);
+    let mut marks = wav::read_marks(&bytes).unwrap();
+    for (start, label) in [(60_000, "071-b0-v30"), (66_000, "071-b0-l01")] {
+        marks.regions.push(wav::Region {
+            start,
+            frames: 4000,
+            label: label.into(),
+        });
+    }
+    let mixed = wav::with_marks(&bytes, &marks).unwrap();
+    let to = hit::layered((71, LayerTag::Index(1)), "v20").unwrap();
+    assert_eq!(to, (71, LayerTag::Value(20)));
+    let rename = [(format!("{RENAMED}071-b0-l01"), "071-b0-v20".to_string())];
+    let (mended, _) = apply(&mixed, &mixed, &rename).unwrap();
+    let frames = wav::layout(&mended).unwrap().frames();
+    let marks = wav::read_marks(&mended).unwrap();
+    assert!(drawbar_format::take::build::cuts("take.wav", &marks, frames).is_ok());
 }
 
 /// A refused add or rename puts the pick back where it was, so it names no hit the take
@@ -850,5 +942,35 @@ fn a_detect_result_for_audio_since_changed_is_let_go() {
     assert!(
         said.contains("200 dB or less") && !said.contains("70"),
         "{said}"
+    );
+}
+
+/// Of the releases other WAVs mark, a hit takes its note's at its own layer, or else
+/// the nearest, the louder of two as near; another note's never.
+#[test]
+fn a_hit_takes_its_notes_nearest_release() {
+    use drawbar_format::formats::npno::encode::LayerTag::{Index, Value};
+    let releases = [
+        ((60, Index(0)), 1),
+        ((60, Index(2)), 2),
+        ((62, Index(1)), 3),
+    ];
+    assert_eq!(
+        super::release_for((60, Index(0)), &releases),
+        Some(((60, Index(0)), 1))
+    );
+    assert_eq!(
+        super::release_for((60, Index(1)), &releases),
+        Some(((60, Index(0)), 1))
+    );
+    assert_eq!(
+        super::release_for((60, Index(3)), &releases),
+        Some(((60, Index(2)), 2))
+    );
+    assert_eq!(super::release_for((61, Index(0)), &releases), None);
+    let valued = [((60, Index(1)), 1), ((60, Value(20)), 2)];
+    assert_eq!(
+        super::release_for((60, Value(22)), &valued),
+        Some(((60, Value(20)), 2))
     );
 }

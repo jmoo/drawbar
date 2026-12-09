@@ -1,0 +1,2766 @@
+//! New ▸ Piano library…: a sheet the WAVs are chosen or dropped into, read in the
+//! background, a row saying what was found in each, and Create, which copies them into a
+//! new folder, the session the library is built from.
+//!
+//! One WAV is one recording of the whole instrument. Several are one of three shapes,
+//! drawbar's guess preselected: a few recordings (layers or ranges, told apart by their
+//! notes), one recording per note struck, or finished strokes. The rows report, and set
+//! the note of each recording of one note; the rest is fixed in the session's tab.
+//!
+//! ⚠️ The originals are never written. Each copy carries the marks the dialog found, so the
+//! session opens on them; a WAV nothing was found in is copied as it is.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use drawbar_format::formats::npno::encode::{parse_stroke_name, Kind, LayerTag, Stem};
+use drawbar_format::formats::npno::Bank;
+use drawbar_format::note;
+use drawbar_format::take;
+use drawbar_format::take::detect::{Floor, Hit};
+use drawbar_format::take::folder;
+use drawbar_format::take::layers::Placed;
+use drawbar_format::take::plan::{self, Fate, Plan, PlanOptions};
+use drawbar_format::take::set;
+use drawbar_format::wav::{self, Marks};
+use eframe::egui;
+use serde::{Deserialize, Serialize};
+
+use crate::app::warn;
+use crate::document::note_picker;
+use crate::folders::Folders;
+use crate::log::Log;
+use crate::store::{names, wire, LibPath};
+use crate::work::{self, Job, Progress, Task, Work};
+use crate::workspace::{Origin, Workspace};
+
+/// What several WAVs can be, as the dialog offers them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Have {
+    /// One per layer or one per range of keys: which is read off their notes.
+    Few,
+    PerNote,
+    Strokes,
+}
+
+impl Have {
+    const ALL: [Have; 3] = [Have::Few, Have::PerNote, Have::Strokes];
+
+    /// The choice's words and its hover hint.
+    fn said(self) -> (&'static str, &'static str) {
+        match self {
+            Have::Few => (
+                "Layers or key ranges",
+                "a few takes of many notes: every note at one level, or some of the keys at \
+                 every level",
+            ),
+            Have::PerNote => (
+                "One note per WAV",
+                "each WAV holds one note, struck once; its level sets its layer",
+            ),
+            Have::Strokes => (
+                "Finished strokes",
+                "cut and looped, named like 060-b0-l00.wav; kept as they are",
+            ),
+        }
+    }
+}
+
+/// The options one recording per note is planned with, a hit less than `min_snr_db`
+/// over the noise left out.
+pub(crate) fn per_note_options(min_snr_db: f64) -> PlanOptions {
+    let mut options = PlanOptions::new(Vec::new(), None);
+    options.min_snr_db = min_snr_db;
+    // ⚠️ With one WAV per note, every WAV with a hit is a layer of its note: one near
+    // another's level may still differ in tone, as another stop or microphone does.
+    options.min_layer_gap_db = 0.0;
+    options
+}
+
+pub const MENU_ITEM: &str = "Piano library…";
+pub const MENU_HINT: &str = "copies WAVs into a new folder, a session to build a library from";
+const UNMARKED: &str = "left unmarked";
+
+/// What the recordings are, as **New ▸ Piano library…** asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Shape {
+    /// One recording of the whole instrument.
+    Take,
+    /// A few recordings, each playing every note once at one level, the loudest first.
+    PerLayer,
+    /// A few recordings, each playing its own notes at every level.
+    PerRange,
+    /// One recording per note struck.
+    PerNote,
+    /// Finished strokes, cut and looped.
+    Strokes,
+}
+
+impl From<Shape> for drawbar_format::take::folder::SetShape {
+    fn from(shape: Shape) -> Self {
+        use drawbar_format::take::folder::SetShape;
+        match shape {
+            Shape::Take => SetShape::Take,
+            Shape::PerLayer => SetShape::PerLayer,
+            Shape::PerRange => SetShape::PerRange,
+            Shape::PerNote => SetShape::PerNote,
+            Shape::Strokes => SetShape::Strokes,
+        }
+    }
+}
+
+impl From<drawbar_format::take::folder::SetShape> for Shape {
+    fn from(shape: drawbar_format::take::folder::SetShape) -> Self {
+        use drawbar_format::take::folder::SetShape;
+        match shape {
+            SetShape::Take => Shape::Take,
+            SetShape::PerLayer => Shape::PerLayer,
+            SetShape::PerRange => Shape::PerRange,
+            SetShape::PerNote => Shape::PerNote,
+            SetShape::Strokes => Shape::Strokes,
+        }
+    }
+}
+
+/// The sheet's WAVs, while it is open.
+pub struct Setup {
+    /// Which sheet this is: a pick answers only the sheet that asked for it.
+    token: u64,
+    /// The session's name: the first WAV's, until the user types one.
+    pub name: String,
+    /// The category every copy is made as: the first WAV's where it states one, until
+    /// another is chosen.
+    kind: Kind,
+    /// Skip hits: a hit this many dB or less over the noise is left out of the read.
+    limit: f64,
+    /// The Skip hits the read in flight or last answered was given.
+    read_limit: f64,
+    files: Vec<(String, Vec<u8>)>,
+    /// What the user has, once drawbar has guessed it or the user chose. None for one WAV.
+    have: Option<Have>,
+    /// The note the user set each WAV of one note per WAV to, where they set one.
+    pins: Vec<Option<u8>>,
+    /// The notes the read in flight or last answered was given.
+    read_with: Vec<Option<u8>>,
+    /// What is known of each WAV as one note, so a read plans only what changed.
+    known: Vec<Option<Known>>,
+    job: Option<Job<Found>>,
+    /// The files a note set in the dialog placed again, planned again as their layers.
+    replanning: Option<Job<Replanned>>,
+    found: Option<Found>,
+    /// Counts the changes to the WAVs or the choice that make what was read stale.
+    edition: u64,
+    /// The edition the read or placing in flight was started at: an answer to an older
+    /// one is let go, and the set is read again.
+    asked: u64,
+}
+
+impl Setup {
+    /// The sheet with no WAVs yet, told apart from other sheets by `token`.
+    pub fn new(token: u64) -> Setup {
+        Setup {
+            token,
+            name: String::new(),
+            kind: Kind::default(),
+            limit: plan::MIN_SNR_DB,
+            read_limit: plan::MIN_SNR_DB,
+            files: Vec::new(),
+            have: None,
+            pins: Vec::new(),
+            read_with: Vec::new(),
+            known: Vec::new(),
+            job: None,
+            replanning: None,
+            found: None,
+            edition: 0,
+            asked: 0,
+        }
+    }
+
+    /// Which sheet this is.
+    pub fn token(&self) -> u64 {
+        self.token
+    }
+
+    /// Whether any WAV is in the sheet.
+    #[cfg(test)]
+    pub fn has_wavs(&self) -> bool {
+        !self.files.is_empty()
+    }
+
+    /// Add `files`, from any folder, and read the set again from the next frame. The
+    /// first WAVs added name the session, unless the user named it, and give their
+    /// category where they state one.
+    pub fn add(&mut self, files: Vec<(String, Vec<u8>)>) {
+        let Some((first, bytes)) = files.first() else {
+            return;
+        };
+        if self.files.is_empty() {
+            self.read_limit = self.limit;
+            if self.name.trim().is_empty() {
+                self.name = session_name(first);
+            }
+            let stated = (wav::read_settings(bytes).ok())
+                .and_then(|settings| settings.kind)
+                .and_then(|word| Kind::from_word(&word));
+            self.kind = stated.unwrap_or(self.kind);
+        }
+        self.pins.extend(files.iter().map(|_| None));
+        self.known.extend(files.iter().map(|_| None));
+        self.files.extend(files);
+        self.forget();
+    }
+
+    /// Leave the WAV at `at` out, and read the rest again.
+    fn remove(&mut self, at: usize) {
+        if at >= self.files.len() {
+            return;
+        }
+        self.files.remove(at);
+        self.pins.remove(at);
+        self.known.remove(at);
+        if self.files.len() < 2 {
+            self.have = None;
+        }
+        self.forget();
+    }
+
+    /// Drop what was read, so the set is read again once the read or placing in flight
+    /// answers.
+    ///
+    /// ⚠️ The job in flight is let go only when it answers: a dropped job still runs to its
+    /// end on desktop, holding its own copy of every WAV.
+    fn forget(&mut self) {
+        self.read_with = self.pins.clone();
+        self.edition = self.edition.wrapping_add(1);
+        self.found = None;
+    }
+
+    /// Start reading the files for the current choice, unless a read or placing is in
+    /// flight or there is nothing to read.
+    fn read(&mut self, ctx: &egui::Context) {
+        if self.job.is_some() || self.replanning.is_some() || self.files.is_empty() {
+            return;
+        }
+        self.asked = self.edition;
+        let files = (self.files.iter())
+            .map(|(path, bytes)| (path.clone(), wire::Handed::new(bytes.clone())))
+            .collect();
+        let have = match self.files.len() {
+            1 => None,
+            _ => self.have,
+        };
+        self.read_with = self.pins.clone();
+        let read = ReadSet {
+            files,
+            have,
+            pins: self.pins.clone(),
+            limit: self.read_limit,
+            known: self.known.clone(),
+        };
+        self.job = Some(work::hand(ctx, read));
+    }
+
+    /// Whether Skip hits changed since the set was read, and Run again can read it so.
+    fn may_run_again(&self) -> bool {
+        let idle = self.job.is_none() && self.replanning.is_none();
+        idle && !self.files.is_empty() && self.limit != self.read_limit
+    }
+
+    /// Read the set again at the Skip hits now set.
+    fn run_again(&mut self, ctx: &egui::Context) {
+        if self.may_run_again() {
+            self.read_limit = self.limit;
+            self.known.fill(None);
+            self.read(ctx);
+        }
+    }
+
+    /// Place the set again from the hits found where the notes set changed, as of one
+    /// note per file, and plan again only the files whose place changed. Say whether it
+    /// could, or the set must be read again.
+    fn replace(&mut self, ctx: &egui::Context) -> bool {
+        let Some(found) = self.found.as_mut() else {
+            return false;
+        };
+        if found.shape != Shape::PerNote || found.struck.len() != self.files.len() {
+            return false;
+        }
+        // A WAV with no hit to place, as one too quiet, is placed only once it is read again.
+        let set_unstruck = (self.pins.iter().zip(&self.read_with).zip(&found.struck))
+            .any(|((pin, was), struck)| pin != was && struck.is_none());
+        if set_unstruck {
+            return false;
+        }
+        let struck: Vec<Option<Hit>> = found
+            .struck
+            .iter()
+            .map(|hit| hit.map(|hit| hit.hit()))
+            .collect();
+        let names: Vec<&str> = self.files.iter().map(|(path, _)| path.as_str()).collect();
+        let options = per_note_options(self.read_limit);
+        let place = |pins: &[Option<u8>]| set::place_notes(struck.clone(), &names, pins, &options);
+        let proposed = proposed(&self.files);
+        let noted = |pins: &[Option<u8>]| -> Vec<Option<u8>> {
+            (pins.iter().zip(&proposed))
+                .map(|(pin, named)| pin.or(*named))
+                .collect()
+        };
+        let (before, after) = (place(&noted(&self.read_with)), place(&noted(&self.pins)));
+        let mut files = Vec::new();
+        for (at, (was, now)) in before.iter().zip(&after).enumerate() {
+            let Some(now) = now.as_ref().filter(|now| Some(*now) != was.as_ref()) else {
+                continue;
+            };
+            found.rows[at] = placed_row(now, struck[at].as_ref(), &self.files);
+            found.marks[at] = None;
+            if let Some(known) = &mut self.known[at] {
+                known.layer = None;
+            }
+            if let Placed::Layer { note, layer, of } = now {
+                let (path, bytes) = &self.files[at];
+                let bytes = wire::Handed::new(bytes.clone());
+                let pinned = self.pins[at].is_some();
+                files.push((at, path.clone(), bytes, (*note, *layer, *of), pinned));
+            }
+        }
+        self.read_with = self.pins.clone();
+        if !files.is_empty() {
+            self.asked = self.edition;
+            let limit = self.read_limit;
+            self.replanning = Some(work::hand(ctx, Replan { files, limit }));
+        }
+        true
+    }
+
+    /// Place the set again where a note set changed, or read it again, once the pointer is not `held` and the read or placing in flight has
+    /// answered; and say whether the set is read and nothing is read or placed again, as
+    /// Create waits for.
+    fn settled(&mut self, ctx: &egui::Context, held: bool) -> bool {
+        let moved = self.pins != self.read_with;
+        let idle = !held && self.job.is_none() && self.replanning.is_none();
+        if moved && idle && !self.replace(ctx) {
+            self.read(ctx);
+        }
+        let read = self.pins == self.read_with && self.limit == self.read_limit;
+        read && self.found.is_some() && self.replanning.is_none() && self.job.is_none()
+    }
+
+    /// The note the WAV at `at` is shown as: the one set, else the one found or its name
+    /// proposes. None where none is.
+    fn shown_note(&self, at: usize) -> Option<u8> {
+        let found = self.found.as_ref();
+        let row = found.and_then(|found| found.rows.get(at));
+        let proposed = found.and_then(|found| found.notes.get(at).copied()?);
+        self.pins[at].or(row.and_then(|row| row.note)).or(proposed)
+    }
+
+    /// Read the set again as `have`, every note set let go.
+    fn choose(&mut self, have: Have, ctx: &egui::Context) {
+        self.have = Some(have);
+        self.pins = vec![None; self.files.len()];
+        self.forget();
+        self.read(ctx);
+    }
+
+    /// Whether the set is read as it stands now: no note or Skip hits changed since, which
+    /// Create needs, as a click on it would read the set again instead.
+    fn is_read(&self) -> bool {
+        let read = self.pins == self.read_with && self.limit == self.read_limit;
+        self.found.is_some() && read
+    }
+
+    /// Take the read's or placing's answer once it is in, unless the WAVs or the choice
+    /// changed since it was asked for.
+    fn follow(&mut self) {
+        let current = self.asked == self.edition;
+        if let Some(job) = self.replanning.take() {
+            match job.poll() {
+                work::Answer::Running => self.replanning = Some(job),
+                work::Answer::Answered(replanned) => {
+                    if let Some(found) = self.found.as_mut().filter(|_| current) {
+                        found.replanned(replanned);
+                    }
+                }
+                work::Answer::Died => {
+                    if let Some(found) = self.found.as_mut().filter(|_| current) {
+                        found.refused = Some(job.died("placing the WAVs again"));
+                    }
+                }
+            }
+        }
+        let Some(job) = self.job.take() else { return };
+        let found = match job.poll() {
+            work::Answer::Running => {
+                self.job = Some(job);
+                return;
+            }
+            work::Answer::Answered(found) => found,
+            work::Answer::Died => Found::refused(self.files.len(), job.died("reading the WAVs")),
+        };
+        if !current {
+            return;
+        }
+        if self.files.len() > 1 && self.have.is_none() {
+            self.have = found.have;
+        }
+        if found.known.len() == self.files.len() {
+            self.known = found.known.clone();
+        }
+        self.found = Some(found);
+    }
+
+    /// Why Create is not offered yet, if it is not.
+    fn refusal(&self) -> Option<String> {
+        let found = self.found.as_ref()?;
+        if let Some(why) = &found.refused {
+            return Some(why.clone());
+        }
+        if self.name.trim().is_empty() {
+            return Some("the session needs a name".to_string());
+        }
+        None
+    }
+
+    /// The session's shape, as what was found says.
+    fn shape(&self) -> Option<Shape> {
+        self.found.as_ref().map(|found| found.shape)
+    }
+
+    /// Copy the WAVs, with what was found marked in each copy and the session's shape and
+    /// category stated in it, into a new folder in the library's root named after the
+    /// session, and give the folder's id: the folder is the session.
+    fn make(
+        &self,
+        workspace: &mut Workspace,
+        folders: &mut Folders,
+        log: &mut Log,
+    ) -> Result<u64, String> {
+        let found = (self.found.as_ref()).ok_or("the WAVs are still being read")?;
+        let shape = self.shape().ok_or("the WAVs are still being read")?;
+        let leaves = leaves(&self.files);
+        let mut copies = Vec::with_capacity(self.files.len());
+        for ((path, bytes), marks) in self.files.iter().zip(&found.marks) {
+            let error = |e: drawbar_format::error::Error| format!("{path}: {e}");
+            let copy = match marks {
+                Some(value) => {
+                    let marks = crate::document::wav::detected_marks(value)?;
+                    wav::with_marks(bytes, &marks).map_err(error)?
+                }
+                None => bytes.clone(),
+            };
+            // The shape line makes the folder a session of its WAVs, and the
+            // category is the session's, chosen once.
+            let settings = wav::Settings {
+                shape: Some(shape.into()),
+                kind: Some(self.kind.word().to_string()),
+                floor: (shape == Shape::PerNote).then_some(Floor::OneNote),
+                ..wav::read_settings(&copy).map_err(error)?
+            };
+            copies.push(wav::with_settings(&copy, &settings).map_err(error)?);
+        }
+        let name = names::portable(self.name.trim());
+        let root = LibPath::root();
+        let folder = folders.free(&root, &name, workspace);
+        folders
+            .named_or_made(&root, &folder, workspace)
+            .ok_or_else(|| format!("“{folder}” is taken"))?;
+        let dir = root.join(&folder);
+        let count = copies.len();
+        for (leaf, copy) in leaves.into_iter().zip(copies) {
+            let wav = workspace.ingest(leaf.clone(), Origin::Fresh, copy, &mut Log::default());
+            workspace.place(wav, dir.join(&leaf));
+        }
+        log.say(format!("{folder}: {count} WAVs"));
+        folders
+            .id_of(&dir)
+            .ok_or_else(|| format!("“{folder}” was not made"))
+    }
+}
+
+/// A session's starting name: the first WAV's stem, a stroke suffix, a trailing note or a
+/// trailing number dropped, so `Grand-060-b0-l00.wav`, `Grand-C3.wav` and `Grand-01.wav`
+/// start as `Grand`.
+pub(crate) fn session_name(path: &str) -> String {
+    let leaf = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let stem = leaf.rsplit_once('.').map_or(leaf, |(stem, _)| stem);
+    let stem = match (
+        parse_stroke_name(stem, Stem::Any),
+        folder::trailing_note(stem),
+    ) {
+        (Some(_), _) => stem.rsplitn(4, '-').nth(3).unwrap_or_default(),
+        (None, Some(_)) => stem
+            .rsplit_once(['-', '_', ' '])
+            .map_or("", |(head, _)| head),
+        (None, None) => stem,
+    };
+    let stem = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+    let stem = stem.trim_end_matches(['-', '_', ' ']).trim();
+    match stem {
+        "" => "Untitled".to_string(),
+        stem => stem.to_string(),
+    }
+}
+
+/// Each picked file's leaf in the new folder: its own name made portable, numbered where
+/// two picks would share one.
+fn leaves(files: &[(String, Vec<u8>)]) -> Vec<String> {
+    let mut filed: Vec<String> = Vec::new();
+    (files.iter())
+        .map(|(path, _)| {
+            let picked = path.rsplit(['/', '\\']).next().unwrap_or_default();
+            let wanted = names::portable(picked);
+            let leaf = names::free(&wanted, |taken| {
+                filed.iter().any(|leaf| names::key(leaf) == taken)
+            });
+            filed.push(leaf.clone());
+            leaf
+        })
+        .collect()
+}
+
+/// The read of a pick: each file, and what it is said to be. None for one WAV, or for
+/// several before drawbar has guessed.
+#[derive(Serialize, Deserialize)]
+pub struct ReadSet {
+    files: Vec<(String, wire::Handed)>,
+    have: Option<Have>,
+    /// The note the user set each file of one note per file to, where they set one.
+    pins: Vec<Option<u8>>,
+    /// Skip hits, in dB over the noise.
+    limit: f64,
+    /// What an earlier read at this limit knew of each file as one note.
+    known: Vec<Option<Known>>,
+}
+
+/// What a read found of a file planned as one note.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Known {
+    /// Its loudest hit, and the note that is planned as.
+    loudest: Option<(crate::detecting::Struck, Option<u8>)>,
+    /// How far over the noise that hit stood, where that is too little.
+    quiet: Option<f64>,
+    layer: Option<KnownLayer>,
+}
+
+/// A file's marks planned as the layer `(note, layer, of)` it was placed as.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct KnownLayer {
+    placed: (u8, usize, usize),
+    /// Whether it was kept however quiet it stood.
+    kept: bool,
+    marks: Option<String>,
+}
+
+impl Known {
+    fn of(plan: &Plan) -> Known {
+        let loudest = set::loudest(plan);
+        Known {
+            loudest: loudest.map(|p| (crate::detecting::Struck::of(&p.hit), p.note)),
+            quiet: match loudest.map(|p| &p.fate) {
+                Some(Fate::TooQuiet { over_db }) => Some(*over_db),
+                _ => None,
+            },
+            layer: None,
+        }
+    }
+
+    /// The hit the set places it by: none where it is too quiet and not `pinned`.
+    fn struck(&self, pinned: bool) -> Option<Hit> {
+        (self.loudest)
+            .filter(|_| pinned || self.quiet.is_none())
+            .map(|(hit, _)| hit.hit())
+    }
+}
+
+impl From<ReadSet> for Task {
+    fn from(work: ReadSet) -> Task {
+        Task::ReadSet(work)
+    }
+}
+
+/// The files of one note per file whose place a note set in the dialog changed, each by
+/// its place in the pick, planned again as the layer `(note, layer, of)` it now is.
+#[derive(Serialize, Deserialize)]
+pub struct Replan {
+    files: Vec<Replaced>,
+    /// Skip hits, in dB over the noise.
+    limit: f64,
+}
+
+/// A file placed again: its place in the pick, its name and bytes, its new layer, and
+/// whether its note is pinned.
+type Replaced = (usize, String, wire::Handed, (u8, usize, usize), bool);
+
+/// Each file planned again, by its place in the pick: its marks, or why it did not read.
+type Replanned = Vec<(usize, Result<Option<String>, String>)>;
+
+impl From<Replan> for Task {
+    fn from(work: Replan) -> Task {
+        Task::Replan(work)
+    }
+}
+
+impl Work for Replan {
+    type Answer = Replanned;
+
+    fn run(self, _: &Progress) -> Replanned {
+        let options = per_note_options(self.limit);
+        (self.files.into_iter())
+            .map(|(at, path, bytes, (note, layer, of), pinned)| {
+                let files = [(path, bytes.into_inner().unwrap_or_default())];
+                let placed = Placed::Layer { note, layer, of };
+                let replanned = read_mono(&files, 0).map(|(mono, rate)| {
+                    let mut options = set::as_layer(&options, Some(&placed))
+                        .unwrap_or_else(|| set::one_note(&options));
+                    let plan = plan::plan(&mono, rate, &options);
+                    // A pinned WAV is kept at whatever level it stands, as the set keeps it.
+                    let quiet = set::loudest(&plan)
+                        .is_some_and(|p| matches!(p.fate, Fate::TooQuiet { .. }));
+                    if !(pinned && quiet) {
+                        return marks_of(&plan);
+                    }
+                    options.min_snr_db = 0.0;
+                    marks_of(&plan::plan(&mono, rate, &options))
+                });
+                (at, replanned)
+            })
+            .collect()
+    }
+}
+
+/// What the read found: a row per file, the marks each copy gets, and the shape.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Found {
+    /// What several WAVs were guessed or chosen to be. None for one.
+    pub have: Option<Have>,
+    pub shape: Shape,
+    pub rows: Vec<Row>,
+    /// Each copy's marks, as a `detect` set's value, or none where it is copied as is.
+    pub marks: Vec<Option<String>>,
+    /// Why the set cannot be made, where it cannot.
+    pub refused: Option<String>,
+    /// The note found in each file left unmarked, where one was: its loudest hit's, or
+    /// the one its name states.
+    pub notes: Vec<Option<u8>>,
+    /// Of one note per file, the hit each strikes, as read before the set placed it: a
+    /// note set in the dialog places the set again from these.
+    #[serde(default)]
+    struck: Vec<Option<crate::detecting::Struck>>,
+    /// Of one note per file, what is known of each, for the next read.
+    #[serde(default)]
+    known: Vec<Option<Known>>,
+}
+
+impl Found {
+    /// Take each WAV planned again: its marks, or a row saying it did not read, which
+    /// stops Create.
+    fn replanned(&mut self, replanned: Replanned) {
+        for (at, marks) in replanned {
+            match marks {
+                Ok(marks) => self.marks[at] = marks,
+                Err(why) => self.rows[at] = unread(&why),
+            }
+        }
+        if self.refused.is_none() {
+            self.refused = unread_refusal(&self.rows);
+        }
+    }
+
+    fn refused(count: usize, why: String) -> Found {
+        Found {
+            have: None,
+            shape: Shape::Take,
+            rows: vec![Row::good(String::new()); count],
+            marks: vec![None; count],
+            refused: Some(why),
+            notes: vec![None; count],
+            struck: Vec::new(),
+            known: Vec::new(),
+        }
+    }
+}
+
+/// One file's row: what was found in it, and whether that stops the session.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Row {
+    pub said: String,
+    pub bad: bool,
+    /// Whether its hit stood too little over the noise to be kept, so it is copied in
+    /// unmarked.
+    #[serde(default)]
+    pub quiet: bool,
+    /// Of a file of one note, the note it is placed as, which the user may set.
+    #[serde(default)]
+    pub note: Option<u8>,
+    /// Of a file of one note, the note its pitch reads, where that is not `note`.
+    #[serde(default)]
+    pub heard: Option<u8>,
+    /// Of a file of one note, whether it strikes a hit, so its note may be set.
+    #[serde(default)]
+    pub settable: bool,
+}
+
+impl Row {
+    fn good(said: String) -> Row {
+        Row {
+            said,
+            bad: false,
+            quiet: false,
+            note: None,
+            heard: None,
+            settable: false,
+        }
+    }
+
+    /// The row of a file whose loudest hit stood `over_db` over the noise, too little.
+    fn quiet(over_db: f64) -> Row {
+        Row {
+            said: format!("too quiet, only {over_db:.0} dB over noise: {UNMARKED}"),
+            quiet: true,
+            ..Row::good(String::new())
+        }
+    }
+}
+
+/// How far over the noise the loudest of `plan`'s hits left out as too quiet stood,
+/// where one was.
+fn loudest_too_quiet(plan: &Plan) -> Option<f64> {
+    (plan.hits.iter())
+        .filter_map(|p| match p.fate {
+            Fate::TooQuiet { over_db } => Some(over_db),
+            _ => None,
+        })
+        .reduce(f64::max)
+}
+
+/// The line beside Create: how many WAVs, and how many of them were too quiet to mark.
+fn summary_said(wavs: usize, quiet: usize) -> String {
+    let wavs = match wavs {
+        1 => "1 WAV".to_string(),
+        n => format!("{n} WAVs"),
+    };
+    match quiet {
+        0 => wavs,
+        n => format!("{wavs}, {n} too quiet for Skip hits"),
+    }
+}
+
+impl Work for ReadSet {
+    type Answer = Found;
+
+    fn run(self, progress: &Progress) -> Found {
+        let files: Vec<(String, Vec<u8>)> = (self.files.into_iter())
+            .map(|(path, bytes)| (path, bytes.into_inner().unwrap_or_default()))
+            .collect();
+        found_from(
+            &files,
+            self.have,
+            &self.pins,
+            self.limit,
+            &self.known,
+            progress,
+        )
+    }
+}
+
+/// What Detect found in a session's recordings: each one's new marks, as a `detect`
+/// set's value, or none where it is left unmarked, and what became of the hits of all
+/// of them, as Detect on one take counts them. `found.value` is empty.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SetDetected {
+    pub marks: Vec<Option<String>>,
+    pub found: crate::work::Detected,
+}
+
+/// `files`, a session's recordings, planned as a set of `shape` for Detect, all at once.
+/// Refused where one does not read or two ranges play one note.
+///
+/// [`crate::detecting`] plans a set a batch at a time and must find what this does.
+#[cfg(test)]
+pub(crate) fn detect_set(
+    files: &[(String, Vec<u8>)],
+    shape: Shape,
+    options: &PlanOptions,
+) -> Result<SetDetected, String> {
+    let planned = planned(files, shape, options, None, &|| ())?;
+    for ((path, _), planned) in files.iter().zip(&planned) {
+        if let Err(why) = planned {
+            return Err(format!("{path} did not read: {why}"));
+        }
+    }
+    if shape == Shape::PerRange {
+        if let Some((why, _)) = clashed(files, &planned) {
+            return Err(why);
+        }
+    }
+    let marks = marks_by(shape, &planned);
+    let (mut kept, mut too_quiet, mut notes) = (0, 0, BTreeSet::new());
+    for (planned, marked) in planned.iter().zip(&marks) {
+        let Ok(planned) = planned else { continue };
+        let quiet = |p: &&plan::Planned| matches!(p.fate, Fate::TooQuiet { .. });
+        too_quiet += planned.plan.hits.iter().filter(quiet).count();
+        if marked.is_some() {
+            kept += self::kept(&planned.plan).len();
+            notes.extend(kept_notes(&planned.plan));
+        }
+    }
+    Ok(SetDetected {
+        marks,
+        found: crate::work::Detected {
+            value: String::new(),
+            kept,
+            too_quiet,
+            notes: notes.len(),
+        },
+    })
+}
+
+/// Counts a set's WAVs as they are read, each read `passes` times: "23 of 200 WAVs
+/// processed".
+struct Counted<'a> {
+    progress: &'a Progress,
+    wavs: usize,
+    passes: usize,
+    reads: std::sync::Mutex<usize>,
+}
+
+impl Counted<'_> {
+    /// Count a WAV read once more, and say how many are done.
+    fn read(&self) {
+        // Said under the lock, so threads reading at once never say a lower count last.
+        let Ok(mut reads) = self.reads.lock() else {
+            return;
+        };
+        *reads += 1;
+        let done = (*reads / self.passes.max(1)).min(self.wavs);
+        self.progress
+            .say(format!("{done} of {} WAVs processed", self.wavs));
+    }
+}
+
+/// The size of the largest of `files`, in bytes.
+fn largest(files: &[(String, Vec<u8>)]) -> usize {
+    (files.iter().map(|(_, bytes)| bytes.len()).max()).unwrap_or(0)
+}
+
+/// The mono sum and rate of the file at `i`, as the planners read a take.
+fn read_mono(files: &[(String, Vec<u8>)], i: usize) -> Result<(Vec<f64>, u32), String> {
+    if let Some(why) = crate::document::wav::web_refusal(files[i].1.len()) {
+        return Err(why);
+    }
+    let audio = wav::read(&files[i].1).map_err(|e| e.to_string())?;
+    Ok((plan::mono(&audio), audio.rate))
+}
+
+/// Each of `files` planned as a set of `shape`: as the set places it for layers and one
+/// note per file, and on its own for one take, ranges and finished strokes. `alone` is
+/// each file's plan on its own where it is made already, which ranges reuse. `reading`
+/// is called at each read of a file.
+///
+/// ⚠️ Two ranges playing one note are not refused here: [`clashed`] says so, so the
+/// dialog can still show every row.
+pub(crate) fn planned(
+    files: &[(String, Vec<u8>)],
+    shape: Shape,
+    options: &PlanOptions,
+    alone: Option<Vec<Result<Plan, String>>>,
+    reading: &(dyn Fn() + Sync),
+) -> Result<Vec<Result<set::Planned, String>>, String> {
+    let one_each = per_note_options(options.min_snr_db);
+    let threads = take::at_once(largest(files));
+    let read = |i| {
+        reading();
+        read_mono(files, i)
+    };
+    let each_alone = |alone: Option<Vec<Result<Plan, String>>>| {
+        let alone = alone.unwrap_or_else(|| {
+            take::each_on(threads, files.len(), |i| {
+                read(i).map(|(mono, rate)| plan::plan(&mono, rate, options))
+            })
+        });
+        (alone.into_iter())
+            .map(|plan| {
+                plan.map(|plan| set::Planned {
+                    plan,
+                    placed: None,
+                    struck: None,
+                })
+            })
+            .collect()
+    };
+    Ok(match shape {
+        Shape::PerLayer => set::plan(files.len(), set::Shape::PerLayer, options, &[], read)
+            .map_err(|why| why.to_string())?,
+        Shape::PerNote => set::per_note(files.len(), &one_each, &[], &[], &[], threads, read),
+        Shape::Take | Shape::PerRange | Shape::Strokes => each_alone(alone),
+    })
+}
+
+/// Why ranges `planned` from `files` cannot be one set, where two play one note: the
+/// files named.
+pub(crate) fn clashed(
+    files: &[(String, Vec<u8>)],
+    planned: &[Result<set::Planned, String>],
+) -> Option<(String, [usize; 2])> {
+    let notes = (planned.iter().enumerate())
+        .filter_map(|(at, planned)| Some((at, kept_notes(&planned.as_ref().ok()?.plan))));
+    let (note, [a, b]) = shared_note(BTreeMap::new(), notes)?;
+    Some((shared_said(&files[a].0, &files[b].0, note), [a, b]))
+}
+
+/// Why two ranges cannot be one set: `a` and `b` both play `note`.
+pub(crate) fn shared_said(a: &str, b: &str, note: u8) -> String {
+    format!(
+        "{a} and {b} both play {}; a range's notes are its own",
+        note::name(note)
+    )
+}
+
+/// The marks each file of a set of `shape` gets from `planned`, as a `detect` set's
+/// value, or none where it keeps no hit or, of one note per file, was not placed as a
+/// layer: such a file is left unmarked, where its name or else the end puts it.
+pub(crate) fn marks_by(
+    shape: Shape,
+    planned: &[Result<set::Planned, String>],
+) -> Vec<Option<String>> {
+    (planned.iter())
+        .map(|planned| {
+            let planned = planned.as_ref().ok()?;
+            match (shape, &planned.placed) {
+                (Shape::PerNote, Some(Placed::Layer { .. })) => marks_of(&planned.plan),
+                (Shape::PerNote, _) => None,
+                _ => marks_of(&planned.plan),
+            }
+        })
+        .collect()
+}
+
+/// As [`found_from`], nothing known yet.
+#[cfg(test)]
+fn found(
+    files: &[(String, Vec<u8>)],
+    have: Option<Have>,
+    pins: &[Option<u8>],
+    limit: f64,
+    progress: &Progress,
+) -> Found {
+    found_from(files, have, pins, limit, &[], progress)
+}
+
+/// Each file read as `have` says, or as drawbar guesses where it says nothing, a file of
+/// one note `pins` sets placed as that note, and what is `known` of one not read again.
+fn found_from(
+    files: &[(String, Vec<u8>)],
+    have: Option<Have>,
+    pins: &[Option<u8>],
+    limit: f64,
+    known: &[Option<Known>],
+    progress: &Progress,
+) -> Found {
+    let mut found = found_each(files, have, pins, limit, known, progress);
+    if found.refused.is_none() {
+        found.refused = mixed(files);
+    }
+    found
+}
+
+/// Each file read as `have` says, a hit `limit` dB or less over the noise left out,
+/// before the set's formats are compared. Of one note per file, the names propose each
+/// file's note where they make a series, and `pins` set it.
+fn found_each(
+    files: &[(String, Vec<u8>)],
+    have: Option<Have>,
+    pins: &[Option<u8>],
+    limit: f64,
+    known: &[Option<Known>],
+    progress: &Progress,
+) -> Found {
+    let count = files.len();
+    let mut options = PlanOptions::new(Vec::new(), None);
+    options.min_snr_db = limit;
+    let is_stroke = |i: usize| {
+        let (path, bytes) = &files[i];
+        stroke_of(path).is_some()
+            || wav::read_marks(bytes)
+                .is_ok_and(|marks| crate::document::wav::marks_a_stroke(&marks))
+    };
+
+    // A single WAV, or several the user said nothing of yet, is first planned file by
+    // file: what a take on its own is, and what the guess is read from.
+    let strokes = count > 1 && (0..count).all(is_stroke);
+    let needed = match have {
+        _ if count == 1 => true,
+        None => !strokes,
+        Some(have) => have == Have::Few,
+    };
+    // Each file is planned alone, then as the set places it: of one note per file twice.
+    let counted = Counted {
+        progress,
+        wavs: count,
+        passes: match have {
+            _ if count == 1 => 1,
+            None => 3,
+            Some(_) => 2,
+        },
+        reads: std::sync::Mutex::new(0),
+    };
+    let alone: Vec<Result<Plan, String>> = match needed {
+        true => take::each_on(take::at_once(largest(files)), count, |i| {
+            counted.read();
+            read_mono(files, i).map(|(mono, rate)| plan::plan(&mono, rate, &options))
+        }),
+        false => Vec::new(),
+    };
+    let have = match count {
+        1 => None,
+        _ => Some(have.unwrap_or_else(|| guess(strokes, &alone))),
+    };
+    let shape = match have {
+        None => Shape::Take,
+        Some(Have::Few) => match layered(&alone) {
+            true => Shape::PerLayer,
+            false => Shape::PerRange,
+        },
+        Some(Have::PerNote) => Shape::PerNote,
+        Some(Have::Strokes) => {
+            let rows = (files.iter())
+                .map(|(path, bytes)| match wav::layout(bytes) {
+                    Err(e) => unread(&e.to_string()),
+                    Ok(_) => Row::good(stroke_row(path, bytes)),
+                })
+                .collect();
+            // A stroke that marks a region already is copied as it is.
+            let marks = (files.iter())
+                .map(|(path, bytes)| match wav::read_marks(bytes) {
+                    Ok(held) if held.regions.is_empty() => named_whole(path, bytes),
+                    _ => None,
+                })
+                .collect();
+            let mut found = made(have, Shape::Strokes, rows, marks);
+            found.notes = (files.iter().zip(&found.marks))
+                .map(|((path, _), marks)| match marks {
+                    Some(_) => None,
+                    None => drawbar_format::take::folder::named_note(path),
+                })
+                .collect();
+            return found;
+        }
+    };
+    let reading = || counted.read();
+    if shape == Shape::PerNote {
+        return one_each(files, have, pins, limit, known, &reading);
+    }
+    let planned = match planned(files, shape, &options, Some(alone), &reading) {
+        Ok(planned) => planned,
+        Err(why) => return Found::refused(count, why),
+    };
+    let layer = |i| (shape == Shape::PerLayer).then_some((i, count));
+    let rows = (planned.iter().enumerate())
+        .map(|(i, planned)| match planned {
+            Err(why) => unread(why),
+            Ok(planned) => taken(&planned.plan, layer(i)),
+        })
+        .collect();
+    let mut found = made(have, shape, rows, marks_by(shape, &planned));
+    found.notes = (planned.iter().zip(&found.marks).zip(files))
+        .map(|((planned, marks), (path, _))| match marks {
+            Some(_) => None,
+            None => (planned.as_ref().ok())
+                .and_then(|planned| set::loudest(&planned.plan)?.note)
+                .or_else(|| drawbar_format::take::folder::named_note(path)),
+        })
+        .collect();
+    if found.refused.is_none() && shape == Shape::PerRange {
+        if let Some((why, both)) = clashed(files, &planned) {
+            for at in both {
+                found.rows[at].bad = true;
+            }
+            found.refused = Some(why);
+        }
+    }
+    found
+}
+
+/// Why `files` cannot be one set where their rates or channel counts differ, read from
+/// their headers only. A file that does not read is its own row's reason.
+fn mixed(files: &[(String, Vec<u8>)]) -> Option<String> {
+    let formats: Vec<(&str, u32, u16)> = (files.iter())
+        .filter_map(|(path, bytes)| {
+            let layout = wav::layout(bytes).ok()?;
+            Some((path.as_str(), layout.format.rate, layout.format.channels))
+        })
+        .collect();
+    first_differing(&formats)
+}
+
+/// Why recordings of different rates or channel counts cannot be one set, naming the
+/// first that differs from the first: each its name, rate and channels.
+pub(crate) fn first_differing(formats: &[(&str, u32, u16)]) -> Option<String> {
+    let (first, rate, channels) = formats.first()?;
+    let (other, at, with) = formats
+        .iter()
+        .find(|(_, r, c)| (r, c) != (rate, channels))?;
+    let said = |channels: u16| match channels {
+        1 => "mono".to_string(),
+        2 => "stereo".to_string(),
+        n => format!("{n} channels"),
+    };
+    Some(format!(
+        "{other} is {at} Hz {}, but {first} is {rate} Hz {}; a session needs one rate and \
+         channel count.",
+        said(*with),
+        said(*channels)
+    ))
+}
+
+/// The marks a finished stroke gets from its name: one region over the whole file, named
+/// as the stroke the file's name states (`060-b0-v00`), and the loops it holds kept.
+/// None where its name states no stroke.
+///
+/// ⚠️ A finished stroke is never searched for hits: it is the stroke its name says, as
+/// New ▸ Piano library builds it.
+pub(crate) fn named_whole(path: &str, bytes: &[u8]) -> Option<String> {
+    let (root, bank, layer) = stroke_of(path)?;
+    let held = wav::read_marks(bytes).ok()?;
+    let frames = u32::try_from(wav::layout(bytes).ok()?.frames()).ok()?;
+    let marks = Marks {
+        regions: vec![wav::Region {
+            start: 0,
+            frames,
+            label: drawbar_format::formats::npno::encode::stroke_name(root, bank, layer),
+        }],
+        loops: held.loops,
+    };
+    Some(crate::document::wav::detected_value(&marks))
+}
+
+/// The note each of `files` proposes by its name, where every one's name states a note:
+/// a series of note names, which pitch misreads at the ends.
+fn proposed(files: &[(String, Vec<u8>)]) -> Vec<Option<u8>> {
+    let named: Vec<Option<u8>> = (files.iter())
+        .map(|(path, _)| folder::trailing_note(path))
+        .collect();
+    match named.iter().all(Option::is_some) {
+        true => named,
+        false => vec![None; files.len()],
+    }
+}
+
+/// The row of a WAV that did not read.
+fn unread(why: &str) -> Row {
+    Row {
+        bad: true,
+        ..Row::good(format!("did not read: {why}"))
+    }
+}
+
+/// Why `rows` cannot be made, where one did not read.
+fn unread_refusal(rows: &[Row]) -> Option<String> {
+    (rows.iter().any(|row| row.bad)).then(|| "a WAV did not read: leave it out".to_string())
+}
+
+/// The answer over `rows`, refused where a row is.
+fn made(have: Option<Have>, shape: Shape, rows: Vec<Row>, marks: Vec<Option<String>>) -> Found {
+    let refused = unread_refusal(&rows);
+    let notes = vec![None; rows.len()];
+    Found {
+        have,
+        shape,
+        rows,
+        marks,
+        refused,
+        notes,
+        struck: Vec::new(),
+        known: Vec::new(),
+    }
+}
+
+/// drawbar's guess at what several WAVs are: finished strokes where all are named as
+/// strokes or already marked, one per note where most hold one hit, else a few
+/// recordings.
+fn guess(strokes: bool, alone: &[Result<Plan, String>]) -> Have {
+    if strokes {
+        return Have::Strokes;
+    }
+    let read: Vec<&Plan> = alone.iter().filter_map(|plan| plan.as_ref().ok()).collect();
+    let one_hit = read.iter().filter(|plan| kept(plan).len() <= 1).count();
+    match one_hit * 2 >= read.len() && !read.is_empty() {
+        true => Have::PerNote,
+        false => Have::Few,
+    }
+}
+
+/// Whether a few recordings are layers, not ranges: every one that found notes shares at
+/// least half of them with the others.
+fn layered(alone: &[Result<Plan, String>]) -> bool {
+    let notes: Vec<BTreeSet<u8>> = (alone.iter())
+        .map(|plan| plan.as_ref().map(kept_notes).unwrap_or_default())
+        .collect();
+    let mut any = false;
+    for (i, own) in notes.iter().enumerate() {
+        if own.is_empty() {
+            continue;
+        }
+        any = true;
+        let others: BTreeSet<u8> = (notes.iter().enumerate())
+            .filter(|(j, _)| *j != i)
+            .flat_map(|(_, notes)| notes.iter().copied())
+            .collect();
+        if own.intersection(&others).count() * 2 < own.len() {
+            return false;
+        }
+    }
+    any
+}
+
+/// The first note two ranges both play, of each range's `notes` by its place, and which
+/// two: a note `held` names is the range's at that place already.
+pub(crate) fn shared_note(
+    mut held: BTreeMap<u8, usize>,
+    notes: impl IntoIterator<Item = (usize, BTreeSet<u8>)>,
+) -> Option<(u8, [usize; 2])> {
+    for (at, notes) in notes {
+        for note in notes {
+            match held.get(&note) {
+                Some(&first) if first != at => return Some((note, [first, at])),
+                _ => _ = held.insert(note, at),
+            }
+        }
+    }
+    None
+}
+
+/// The hits `plan` keeps.
+fn kept(plan: &Plan) -> Vec<&plan::Planned> {
+    (plan.hits.iter())
+        .filter(|p| matches!(p.fate, Fate::Kept { .. }))
+        .collect()
+}
+
+fn kept_notes(plan: &Plan) -> BTreeSet<u8> {
+    kept(plan).into_iter().filter_map(|p| p.note).collect()
+}
+
+/// The marks a copy gets from `plan`, where it keeps a hit.
+fn marks_of(plan: &Plan) -> Option<String> {
+    let marks = Marks {
+        regions: plan.regions(),
+        loops: plan.loops(),
+    };
+    (!marks.regions.is_empty()).then(|| crate::document::wav::detected_value(&marks))
+}
+
+/// A take's row: "detected 10 notes (C2 – C4) with 3 velocity layers each", and for one
+/// of a set of layers ", layer 2 of 3".
+fn taken(plan: &Plan, layer: Option<(usize, usize)>) -> Row {
+    let mut per_note: BTreeMap<u8, usize> = BTreeMap::new();
+    for hit in kept(plan) {
+        if let Some(note) = hit.note {
+            *per_note.entry(note).or_default() += 1;
+        }
+    }
+    let (Some((&low, _)), Some((&high, _))) =
+        (per_note.first_key_value(), per_note.last_key_value())
+    else {
+        return match loudest_too_quiet(plan) {
+            Some(over_db) => Row::quiet(over_db),
+            None => Row::good(format!("no note found: {UNMARKED}")),
+        };
+    };
+    let mut said = format!("detected {}", notes_span(per_note.len(), low, high));
+    said.push_str(&layers_each(per_note.values().copied()));
+    if let Some((at, of)) = layer {
+        said.push_str(&format!(", layer {} of {of}", at + 1));
+    }
+    Row::good(said)
+}
+
+/// "10 notes (C2 – C4)", "1 note (C2)".
+fn notes_span(notes: usize, low: u8, high: u8) -> String {
+    match notes {
+        1 => format!("1 note ({})", note::name(low)),
+        n => format!("{n} notes ({} – {})", note::name(low), note::name(high)),
+    }
+}
+
+/// " with 3 velocity layers each", " with 1 velocity layer each", or " with a mix of
+/// velocity layers".
+fn layers_each(counts: impl Iterator<Item = usize>) -> String {
+    let counts: BTreeSet<usize> = counts.collect();
+    match counts.iter().collect::<Vec<_>>()[..] {
+        [1] => " with 1 velocity layer each".to_string(),
+        [n] => format!(" with {n} velocity layers each"),
+        _ => " with a mix of velocity layers".to_string(),
+    }
+}
+
+/// `files` of one note each: each planned on its own for the hit it strikes, placed among
+/// the others by that and by the note `pins` sets or its name proposes, then planned again
+/// as the layer it is placed as, as [`set::per_note`] does. What is `known` of a file is
+/// not planned again. `reading` is called twice for each file.
+fn one_each(
+    files: &[(String, Vec<u8>)],
+    have: Option<Have>,
+    pins: &[Option<u8>],
+    limit: f64,
+    known: &[Option<Known>],
+    reading: &(dyn Fn() + Sync),
+) -> Found {
+    let options = per_note_options(limit);
+    let threads = take::at_once(largest(files));
+    let pin = |at: usize| pins.get(at).copied().flatten();
+    let mut known: Vec<Result<Known, String>> = take::each_on(threads, files.len(), |at| {
+        reading();
+        if let Some(Some(known)) = known.get(at) {
+            return Ok(known.clone());
+        }
+        let (mono, rate) = read_mono(files, at)?;
+        Ok(Known::of(&plan::plan(
+            &mono,
+            rate,
+            &set::one_note(&options),
+        )))
+    });
+    let struck: Vec<Option<Hit>> = (known.iter().enumerate())
+        .map(|(at, known)| known.as_ref().ok()?.struck(pin(at).is_some()))
+        .collect();
+    let notes: Vec<Option<u8>> = (proposed(files).into_iter().enumerate())
+        .map(|(at, named)| pin(at).or(named))
+        .collect();
+    let names: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
+    let placed = set::place_notes(struck.clone(), &names, &notes, &options);
+    let layers = take::each_on(threads, files.len(), |at| {
+        reading();
+        let known = known[at].as_ref().ok()?;
+        let Some(Placed::Layer { note, layer, of }) = placed[at] else {
+            return None;
+        };
+        let kept = pin(at).is_some() && known.quiet.is_some();
+        let same = |was: &&KnownLayer| was.placed == (note, layer, of) && was.kept == kept;
+        if let Some(was) = known.layer.as_ref().filter(same) {
+            return Some(Ok(was.clone()));
+        }
+        let mut options = set::as_layer(&options, placed[at].as_ref())?;
+        if kept {
+            options.min_snr_db = 0.0;
+        }
+        Some(read_mono(files, at).map(|(mono, rate)| KnownLayer {
+            placed: (note, layer, of),
+            kept,
+            marks: marks_of(&plan::plan(&mono, rate, &options)),
+        }))
+    });
+    for (known, layer) in known.iter_mut().zip(layers) {
+        match (known.as_mut(), layer) {
+            (Ok(known), Some(Ok(layer))) => known.layer = Some(layer),
+            (Ok(known), None) => known.layer = None,
+            (Ok(_), Some(Err(why))) => *known = Err(why),
+            (Err(_), _) => {}
+        }
+    }
+    let rows = (known.iter().zip(&placed).zip(&struck))
+        .map(|((known, placed), struck)| match (known, placed) {
+            (Err(why), _) => unread(why),
+            (Ok(_), Some(placed)) => placed_row(placed, struck.as_ref(), files),
+            (Ok(known), None) => match known.quiet {
+                Some(over_db) => Row {
+                    settable: true,
+                    ..Row::quiet(over_db)
+                },
+                None => Row::good(format!("no note found: {UNMARKED}")),
+            },
+        })
+        .collect();
+    let marks: Vec<Option<String>> = (known.iter())
+        .map(|known| known.as_ref().ok()?.layer.as_ref()?.marks.clone())
+        .collect();
+    let notes = (known.iter().zip(&marks).zip(files))
+        .map(|((known, marks), (path, _))| match marks {
+            Some(_) => None,
+            None => (known.as_ref().ok())
+                .and_then(|known| known.loudest?.1)
+                .or_else(|| folder::named_note(path)),
+        })
+        .collect();
+    Found {
+        notes,
+        struck: (struck.iter())
+            .map(|hit| hit.as_ref().map(crate::detecting::Struck::of))
+            .collect(),
+        known: known.into_iter().map(Result::ok).collect(),
+        ..made(have, Shape::PerNote, rows, marks)
+    }
+}
+
+/// The row of a one-note file the set placed as `placed`, the hit it strikes `struck`.
+fn placed_row(placed: &Placed, struck: Option<&Hit>, files: &[(String, Vec<u8>)]) -> Row {
+    let unmarked = |what: String| Row::good(format!("{what}: {UNMARKED}"));
+    let row = match placed {
+        Placed::Layer { note, layer, of } => Row::good(format!(
+            "{}, layer {} of {of}",
+            note::name(*note),
+            layer + 1
+        )),
+        Placed::Duplicate { note, of } => {
+            let other = (files.get(*of)).map_or("", |(path, _)| path.as_str());
+            unmarked(format!("{}, same level as {other}", note::name(*note)))
+        }
+        Placed::Extra { note } => {
+            unmarked(format!("{}, more takes than layers", note::name(*note)))
+        }
+        Placed::NoPitch => unmarked("no note found".to_string()),
+    };
+    let note = match placed {
+        Placed::Layer { note, .. } | Placed::Duplicate { note, .. } | Placed::Extra { note } => {
+            Some(*note)
+        }
+        Placed::NoPitch => None,
+    };
+    let heard = (struck.and_then(|hit| hit.pitch))
+        .map(|pitch| pitch.round().clamp(0.0, 127.0) as u8)
+        .filter(|heard| note.is_some_and(|note| note != *heard));
+    Row {
+        note,
+        heard,
+        settable: true,
+        ..row
+    }
+}
+
+/// The stroke a WAV's name states: `060-b0-l00`, or `<stem>-060-b0-l00`.
+fn stroke_of(path: &str) -> Option<(u8, Bank, LayerTag)> {
+    let leaf = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let stem = leaf.rsplit_once('.').map_or(leaf, |(stem, _)| stem);
+    parse_stroke_name(stem, Stem::Any)
+}
+
+/// A finished stroke's row: "C4 attack, layer 1", or for a take already marked "marked:
+/// 10 notes (C2 – C4) with 3 velocity layers each".
+fn stroke_row(path: &str, bytes: &[u8]) -> String {
+    if let Some((root, bank, layer)) = stroke_of(path) {
+        let layer = match layer {
+            LayerTag::Index(n) => format!("layer {}", u16::from(n) + 1),
+            LayerTag::Value(n) => format!("layer value {n}"),
+        };
+        return format!("{} {}, {layer}", note::name(root), bank.name());
+    }
+    let marks = wav::read_marks(bytes).unwrap_or_default();
+    let hits: BTreeSet<(u8, LayerTag)> = crate::detecting::strokes(&marks)
+        .filter(|(_, bank, _)| *bank != Bank::Release)
+        .map(|(root, _, layer)| (root, layer))
+        .collect();
+    let mut per_note: BTreeMap<u8, usize> = BTreeMap::new();
+    for (root, _) in &hits {
+        *per_note.entry(*root).or_default() += 1;
+    }
+    match (per_note.first_key_value(), per_note.last_key_value()) {
+        (Some((&low, _)), Some((&high, _))) => format!(
+            "marked: {}{}",
+            notes_span(per_note.len(), low, high),
+            layers_each(per_note.values().copied())
+        ),
+        _ => format!("no note found: {UNMARKED}"),
+    }
+}
+
+/// The width of a row's file name.
+const NAME_WIDTH: f32 = 220.0;
+
+/// The width of a row's note.
+const NOTE_WIDTH: f32 = 48.0;
+
+/// The width of a row's button that leaves it out, and the scroll bar beside it.
+const LEAVE_WIDTH: f32 = 32.0;
+
+/// The height of the list, and of the empty sheet's drop zone.
+const LIST_HEIGHT: f32 = 280.0;
+
+/// The New ▸ Piano library… sheet, while one is open, and the session's folder's id once
+/// it is made.
+pub fn dialog(
+    ctx: &egui::Context,
+    workspace: &mut Workspace,
+    folders: &mut Folders,
+    log: &mut Log,
+) -> Option<u64> {
+    let setup = workspace.piano_setup_mut()?;
+    setup.follow();
+    if setup.found.is_none() {
+        setup.read(ctx);
+    }
+    let reading = setup.job.is_some() || setup.replanning.is_some();
+    let progress = setup.job.as_ref().map(Job::progress).unwrap_or_default();
+    let (mut chose, mut removed) = (None, None);
+    let (mut make, mut cancel, mut pick, mut again) = (false, false, false, false);
+    egui::Modal::new(egui::Id::new("new_piano_library"))
+        .frame(crate::sheet::frame(&ctx.style().visuals))
+        .show(ctx, |ui| {
+            ui.set_width(crate::sheet::width(ui.ctx(), 680.0));
+            crate::sheet::section(ui, |ui| {
+                crate::sheet::heading(ui, "New piano library", None);
+                ui.horizontal(|ui| {
+                    ui.label("Name");
+                    ui.add(egui::TextEdit::singleline(&mut setup.name).desired_width(260.0));
+                    ui.add_space(16.0);
+                    if let Some(kind) = crate::document::audition::category(ui, setup.kind) {
+                        setup.kind = kind;
+                    }
+                });
+                ui.add_space(crate::sheet::GAP);
+                ui.horizontal(|ui| {
+                    crate::document::skip_hits(ui, &mut setup.limit);
+                    again = ui
+                        .add_enabled(setup.may_run_again(), egui::Button::new("Run again"))
+                        .on_hover_text("Finds the hits again with this Skip hits")
+                        .clicked();
+                    if setup.files.len() > 1 {
+                        ui.add_space(16.0);
+                        chose = read_as(ui, setup.have, setup.have.is_some() || !reading);
+                    }
+                });
+                ui.add_space(crate::sheet::GAP * 2.0);
+                match setup.files.is_empty() {
+                    true => pick = drop_zone(ui),
+                    false => {
+                        removed = rows(ui, setup, reading);
+                        ui.add_space(crate::sheet::GAP);
+                        pick = ui.button("Add WAVs…").clicked();
+                    }
+                }
+                if let (Some(why), false) = (setup.refusal(), reading) {
+                    ui.add_space(crate::sheet::GAP);
+                    ui.colored_label(crate::app::bad(ui.visuals()), why);
+                }
+            });
+            crate::sheet::foot(
+                ui,
+                |ui| match reading {
+                    true => {
+                        ui.spinner();
+                        ui.label(egui::RichText::new(&progress).small().weak());
+                    }
+                    false => {
+                        if let Some(said) = summary(setup) {
+                            ui.label(egui::RichText::new(said).small().weak());
+                        }
+                    }
+                },
+                |ui| {
+                    let ready = !reading && setup.is_read() && setup.refusal().is_none();
+                    let create = ui.add_enabled_ui(ready, |ui| {
+                        crate::sheet::primary(ui, None, "Create").clicked()
+                    });
+                    make = create.inner;
+                    cancel = crate::sheet::secondary(ui, None, "Cancel").clicked();
+                },
+            );
+        });
+    if again {
+        setup.run_again(ctx);
+    }
+    if let Some(have) = chose {
+        setup.choose(have, ctx);
+    }
+    if let Some(at) = removed {
+        setup.remove(at);
+        setup.read(ctx);
+    }
+    // A note set by dragging is read once the drag ends.
+    let held = ctx.input(|input| input.pointer.any_down());
+    let settled = setup.settled(ctx, held);
+    let create = make && !pick && settled && setup.refusal().is_none();
+    if pick {
+        workspace.pick_piano_wavs();
+    }
+    if cancel {
+        workspace.take_piano_setup();
+        return None;
+    }
+    if !create {
+        return None;
+    }
+    let setup = workspace.take_piano_setup()?;
+    match setup.make(workspace, folders, log) {
+        Ok(made) => Some(made),
+        Err(why) => {
+            log.error(format!("new session: {why}"));
+            log.trouble("Could not make a session out of those files.");
+            None
+        }
+    }
+}
+
+/// "Read as [One note per WAV]", and the choice where the user made another.
+fn read_as(ui: &mut egui::Ui, have: Option<Have>, enabled: bool) -> Option<Have> {
+    let quiet = crate::app::caption(ui.visuals());
+    ui.label(egui::RichText::new("Read as").color(quiet));
+    let shown = have.map_or("…", |have| have.said().0);
+    let mut chosen = have;
+    ui.add_enabled_ui(enabled, |ui| {
+        egui::ComboBox::from_id_salt("new_piano_have")
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                for each in Have::ALL {
+                    let (words, hint) = each.said();
+                    ui.selectable_value(&mut chosen, Some(each), words)
+                        .on_hover_text(hint);
+                }
+            });
+    });
+    chosen.filter(|_| chosen != have)
+}
+
+/// The empty sheet's list: where WAVs are dropped, and Choose WAVs…. Says whether it was
+/// clicked.
+fn drop_zone(ui: &mut egui::Ui) -> bool {
+    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+    egui::Frame::new()
+        .stroke(stroke)
+        .corner_radius(egui::CornerRadius::same(8))
+        .show(ui, |ui| {
+            ui.set_min_size(egui::vec2(ui.available_width(), LIST_HEIGHT));
+            ui.vertical_centered(|ui| {
+                ui.add_space(LIST_HEIGHT / 2.0 - 28.0);
+                let quiet = crate::app::caption(ui.visuals());
+                ui.label(egui::RichText::new("Drop WAVs here").color(quiet));
+                ui.add_space(crate::sheet::GAP * 2.0);
+                ui.button("Choose WAVs…").clicked()
+            })
+            .inner
+        })
+        .inner
+}
+
+/// A row per WAV: its name, its note where it may be set, what was found, and a button
+/// that leaves it out. Gives the row left out, if one was.
+fn rows(ui: &mut egui::Ui, setup: &mut Setup, reading: bool) -> Option<usize> {
+    let shown: Vec<Option<u8>> = (0..setup.files.len())
+        .map(|at| setup.shown_note(at))
+        .collect();
+    let mut removed = None;
+    let height = ui.spacing().interact_size.y;
+    let spacing = ui.spacing().item_spacing.x;
+    let found = ui.available_width() - NAME_WIDTH - NOTE_WIDTH - LEAVE_WIDTH - 4.0 * spacing;
+    let found = found.max(0.0);
+    egui::ScrollArea::vertical()
+        .max_height(LIST_HEIGHT)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            egui::Grid::new("new_piano_rows")
+                .num_columns(4)
+                .striped(true)
+                .show(ui, |ui| {
+                    for (i, (path, _)) in setup.files.iter().enumerate() {
+                        let row = (setup.found.as_ref()).and_then(|found| found.rows.get(i));
+                        let leaf = egui::Layout::left_to_right(egui::Align::Center);
+                        ui.allocate_ui_with_layout(egui::vec2(NAME_WIDTH, height), leaf, |ui| {
+                            ui.set_min_width(NAME_WIDTH);
+                            ui.add(egui::Label::new(path).truncate());
+                        });
+                        let note = egui::Layout::left_to_right(egui::Align::Center);
+                        ui.allocate_ui_with_layout(egui::vec2(NOTE_WIDTH, height), note, |ui| {
+                            ui.set_min_width(NOTE_WIDTH);
+                            if row.is_some_and(|row| row.settable) {
+                                let picked = note_picker(ui, ("new_piano_note", i), shown[i]);
+                                if let Some(set) = picked {
+                                    setup.pins[i] = Some(set);
+                                }
+                            }
+                        });
+                        let line = egui::Layout::left_to_right(egui::Align::Center);
+                        ui.allocate_ui_with_layout(egui::vec2(found, height), line, |ui| {
+                            ui.set_min_width(found);
+                            found_cell(ui, row, reading);
+                        });
+                        let leave = egui::Button::image(crate::icon::sized(
+                            crate::icon::Glyph::X,
+                            12.0,
+                            crate::app::caption(ui.visuals()),
+                        ))
+                        .frame(false);
+                        if ui.add(leave).on_hover_text("leave out").clicked() {
+                            removed = Some(i);
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+    removed
+}
+
+/// What was found in one WAV: a pitch that disagrees with its note, then the row's words.
+fn found_cell(ui: &mut egui::Ui, row: Option<&Row>, reading: bool) {
+    let Some(row) = row.filter(|_| !reading) else {
+        return;
+    };
+    if let Some(heard) = row.heard {
+        let said = format!("pitch reads {}", note::name(heard));
+        let said = egui::RichText::new(said).small().color(warn(ui.visuals()));
+        ui.add(egui::Label::new(said).truncate());
+    }
+    let said = egui::RichText::new(&row.said).small();
+    let said = match row.bad {
+        true => said.color(crate::app::bad(ui.visuals())),
+        false => said.weak(),
+    };
+    ui.add(egui::Label::new(said).truncate());
+}
+
+/// The foot's line once the set is read.
+fn summary(setup: &Setup) -> Option<String> {
+    let found = setup.found.as_ref()?;
+    let quiet = found.rows.iter().filter(|row| row.quiet).count();
+    Some(summary_said(setup.files.len(), quiet))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    #[test]
+    fn a_set_of_mixed_rates_or_channels_is_refused_by_name() {
+        let formats = [("Grand-01.wav", 48_000, 1), ("Grand-02.wav", 44_100, 2)];
+        assert_eq!(
+            first_differing(&formats).as_deref(),
+            Some(
+                "Grand-02.wav is 44100 Hz stereo, but Grand-01.wav is 48000 Hz mono; a \
+                 session needs one rate and channel count."
+            )
+        );
+        let same = [("a.wav", 44_100, 2), ("b.wav", 44_100, 2)];
+        assert_eq!(first_differing(&same), None);
+    }
+
+    /// However many times each WAV is read, the count runs once, from none to all of them.
+    #[test]
+    fn the_count_of_wavs_processed_runs_once_to_all_of_them() {
+        let progress = Progress::default();
+        let counted = Counted {
+            progress: &progress,
+            wavs: 2,
+            passes: 3,
+            reads: std::sync::Mutex::new(0),
+        };
+        let said: Vec<String> = (0..7)
+            .map(|_| {
+                counted.read();
+                progress.said().replace(" of 2 WAVs processed", "")
+            })
+            .collect();
+        assert_eq!(said, ["0", "0", "1", "1", "1", "2", "2"]);
+    }
+
+    #[test]
+    fn a_session_is_named_after_its_first_wav() {
+        assert_eq!(session_name("Grand-060-b0-l00.wav"), "Grand");
+        assert_eq!(session_name("Grand-01.wav"), "Grand");
+        assert_eq!(session_name("Ivy-C3.wav"), "Ivy");
+        assert_eq!(session_name("Ivy_Bb2.wav"), "Ivy");
+        assert_eq!(session_name("C3.wav"), "Untitled");
+        assert_eq!(session_name("dir/Wurli take.wav"), "Wurli take");
+        assert_eq!(session_name("060-b0-l00.wav"), "Untitled");
+    }
+
+    #[test]
+    fn a_take_s_row_counts_its_notes_and_layers() {
+        assert_eq!(notes_span(10, 36, 60), "10 notes (C2 – C4)");
+        assert_eq!(notes_span(1, 36, 36), "1 note (C2)");
+        assert_eq!(
+            layers_each([3, 3].into_iter()),
+            " with 3 velocity layers each"
+        );
+        assert_eq!(layers_each([1].into_iter()), " with 1 velocity layer each");
+        assert_eq!(
+            layers_each([1, 3].into_iter()),
+            " with a mix of velocity layers"
+        );
+    }
+
+    #[test]
+    fn a_stroke_s_row_says_its_note_bank_and_layer() {
+        let row = stroke_row("Grand-060-b0-l00.wav", b"");
+        assert_eq!(row, "C4 attack, layer 1");
+    }
+
+    /// A take of `strikes`, each a MIDI note and its level in dB, 4 s apart, over a
+    /// faint hum and hiss, as a 32-bit float WAV.
+    pub(crate) fn take(strikes: &[(u8, f64)]) -> Vec<u8> {
+        let rate = 44_100u32;
+        let spacing = 4.0;
+        let frames = (f64::from(rate) * (1.0 + spacing * strikes.len() as f64)) as usize;
+        let db = |db: f64| 10f64.powf(db / 20.0);
+        let mut seed = 0x2545_f491_u32;
+        let mut samples = Vec::with_capacity(frames);
+        for i in 0..frames {
+            let t = i as f64 / f64::from(rate);
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let hiss = (f64::from(seed) / f64::from(u32::MAX) - 0.5) * db(-110.0);
+            let hum = db(-105.0) * (std::f64::consts::TAU * 50.0 * t).sin();
+            let mut v = hiss + hum;
+            for (k, (note, level)) in strikes.iter().enumerate() {
+                let at = 0.5 + spacing * k as f64;
+                if t >= at {
+                    let f = 440.0 * 2f64.powf((f64::from(*note) - 69.0) / 12.0);
+                    let s = t - at;
+                    let tone: f64 = (1..=4)
+                        .map(|h| {
+                            (std::f64::consts::TAU * f * f64::from(h) * s).sin() / f64::from(h)
+                        })
+                        .sum();
+                    v += db(*level) * 0.5 * (-s * 4.0).exp() * tone;
+                }
+            }
+            samples.push(v as f32);
+        }
+        let audio = wav::Audio {
+            rate,
+            channels: 1,
+            samples,
+        };
+        wav::write(&audio, wav::Encoding::Float { bits: 32 }).unwrap()
+    }
+
+    fn picked(files: &[(&str, Vec<u8>)]) -> Vec<(String, Vec<u8>)> {
+        (files.iter())
+            .map(|(path, bytes)| (path.to_string(), bytes.clone()))
+            .collect()
+    }
+
+    fn said(found: &Found) -> Vec<&str> {
+        found.rows.iter().map(|row| row.said.as_str()).collect()
+    }
+
+    #[test]
+    fn one_wav_is_one_recording_of_the_whole_instrument() {
+        let files = picked(&[(
+            "Wurli.wav",
+            take(&[(48, -6.0), (48, -24.0), (55, -6.0), (55, -24.0)]),
+        )]);
+        let found = super::found(&files, None, &[], plan::MIN_SNR_DB, &Progress::default());
+        assert_eq!((found.have, found.shape), (None, Shape::Take));
+        assert_eq!(
+            said(&found),
+            ["detected 2 notes (C3 – G3) with 2 velocity layers each"]
+        );
+        assert!(found.marks[0].is_some(), "its copy is marked");
+        assert_eq!(found.refused, None);
+    }
+
+    #[test]
+    fn wavs_of_one_hit_each_are_guessed_one_per_note_and_placed_as_layers() {
+        let files = picked(&[
+            ("Grand-01.wav", take(&[(48, -6.0)])),
+            ("Grand-02.wav", take(&[(48, -24.0)])),
+            ("Grand-03.wav", take(&[(55, -6.0)])),
+        ]);
+        let found = super::found(&files, None, &[], plan::MIN_SNR_DB, &Progress::default());
+        assert_eq!(
+            (found.have, found.shape),
+            (Some(Have::PerNote), Shape::PerNote)
+        );
+        assert_eq!(
+            said(&found),
+            ["C3, layer 1 of 2", "C3, layer 2 of 2", "G3, layer 1 of 1"]
+        );
+        assert!(found.marks.iter().all(Option::is_some));
+    }
+
+    /// A WAV set to another note in the dialog is placed as that note, and its row says
+    /// the note its pitch reads.
+    #[test]
+    fn a_wav_set_to_a_note_is_placed_as_it_and_flagged() {
+        let files = picked(&[
+            ("Grand-01.wav", take(&[(48, -6.0)])),
+            ("Grand-02.wav", take(&[(48, -24.0)])),
+        ]);
+        let unset = super::found(
+            &files,
+            Some(Have::PerNote),
+            &[],
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        );
+        let notes: Vec<_> = unset.rows.iter().map(|row| (row.note, row.heard)).collect();
+        assert_eq!(notes, [(Some(48), None), (Some(48), None)]);
+
+        let pins = [None, Some(50)];
+        let found = super::found(
+            &files,
+            Some(Have::PerNote),
+            &pins,
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        );
+        assert_eq!(said(&found), ["C3, layer 1 of 1", "D3, layer 1 of 1"]);
+        assert_eq!(
+            (found.rows[1].note, found.rows[1].heard),
+            (Some(50), Some(48))
+        );
+        let marks = wav::read_marks(
+            &wav::with_marks(
+                &files[1].1,
+                &crate::document::wav::detected_marks(found.marks[1].as_deref().unwrap()).unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(marks
+            .regions
+            .iter()
+            .all(|region| region.label.starts_with("050-")));
+    }
+
+    /// A note set in the dialog places the set again from the hits already found, and
+    /// plans again only the WAVs whose place changed, without reading the set again.
+    #[test]
+    fn a_note_set_places_the_set_again_from_the_hits_found() {
+        let files = picked(&[
+            ("Grand-01.wav", take(&[(48, -6.0)])),
+            ("Grand-02.wav", take(&[(48, -24.0)])),
+        ]);
+        let mut setup = Setup::over(files);
+        setup.have = Some(Have::PerNote);
+        let found = super::found(
+            &setup.files,
+            setup.have,
+            &[],
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        );
+        setup.found = Some(found);
+        setup.pins[1] = Some(50);
+        let ctx = egui::Context::default();
+        assert!(setup.replace(&ctx), "placed again from the hits found");
+        assert!(setup.job.is_none(), "the set is not read again");
+        while setup.replanning.is_some() {
+            setup.follow();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let found = setup.found.as_ref().unwrap();
+        assert_eq!(said(found), ["C3, layer 1 of 1", "D3, layer 1 of 1"]);
+        let marks = crate::document::wav::detected_marks(found.marks[1].as_deref().unwrap());
+        assert!(marks
+            .unwrap()
+            .regions
+            .iter()
+            .all(|r| r.label.starts_with("050-")));
+        assert!(found.marks[0].is_some(), "its first layer marked again too");
+    }
+
+    /// A per-note pick of two WAVs of C3, read, the second's note then set to D3.
+    fn moved() -> Setup {
+        let files = picked(&[
+            ("Grand-01.wav", take(&[(48, -6.0)])),
+            ("Grand-02.wav", take(&[(48, -24.0)])),
+        ]);
+        let mut setup = Setup::over(files);
+        setup.have = Some(Have::PerNote);
+        let found = super::found(
+            &setup.files,
+            setup.have,
+            &[],
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        );
+        setup.found = Some(found);
+        setup.pins[1] = Some(50);
+        setup
+    }
+
+    /// Names that state notes propose them, and a row whose pitch reads another note is
+    /// flagged.
+    #[test]
+    fn note_names_propose_their_notes_and_flag_a_pitch_that_disagrees() {
+        let files = picked(&[
+            ("Ivy-B3.wav", take(&[(47, -6.0)])),
+            ("Ivy-C4.wav", take(&[(60, -6.0)])),
+        ]);
+        let found = super::found(
+            &files,
+            Some(Have::PerNote),
+            &[],
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        );
+        let notes: Vec<(Option<u8>, Option<u8>)> =
+            found.rows.iter().map(|row| (row.note, row.heard)).collect();
+        assert_eq!(notes, [(Some(59), Some(47)), (Some(60), None)]);
+    }
+
+    /// A note a name proposes does not mark a WAV too quiet to mark: only a note set by
+    /// hand does.
+    #[test]
+    fn a_name_proposes_no_note_for_a_quiet_wav_but_a_note_set_by_hand_marks_it() {
+        let files = picked(&[
+            ("Ivy-C3.wav", take(&[(48, -6.0)])),
+            ("Ivy-D3.wav", take(&[(50, -60.0)])),
+            ("Ivy-E3.wav", take(&[(52, -60.0)])),
+        ]);
+        let found = super::found(
+            &files,
+            Some(Have::PerNote),
+            &[],
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        );
+        let quiet: Vec<bool> = found.rows.iter().map(|row| row.quiet).collect();
+        assert_eq!(quiet, [false, true, true]);
+        assert!(
+            found.marks[1].is_none() && found.marks[2].is_none(),
+            "left unmarked"
+        );
+
+        let pins = [None, Some(50), None];
+        let found = super::found(
+            &files,
+            Some(Have::PerNote),
+            &pins,
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        );
+        assert!(found.marks[1].is_some(), "set by hand: marked");
+        assert!(found.rows[2].quiet && found.marks[2].is_none());
+    }
+
+    /// A WAV too quiet to mark may have its note set, and is then marked as that note.
+    #[test]
+    fn a_quiet_wav_set_to_a_note_is_marked_as_it() {
+        let files = picked(&[
+            ("Grand-01.wav", take(&[(48, -6.0)])),
+            ("Grand-02.wav", take(&[(50, -60.0)])),
+        ]);
+        let found = super::found(
+            &files,
+            Some(Have::PerNote),
+            &[],
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        );
+        assert!(
+            found.rows[1].quiet && found.rows[1].settable,
+            "{:?}",
+            found.rows[1]
+        );
+        let pins = [None, Some(50)];
+        let found = super::found(
+            &files,
+            Some(Have::PerNote),
+            &pins,
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        );
+        assert_eq!(found.rows[1].note, Some(50));
+        assert!(found.marks[1].is_some(), "marked");
+    }
+
+    #[test]
+    fn the_summary_counts_wavs_and_those_too_quiet_for_skip_hits() {
+        assert_eq!(summary_said(1, 0), "1 WAV");
+        assert_eq!(summary_said(17, 0), "17 WAVs");
+        assert_eq!(summary_said(17, 2), "17 WAVs, 2 too quiet for Skip hits");
+    }
+
+    /// A WAV of one note whose note nothing found shows no note until one is set.
+    #[test]
+    fn a_wav_with_no_note_found_shows_none_until_one_is_set() {
+        let silence = wav::Audio {
+            rate: 44_100,
+            channels: 1,
+            samples: vec![0.0; 88_200],
+        };
+        let silence = wav::write(&silence, wav::Encoding::Int { bits: 16 }).unwrap();
+        let files = picked(&[
+            ("Grand-01.wav", take(&[(48, -6.0)])),
+            ("Grand-02.wav", silence),
+        ]);
+        let mut setup = Setup::over(files);
+        setup.have = Some(Have::PerNote);
+        let found = super::found(
+            &setup.files,
+            setup.have,
+            &[],
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        );
+        assert_eq!(found.rows[1].note, None);
+        setup.found = Some(found);
+        assert_eq!(setup.shown_note(1), None);
+        setup.pins[1] = Some(60);
+        assert_eq!(setup.shown_note(1), Some(60));
+    }
+
+    /// A note set places WAVs again before the sheet settles, so none is made unmarked.
+    #[test]
+    fn a_note_set_places_its_wavs_again_before_the_sheet_settles() {
+        let mut setup = moved();
+        let ctx = egui::Context::default();
+        assert!(
+            !setup.settled(&ctx, false),
+            "the moved WAV is planned first"
+        );
+        let settles = (0..100_000).any(|_| {
+            setup.follow();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            setup.settled(&ctx, false)
+        });
+        assert!(settles, "the moved WAV is planned in time");
+        let found = setup.found.as_ref().unwrap();
+        assert!(found.marks.iter().all(Option::is_some), "every WAV marked");
+    }
+
+    /// Choosing what the user has while WAVs are placed again lets that plan's answer go,
+    /// and the set is read as chosen once it is in.
+    #[test]
+    fn a_choice_made_while_wavs_are_placed_again_lets_that_plan_go() {
+        let mut setup = moved();
+        let ctx = egui::Context::default();
+        assert!(setup.replace(&ctx));
+        assert!(setup.replanning.is_some());
+        setup.choose(Have::Strokes, &ctx);
+        assert_eq!(setup.pins, [None, None]);
+        assert!(setup.job.is_none(), "the read waits for the plan in flight");
+        while setup.replanning.is_some() {
+            setup.follow();
+        }
+        assert!(setup.found.is_none(), "the stale plan's answer is let go");
+        setup.read(&ctx);
+        while setup.job.is_some() {
+            setup.follow();
+        }
+        assert_eq!(
+            setup.found.as_ref().map(|found| found.shape),
+            Some(Shape::Strokes)
+        );
+    }
+
+    /// ⚠️ With one WAV per note none is dropped for its level: a WAV near another's level
+    /// may differ in tone, as another stop or microphone does, so each is a layer.
+    #[test]
+    fn a_wav_of_the_same_level_as_another_is_a_layer_of_its_own() {
+        let files = picked(&[
+            ("Grand.wav", take(&[(48, -6.0)])),
+            ("Spinet.wav", take(&[(48, -6.0)])),
+        ]);
+        let found = super::found(
+            &files,
+            Some(Have::PerNote),
+            &[],
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        );
+        let mut rows = said(&found);
+        rows.sort_unstable();
+        assert_eq!(rows, ["C3, layer 1 of 2", "C3, layer 2 of 2"]);
+        assert!(found.marks.iter().all(Option::is_some));
+    }
+
+    #[test]
+    fn a_wav_left_unmarked_keeps_its_note_to_name_a_hit_added_there() {
+        let files = picked(&[
+            ("Organ-01.wav", take(&[(48, -6.0)])),
+            ("Organ-02.wav", take(&[(55, -70.0)])),
+        ]);
+        let found = super::found(
+            &files,
+            Some(Have::PerNote),
+            &[],
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        );
+        let quiet = &found.rows[1];
+        assert!(quiet.quiet && !found.rows[0].quiet);
+        let over = (quiet.said.strip_prefix("too quiet, only "))
+            .and_then(|rest| rest.strip_suffix(" dB over noise: left unmarked"))
+            .and_then(|db| db.parse::<f64>().ok());
+        assert!(
+            over.is_some_and(|db| db < plan::MIN_SNR_DB),
+            "says how far over the noise: {}",
+            quiet.said
+        );
+        assert_eq!(found.notes, [None, Some(55)]);
+    }
+
+    /// ⚠️ A take of the same level is kept as a layer where the names show one series.
+    #[test]
+    fn a_take_of_the_same_level_in_one_named_series_is_a_layer() {
+        let files = picked(&[
+            ("Grand-C3v01.wav", take(&[(48, -6.0)])),
+            ("Grand-C3v02.wav", take(&[(48, -6.0)])),
+        ]);
+        let found = super::found(
+            &files,
+            Some(Have::PerNote),
+            &[],
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        );
+        let mut rows = said(&found);
+        rows.sort_unstable();
+        assert_eq!(rows, ["C3, layer 1 of 2", "C3, layer 2 of 2"]);
+        assert!(found.marks.iter().all(Option::is_some));
+    }
+
+    #[test]
+    fn takes_over_the_same_notes_are_layers() {
+        let files = picked(&[
+            ("Loud.wav", take(&[(48, -6.0), (55, -6.0), (60, -6.0)])),
+            ("Soft.wav", take(&[(48, -24.0), (55, -24.0), (60, -24.0)])),
+        ]);
+        let found = super::found(&files, None, &[], plan::MIN_SNR_DB, &Progress::default());
+        assert_eq!(
+            (found.have, found.shape),
+            (Some(Have::Few), Shape::PerLayer)
+        );
+        assert_eq!(
+            said(&found),
+            [
+                "detected 3 notes (C3 – C4) with 1 velocity layer each, layer 1 of 2",
+                "detected 3 notes (C3 – C4) with 1 velocity layer each, layer 2 of 2",
+            ]
+        );
+    }
+
+    #[test]
+    fn takes_over_other_notes_are_ranges_and_a_shared_note_is_refused() {
+        let low = take(&[(48, -6.0), (48, -24.0), (50, -6.0), (50, -24.0)]);
+        let high = take(&[(60, -6.0), (60, -24.0), (62, -6.0), (62, -24.0)]);
+        let files = picked(&[("Low.wav", low.clone()), ("High.wav", high)]);
+        let found = super::found(&files, None, &[], plan::MIN_SNR_DB, &Progress::default());
+        assert_eq!(
+            (found.have, found.shape),
+            (Some(Have::Few), Shape::PerRange)
+        );
+        assert_eq!(
+            said(&found),
+            [
+                "detected 2 notes (C3 – D3) with 2 velocity layers each",
+                "detected 2 notes (C4 – D4) with 2 velocity layers each",
+            ]
+        );
+        assert_eq!(found.refused, None);
+
+        let over = take(&[(50, -6.0), (50, -24.0), (60, -6.0), (60, -24.0)]);
+        let wide = take(&[(52, -6.0), (52, -24.0), (64, -6.0), (64, -24.0)]);
+        let files = picked(&[("Low.wav", low), ("Over.wav", over), ("Wide.wav", wide)]);
+        let found = super::found(
+            &files,
+            Some(Have::Few),
+            &[],
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        );
+        assert_eq!(found.shape, Shape::PerRange);
+        assert_eq!(
+            found.refused.as_deref(),
+            Some("Low.wav and Over.wav both play D3; a range's notes are its own")
+        );
+        assert!(found.rows[0].bad && found.rows[1].bad && !found.rows[2].bad);
+    }
+
+    #[test]
+    fn wavs_named_as_strokes_are_guessed_finished_and_marked_whole_by_name() {
+        let looped = {
+            let bytes = take(&[(48, -6.0)]);
+            let marks = Marks {
+                regions: Vec::new(),
+                loops: vec![wav::Loop::forward(30_000, 60_000)],
+            };
+            wav::with_marks(&bytes, &marks).unwrap()
+        };
+        let frames = |bytes: &[u8]| wav::layout(bytes).unwrap().frames() as u32;
+        let release = take(&[(48, -24.0)]);
+        let files = picked(&[
+            ("Grand-048-b0-l00.wav", looped.clone()),
+            ("Grand-048-b2-l01.wav", release.clone()),
+        ]);
+        let found = super::found(&files, None, &[], plan::MIN_SNR_DB, &Progress::default());
+        assert_eq!(
+            (found.have, found.shape),
+            (Some(Have::Strokes), Shape::Strokes)
+        );
+        assert_eq!(said(&found), ["C3 attack, layer 1", "C3 release, layer 2"]);
+        let marks: Vec<Marks> = (found.marks.iter())
+            .map(|value| crate::document::wav::detected_marks(value.as_deref().unwrap()).unwrap())
+            .collect();
+        assert_eq!(
+            marks[0].regions,
+            [wav::Region {
+                start: 0,
+                frames: frames(&looped),
+                label: "048-b0-l00".into()
+            }]
+        );
+        assert_eq!(
+            marks[0].loops,
+            [wav::Loop::forward(30_000, 60_000)],
+            "its loop kept"
+        );
+        assert_eq!(marks[1].regions[0].label, "048-b2-l01");
+        assert_eq!(marks[1].regions[0].frames, frames(&release));
+        assert!(marks[1].loops.is_empty());
+    }
+
+    #[test]
+    fn a_wav_that_does_not_read_is_a_red_row_and_stops_create() {
+        let files = picked(&[
+            ("Grand-01.wav", take(&[(48, -6.0)])),
+            ("Broken.wav", b"RIFF\0\0\0\0WAVE".to_vec()),
+        ]);
+        let found = super::found(
+            &files,
+            Some(Have::PerNote),
+            &[],
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        );
+        assert!(found.rows[1].bad, "{:?}", found.rows);
+        assert!(found.rows[1].said.starts_with("did not read: "));
+        assert!(found.refused.is_some());
+    }
+
+    /// Add WAVs… adds to the pick, from any folder, and the set is read again with them.
+    #[test]
+    fn more_wavs_join_the_pick_and_the_set_is_read_again() {
+        let mut setup = Setup::over(picked(&[("a/Grand-01.wav", take(&[(48, -6.0)]))]));
+        setup.found = Some(super::found(
+            &setup.files,
+            None,
+            &[],
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        ));
+        setup.add(picked(&[("b/Grand-02.wav", take(&[(50, -6.0)]))]));
+        let names: Vec<&str> = setup.files.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["a/Grand-01.wav", "b/Grand-02.wav"]);
+        assert!(setup.found.is_none(), "read again");
+    }
+
+    impl Setup {
+        /// The sheet with `files` added.
+        fn over(files: Vec<(String, Vec<u8>)>) -> Setup {
+            let mut setup = Setup::new(0);
+            setup.add(files);
+            setup
+        }
+    }
+
+    #[test]
+    fn a_canceled_pick_leaves_the_sheet_as_it_was() {
+        let mut setup = Setup::new(0);
+        setup.name = "Ivy".to_string();
+        setup.add(Vec::new());
+        assert!(setup.files.is_empty());
+        assert_eq!(setup.name, "Ivy");
+    }
+
+    #[test]
+    fn the_first_wavs_name_the_session_unless_the_user_named_it() {
+        let grand = picked(&[("Grand-01.wav", take(&[(48, -6.0)]))]);
+        assert_eq!(Setup::over(grand.clone()).name, "Grand");
+        let mut named = Setup::new(0);
+        named.name = "Ivy".to_string();
+        named.add(grand.clone());
+        assert_eq!(named.name, "Ivy");
+        let mut more = Setup::over(grand);
+        more.name = "Ivy".to_string();
+        more.remove(0);
+        more.add(picked(&[("Fern-01.wav", take(&[(48, -6.0)]))]));
+        assert_eq!(more.name, "Ivy", "a name in the box is kept");
+    }
+
+    #[test]
+    fn a_wav_left_out_takes_its_note_with_it_and_the_rest_are_read_again() {
+        let files = picked(&[
+            ("Grand-C3.wav", take(&[(48, -6.0)])),
+            ("Grand-D3.wav", take(&[(50, -6.0)])),
+            ("Grand-E3.wav", take(&[(52, -6.0)])),
+        ]);
+        let mut setup = Setup::over(files);
+        setup.have = Some(Have::PerNote);
+        setup.found = Some(super::found(
+            &setup.files,
+            setup.have,
+            &[],
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        ));
+        setup.pins[2] = Some(53);
+        setup.remove(1);
+        let names: Vec<&str> = setup.files.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["Grand-C3.wav", "Grand-E3.wav"]);
+        assert_eq!(setup.pins, [None, Some(53)]);
+        assert!(setup.found.is_none(), "read again");
+        assert_eq!(setup.have, Some(Have::PerNote), "two WAVs keep the choice");
+        setup.remove(0);
+        assert_eq!(setup.have, None, "one WAV is one take");
+        setup.remove(5);
+        assert_eq!(setup.files.len(), 1, "a row already gone is no change");
+    }
+
+    /// Wait until `setup` has read what it holds.
+    fn read_through(setup: &mut Setup) {
+        setup.read(&crate::testing::context());
+        let start = std::time::Instant::now();
+        while setup.job.is_some() && start.elapsed().as_secs() < 120 {
+            setup.follow();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(setup.found.is_some(), "read");
+    }
+
+    /// A WAV left out, added or given a note while too quiet leaves the others as read:
+    /// what is found is what reading them all would find, though the bytes of every WAV
+    /// whose layer stands are spoiled, so reading one again would show.
+    #[test]
+    fn a_change_to_one_wav_reads_no_other_again() {
+        let files = picked(&[
+            ("Grand-01.wav", take(&[(48, -6.0)])),
+            ("Grand-02.wav", take(&[(50, -6.0)])),
+            ("Grand-03.wav", take(&[(52, -60.0)])),
+        ]);
+        let mut setup = Setup::over(files.clone());
+        setup.have = Some(Have::PerNote);
+        read_through(&mut setup);
+        let spoil = |setup: &mut Setup, at: usize| {
+            // Its head still reads, as the formats are compared; its audio would not.
+            let bytes = &mut setup.files[at].1;
+            let start = bytes.windows(4).position(|w| w == b"data").unwrap() + 8;
+            bytes[start..].fill(0);
+        };
+        let first = setup.found.as_ref().unwrap().marks[0].clone();
+        assert!(first.is_some());
+
+        spoil(&mut setup, 0);
+        setup.remove(1);
+        read_through(&mut setup);
+        let found = setup.found.as_ref().unwrap();
+        assert_eq!(found.marks[0], first, "left as read");
+        assert!(found.rows[1].quiet);
+
+        setup.add(picked(&[("Grand-04.wav", take(&[(55, -6.0)]))]));
+        read_through(&mut setup);
+        let found = setup.found.as_ref().unwrap();
+        assert_eq!(found.marks[0], first, "left as read");
+        assert_eq!(found.rows[2].note, Some(55), "the new one is read");
+
+        spoil(&mut setup, 2);
+        let added = found_marks(&setup, 2);
+        setup.pins[1] = Some(52);
+        read_through(&mut setup);
+        let found = setup.found.as_ref().unwrap();
+        assert_eq!((&found.marks[0], &found.marks[2]), (&first, &added));
+        assert!(found.marks[1].is_some(), "marked as the note set");
+
+        setup.limit = 20.0;
+        setup.run_again(&crate::testing::context());
+        read_through(&mut setup);
+        let found = setup.found.as_ref().unwrap();
+        assert_eq!(found.marks[0], None, "Skip hits reads them all again");
+    }
+
+    fn found_marks(setup: &Setup, at: usize) -> Option<String> {
+        setup.found.as_ref()?.marks[at].clone()
+    }
+
+    /// A WAV whose layer another's leaving changes is planned again as the one it now is.
+    #[test]
+    fn a_wav_left_out_renumbers_its_notes_other_layers() {
+        let files = picked(&[
+            ("Grand-01.wav", take(&[(48, -6.0)])),
+            ("Grand-02.wav", take(&[(48, -24.0)])),
+        ]);
+        let mut three = files.clone();
+        three.extend(picked(&[("Grand-03.wav", take(&[(50, -6.0)]))]));
+        let mut setup = Setup::over(three);
+        setup.have = Some(Have::PerNote);
+        read_through(&mut setup);
+        setup.remove(0);
+        read_through(&mut setup);
+        let whole = super::found(
+            &setup.files,
+            setup.have,
+            &[],
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        );
+        assert_eq!(setup.found.as_ref(), Some(&whole));
+        assert_eq!(said(&whole)[0], "C3, layer 1 of 1");
+    }
+
+    #[test]
+    fn a_pinned_wav_too_quiet_for_skip_hits_keeps_its_marks_when_placed_again() {
+        let replan = |pinned| {
+            let bytes = wire::Handed::new(take(&[(48, -70.0)]));
+            let files = vec![(0, "Grand-C3.wav".to_string(), bytes, (48, 0, 1), pinned)];
+            let limit = plan::MIN_SNR_DB;
+            Replan { files, limit }.run(&Progress::default())
+        };
+        let [(_, pinned)] = &replan(true)[..] else {
+            panic!()
+        };
+        assert!(matches!(pinned, Ok(Some(_))), "{pinned:?}");
+        let [(_, loose)] = &replan(false)[..] else {
+            panic!()
+        };
+        assert!(matches!(loose, Ok(None)), "{loose:?}");
+    }
+
+    #[test]
+    fn a_wav_that_does_not_read_when_placed_again_stops_create() {
+        let files = picked(&[
+            ("Grand-C3.wav", take(&[(48, -6.0)])),
+            ("Grand-D3.wav", take(&[(50, -6.0)])),
+        ]);
+        let mut found = super::found(
+            &files,
+            Some(Have::PerNote),
+            &[],
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        );
+        assert_eq!(found.refused, None);
+        found.replanned(vec![(1, Err("truncated".to_string()))]);
+        assert!(found.rows[1].bad, "{:?}", found.rows[1]);
+        assert_eq!(
+            found.refused.as_deref(),
+            Some("a WAV did not read: leave it out")
+        );
+    }
+
+    #[test]
+    fn a_sheet_with_nothing_read_is_not_settled() {
+        let ctx = egui::Context::default();
+        assert!(!Setup::new(0).settled(&ctx, false), "no WAVs");
+        let mut setup = Setup::over(picked(&[("Grand-C3.wav", take(&[(48, -6.0)]))]));
+        setup.found = Some(super::found(
+            &setup.files,
+            None,
+            &[],
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        ));
+        assert!(setup.settled(&ctx, false));
+        setup.add(picked(&[("Grand-D3.wav", take(&[(50, -6.0)]))]));
+        assert!(!setup.settled(&ctx, true), "the set is not read again yet");
+    }
+
+    #[test]
+    fn a_lower_skip_hits_marks_a_wav_the_default_leaves_unmarked() {
+        let files = picked(&[
+            ("Grand-C3.wav", take(&[(48, -6.0)])),
+            ("Grand-D3.wav", take(&[(50, -70.0)])),
+        ]);
+        let read = |limit| {
+            super::found(
+                &files,
+                Some(Have::PerNote),
+                &[],
+                limit,
+                &Progress::default(),
+            )
+        };
+        let default = read(plan::MIN_SNR_DB);
+        assert!(
+            default.rows[1].quiet && default.marks[1].is_none(),
+            "{:?}",
+            default.rows[1]
+        );
+        let lower = read(10.0);
+        assert!(
+            !lower.rows[1].quiet && lower.marks[1].is_some(),
+            "{:?}",
+            lower.rows[1]
+        );
+    }
+
+    #[test]
+    fn a_changed_skip_hits_reads_the_set_again_only_on_run_again() {
+        let ctx = egui::Context::default();
+        let files = picked(&[
+            ("Grand-C3.wav", take(&[(48, -6.0)])),
+            ("Grand-D3.wav", take(&[(50, -70.0)])),
+        ]);
+        let mut setup = Setup::over(files);
+        setup.read(&ctx);
+        while setup.job.is_some() {
+            setup.follow();
+        }
+        assert!(setup.settled(&ctx, false));
+        assert!(!setup.may_run_again(), "read at this limit already");
+        // As typing 10 passes through 1.
+        for typed in [1.0, 10.0] {
+            setup.limit = typed;
+            assert!(!setup.settled(&ctx, false), "Create waits for Run again");
+            assert!(setup.job.is_none(), "nothing read while typing");
+        }
+        setup.run_again(&ctx);
+        assert_eq!(setup.read_limit, 10.0);
+        assert!(!setup.may_run_again(), "running");
+        while setup.job.is_some() {
+            setup.follow();
+        }
+        assert!(setup.settled(&ctx, false));
+        let found = setup.found.as_ref().unwrap();
+        assert!(found.marks[1].is_some(), "{:?}", found.rows[1]);
+    }
+
+    #[test]
+    fn a_note_set_while_a_read_runs_is_placed_once_the_read_answers() {
+        let ctx = egui::Context::default();
+        let files = picked(&[
+            ("Grand-01.wav", take(&[(48, -6.0)])),
+            ("Grand-02.wav", take(&[(50, -6.0)])),
+        ]);
+        let mut setup = Setup::over(files);
+        setup.have = Some(Have::PerNote);
+        setup.read(&ctx);
+        setup.pins[1] = Some(53);
+        assert!(!setup.settled(&ctx, false));
+        assert_eq!(
+            setup.read_with,
+            [None, None],
+            "the read in flight is not dropped"
+        );
+        let start = std::time::Instant::now();
+        while !setup.settled(&ctx, false) && start.elapsed().as_secs() < 120 {
+            setup.follow();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let state = (
+            setup.job.is_some(),
+            setup.replanning.is_some(),
+            setup.read_with.clone(),
+        );
+        assert!(
+            setup.settled(&ctx, false),
+            "job, replanning, read_with: {state:?}"
+        );
+        let found = setup.found.as_ref().unwrap();
+        assert_eq!(found.rows[1].note, Some(53), "{:?}", found.rows[1]);
+    }
+
+    #[test]
+    fn create_copies_the_wavs_marked_into_a_folder_that_is_the_session() {
+        let mut workspace = Workspace::new(crate::testing::context());
+        let mut folders = Folders::default();
+        let mut log = Log::default();
+        let one = take(&[(48, -6.0)]);
+        let two = take(&[(48, -24.0)]);
+        let three = take(&[(55, -6.0)]);
+        let files = picked(&[
+            ("Grand-03.wav", three.clone()),
+            ("Grand-02.wav", two.clone()),
+            ("Grand-01.wav", one.clone()),
+        ]);
+        let mut setup = Setup::over(files);
+        assert_eq!(setup.name, "Grand");
+        setup.kind = Kind::Upright;
+        setup.found = Some(super::found(
+            &setup.files,
+            None,
+            &[],
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        ));
+        assert_eq!(setup.refusal(), None);
+        let made = setup.make(&mut workspace, &mut folders, &mut log).unwrap();
+        assert_eq!(log.status().1, "Grand: 3 WAVs");
+
+        let dir = LibPath::parse("Grand").unwrap();
+        assert_eq!(folders.id_of(&dir), Some(made), "a folder of its own");
+        let mut filed: Vec<(String, Vec<u8>)> = (workspace.listed())
+            .filter(|entity| entity.path.as_ref().is_some_and(|at| at.parent() == dir))
+            .map(|entity| (entity.name.clone(), entity.bytes.to_vec()))
+            .collect();
+        filed.sort();
+        let names: Vec<&str> = filed.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Grand-01.wav", "Grand-02.wav", "Grand-03.wav"],
+            "the WAVs and nothing else: the folder is the session"
+        );
+        for ((_, copy), original) in filed.iter().zip([&one, &two, &three]) {
+            assert_ne!(copy, original, "the copy carries the marks");
+            assert!(crate::document::wav::marks_a_stroke(
+                &wav::read_marks(copy).unwrap()
+            ));
+            assert_eq!(
+                wav::read_settings(copy).unwrap().shape,
+                Some(drawbar_format::take::folder::SetShape::PerNote),
+                "the shape line makes the folder a session"
+            );
+            let kind = wav::read_settings(copy).unwrap().kind;
+            assert_eq!(
+                kind.as_deref(),
+                Some(Kind::Upright.word()),
+                "the session's category"
+            );
+            assert_eq!(
+                wav::read_settings(copy).unwrap().floor,
+                Some(Floor::OneNote),
+                "one note per WAV reads its floor as one note's"
+            );
+            let (a, b) = (wav::read(copy).unwrap(), wav::read(original).unwrap());
+            assert_eq!(a.samples, b.samples, "and the same audio");
+        }
+
+        let again = setup.make(&mut workspace, &mut folders, &mut log).unwrap();
+        assert_eq!(
+            folders.path_of(again),
+            Some(&LibPath::parse("Grand 2").unwrap()),
+            "a second session of one name gets a folder of its own"
+        );
+    }
+
+    /// ⚠️ A quiet take the default limit leaves out is found by Detect run again with a
+    /// lower limit, as the take editor's limit beside Detect sets it.
+    #[test]
+    fn detect_with_a_lower_limit_finds_a_take_the_default_left_out() {
+        let files = picked(&[
+            ("Organ-01.wav", take(&[(48, -6.0)])),
+            ("Organ-02.wav", take(&[(55, -70.0)])),
+        ]);
+        let mut options = PlanOptions::new(Vec::new(), None);
+        let strict = detect_set(&files, Shape::PerNote, &options).unwrap();
+        assert!(strict.marks[0].is_some());
+        assert!(strict.marks[1].is_none(), "too quiet at the default limit");
+        options.min_snr_db = 20.0;
+        let lenient = detect_set(&files, Shape::PerNote, &options).unwrap();
+        assert!(lenient.marks[1].is_some(), "found under a lower limit");
+    }
+
+    /// Detect on ranges that share a note is refused, naming the two recordings, as
+    /// the dialog refuses them.
+    #[test]
+    fn detect_on_ranges_that_share_a_note_is_refused_by_name() {
+        let low = take(&[(48, -6.0), (48, -24.0), (50, -6.0), (50, -24.0)]);
+        let over = take(&[(50, -6.0), (50, -24.0), (60, -6.0), (60, -24.0)]);
+        let files = picked(&[("Low.wav", low.clone()), ("Over.wav", over)]);
+        let options = PlanOptions::new(Vec::new(), None);
+        let why = detect_set(&files, Shape::PerRange, &options).unwrap_err();
+        assert_eq!(
+            why,
+            "Low.wav and Over.wav both play D3; a range's notes are its own"
+        );
+
+        let high = take(&[(60, -6.0), (60, -24.0)]);
+        let files = picked(&[("Low.wav", low), ("High.wav", high)]);
+        let found = detect_set(&files, Shape::PerRange, &options).unwrap();
+        assert!(found.marks.iter().all(Option::is_some));
+        assert_eq!((found.found.kept, found.found.notes), (6, 3));
+    }
+
+    #[test]
+    fn two_picks_of_one_name_are_copied_under_two() {
+        let files = vec![
+            ("a/Grand.wav".to_string(), Vec::new()),
+            ("b/Grand.wav".to_string(), Vec::new()),
+        ];
+        let leaves = leaves(&files);
+        assert_eq!(leaves[0], "Grand.wav");
+        assert_ne!(leaves[0], leaves[1]);
+    }
+}

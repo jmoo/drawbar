@@ -57,6 +57,13 @@ const WRAP_LEAD: f64 = 1.0;
 /// The loudest layer plays at its recorded level, as Play original plays it.
 const LAYER_GAP_KEPT: f64 = 0.5;
 
+/// How much further under its attack than the build's trims say Play hit's key-up plays
+/// a release in another WAV of the session, in decibels. The keyboard plays such key-offs
+/// quieter than their trims alone say: at the trims' gap a Pianet session's F3 key-off
+/// played louder than on the Electro 7. Set by the user, not measured. Release alone
+/// still plays it at the trims' gap, so it is heard clearly. [user, 2026-12-04]
+const LENT_RELEASE_DROP: f64 = 10.0;
+
 /// How loud [`Sounding::wrap`] plays the loop's loudest, as a share of the attack's
 /// loudest: 15% under it (about 1.4 dB), as an attack can be extreme. Chosen by ear.
 const WRAP_OF_ATTACK: f64 = 0.85;
@@ -90,6 +97,8 @@ pub struct Sounding {
     /// The release as the build writes it, at its balance under the attack and faded as
     /// it plays, or none where the sample has no release.
     release: Option<Vec<f32>>,
+    /// How much further under than `release` key-up plays it, in decibels.
+    key_off_drop: f64,
     /// Whether key-up fades the attack. A key over the kind's damper rings on.
     damped: bool,
     /// Decibels per second key-up fades the attack by, as the build states it.
@@ -127,11 +136,21 @@ fn region(audio: &Audio, span: &Range<u32>, root: u8, noise: Option<&Noise>) -> 
 
 impl Sounding {
     /// The sample `cuts` marks in `audio`, recorded at `root`, cleaned of `noise` where it
-    /// is given, as a library of `rules` plays it, or none where it has no attack.
+    /// is given, as a library of `rules` plays it, or none where it has no attack. Its
+    /// release plays at its recorded balance with its attack where `balanced`, as the
+    /// build plays a release recorded with its attack, and otherwise
+    /// [`encode::RELEASE_UNDER_ATTACK`] under it.
+    ///
+    /// Where `cuts` marks no release, `borrowed` is one marked in another WAV of the
+    /// session, cut to its region, with how many decibels under its attack the build plays
+    /// it, as it plays a release in a file of its own: it plays that far under, and at
+    /// key-up [`LENT_RELEASE_DROP`] further, unless its rate or channels differ from
+    /// `audio`'s.
     ///
     /// Its root's loudest layer, whose recorded peak is `loudest`, plays at its recorded
     /// level, and a softer one [`LAYER_GAP_KEPT`] of its recorded gap under that: easy to
     /// hear, and still softer.
+    #[allow(clippy::too_many_arguments)]
     pub fn of(
         audio: &Audio,
         cuts: &Cuts,
@@ -139,6 +158,8 @@ impl Sounding {
         rules: &Rules,
         noise: Option<&Noise>,
         loudest: f32,
+        balanced: bool,
+        borrowed: Option<(&Audio, f64)>,
     ) -> Option<Sounding> {
         let channels = usize::from(audio.channels.max(1));
         let span = cuts.attack.as_ref().filter(|span| !span.is_empty())?;
@@ -162,30 +183,41 @@ impl Sounding {
             false => 0.0,
         };
         faded(&mut attack, channels, |_| gain_db);
-        let release = cuts
-            .release
-            .as_ref()
+        // How far under the attack a release plays: none where it keeps its recorded
+        // balance with it.
+        let own = (cuts.release.as_ref())
             .filter(|span| !span.is_empty())
             .map(|span| {
-                let raw_release = region(audio, span, root, noise);
-                let (mut release, _) =
-                    sustain::shaped(&raw_release, channels, audio.rate, true, None, None);
-                let levels = layers::level(&raw, channels, audio.rate).zip(layers::level(
-                    &raw_release,
-                    channels,
-                    audio.rate,
-                ));
-                let lift = levels.map_or(0.0, |(attack, release)| {
-                    let under = encode::release_under(attack - release);
-                    attack - under - release
-                });
-                let fading = rules.held_fade(Bank::Release, root);
-                let rate = f64::from(audio.rate);
-                faded(&mut release, channels, |i| {
-                    gain_db + lift - fading * i as f64 / rate
-                });
-                release
+                let fixed = (!balanced).then_some(encode::RELEASE_UNDER_ATTACK);
+                (region(audio, span, root, noise), fixed)
             });
+        let fits = |other: &Audio| other.rate == audio.rate && other.channels == audio.channels;
+        let lent = (borrowed.filter(|(other, _)| fits(other)))
+            .filter(|(other, _)| !other.samples.is_empty())
+            .map(|(other, under)| (other.samples.clone(), Some(under)));
+        let (source, key_off_drop) = match own {
+            Some(own) => (Some(own), 0.0),
+            None => (lent, LENT_RELEASE_DROP),
+        };
+        let release = source.map(|(raw_release, fixed)| {
+            let (mut release, _) =
+                sustain::shaped(&raw_release, channels, audio.rate, true, None, None);
+            let levels = layers::level(&raw, channels, audio.rate).zip(layers::level(
+                &raw_release,
+                channels,
+                audio.rate,
+            ));
+            let lift = levels.map_or(0.0, |(attack, release)| {
+                let under = fixed.unwrap_or_else(|| encode::release_under(attack - release));
+                attack - under - release
+            });
+            let fading = rules.held_fade(Bank::Release, root);
+            let rate = f64::from(audio.rate);
+            faded(&mut release, channels, |i| {
+                gain_db + lift - fading * i as f64 / rate
+            });
+            release
+        });
         Some(Sounding {
             rate: audio.rate,
             channels: audio.channels.max(1),
@@ -194,6 +226,7 @@ impl Sounding {
             held_fade: rules.held_fade(Bank::Attack, root),
             loop_fade: rules.loop_fading(root),
             release,
+            key_off_drop,
             damped: root <= rules.damper_top,
             key_up_fade: rules.key_up_fade(root),
         })
@@ -269,7 +302,7 @@ impl Sounding {
         if self.damped {
             faded(&mut out, channels, |i| -self.key_up_fade * i as f64 / rate);
         }
-        if let Some(release) = &self.release {
+        if let Some(release) = self.key_off() {
             if out.len() < release.len() {
                 out.resize(release.len(), 0.0);
             }
@@ -290,9 +323,16 @@ impl Sounding {
         }
     }
 
-    /// The release alone, as key-up plays it, or none where the sample has none.
+    /// The release alone, as Release alone plays it, or none where the sample has none.
     pub fn release(&self) -> Option<&[f32]> {
         self.release.as_deref()
+    }
+
+    /// The release as key-up plays it after the attack: [`Sounding::release`], and one
+    /// another WAV lends [`LENT_RELEASE_DROP`] further under.
+    pub fn key_off(&self) -> Option<Vec<f32>> {
+        let gain = 10f64.powf(-self.key_off_drop / 20.0) as f32;
+        (self.release.as_ref()).map(|release| release.iter().map(|v| v * gain).collect())
     }
 
     /// The loop's join over and over: from [`WRAP_LEAD`] before the loop's end, but not
@@ -349,8 +389,16 @@ pub struct Audition {
     pub(super) ready: Option<(Made, Option<Sounding>)>,
 }
 
-/// What a ready [`Sounding`] was made from.
-pub(super) type Made = ((u64, u64), super::take::Hit, Kind, bool);
+/// What a ready [`Sounding`] was made from: the bytes and take, hit, kind and cleaning,
+/// and the release it borrowed from another WAV, if any, with tenths of a decibel it
+/// plays under its attack.
+pub(super) type Made = (
+    (u64, u64),
+    super::take::Hit,
+    Kind,
+    bool,
+    Option<((u64, u64, super::take::Hit), i64)>,
+);
 
 /// The take's noise, as the search for it goes.
 enum Search {
@@ -555,7 +603,7 @@ pub fn controls(
             RELEASE_ALONE,
             Glyph::Waves,
             RELEASE,
-            cuts.release.is_some(),
+            cuts.release.is_some() || state.borrowed.is_some(),
             Ask::Release,
         ),
     ] {
@@ -640,8 +688,8 @@ pub fn hear(ask: Ask, state: &mut wav::State, player: &mut Player, id: u64) -> R
             let rate = f64::from(sounding.rate);
             let Some(seconds) = player.played((id, HELD)) else {
                 // A held attack that does not loop has played out: its release is left.
-                if let Some(release) = sounding.release() {
-                    player.play((id, HELD), release, sounding.channels, clock(&sounding))?;
+                if let Some(release) = sounding.key_off() {
+                    player.play((id, HELD), &release, sounding.channels, clock(&sounding))?;
                 }
                 return Ok(());
             };
@@ -775,7 +823,7 @@ mod tests {
     fn a_note_s_loudest_layer_plays_as_recorded_and_fades_along_its_loop() {
         let (audio, cuts) = take();
         let rules = Sounding::rules(encode::Kind::Wurlitzer);
-        let sounding = Sounding::of(&audio, &cuts, 60, &rules, None, 0.0).unwrap();
+        let sounding = Sounding::of(&audio, &cuts, 60, &rules, None, 0.0, true, None).unwrap();
         let held = sounding.held();
         let second = RATE as usize;
         assert!((db(peak(&held[..second / 10])) - db(0.5)).abs() < 0.1);
@@ -784,6 +832,78 @@ mod tests {
         let fell = at(3) - at(4);
         let expected = rules.loop_fading(60);
         assert!((fell - expected).abs() < 0.2, "{fell} vs {expected}");
+    }
+
+    /// ⚠️ With "Don't decay long notes", a held note keeps its recording's own decay and
+    /// its loop holds its level, as the library built so plays it.
+    #[test]
+    fn a_note_that_does_not_decay_holds_its_level_along_its_loop() {
+        let (audio, cuts) = take();
+        let rules = Sounding::rules(encode::Kind::Wurlitzer).decaying(false);
+        let sounding = Sounding::of(&audio, &cuts, 60, &rules, None, 0.0, true, None).unwrap();
+        let held = sounding.held();
+        let second = RATE as usize;
+        let at = |s: usize| db(peak(&held[s * second..s * second + second / 10]));
+        assert!((at(3) - at(4)).abs() < 0.2, "{} vs {}", at(3), at(4));
+        assert!(Sounding::rules(encode::Kind::Wurlitzer).loop_fading(60) > 0.2);
+    }
+
+    /// A hit whose take marks no release plays the one another WAV of its session lends, at
+    /// the gap the build's trims give it and [`LENT_RELEASE_DROP`] further under, as the
+    /// keyboard plays it; one of another rate is not used.
+    #[test]
+    fn a_release_from_another_wav_plays_under_its_trims_gap() {
+        let (audio, cuts) = take();
+        let rules = Sounding::rules(encode::Kind::Wurlitzer);
+        let at = |frame: u32| frame as usize;
+        let span = cuts.release.clone().unwrap();
+        let lent = Audio {
+            rate: RATE,
+            channels: 1,
+            samples: audio.samples[at(span.start)..at(span.end)].to_vec(),
+        };
+        let bare = Cuts {
+            release: None,
+            ..cuts.clone()
+        };
+        let of = |lent: Option<(&Audio, f64)>| {
+            Sounding::of(&audio, &bare, 60, &rules, None, 0.0, true, lent)
+        };
+        assert!(of(None).unwrap().release().is_none(), "none of its own");
+        let under = encode::RELEASE_UNDER_ATTACK;
+        let borrowed = of(Some((&lent, under))).unwrap();
+        let alone = Sounding::of(&audio, &cuts, 60, &rules, None, 0.0, false, None).unwrap();
+        assert_eq!(
+            borrowed.release(),
+            alone.release(),
+            "Release alone plays it at the trims' gap"
+        );
+        assert_eq!(
+            alone.key_off().as_deref(),
+            alone.release(),
+            "its own: no drop"
+        );
+        let level = |frames: &[f32]| layers::level(frames, 1, RATE).unwrap();
+        let key_off = borrowed.key_off().unwrap();
+        let dropped = level(borrowed.release().unwrap()) - level(&key_off);
+        assert!(
+            (dropped - LENT_RELEASE_DROP).abs() < 0.01,
+            "key-up plays it {dropped} dB further under"
+        );
+        // Let go once the attack has played out, the key plays the dropped one.
+        assert_eq!(borrowed.let_go(&[], 0), key_off);
+        let level = |sounding: &Sounding| level(sounding.release().unwrap());
+        let other_rate = Audio {
+            rate: RATE / 2,
+            ..lent.clone()
+        };
+        assert!(of(Some((&other_rate, under))).unwrap().release().is_none());
+
+        // One the build plays further under, as it does a release recorded quieter than
+        // the session's others, plays that much further under here too.
+        let quieter = of(Some((&lent, under + 6.0))).unwrap();
+        let lower = level(&borrowed) - level(&quieter);
+        assert!((lower - 6.0).abs() < 0.01, "{lower} dB lower");
     }
 
     /// A 2 s note falling 12 dB a second, looped over a half second.
@@ -812,7 +932,7 @@ mod tests {
         let rules = Sounding::rules(encode::Kind::Wurlitzer);
         for looped in [3 * RATE / 2..2 * RATE, 2 * RATE / 5..9 * RATE / 10] {
             let (audio, cuts) = decaying(looped.clone());
-            let sounding = Sounding::of(&audio, &cuts, 60, &rules, None, 0.0).unwrap();
+            let sounding = Sounding::of(&audio, &cuts, 60, &rules, None, 0.0, true, None).unwrap();
             let attack = peak(&sounding.attack);
             let wrap = sounding.wrap().unwrap();
             let gap = db(attack) - db(peak(&wrap));
@@ -829,7 +949,7 @@ mod tests {
         let (mut audio, cuts) = decaying(3 * RATE / 2..2 * RATE);
         audio.samples.fill(0.0);
         let rules = Sounding::rules(encode::Kind::Wurlitzer);
-        let sounding = Sounding::of(&audio, &cuts, 60, &rules, None, 0.0).unwrap();
+        let sounding = Sounding::of(&audio, &cuts, 60, &rules, None, 0.0, true, None).unwrap();
         let wrap = sounding.wrap().unwrap();
         assert!(
             wrap.iter().all(|&v| v == 0.0),
@@ -842,7 +962,7 @@ mod tests {
     fn key_up_fades_the_attack_away_and_plays_the_release_at_its_balance() {
         let (audio, cuts) = take();
         let rules = Sounding::rules(encode::Kind::Wurlitzer);
-        let sounding = Sounding::of(&audio, &cuts, 60, &rules, None, 0.0).unwrap();
+        let sounding = Sounding::of(&audio, &cuts, 60, &rules, None, 0.0, true, None).unwrap();
         let held = sounding.held();
         let after = sounding.let_go(&held, RATE as usize);
         let release = sounding.release().unwrap();
@@ -863,6 +983,17 @@ mod tests {
             "{} under, the build plays it {under} under",
             attack_db - release_db
         );
+
+        // ⚠️ A release in a file of its own has no known balance with its attack, and
+        // plays as the build plays such a release.
+        let alone = Sounding::of(&audio, &cuts, 60, &rules, None, 0.0, false, None).unwrap();
+        let release_db = layers::level(alone.release().unwrap(), 1, RATE).unwrap();
+        let under = encode::RELEASE_UNDER_ATTACK;
+        assert!(
+            (attack_db - release_db - under).abs() < 0.5,
+            "{} under, the build plays it {under} under",
+            attack_db - release_db
+        );
     }
 
     /// Key-up takes a note away at the rate the build states for its kind and root: 100 dB
@@ -877,7 +1008,8 @@ mod tests {
         };
         let faded_for = |kind: encode::Kind, root: u8| {
             let rules = Sounding::rules(kind);
-            let sounding = Sounding::of(&audio, &bare, root, &rules, None, 0.0).unwrap();
+            let sounding =
+                Sounding::of(&audio, &bare, root, &rules, None, 0.0, true, None).unwrap();
             let held = sounding.held();
             sounding.let_go(&held, RATE as usize / 10).len()
         };
@@ -899,7 +1031,7 @@ mod tests {
                 fade: Some(fade),
                 ..cuts.clone()
             };
-            assert!(Sounding::of(&audio, &cuts, 60, &rules, None, 0.0).is_some());
+            assert!(Sounding::of(&audio, &cuts, 60, &rules, None, 0.0, true, None).is_some());
         }
     }
 
@@ -907,8 +1039,17 @@ mod tests {
     fn a_key_over_the_damper_rings_on_at_key_up() {
         let (audio, cuts) = take();
         let rules = Sounding::rules(encode::Kind::Wurlitzer);
-        let sounding =
-            Sounding::of(&audio, &cuts, rules.damper_top + 1, &rules, None, 0.0).unwrap();
+        let sounding = Sounding::of(
+            &audio,
+            &cuts,
+            rules.damper_top + 1,
+            &rules,
+            None,
+            0.0,
+            true,
+            None,
+        )
+        .unwrap();
         let held = sounding.held();
         let after = sounding.let_go(&held, RATE as usize);
         assert_eq!(after.len(), held.len() - RATE as usize);
@@ -918,7 +1059,7 @@ mod tests {
     fn the_wrap_cycles_the_loop_at_one_level() {
         let (audio, cuts) = take();
         let rules = Sounding::rules(encode::Kind::Wurlitzer);
-        let wrap = Sounding::of(&audio, &cuts, 60, &rules, None, 0.0)
+        let wrap = Sounding::of(&audio, &cuts, 60, &rules, None, 0.0, true, None)
             .unwrap()
             .wrap()
             .unwrap();
@@ -929,10 +1070,12 @@ mod tests {
             looped: None,
             ..take().1
         };
-        assert!(Sounding::of(&audio, &none, 60, &rules, None, 0.0)
-            .unwrap()
-            .wrap()
-            .is_none());
+        assert!(
+            Sounding::of(&audio, &none, 60, &rules, None, 0.0, true, None)
+                .unwrap()
+                .wrap()
+                .is_none()
+        );
     }
 
     /// A layer recorded 12 dB under its root's loudest plays 6 dB under it.
@@ -941,7 +1084,7 @@ mod tests {
         let (audio, cuts) = take();
         let rules = Sounding::rules(encode::Kind::Wurlitzer);
         let louder = 0.5 * 10f32.powf(12.0 / 20.0);
-        let sounding = Sounding::of(&audio, &cuts, 60, &rules, None, louder).unwrap();
+        let sounding = Sounding::of(&audio, &cuts, 60, &rules, None, louder, true, None).unwrap();
         let held = sounding.held();
         let start = db(peak(&held[..RATE as usize / 10]));
         assert!((start - (db(louder) - 6.0)).abs() < 0.1, "{start}");
@@ -953,7 +1096,7 @@ mod tests {
     fn a_click_lets_the_key_go_once_the_loop_has_gone_round() {
         let (audio, cuts) = take();
         let rules = Sounding::rules(encode::Kind::Wurlitzer);
-        let sounding = Sounding::of(&audio, &cuts, 60, &rules, None, 0.0).unwrap();
+        let sounding = Sounding::of(&audio, &cuts, 60, &rules, None, 0.0, true, None).unwrap();
         let found = sounding.looped.clone().unwrap();
         assert_eq!(sounding.tapped(), 2 * found.end - found.start);
         assert!(
@@ -964,7 +1107,7 @@ mod tests {
             looped: None,
             ..take().1
         };
-        let sounding = Sounding::of(&audio, &none, 60, &rules, None, 0.0).unwrap();
+        let sounding = Sounding::of(&audio, &none, 60, &rules, None, 0.0, true, None).unwrap();
         assert_eq!(sounding.tapped(), sounding.frames());
     }
 }

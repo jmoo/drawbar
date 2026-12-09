@@ -762,6 +762,9 @@ pub struct LocalEntity {
     /// tell when it is stale. It is the list revision when the bytes landed, so a rename
     /// or a send does not change it.
     pub stamp: u64,
+    /// The stamp of the bytes it holds or stands for: kept where they are let go for room
+    /// and read again ([`Workspace::evict`]), so it changes only where they do.
+    pub bytes_stamp: u64,
     /// Its slot on each keyboard, as the library keeps them: at most one per keyboard, in
     /// order.
     ///
@@ -840,6 +843,7 @@ impl LocalEntity {
             pending: false,
             kept: true,
             stamp,
+            bytes_stamp: stamp,
             links: Vec::new(),
             seen: Default::default(),
             by_name,
@@ -1107,7 +1111,7 @@ impl LocalEntity {
     }
 
     /// Whether these bytes have no format to decode, so a parse error is no failure: a
-    /// note, or a WAV.
+    /// note or a WAV.
     pub fn has_no_format(&self) -> bool {
         self.is_text() || self.is_wav()
     }
@@ -1642,6 +1646,11 @@ enum Incoming {
         making: Making,
         files: Vec<(String, Vec<u8>)>,
     },
+    /// Every WAV a pick or drop for the New ▸ Piano library… sheet `sheet` returned.
+    PianoWavs {
+        sheet: u64,
+        files: Vec<(String, Vec<u8>)>,
+    },
     /// Every demo file, fetched; see [`crate::demo`].
     Demos(Vec<(String, Vec<u8>)>),
     Note(String),
@@ -1788,6 +1797,12 @@ pub struct Workspace {
     /// The WAVs a New pick came back with, waiting on their root keys. See
     /// [`crate::newproject`].
     draft: Option<Draft>,
+    /// The WAVs a New ▸ Piano library… pick came back with. See [`crate::newpiano`].
+    piano_setup: Option<crate::newpiano::Setup>,
+    /// The Build piano library sheet, while one is open, and the one the dock asked for,
+    /// to open with the next frame's.
+    pub(crate) piano_build: Option<crate::pianobuild::Sheet>,
+    piano_ask: Option<crate::pianobuild::Ask>,
     /// Demo files fetched and waiting to be filed, which takes the folders this list
     /// does not hold.
     demos: Option<Vec<(String, Vec<u8>)>>,
@@ -1964,6 +1979,9 @@ impl Workspace {
             tx,
             rx,
             draft: None,
+            piano_setup: None,
+            piano_build: None,
+            piano_ask: None,
             demos: None,
             checks: VecDeque::new(),
             checking: None,
@@ -3077,7 +3095,10 @@ impl Workspace {
             (Some(bytes), _) => {
                 self.swap(id, |held| {
                     let (name, origin) = (held.name.clone(), held.origin.clone());
-                    LocalEntity::undecoded(id, name, origin, bytes.into(), stamp)
+                    LocalEntity {
+                        bytes_stamp: held.bytes_stamp,
+                        ..LocalEntity::undecoded(id, name, origin, bytes.into(), stamp)
+                    }
                 });
                 self.undecoded.push_back(id);
                 if needed {
@@ -3218,7 +3239,10 @@ impl Workspace {
             if let Some(known) = known {
                 listed.know(known);
             }
-            listed
+            LocalEntity {
+                bytes_stamp: held.bytes_stamp,
+                ..listed
+            }
         });
         // A take its bytes held, which it was saved with, goes with them.
         self.edits.remove(&id);
@@ -3234,11 +3258,17 @@ impl Workspace {
     }
 
     /// An unread asset's file changed on disk: what it remembers of it from before no
-    /// longer stands for it.
+    /// longer stands for it, and the bytes it stands for are others
+    /// ([`LocalEntity::bytes_stamp`]).
     pub fn stale(&mut self, id: u64) {
-        let Some(entity) = self.get_mut(id).filter(|entity| entity.unread()) else {
+        if !self.get(id).is_some_and(LocalEntity::unread) {
+            return;
+        }
+        let stamp = self.stamp();
+        let Some(entity) = self.get_mut(id) else {
             return;
         };
+        entity.bytes_stamp = stamp;
         let forgot = match &mut entity.saved.content {
             Content::Remembered { len, .. } => {
                 entity.saved.content = Content::listed(entity.by_name, *len);
@@ -3454,6 +3484,24 @@ impl Workspace {
         (id, arrival)
     }
 
+    /// Add `bytes` as a new asset named `name`, left undecoded until something needs it,
+    /// as a file the library reads is: a large file is not copied or verified as it
+    /// arrives.
+    pub fn ingest_undecoded(&mut self, name: String, origin: Origin, bytes: Vec<u8>) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        let stamp = self.stamp();
+        self.entities.push(LocalEntity::undecoded(
+            id,
+            name,
+            origin,
+            bytes.into(),
+            stamp,
+        ));
+        self.layout += 1;
+        id
+    }
+
     /// Take a copy of `from`, about `len` bytes, onto this computer at `path`: an asset
     /// unread until the library has copied the file there, which it then reads as any
     /// file of its own.
@@ -3590,6 +3638,15 @@ impl Workspace {
             self.saving_over.insert(id, (leaving, stamp));
         }
         None
+    }
+
+    /// [`Workspace::save_over`] for a piano library built again over the asset `id`. Says
+    /// whether it asked for a save: bytes the asset holds already, or an asset with no
+    /// file of its own, ask none.
+    pub fn save_rebuilt(&mut self, id: u64, bytes: Vec<u8>, log: &mut Log) -> bool {
+        let asked = self.file_asks.len();
+        self.save_over(id, bytes, None, log);
+        self.file_asks[asked..].contains(&FileAsk::Save(id))
     }
 
     /// The asset an overwrite of `id` came from, once a save of `id` has answered: a save
@@ -3804,6 +3861,12 @@ impl Workspace {
                 Incoming::Picked(from) => self.picked.push(from),
                 Incoming::Unbundled(read) => self.unbundled.push(read),
                 Incoming::Wavs { making, files } => self.draft = Draft::plan(making, files),
+                Incoming::PianoWavs { sheet, files } => {
+                    let setup = self.piano_setup.as_mut();
+                    if let Some(setup) = setup.filter(|setup| setup.token() == sheet) {
+                        setup.add(files);
+                    }
+                }
                 Incoming::Demos(files) => self.demos = Some(files),
                 Incoming::Note(text) => log.say(text),
                 Incoming::Failed(text) => log.trouble(text),
@@ -3888,11 +3951,85 @@ impl Workspace {
 
     /// Pick the WAVs a new project or instrument is laid out from.
     pub fn pick_wavs(&self, making: Making) {
+        self.pick_wavs_for(making.label(), move |files| Incoming::Wavs {
+            making,
+            files,
+        });
+    }
+
+    /// Ask for the build sheet `ask` names, which the next frame opens.
+    pub(crate) fn ask_piano_build(&mut self, ask: crate::pianobuild::Ask) {
+        self.piano_ask = Some(ask);
+        self.ctx.request_repaint();
+    }
+
+    /// The build sheet asked for since the last call.
+    pub(crate) fn take_piano_ask(&mut self) -> Option<crate::pianobuild::Ask> {
+        self.piano_ask.take()
+    }
+
+    /// Open the New ▸ Piano library… sheet with no WAVs yet, unless it is open.
+    pub fn new_piano_setup(&mut self) {
+        let token = self.frame;
+        self.piano_setup
+            .get_or_insert_with(|| crate::newpiano::Setup::new(token));
+    }
+
+    /// Ask for WAVs for the open New ▸ Piano library… sheet, from any folder.
+    pub fn pick_piano_wavs(&self) {
+        let Some(sheet) = self.piano_setup.as_ref().map(|setup| setup.token()) else {
+            return;
+        };
+        self.pick_wavs_for("session", move |files| Incoming::PianoWavs { sheet, files });
+    }
+
+    /// Read `paths` dropped on the open New ▸ Piano library… sheet off the window's
+    /// thread, a folder as the WAVs directly in it, and add them to the sheet.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn drop_piano_wavs(&self, paths: Vec<std::path::PathBuf>) {
+        let sheet = self.piano_setup.as_ref().map(|setup| setup.token());
+        let Some(sheet) = sheet.filter(|_| !paths.is_empty()) else {
+            return;
+        };
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let mut files = Vec::new();
+            for path in paths {
+                let wavs = match dropped_wavs(&path) {
+                    Ok(wavs) if wavs.is_empty() => Err("holds no WAVs".to_string()),
+                    found => found,
+                };
+                let wavs = wavs.unwrap_or_else(|why| {
+                    let _ = tx.send(Incoming::Failed(format!("{}: {why}", path.display())));
+                    Vec::new()
+                });
+                for wav in wavs {
+                    let leaf = wav.file_name().map(|n| n.to_string_lossy().into_owned());
+                    match (leaf, std::fs::read(&wav)) {
+                        (Some(leaf), Ok(bytes)) => files.push((leaf, bytes)),
+                        (_, Err(e)) => {
+                            let _ = tx.send(Incoming::Failed(format!("{}: {e}", wav.display())));
+                        }
+                        (None, Ok(_)) => {}
+                    }
+                }
+            }
+            let _ = tx.send(Incoming::PianoWavs { sheet, files });
+            ctx.request_repaint();
+        });
+    }
+
+    fn pick_wavs_for(
+        &self,
+        what: &'static str,
+        into: impl FnOnce(Vec<(String, Vec<u8>)>) -> Incoming + Send + 'static,
+    ) {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         spawn(async move {
             let picked = rfd::AsyncFileDialog::new()
-                .set_title(format!("Pick the WAVs for a {}", making.label()))
+                .set_title(format!("Pick the WAVs for a {what}"))
                 .add_filter("WAV", &["wav"])
                 .pick_files()
                 .await;
@@ -3901,14 +4038,9 @@ impl Workspace {
                 let bytes = handle.read().await;
                 files.push((handle.file_name(), bytes));
             }
-            let _ = tx.send(Incoming::Wavs { making, files });
+            let _ = tx.send(into(files));
             ctx.request_repaint();
         });
-    }
-
-    /// Start a draft of `making` from `files` held already, as if picked from disk.
-    pub fn draft_from(&mut self, making: Making, files: Vec<(String, Vec<u8>)>) {
-        self.draft = Draft::plan(making, files);
     }
 
     /// The picked WAVs waiting on their root keys, for the dialog to edit.
@@ -3919,6 +4051,16 @@ impl Workspace {
     /// Take the draft away, whether it is about to be made or abandoned.
     pub fn take_draft(&mut self) -> Option<Draft> {
         self.draft.take()
+    }
+
+    /// The open New ▸ Piano library… sheet's WAVs.
+    pub fn piano_setup_mut(&mut self) -> Option<&mut crate::newpiano::Setup> {
+        self.piano_setup.as_mut()
+    }
+
+    /// Take the sheet's WAVs away, whether they are about to be made or abandoned.
+    pub fn take_piano_setup(&mut self) -> Option<crate::newpiano::Setup> {
+        self.piano_setup.take()
     }
 
     /// The filename an export suggests.
@@ -5152,6 +5294,27 @@ pub(crate) fn as_type_0(bytes: &[u8]) -> Vec<u8> {
     out.into_inner()
 }
 
+/// The WAVs a drop of `path` brings: the file itself, or a folder's WAVs directly in
+/// it, in name order, or why the folder did not read.
+#[cfg(not(target_arch = "wasm32"))]
+fn dropped_wavs(path: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {
+    let is_wav = |path: &std::path::Path| {
+        path.is_file()
+            && path
+                .file_name()
+                .is_some_and(|name| crate::newproject::is_wav_name(&name.to_string_lossy()))
+    };
+    if !path.is_dir() {
+        return Ok(vec![path.to_path_buf()]);
+    }
+    let entries = std::fs::read_dir(path).map_err(|e| e.to_string())?;
+    let mut wavs: Vec<std::path::PathBuf> = (entries.filter_map(|entry| Some(entry.ok()?.path())))
+        .filter(|path| is_wav(path))
+        .collect();
+    wavs.sort();
+    Ok(wavs)
+}
+
 /// Run a task that outlives the frame that started it.
 ///
 /// ⚠️ wasm has one thread and cannot block: the future has to go to the microtask
@@ -5169,6 +5332,50 @@ pub(crate) fn spawn<F: std::future::Future<Output = ()> + 'static>(future: F) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_dropped_folder_brings_the_wavs_directly_in_it_in_name_order() {
+        let dir = crate::testing::Temp::new();
+        for leaf in ["b.wav", "a.WAV", "notes.txt", "sub/c.wav"] {
+            let path = dir.at(leaf);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"").unwrap();
+        }
+        let leaves: Vec<String> = (dropped_wavs(&dir.0).unwrap().iter())
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(leaves, ["a.WAV", "b.wav"]);
+        let file = dir.at("sub/c.wav");
+        assert_eq!(dropped_wavs(&file), Ok(vec![file.clone()]));
+    }
+
+    #[test]
+    fn wavs_picked_for_a_closed_sheet_do_not_join_the_next_one() {
+        let mut workspace = Workspace::new(crate::testing::context());
+        let mut log = Log::default();
+        workspace.new_piano_setup();
+        let first = workspace.piano_setup_mut().unwrap().token();
+        workspace.take_piano_setup();
+        workspace.poll(&mut log);
+        workspace.new_piano_setup();
+        let second = workspace.piano_setup_mut().unwrap().token();
+        assert_ne!(first, second);
+        let wav = || vec![("Grand-C3.wav".to_string(), Vec::new())];
+        let _ = workspace.tx.send(Incoming::PianoWavs {
+            sheet: first,
+            files: wav(),
+        });
+        workspace.poll(&mut log);
+        let setup = workspace.piano_setup_mut().unwrap();
+        assert!(!setup.has_wavs(), "a late pick is let go");
+        let _ = workspace.tx.send(Incoming::PianoWavs {
+            sheet: second,
+            files: wav(),
+        });
+        workspace.poll(&mut log);
+        assert!(workspace.piano_setup_mut().unwrap().has_wavs());
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
@@ -6843,8 +7050,14 @@ mod tests {
         let read = workspace.get(1).unwrap();
         let (slot, summary) = (read.saved.crc32(), Summary::of(read));
         assert!(slot.is_some() && summary.is_some(), "a read program");
+        let bytes = read.bytes_stamp;
 
         assert!(workspace.evict(1).is_some(), "a clean asset nothing needs");
+        assert_eq!(
+            workspace.get(1).unwrap().bytes_stamp,
+            bytes,
+            "the same bytes"
+        );
         let evicted = workspace.get(1).unwrap();
         assert!(evicted.unread() && !evicted.reading());
         assert_eq!((evicted.size(), evicted.held_whole()), (len, 0));
@@ -6857,6 +7070,7 @@ mod tests {
         assert!(!again.unread() && !again.reading());
         assert_eq!(again.saved.crc32(), slot);
         assert_eq!(Summary::of(again), summary);
+        assert_eq!(again.bytes_stamp, bytes, "read again, still the same bytes");
     }
 
     /// A file whose read fails after a summary of it was remembered says it was not read

@@ -271,6 +271,9 @@ impl Backend {
                         Cmd::Read { files, room } => {
                             landed.push(Event::Read(exec::read_all(&disk, files, room).await));
                         }
+                        Cmd::Skim(files) => {
+                            landed.push(Event::Skimmed(exec::skim_all(&disk, files).await));
+                        }
                         cmd => keeper.run(cmd, &mut |event| landed.push(event)).await,
                     }
                     #[cfg(test)]
@@ -675,6 +678,16 @@ impl Fs for Disk {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    async fn read_at(&self, path: &str, range: std::ops::Range<u64>) -> io::Result<Vec<u8>> {
+        use std::io::{Read, Seek};
+        let mut file = File::open(self.locate(path)?)?;
+        file.seek(io::SeekFrom::Start(range.start))?;
+        let mut bytes =
+            vec![0; usize::try_from(range.end - range.start).map_err(io::Error::other)?];
+        file.read_exact(&mut bytes)?;
+        Ok(bytes)
     }
 
     async fn rest(

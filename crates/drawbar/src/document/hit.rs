@@ -355,27 +355,58 @@ pub fn moved(
     Ok(out)
 }
 
-/// What the hit's lane shows: the hit it was opened on, and the frames in view, or the
-/// whole hit.
+/// What the hit's lane shows: the hit it was opened on, and the frames in view, or
+/// [`VIEW_SECONDS`] from just before the hit, as wide as the last view zoomed to.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Close {
     hit: Option<Hit>,
     /// The place clicked where no sample is, where the lane shows one.
     place: Option<u32>,
     span: Option<Range<f64>>,
+    /// How many frames wide the view was last zoomed to, kept from one hit to the next.
+    width: Option<f64>,
     /// The cut being dragged, and the frame it is at.
     dragging: Option<(Cut, u32)>,
     /// How far from linear toward log the lane's scale is drawn, in steps; kept from one
     /// hit to the next.
     depth: i8,
-    /// The name being typed in the name box, while it is.
-    naming: Option<String>,
+    /// What the note box and the layer box hold while each is typed in. A slot each, so
+    /// clicking from one straight into the other keeps what the first was left holding.
+    naming: [Option<String>; 2],
+}
+
+/// How wide a hit's lane was last zoomed to, in seconds, and how far toward log its
+/// scale is drawn: what a session carries from one WAV's hit to the next.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Zoom {
+    seconds: Option<f64>,
+    depth: i8,
 }
 
 impl Close {
+    /// The zoom this lane is at, at `rate` frames a second.
+    pub fn zoom_of(&self, rate: f64) -> Zoom {
+        let frames = (self.span.as_ref())
+            .map(|span| span.end - span.start)
+            .or(self.width);
+        Zoom {
+            seconds: frames.map(|frames| frames / rate.max(1.0)),
+            depth: self.depth,
+        }
+    }
+
+    /// Take on `zoom`, at `rate` frames a second: the next hit shows as wide as it, from
+    /// just before the hit.
+    pub fn zoom_to(&mut self, zoom: Zoom, rate: f64) {
+        if let Some(seconds) = zoom.seconds {
+            (self.width, self.span) = (Some(seconds * rate), None);
+        }
+        self.depth = zoom.depth;
+    }
+
     /// Follow the picked hit to `hit`, its new name, keeping the view.
     pub fn renamed(&mut self, hit: Hit) {
-        (self.hit, self.naming) = (Some(hit), None);
+        (self.hit, self.naming) = (Some(hit), Default::default());
     }
 
     /// The cut being dragged on `hit`, and the frame it is at.
@@ -383,34 +414,46 @@ impl Close {
         self.dragging.filter(|_| hit.is_some() && hit == self.hit)
     }
 
-    /// The whole hit, with a margin of 50 ms or 10% each side, within the take.
+    /// The whole hit, with a margin of 50 ms or 10% each side: past the take's ends where
+    /// the hit runs to them, so its first and last frames show clear of the edge.
     fn whole(cuts: &Cuts, total: f64, rate: f64) -> Range<f64> {
         let Some(extent) = cuts.extent() else {
             return 0.0..total;
         };
         let (from, to) = (f64::from(extent.start), f64::from(extent.end));
         let margin = ((to - from) * 0.1).max(NARROWEST * rate);
-        (from - margin).max(0.0)..(to + margin).min(total)
+        from - margin..to + margin
     }
 
     pub fn shown(&self, cuts: &Cuts, total: f64, rate: f64) -> Range<f64> {
+        let start = cuts.extent().map_or(0, |extent| extent.start);
         self.span
             .clone()
-            .unwrap_or_else(|| Close::whole(cuts, total, rate))
+            .unwrap_or_else(|| self.from(start, total, rate))
     }
 
-    /// Show `from` to `to`, held to the take and to the narrowest span.
+    /// The view from [`PLACE_BEFORE`] before `at`, as wide as the last view zoomed to, or
+    /// [`VIEW_SECONDS`]: the same scale whatever the take's length, a short one with
+    /// white space after it, and a hit at the take's start with white space before it.
+    fn from(&self, at: u32, _total: f64, rate: f64) -> Range<f64> {
+        let width = self.width.unwrap_or(VIEW_SECONDS * rate);
+        let from = f64::from(at) - PLACE_BEFORE * rate;
+        from..from + width
+    }
+
+    /// Show `from` to `to`: no narrower than the narrowest span, and dragged no further
+    /// than a quarter of the view past either end of the take, so its ends can be
+    /// worked on clear of the lane's edges.
     fn show(&mut self, from: f64, to: f64, total: f64, rate: f64) {
-        self.span = Some(take::held(from, to, total, rate, NARROWEST));
+        self.span = Some(held_open(from, to, total, rate));
     }
 
     /// What the lane shows about `place`, clicked where no sample is: the frames in
-    /// view, or from half a second before it to six seconds after.
+    /// view, or the view from just before it.
     pub fn about(&self, place: u32, total: f64, rate: f64) -> Range<f64> {
-        self.span.clone().unwrap_or_else(|| {
-            let at = f64::from(place);
-            (at - PLACE_BEFORE * rate).max(0.0)..(at + PLACE_AFTER * rate).min(total)
-        })
+        self.span
+            .clone()
+            .unwrap_or_else(|| self.from(place, total, rate))
     }
 
     fn zoom(&mut self, factor: f64, cuts: &Cuts, total: f64, rate: f64) {
@@ -431,6 +474,56 @@ impl Close {
             self.show(from - margin, to + margin, total, rate);
         }
     }
+}
+
+/// `from` to `to` held as the hit's lane holds its view: at least [`NARROWEST`] wide,
+/// and starting no more than a quarter of the view before the take, nor ending more
+/// than a quarter after it.
+fn held_open(from: f64, to: f64, total: f64, rate: f64) -> Range<f64> {
+    let span = (to - from).max(NARROWEST * rate);
+    let slack = span / 4.0;
+    let latest = (total + slack - span).max(-slack);
+    let from = from.clamp(-slack, latest);
+    from..from + span
+}
+
+/// The part of `rect`, showing frames `shown`, that holds the take's frames, and those
+/// frames: a view running past either end of the take shows white space there.
+fn within(rect: egui::Rect, shown: &Range<f64>, total: f64) -> Option<(egui::Rect, Range<usize>)> {
+    let span = (shown.end - shown.start).max(1.0);
+    let (from, to) = (shown.start.max(0.0), shown.end.min(total));
+    if to <= from {
+        return None;
+    }
+    let x = |frame: f64| rect.left() + ((frame - shown.start) / span) as f32 * rect.width();
+    let part = egui::Rect::from_x_y_ranges(x(from)..=x(to), rect.y_range());
+    Some((part, from.floor() as usize..to.ceil() as usize))
+}
+
+/// The take's levels drawn over the part of `rect` that holds its frames, and the scale's
+/// marks, as [`take::level`] gives them.
+#[allow(clippy::too_many_arguments)]
+fn level_within(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    shown: &Range<f64>,
+    total: f64,
+    pixels: f32,
+    drawn: &mut Drawn,
+    heard: &take::Heard<'_>,
+    depth: i8,
+) -> Vec<(f32, String)> {
+    let Some((part, frames)) = within(rect, shown, total) else {
+        return Vec::new();
+    };
+    // ⚠️ On whole pixels: where the take starts or ends inside the lane, its edge falls
+    // between pixels, and columns off the pixel grid let the background show through as
+    // a light stripe that crawls as the view is dragged.
+    let snap = |x: f32| (x * pixels).round() / pixels;
+    let part = egui::Rect::from_x_y_ranges(snap(part.left())..=snap(part.right()), part.y_range());
+    let columns = (part.width() * pixels).round() as usize;
+    let lane = drawn.lane(heard, frames, columns);
+    take::level(painter, part, lane, heard.summary.loudest(), depth)
 }
 
 /// The label of the button that shows the loop, and of the one that shows the whole hit.
@@ -475,6 +568,8 @@ pub enum Piece {
     /// A whole hit: its attack, and on adding, a release.
     Hit,
     Loop,
+    /// The attack's fade to silence, which the build gives a hit with no loop.
+    Fade,
     Release,
 }
 
@@ -487,28 +582,44 @@ pub enum Wanted {
     Rename(Hit),
 }
 
-/// What the name box says, on hover.
-pub const RENAME_HINT: &str = "Rename the hit: its note and layer, such as C4 v22";
+/// What the note box says, on hover.
+pub const NOTE_HINT: &str = "The hit's note, such as C4";
 
-/// The sample `text` names, as the name box reads it: a note and a layer, `C4 v22` or
-/// `C4 l01`.
-pub fn named(text: &str) -> Result<Hit, String> {
-    let bad = || "write a note and a layer, such as C4 v22".to_string();
-    let mut words = text.split_whitespace();
-    let (Some(root), Some(tag)) = (words.next(), words.next()) else {
+/// What the layer box says, on hover.
+pub const LAYER_HINT: &str = "The hit's layer: 00 is the loudest";
+
+/// `hit`, where a stroke label can name it.
+fn nameable(hit: Hit) -> Option<Hit> {
+    (take::mark(&super::adding::attack_label(hit), 0..0).hit == Some(hit)).then_some(hit)
+}
+
+/// What `hit` becomes with the note `text`, as the note box reads it.
+pub fn noted(hit: Hit, text: &str) -> Result<Hit, String> {
+    let bad = || "write a note, such as C4".to_string();
+    let root = drawbar_format::note::parse(text.trim()).map_err(|_| bad())?;
+    nameable((root, hit.1)).ok_or_else(bad)
+}
+
+/// What `hit` becomes with the layer `text`, as the layer box reads it: a number such as
+/// 00, of `hit`'s layer kind unless one `v` or `l` before it names the kind.
+pub fn layered(hit: Hit, text: &str) -> Result<Hit, String> {
+    let bad = || "write a layer number, such as 00, v00 or l00".to_string();
+    let text = text.trim();
+    let (kind, digits): (fn(u8) -> LayerTag, &str) = match (
+        text.strip_prefix(['v', 'V']),
+        text.strip_prefix(['l', 'L']),
+        hit.1,
+    ) {
+        (Some(digits), _, _) => (LayerTag::Value, digits),
+        (_, Some(digits), _) => (LayerTag::Index, digits),
+        (None, None, LayerTag::Value(_)) => (LayerTag::Value, text),
+        (None, None, LayerTag::Index(_)) => (LayerTag::Index, text),
+    };
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(bad());
-    };
-    let root = drawbar_format::note::parse(root).map_err(|_| bad())?;
-    let tag = match (tag.get(..1), tag.get(1..).map(str::parse::<u8>)) {
-        (Some("v" | "V"), Some(Ok(value))) => LayerTag::Value(value),
-        (Some("l" | "L"), Some(Ok(index))) => LayerTag::Index(index),
-        _ => return Err(bad()),
-    };
-    let hit = (root, tag);
-    match take::mark(&super::adding::attack_label(hit), 0..0).hit == Some(hit) {
-        true => Ok(hit),
-        false => Err(bad()),
     }
+    let number = digits.parse::<u8>().map_err(|_| bad())?;
+    nameable((hit.0, kind(number))).ok_or_else(bad)
 }
 
 /// The labels of the close lane's menus and their items.
@@ -516,15 +627,25 @@ pub const ADD: &str = "Add";
 pub const DELETE: &str = "Delete";
 pub const HIT: &str = "Hit";
 pub const LOOP_ITEM: &str = "Loop";
+pub const FADE_ITEM: &str = "Fade";
 pub const RELEASE: &str = "Release";
 
 /// What Add ▸ Note says, on hover, while a sample is picked.
 const HIT_WHERE: &str = "Click where the take marks no hit to add one there";
 
+/// What Add ▸ Loop says, on hover, on a hit with a fade: a hit loops or fades, not both.
+pub const LOOP_NOT_FADE: &str = "Remove fade to add loop";
+
+/// What Add ▸ Fade says, on hover, on a hit with a loop.
+pub const FADE_NOT_LOOP: &str = "Remove loop to add fade";
+
 /// How much of the take the close lane shows about a place: from before it to after,
 /// in seconds.
 const PLACE_BEFORE: f64 = 0.5;
-const PLACE_AFTER: f64 = 6.0;
+
+/// How long the hit's lane shows from just before a hit or a place until zoomed, in
+/// seconds: a badly cut hit still shows what is around it.
+const VIEW_SECONDS: f64 = 10.0;
 
 /// The Add and Delete menus, for the sample `cuts` describes in a take of `total`
 /// frames, or for a place where none is picked.
@@ -540,13 +661,19 @@ fn menus(ui: &mut egui::Ui, cuts: Option<&Cuts>, total: f64, wanted: &mut Option
         .is_some_and(|attack| f64::from(attack.end) < total);
     let picked = cuts.is_some();
     let items = |ui: &mut egui::Ui,
-                 items: [(&str, Piece, bool); 3],
+                 items: [(&str, Piece, bool); 4],
                  made: fn(Piece) -> Wanted,
                  wanted: &mut Option<Wanted>| {
         for (word, piece, there) in items {
             let item = ui.add_enabled(there, egui::Button::new(word));
             let item = match (piece, picked, made(piece)) {
                 (Piece::Hit, true, Wanted::Add(_)) => item.on_disabled_hover_text(HIT_WHERE),
+                (Piece::Loop, _, Wanted::Add(_)) if attack && faded => {
+                    item.on_disabled_hover_text(LOOP_NOT_FADE)
+                }
+                (Piece::Fade, _, Wanted::Add(_)) if attack && looped => {
+                    item.on_disabled_hover_text(FADE_NOT_LOOP)
+                }
                 _ => item,
             };
             if item.clicked() {
@@ -561,6 +688,7 @@ fn menus(ui: &mut egui::Ui, cuts: Option<&Cuts>, total: f64, wanted: &mut Option
             [
                 (HIT, Piece::Hit, !picked),
                 (LOOP_ITEM, Piece::Loop, attack && !looped && !faded),
+                (FADE_ITEM, Piece::Fade, attack && !faded && !looped),
                 (RELEASE, Piece::Release, attack && !release && room_after),
             ],
             Wanted::Add,
@@ -574,6 +702,7 @@ fn menus(ui: &mut egui::Ui, cuts: Option<&Cuts>, total: f64, wanted: &mut Option
                 [
                     (HIT, Piece::Hit, attack),
                     (LOOP_ITEM, Piece::Loop, looped),
+                    (FADE_ITEM, Piece::Fade, faded),
                     (RELEASE, Piece::Release, release),
                 ],
                 Wanted::Delete,
@@ -584,7 +713,7 @@ fn menus(ui: &mut egui::Ui, cuts: Option<&Cuts>, total: f64, wanted: &mut Option
 }
 
 /// The close lane about a place clicked where no sample is: the take from
-/// [`PLACE_BEFORE`] before it to [`PLACE_AFTER`] after, the place marked, and the menus
+/// [`PLACE_BEFORE`] before it, [`VIEW_SECONDS`] long, the place marked, and the menus
 /// to add a sample there.
 #[allow(clippy::too_many_arguments)]
 fn placed(
@@ -641,13 +770,16 @@ fn placed(
     let shown = close.about(place, total, rate);
     let painter = ui.painter_at(rect);
     let visuals = ui.visuals().clone();
-    let columns = (rect.width() * ui.ctx().pixels_per_point()).round() as usize;
-    let frames = shown.start.floor() as usize..shown.end.ceil() as usize;
-    take::level(
+    let pixels = ui.ctx().pixels_per_point();
+    let heard = take::Heard { audio, summary };
+    let names = level_within(
         &painter,
         rect,
-        drawn.lane(audio, summary, frames, columns),
-        summary.loudest(),
+        &shown,
+        total,
+        pixels,
+        drawn,
+        &heard,
         close.depth,
     );
     let span = (shown.end - shown.start).max(1.0);
@@ -656,6 +788,7 @@ fn placed(
         rect.y_range(),
         egui::Stroke::new(2.0_f32, visuals.text_color()),
     );
+    take::scale(&painter, rect, &names);
     painter.rect_stroke(
         rect,
         2.0,
@@ -666,13 +799,20 @@ fn placed(
     take::times(ui, rect, shown, rate);
 }
 
+/// What the name box says of `hit` where another WAV of the session, `wav`, marks it.
+fn already(hit: Hit, wav: &str) -> String {
+    format!("{} already exists in “{wav}”", take::named(hit))
+}
+
 /// Draw the picked hit's lane: its caption, legend, zoom and menus, the waveform with
 /// its regions and cut points over it, and the times under it. Where none is picked, the
 /// take about the place clicked, or a prompt where the take marks samples and none is
 /// clicked.
 ///
 /// `marked` holds the cut being dragged where it is now. The cut and the frame it was let
-/// go at, once a drag ends, and what the menus asked.
+/// go at, once a drag ends, and what the menus asked. `elsewhere` are the hits whose
+/// attacks the session's other WAVs mark, with the WAV marking each: the name box refuses
+/// them, and says so where the picked hit's attack is marked here too.
 #[allow(clippy::too_many_arguments)]
 pub fn ui(
     ui: &mut egui::Ui,
@@ -683,6 +823,7 @@ pub fn ui(
     picked: Option<Hit>,
     place: Option<u32>,
     close: &mut Close,
+    elsewhere: &[(Hit, String)],
 ) -> (Option<(Cut, u32)>, Option<Wanted>) {
     let mut wanted = None;
     let Ok(marks) = marked else {
@@ -690,9 +831,13 @@ pub fn ui(
     };
     let place = place.filter(|_| picked.is_none());
     if close.hit != picked || close.place != place {
+        let width = (close.span.as_ref())
+            .map(|span| span.end - span.start)
+            .or(close.width);
         *close = Close {
             hit: picked,
             place,
+            width,
             depth: close.depth,
             ..Close::default()
         };
@@ -722,37 +867,86 @@ pub fn ui(
 
     ui.horizontal_wrapped(|ui| {
         ui.label(crate::panel::caps("Hit"));
-        // The name box: the sample is renamed when it is left, unless by Escape.
-        let mut text = close.naming.clone().unwrap_or_else(|| cuts.name.clone());
-        let read = named(&text).and_then(|to| {
+        // The note and layer boxes: the sample is renamed when one is left, unless by
+        // Escape.
+        let free = |to: Hit| {
             let taken = to != hit && marks.regions.iter().any(|mark| mark.hit == Some(to));
-            match taken {
-                true => Err(format!("the take already marks {}", take::named(to))),
-                false => Ok(to),
+            if taken {
+                return Err(format!("the take already marks {}", take::named(to)));
             }
-        });
-        let mut edit = egui::TextEdit::singleline(&mut text)
-            .font(egui::TextStyle::Monospace)
-            .desired_width(72.0);
-        if read.is_err() {
-            edit = edit.text_color(app::bad(ui.visuals()));
-        }
-        let response = ui.add(edit);
-        let response = match &read {
-            Ok(_) => response.on_hover_text(RENAME_HINT),
-            Err(why) => response.on_hover_text(why),
+            match elsewhere.iter().find(|(each, _)| *each == to && to != hit) {
+                Some((_, wav)) => Err(already(to, wav)),
+                None => Ok(to),
+            }
         };
-        if response.has_focus() {
-            close.naming = Some(text);
-        }
-        if response.lost_focus() {
-            let escaped = ui.input(|input| input.key_pressed(egui::Key::Escape));
-            if let (false, Ok(to)) = (escaped, read) {
-                if to != hit {
-                    wanted = Some(Wanted::Rename(to));
-                }
+        let mut why_refused = None;
+        type Reads = fn(Hit, &str) -> Result<Hit, String>;
+        let boxes: [(&str, String, f32, &str, Reads); 2] = [
+            (
+                "Note",
+                drawbar_format::note::name(hit.0),
+                40.0,
+                NOTE_HINT,
+                noted,
+            ),
+            (
+                "Layer",
+                format!("{:02}", take::layer_number(hit.1)),
+                28.0,
+                LAYER_HINT,
+                layered,
+            ),
+        ];
+        for ((caption, shown, width, hint, reads), typing) in
+            boxes.into_iter().zip(&mut close.naming)
+        {
+            ui.label(caption);
+            let mut text = typing.clone().unwrap_or(shown);
+            let refused = reads(hit, &text).and_then(free).is_err();
+            let mut edit = egui::TextEdit::singleline(&mut text)
+                .font(egui::TextStyle::Monospace)
+                .desired_width(width);
+            if refused {
+                edit = edit.text_color(app::bad(ui.visuals()));
             }
-            close.naming = None;
+            let response = ui.add(edit);
+            // ⚠️ Read after the box takes this frame's keys: Enter typed with the last
+            // character commits that character too.
+            let read = reads(hit, &text).and_then(free);
+            let response = match &read {
+                Ok(_) => response.on_hover_text(hint),
+                Err(why) => response.on_hover_text(why),
+            };
+            if let (true, Err(why)) = (typing.is_some(), &read) {
+                why_refused = Some(why.clone());
+            }
+            if response.has_focus() {
+                *typing = Some(text);
+            }
+            if response.lost_focus() {
+                let escaped = ui.input(|input| input.key_pressed(egui::Key::Escape));
+                if let (false, Ok(to)) = (escaped, read) {
+                    if to != hit {
+                        wanted = Some(Wanted::Rename(to));
+                    }
+                }
+                *typing = None;
+            }
+        }
+        // Said beside the boxes, not only on hover, so a name that is refused says why.
+        let bad = app::bad(ui.visuals());
+        let clash = (elsewhere.iter())
+            .find(|(each, _)| *each == hit)
+            .filter(|_| marks.attacks(hit));
+        match (why_refused, clash) {
+            (Some(why), _) => {
+                ui.label(egui::RichText::new(why).size(take::LEGEND_TEXT).color(bad));
+            }
+            (None, Some((_, wav))) => {
+                let said = format!("{}: rename one of them", already(hit, wav));
+                ui.label(egui::RichText::new(said).size(take::LEGEND_TEXT).color(bad));
+            }
+            (None, None) => {}
         }
         let places = take::decimals(take::step((shown.end - shown.start) / rate)) + 1;
         ui.label(
@@ -794,11 +988,15 @@ pub fn ui(
         {
             close.fit_loop(&cuts, total, rate);
         }
+        let whole = Close::whole(&cuts, total, rate);
         if ui
-            .add_enabled(close.span.is_some(), egui::Button::new(WHOLE))
+            .add_enabled(
+                close.shown(&cuts, total, rate) != whole,
+                egui::Button::new(WHOLE),
+            )
             .clicked()
         {
-            close.span = None;
+            close.span = Some(whole);
         }
         ui.add_space(8.0);
         menus(ui, Some(&cuts), total, &mut wanted);
@@ -892,13 +1090,16 @@ pub fn ui(
         spanned(fade, rect.center().y, take::ink(Part::Fade, &visuals));
     }
 
-    let columns = (rect.width() * ui.ctx().pixels_per_point()).round() as usize;
-    let frames = shown.start.floor() as usize..shown.end.ceil() as usize;
-    take::level(
+    let pixels = ui.ctx().pixels_per_point();
+    let heard = take::Heard { audio, summary };
+    let names = level_within(
         &painter,
         rect,
-        drawn.lane(audio, summary, frames, columns),
-        summary.loudest(),
+        &shown,
+        total,
+        pixels,
+        drawn,
+        &heard,
         close.depth,
     );
 
@@ -922,6 +1123,7 @@ pub fn ui(
             ink,
         );
     }
+    take::scale(&painter, rect, &names);
     painter.rect_stroke(
         rect,
         2.0,
@@ -936,6 +1138,47 @@ pub fn ui(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The hit's view keeps its width past the take's ends, where white space shows, and
+    /// is dragged no further than a quarter of itself before or after the take.
+    #[test]
+    fn the_hit_view_runs_a_little_past_the_take_s_ends() {
+        let (total, rate) = (1000.0, 1000.0);
+        assert_eq!(
+            held_open(-100.0, 900.0, total, rate),
+            -100.0..900.0,
+            "white space before"
+        );
+        assert_eq!(
+            held_open(-600.0, 400.0, total, rate),
+            -250.0..750.0,
+            "a quarter at most"
+        );
+        assert_eq!(
+            held_open(900.0, 1900.0, total, rate),
+            250.0..1250.0,
+            "a quarter after"
+        );
+        let short = held_open(0.0, 10_000.0, total, rate);
+        assert_eq!(
+            short.end - short.start,
+            10_000.0,
+            "a short take keeps the scale"
+        );
+
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 10.0));
+        let (part, frames) = within(rect, &(-250.0..750.0), total).unwrap();
+        assert_eq!(
+            (part.left(), part.right()),
+            (25.0, 100.0),
+            "the take starts a quarter in"
+        );
+        assert_eq!(frames, 0..750);
+        assert!(
+            within(rect, &(1000.0..2000.0), total).is_none(),
+            "nothing of the take"
+        );
+    }
 
     /// A dragged loop cut snaps to where the take rises through zero: its start onto
     /// the rise, its end cut too, so its last frame is the one before the rise; any
@@ -986,6 +1229,31 @@ mod tests {
             ],
             loops: vec![5000..7000, 25_000..25_100],
         }
+    }
+
+    #[test]
+    fn the_note_and_layer_boxes_each_rename_half_of_a_hit() {
+        let hit = (60, LayerTag::Value(22));
+        assert_eq!(layered(hit, "l03"), Ok((60, LayerTag::Index(3))));
+        assert_eq!(
+            layered((60, LayerTag::Index(1)), "V20"),
+            Ok((60, LayerTag::Value(20)))
+        );
+        for refused in ["vv05", "lv05", "v+5", "+5", "v", "5x", "256"] {
+            assert!(layered(hit, refused).is_err(), "{refused}");
+        }
+        assert_eq!(noted(hit, "A2"), Ok((45, LayerTag::Value(22))));
+        assert_eq!(noted(hit, " c#4 "), Ok((61, LayerTag::Value(22))));
+        assert!(noted(hit, "v22").is_err());
+        assert!(noted(hit, "").is_err());
+        assert_eq!(layered(hit, "05"), Ok((60, LayerTag::Value(5))));
+        assert_eq!(layered(hit, "v7"), Ok((60, LayerTag::Value(7))));
+        assert_eq!(
+            layered((61, LayerTag::Index(1)), "0"),
+            Ok((61, LayerTag::Index(0)))
+        );
+        assert!(layered(hit, "A2").is_err());
+        assert!(layered(hit, "").is_err());
     }
 
     #[test]
@@ -1188,12 +1456,14 @@ mod tests {
     }
 
     #[test]
-    fn the_hit_shows_whole_with_a_margin_and_zooms_to_50_ms() {
+    fn the_hit_shows_ten_seconds_from_just_before_it_and_zooms_to_50_ms() {
         let (rate, total) = (1000.0, 100_000.0);
         let cuts = Cuts::of(&marked(), (60, LayerTag::Value(22)));
         let mut close = Close::default();
+        // The cuts start at 1000: half a second before, then 10 s.
+        assert_eq!(close.shown(&cuts, total, rate), 500.0..10_500.0);
         // 8.5 s of cuts: 10% is 850 frames each side.
-        assert_eq!(close.shown(&cuts, total, rate), 150.0..10_350.0);
+        assert_eq!(Close::whole(&cuts, total, rate), 150.0..10_350.0);
         for _ in 0..20 {
             close.zoom(0.5, &cuts, total, rate);
         }
@@ -1201,5 +1471,104 @@ mod tests {
         assert_eq!(shown.end - shown.start, NARROWEST * rate);
         close.fit_loop(&cuts, total, rate);
         assert_eq!(close.shown(&cuts, total, rate), 4000.0..8000.0);
+    }
+
+    /// A short, badly cut hit is not zoomed into when picked: the next hit shows as wide
+    /// as the last view was zoomed to.
+    #[test]
+    fn picking_another_hit_keeps_the_view_s_width() {
+        let (rate, total) = (1000.0, 100_000.0);
+        let cuts = Cuts::of(&marked(), (60, LayerTag::Value(22)));
+        let mut close = Close::default();
+        close.zoom(0.5, &cuts, total, rate);
+        let width = close.shown(&cuts, total, rate);
+        let width = width.end - width.start;
+        let next = Close {
+            width: Some(width),
+            ..Close::default()
+        };
+        let shown = next.shown(&cuts, total, rate);
+        assert_eq!((shown.start, shown.end - shown.start), (500.0, width));
+    }
+
+    /// A session's next WAV shows its hit as wide as the last WAV's lane was zoomed to,
+    /// in seconds, whatever either's rate, and on the same scale.
+    #[test]
+    fn a_zoom_carries_to_another_wav_s_hit() {
+        let cuts = Cuts::of(&marked(), (60, LayerTag::Value(22)));
+        let mut close = Close {
+            depth: 2,
+            ..Close::default()
+        };
+        close.zoom(0.5, &cuts, 100_000.0, 1000.0);
+        let zoom = close.zoom_of(1000.0);
+        let mut next = Close::default();
+        next.zoom_to(zoom, 2000.0);
+        let shown = next.shown(&cuts, 200_000.0, 2000.0);
+        assert_eq!(shown.end - shown.start, VIEW_SECONDS * 2000.0 * 0.5);
+        assert_eq!(next.depth, 2);
+        let mut untouched = Close::default();
+        untouched.zoom_to(Close::default().zoom_of(1000.0), 1000.0);
+        assert_eq!(
+            untouched,
+            Close::default(),
+            "no zoom yet leaves the default"
+        );
+    }
+
+    /// With the take's start inside the lane, between two pixels, the level's columns
+    /// still sit on whole pixels, so no light stripe shows between them.
+    #[test]
+    fn the_levels_sit_on_whole_pixels_where_the_take_starts_inside_the_lane() {
+        let rate = 44_100u32;
+        let frames = rate as usize * 20;
+        let audio = Audio {
+            rate,
+            channels: 1,
+            samples: (0..frames).map(|i| 0.5 * (i as f32 * 0.05).sin()).collect(),
+        };
+        let summary = Summary::of(&audio);
+        for pixels in [1.0f32, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(pixels);
+            let mut drawn = Drawn::default();
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let rect =
+                        egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(800.0, 100.0));
+                    let shown = -0.4123 * f64::from(rate)..1.5877 * f64::from(rate);
+                    let heard = take::Heard {
+                        audio: &audio,
+                        summary: &summary,
+                    };
+                    let painter = ui.painter_at(rect);
+                    level_within(
+                        &painter,
+                        rect,
+                        &shown,
+                        frames as f64,
+                        pixels,
+                        &mut drawn,
+                        &heard,
+                        0,
+                    );
+                });
+            });
+            let ink = ctx.style().visuals.text_color();
+            let lefts: Vec<f32> = (out.shapes.iter())
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(shape) if shape.fill == ink => Some(shape.rect.left()),
+                    _ => None,
+                })
+                .collect();
+            assert!(lefts.len() > 500, "{} columns", lefts.len());
+            let off = (lefts.iter())
+                .filter(|left| (*left * pixels - (*left * pixels).round()).abs() > 0.01)
+                .count();
+            assert_eq!(
+                off, 0,
+                "columns off the pixel grid at {pixels} pixels a point"
+            );
+        }
     }
 }

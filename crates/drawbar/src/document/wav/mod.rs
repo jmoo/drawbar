@@ -29,10 +29,12 @@ mod limits;
 mod tests;
 
 pub(in crate::document) use detected::detect_loud;
+pub(crate) use detected::said as detected_said;
+pub use detected::Detect;
 use detected::DETECT_ASK_WIDTH;
-pub use detected::{Detect, DETECT_REPLACES};
-pub(crate) use edits::detected_value;
+use detected::DETECT_REPLACES;
 use edits::*;
+pub(crate) use edits::{detected_marks, detected_value};
 pub use laid::{Ground, Take};
 pub(crate) use limits::web_refusal;
 use limits::*;
@@ -80,8 +82,12 @@ pub const KIND: &str = "kind";
 /// The path of whether the build cleans a take: `on` or `off`.
 pub const CLEAN: &str = "clean";
 
+/// The path of whether a take's held notes decay from note-on as its kind's do: `on` or
+/// `off`, which keeps each recording's own decay.
+pub const DECAYS: &str = "decays";
+
 /// The gains the control offers, in dB.
-const GAINS: RangeInclusive<f64> = -24.0..=24.0;
+pub(in crate::document) const GAINS: RangeInclusive<f64> = -24.0..=24.0;
 
 /// Whether these bytes are in a RIFF/WAVE container.
 ///
@@ -104,7 +110,7 @@ pub(crate) fn marks_a_stroke(marks: &wav::Marks) -> bool {
 }
 
 /// What `db` multiplies a sample by, where the control offers that gain.
-fn factor(db: f64) -> Result<f64, String> {
+pub(super) fn factor(db: f64) -> Result<f64, String> {
     match GAINS.contains(&db) {
         true => Ok(10f64.powf(db / 20.0)),
         false => Err(format!(
@@ -207,6 +213,14 @@ fn edited_take(
             });
             continue;
         }
+        if path == DECAYS {
+            settings.decays = Some(match value.as_str() {
+                "on" => true,
+                "off" => false,
+                _ => return Err(format!("{DECAYS}: {value} is not on or off")),
+            });
+            continue;
+        }
         if path == GAIN {
             let db: f64 = value
                 .trim()
@@ -233,7 +247,7 @@ fn edited_take(
             .and_then(|rest| rest.rsplit_once('/'))
         else {
             return Err(format!(
-                "{path}: a WAV's edits are its {GAIN}, its cuts, its {KIND} and {CLEAN}"
+                "{path}: a WAV's edits are its {GAIN}, its cuts, its {KIND}, {CLEAN} and {DECAYS}"
             ));
         };
         let (Some(hit), Some(cut)) = (take::mark(label, 0..0).hit, hit::Cut::from_slug(slug))
@@ -307,8 +321,12 @@ pub fn edited(
 /// Refuse `marks` for a take that marks `before` over `frames` where the build would
 /// refuse them, as [`drawbar_format::take::build::cuts`] checks, but would build the take
 /// as it is: an edit never breaks a take that builds, and a take that does not yet can
-/// still be mended.
+/// still be mended. Marks with no region and no loop are let be: the WAV is a recording
+/// again.
 fn refused_by_build(before: &wav::Marks, frames: usize, marks: &wav::Marks) -> Result<(), String> {
+    if *marks == wav::Marks::default() {
+        return Ok(());
+    }
     let builds =
         |marks: &wav::Marks| drawbar_format::take::build::cuts("", marks, frames).map(|_| ());
     let Err(why) = builds(marks) else {
@@ -374,6 +392,56 @@ fn facts(layout: &Layout) -> String {
     )
 }
 
+/// A release marked in another WAV of the session, cut to its region.
+pub(crate) struct Borrowed {
+    /// The WAV it is cut from, the stamp of the bytes cut, and the hit it is marked for.
+    pub(crate) from: (u64, u64, take::Hit),
+    pub(crate) audio: Audio,
+    /// How many decibels under its root's loudest attack the build plays it: see
+    /// [`super::overview::release_unders`].
+    pub(crate) under: f64,
+}
+
+/// The release `entity` marks for `hit`, cut to its region, as [`Borrowed`] from it.
+/// None where it does not read or marks none.
+///
+/// ⚠️ Reads the whole file: run when the pick or the WAV changes, not per frame.
+pub(crate) fn borrow(entity: &LocalEntity, hit: take::Hit) -> Option<Borrowed> {
+    let bytes = entity.whole().ok()?;
+    let audio = wav::read(&bytes).ok()?;
+    let marked = take::Marked::of(&bytes).ok()?;
+    let span = hit::Cuts::of(&marked, hit).release?;
+    let channels = usize::from(audio.channels.max(1));
+    let at = |frame: u32| (frame as usize * channels).min(audio.samples.len());
+    Some(Borrowed {
+        from: (entity.id, entity.stamp, hit),
+        audio: Audio {
+            rate: audio.rate,
+            channels: audio.channels,
+            samples: audio.samples[at(span.start)..at(span.end)].to_vec(),
+        },
+        under: encode::RELEASE_UNDER_ATTACK,
+    })
+}
+
+/// Of `releases` marked in other WAVs, each with the WAV by id, the one for `hit`: its
+/// note's, at its layer or else the nearest, the louder of two as near.
+pub(crate) fn release_for(
+    hit: take::Hit,
+    releases: &[(take::Hit, u64)],
+) -> Option<(take::Hit, u64)> {
+    use drawbar_format::formats::npno::encode::LayerTag;
+    let step = |tag: LayerTag| match tag {
+        LayerTag::Index(at) | LayerTag::Value(at) => i32::from(at),
+    };
+    (releases.iter().copied())
+        .filter(|((root, _), _)| *root == hit.0)
+        .min_by_key(|((_, layer), _)| {
+            let same_kind = std::mem::discriminant(layer) == std::mem::discriminant(&hit.1);
+            (!same_kind, (step(*layer) - step(hit.1)).abs(), step(*layer))
+        })
+}
+
 /// What a WAV's document keeps between frames: the gain asked for, the bytes every gain
 /// is applied to, and a read of the bytes it is open on.
 ///
@@ -381,6 +449,18 @@ fn facts(layout: &Layout) -> String {
 /// file is worked out again from the two whenever the document opens, so a WAV closed
 /// unsaved, or kept unsaved across a restart, opens on its gain.
 pub struct State {
+    /// Whether it is shown under its session's overview, which stands in for its lane: only
+    /// its picked hit's editor is drawn, and no gain.
+    pub(crate) in_session: bool,
+    /// In a session, the hits its other WAVs mark, each with the file name of the WAV that
+    /// marks it.
+    pub(crate) taken: Vec<(take::Hit, String)>,
+    /// In a session, the release another WAV marks for the picked hit, where its own take
+    /// marks none: see [`State::wants_release`].
+    pub(crate) borrowed: Option<Borrowed>,
+    /// Which way ← or → stepped past the take's first or last hit, in a session: on to
+    /// the session's WAV before or after it.
+    pub(crate) stepped: Option<bool>,
     /// The total gain asked for against `original`, in dB to one decimal.
     pub gain: f64,
     /// The total gain the bytes hold against `original`.
@@ -409,6 +489,10 @@ pub struct State {
     pub audition: audition::Audition,
     /// What Detect asks for and found, kept across new bytes.
     pub detect: Detect,
+    /// The note found for each stretch of the take, by its frames, where one was: a
+    /// session's recordings each by the note found in it or its name states, which
+    /// a hit added there is named after when its own pitch is not read.
+    pub(crate) found_notes: Vec<(std::ops::Range<u32>, u8)>,
 }
 
 /// The notes of the original, each by its quietest and loudest integer sample, so the
@@ -656,6 +740,10 @@ impl State {
             (None, Err(_)) => Notes::default(),
         };
         State {
+            in_session: false,
+            taken: Vec::new(),
+            borrowed: None,
+            stepped: None,
             gain: applied,
             applied,
             read_gain: applied,
@@ -669,6 +757,7 @@ impl State {
             before_edit: None,
             audition: audition::Audition::default(),
             detect: Detect::default(),
+            found_notes: Vec::new(),
         }
     }
 
@@ -775,6 +864,13 @@ impl State {
         })
     }
 
+    /// The picked hit, where its take marks its attack and no release: a session may hold
+    /// its release in another WAV.
+    pub(crate) fn wants_release(&self) -> Option<take::Hit> {
+        let cuts = self.cuts()?;
+        (cuts.attack.is_some() && cuts.release.is_none()).then_some(self.view.picked?)
+    }
+
     /// The picked hit's cuts, where one is picked in marks that read.
     pub fn cuts(&self) -> Option<hit::Cuts> {
         let marked = self.read.marked.as_ref().ok()?;
@@ -797,7 +893,15 @@ impl State {
             return;
         };
         let clean = self.clean();
-        let made = ((self.read.stamp, self.read.take), hit, self.kind(), clean);
+        let lent = (self.borrowed.as_ref())
+            .map(|borrowed| (borrowed.from, (borrowed.under * 10.0).round() as i64));
+        let made = (
+            (self.read.stamp, self.read.take),
+            hit,
+            self.kind(),
+            clean,
+            lent,
+        );
         if self
             .audition
             .ready
@@ -815,6 +919,12 @@ impl State {
     }
 
     /// The kind of instrument the take states it is, grand where it states none.
+    /// Whether the take's held notes decay from note-on as its kind's do, as they do
+    /// unless it says not.
+    pub fn decays(&self) -> bool {
+        self.read.settings.decays != Some(false)
+    }
+
     pub fn kind(&self) -> encode::Kind {
         self.read
             .settings
@@ -844,7 +954,7 @@ impl State {
         noise: Option<&drawbar_format::take::clean::Noise>,
     ) -> Option<audition::Sounding> {
         let (cuts, audio, root) = (self.cuts()?, self.audio()?, self.view.picked?.0);
-        let rules = audition::Sounding::rules(self.kind());
+        let rules = audition::Sounding::rules(self.kind()).decaying(self.decays());
         let marked = self.read.marked.as_ref().ok()?;
         let channels = usize::from(audio.channels.max(1));
         let loudest = marked
@@ -859,18 +969,23 @@ impl State {
                 &audio.samples[at(mark.frames.start)..at(mark.frames.end)]
             })
             .fold(0.0f32, |most, v| most.max(v.abs()));
-        audition::Sounding::of(audio, &cuts, root, &rules, noise, loudest)
+        // A release in its attack's own recording keeps its recorded balance with it: a
+        // WAV is one recording.
+        let balanced = true;
+        let borrowed = (self.borrowed.as_ref()).map(|borrowed| (&borrowed.audio, borrowed.under));
+        audition::Sounding::of(
+            audio, &cuts, root, &rules, noise, loudest, balanced, borrowed,
+        )
+    }
+
+    /// The shape of the session the take was made in, as its settings state it.
+    pub(crate) fn shape(&self) -> Option<drawbar_format::take::folder::SetShape> {
+        self.read.settings.shape
     }
 
     /// Whether the file marks hits, so the take's cards show.
     pub fn marks_hits(&self) -> bool {
         self.read.marks.as_ref().is_ok_and(marks_a_stroke)
-    }
-
-    /// Whether a library can be built from the take: it marks hits and its audio
-    /// reads, which on the web a take too large for the browser does not.
-    pub fn builds(&self) -> bool {
-        self.marks_hits() && self.read.source.is_ok()
     }
 
     /// Start Detect on the take, where its audio reads: at once on a take that marks no
@@ -934,6 +1049,19 @@ impl State {
         self.read.source.as_ref().ok()
     }
 
+    /// How the picked hit's lane is zoomed, where the WAV read.
+    pub(crate) fn zoom(&self) -> Option<hit::Zoom> {
+        let rate = f64::from(self.audio()?.rate);
+        Some(self.close.zoom_of(rate))
+    }
+
+    /// Zoom the picked hit's lane as `zoom` says, where the WAV read.
+    pub(crate) fn zoom_to(&mut self, zoom: hit::Zoom) {
+        if let Some(rate) = self.audio().map(|audio| f64::from(audio.rate)) {
+            self.close.zoom_to(zoom, rate);
+        }
+    }
+
     /// What a total gain of `db` would clip, in strikes, or `None` where nothing clips.
     pub fn clipping(&self, db: f64) -> Result<Option<String>, String> {
         let clipped = self.notes.clipped(factor(db)?);
@@ -944,6 +1072,34 @@ impl State {
             (1, _) => Some(format!("1 of {notes} strikes clips")),
             _ => Some(format!("{clipped} of {notes} strikes clip")),
         })
+    }
+}
+
+impl State {
+    /// Pick the take's first hit where nothing is picked, or where it marks none, its
+    /// first frame: a WAV Detect left unmarked still shows close up, to add a hit to.
+    pub(crate) fn pick_first(&mut self) {
+        if self.view.picked.is_some() || self.view.place.is_some() {
+            return;
+        }
+        let first =
+            (self.read.marked.as_ref().ok()).and_then(|marked| marked.order().first().copied());
+        (self.view.picked, self.view.place) = match first {
+            Some(hit) => (Some(hit), None),
+            None => (None, Some(0)),
+        };
+    }
+
+    /// Pick a hit, or a place to add one, as a click in the session's overview asks.
+    pub(crate) fn pick(&mut self, pick: crate::document::overview::Pick) {
+        use crate::document::overview::Pick;
+        let order = || self.read.marked.as_ref().ok().map(take::Marked::order);
+        (self.view.picked, self.view.place) = match pick {
+            Pick::Hit(hit) => (Some(hit), None),
+            Pick::Place(frame) => (None, Some(frame)),
+            Pick::First => (order().and_then(|hits| hits.first().copied()), None),
+            Pick::Last => (order().and_then(|hits| hits.last().copied()), None),
+        };
     }
 }
 
@@ -977,13 +1133,23 @@ pub fn ui(
     }
     // ⚠️ The gain sits over the take, not by Play: it is applied to the whole file, never
     // to the picked hit alone.
-    if state.audio().is_some() {
+    if state.audio().is_some() && !state.in_session {
         ui.horizontal(|ui| {
             gain(ui, state, sets);
             if state.marks_hits() {
                 ui.add_space(12.0);
                 if let Some(kind) = audition::category(ui, state.kind()) {
                     sets.push((KIND.to_string(), kind.word().to_string()));
+                }
+                ui.add_space(12.0);
+                let mut held = !state.decays();
+                if ui
+                    .checkbox(&mut held, crate::pianobuild::NO_DECAY)
+                    .on_hover_text(crate::pianobuild::NO_DECAY_HINT)
+                    .changed()
+                {
+                    let word = if held { "off" } else { "on" };
+                    sets.push((DECAYS.to_string(), word.to_string()));
                 }
             }
         });
@@ -1007,15 +1173,14 @@ pub fn ui(
                 _ => None,
             };
             let marked = dragged.as_ref().unwrap_or(&read.marked);
-            take::ui(
-                ui,
+            let heard = take::Heard {
                 audio,
-                &read.summary,
-                &mut read.drawn,
-                marked,
-                &mut state.view,
-            );
-            ui.add_space(10.0);
+                summary: &read.summary,
+            };
+            if !state.in_session {
+                take::ui(ui, &heard, &mut read.drawn, marked, &mut state.view, &[]);
+                ui.add_space(10.0);
+            }
             let (dropped, wanted) = hit::ui(
                 ui,
                 audio,
@@ -1025,6 +1190,7 @@ pub fn ui(
                 picked,
                 place,
                 &mut state.close,
+                &state.taken,
             );
             if wanted.is_some() {
                 state.before_edit = Some((state.view.clone(), state.close.clone()));
@@ -1037,7 +1203,16 @@ pub fn ui(
                 state.view.picked = Some(to);
                 state.close.renamed(to);
             } else if let (Some(wanted), Ok(held)) = (wanted, &read.marked) {
-                pieces(wanted, audio, held, &mut state.view, sets);
+                let note = (state.view.place)
+                    .and_then(|at| {
+                        state
+                            .found_notes
+                            .iter()
+                            .find(|(span, _)| span.contains(&at))
+                    })
+                    .map(|(_, note)| *note);
+                let one_note = state.detect.one_note;
+                pieces(wanted, audio, held, note, one_note, &mut state.view, sets);
             }
             if let (Some((cut, frame)), Some(hit), Ok(held)) = (dropped, picked, &read.marked) {
                 let cuts = hit::Cuts::of(held, hit);
@@ -1067,6 +1242,10 @@ pub fn ui(
             audition = sample::action(ui, label, glyph, app::accent(ui.visuals()));
             if state.marks_hits() {
                 asked = audition::controls(ui, state, played);
+            }
+            // In a session, a WAV marking no hit still steps on to the WAV before or after
+            // it.
+            if state.marks_hits() || state.in_session {
                 steps(ui, state);
             }
         });
@@ -1078,17 +1257,20 @@ pub fn ui(
 }
 
 /// The sets that do what the close lane's menus asked of the picked hit, or of the
-/// place clicked: a hit added there is picked, and a hit deleted leaves its place.
+/// place clicked: a hit added there is picked, and a hit deleted leaves its place. A hit
+/// added in a recording of `one_note` finds its key-up as Detect does in one.
 fn pieces(
     wanted: hit::Wanted,
     audio: &Audio,
     marked: &take::Marked,
+    note: Option<u8>,
+    one_note: bool,
     view: &mut take::View,
     sets: &mut Sets,
 ) {
     use hit::{Piece, Wanted};
     if let (Wanted::Add(Piece::Hit), Some(place)) = (wanted, view.place) {
-        let added = adding::hit(audio, marked, place);
+        let added = adding::hit_named(audio, marked, place, note, one_note);
         sets.push((format!("{ADDED}{}", added.label), span_value(&added.attack)));
         if let Some(release) = &added.release {
             sets.push((
@@ -1117,7 +1299,11 @@ fn pieces(
         }
         Wanted::Add(Piece::Loop) => sets.push((
             format!("{LOOPED}{}", cuts.label),
-            span_value(&adding::default_loop(&attack, audio.rate)),
+            span_value(&adding::found_loop(audio, &attack, hit.0)),
+        )),
+        Wanted::Add(Piece::Fade) => sets.push((
+            format!("{ADDED}{}{}", cuts.label, encode::FADE_SUFFIX),
+            span_value(&adding::found_fade(audio, &attack, hit.0)),
         )),
         Wanted::Add(Piece::Hit) | Wanted::Rename(_) => {}
         Wanted::Delete(piece) => {
@@ -1158,12 +1344,17 @@ fn steps(ui: &mut egui::Ui, state: &mut State) {
         for (word, hint, forward) in [("→", AFTER, true), ("←", BEFORE, false)] {
             let next = state.view.beside(&state.read.order, forward);
             if ui
-                .add_enabled(next.is_some(), egui::Button::new(word).small())
+                .add_enabled(
+                    next.is_some() || state.in_session,
+                    egui::Button::new(word).small(),
+                )
                 .on_hover_text(hint)
                 .clicked()
             {
-                if let Some(hit) = next {
-                    state.view.pick(hit, marked, total, rate);
+                match next {
+                    Some(hit) => state.view.pick(hit, marked, total, rate),
+                    // Past the take's ends, a session steps on to its next WAV.
+                    None => state.stepped = Some(forward),
                 }
             }
         }
