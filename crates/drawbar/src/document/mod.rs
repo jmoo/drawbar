@@ -2664,7 +2664,8 @@ mod tests {
     }
 
     /// A pass that is thrown away still reads the pointer, so it lays the page out where
-    /// the last frame did. A frame that runs out of passes shows that.
+    /// the last frame did. A frame that runs out of passes shows that, and asks for the
+    /// next frame at once.
     #[test]
     fn a_header_still_settling_leaves_the_page_where_it_was() {
         let mut unsettled = 0;
@@ -2674,9 +2675,13 @@ mod tests {
                 options.max_passes = std::num::NonZeroUsize::new(2).unwrap();
             });
             let (output, _) = open.run(Vec::new());
-            unsettled += usize::from(output.platform_output.requested_discard());
             let shown = page_top(&testing::painted(&output));
             assert_eq!(shown, before, "at {width} wide the page moved");
+            if output.platform_output.requested_discard() {
+                unsettled += 1;
+                let wait = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+                assert_eq!(wait, std::time::Duration::ZERO, "at {width} wide");
+            }
         }
         assert!(
             unsettled > 0,

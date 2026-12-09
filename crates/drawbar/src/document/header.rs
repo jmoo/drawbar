@@ -367,6 +367,10 @@ pub(super) fn ui(
             if restage {
                 ui.ctx().request_discard("header restaged");
             }
+            // A frame out of passes shows this one, and the next goes on from it.
+            if restage && !ui.ctx().will_discard() {
+                ui.ctx().request_repaint();
+            }
             // A take's Detect and its limit: a row of their own at the left, so the
             // top row keeps its name, size and state on one line.
             if facts.extras.limit.is_some() {
