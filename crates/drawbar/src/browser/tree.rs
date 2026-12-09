@@ -1400,6 +1400,7 @@ impl Browser {
                 .clicked()
             {
                 acts.push(Act::File { id, folder: None });
+                ui.close();
             }
         });
     }
@@ -2440,6 +2441,50 @@ mod tests {
         assert_eq!(acts, [Act::File { id, folder }], "filed in {}", line.text);
         let (menu, _) = (0..3).fold(Default::default(), |_, _| seen(&mut bench, Vec::new()));
         assert!(menu.is_empty(), "closed: {menu:?}");
+        let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+        assert_eq!(painted_at(&output, "Move to folder"), None);
+    }
+
+    #[test]
+    fn out_to_the_top_level_closes_the_rows_menu() {
+        let mut bench = Bench::new();
+        let [id] = sounds(&mut bench, 1)[..] else {
+            unreachable!()
+        };
+        let shelf = LibPath::root().join("Shelf");
+        bench.browser.folders.add(shelf.clone());
+        let folder = bench.browser.folders.id_of(&shelf);
+        bench.browser.folders.file(&mut bench.workspace, id, folder);
+        bench.browser.open.extend(folder.map(Branch::Folder));
+        frame(&mut bench, on_screen(Vec::new()), None);
+        let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+        let row = painted_at(&output, "Sound 0000").expect("the row").center();
+        let secondary = |pressed| egui::Event::PointerButton {
+            pos: row,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let opened = vec![
+            egui::Event::PointerMoved(row),
+            secondary(true),
+            secondary(false),
+        ];
+        frame(&mut bench, on_screen(opened), None);
+        let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+        let filing = painted_at(&output, "Move to folder").expect("the row's menu");
+        frame(&mut bench, on_screen(testing::click(filing.center())), None);
+        let (output, _) = (0..3).fold(Default::default(), |_, _| {
+            frame(&mut bench, on_screen(Vec::new()), None)
+        });
+        let out = painted_at(&output, "Out to the top level").expect("Move to folder is open");
+
+        let (_, acts) = frame(&mut bench, on_screen(testing::click(out.center())), None);
+        assert_eq!(acts, [Act::File { id, folder: None }]);
+        let (output, _) = (0..3).fold(Default::default(), |_, _| {
+            frame(&mut bench, on_screen(Vec::new()), None)
+        });
+        assert_eq!(painted_at(&output, "Move to folder"), None);
     }
 
     /// Drawing the tree asks every folder row for its count and its contents, and none

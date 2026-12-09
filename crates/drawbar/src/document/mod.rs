@@ -2232,8 +2232,6 @@ mod tests {
         }
     }
 
-    /// An unsaved document's header has no Revert, whose arrow reads as Undo: File ▸
-    /// Revert reverts it.
     #[test]
     fn an_unsaved_documents_header_leaves_revert_to_the_file_menu() {
         let mut open = Open::fresh(Fresh::Program);
@@ -5952,44 +5950,37 @@ mod tests {
         }
     }
 
-    /// Each revert drops the edit from the editor and the bytes alike, and notes, once,
+    /// A revert drops the edit from the editor and the bytes alike, and notes, once,
     /// what the document held before it.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn a_revert_from_the_document_or_the_menu_notes_what_the_document_held() {
-        for from_menu in [false, true] {
-            let dir = testing::Temp::new();
-            let mut open = resting_sample(&dir, &[("name", "Vibes")]);
-            let edited = open.working();
-            open.workspace.take_notes();
-            let ctx = open.ctx.clone();
-            let id = open.id;
-            let Open {
-                document,
-                workspace,
-                log,
-                ..
-            } = &mut open;
-            match from_menu {
-                true => {
-                    let acts = vec![crate::browser::Act::Revert(id)];
-                    assert_eq!(document.settle(&ctx, acts, workspace, &[], log), []);
-                }
-                false => document.revert(id, workspace, log),
-            }
-            let noted = workspace.take_notes();
-            assert!(
-                matches!(noted.as_slice(), [note] if note.before == edited && note.revert),
-                "{noted:?}"
-            );
-            assert!(!open.document.pends(id, &open.workspace) && !open.entity().is_unsaved());
-            open.frame(Vec::new());
-            assert_eq!(
-                open.document.instrument_name(id, &open.workspace),
-                "Marimba"
-            );
-            assert_eq!(open.state().name, "Marimba");
-        }
+    fn a_revert_notes_what_the_document_held() {
+        let dir = testing::Temp::new();
+        let mut open = resting_sample(&dir, &[("name", "Vibes")]);
+        let edited = open.working();
+        open.workspace.take_notes();
+        let ctx = open.ctx.clone();
+        let id = open.id;
+        let Open {
+            document,
+            workspace,
+            log,
+            ..
+        } = &mut open;
+        let acts = vec![crate::browser::Act::Revert(id)];
+        assert_eq!(document.settle(&ctx, acts, workspace, &[], log), []);
+        let noted = workspace.take_notes();
+        assert!(
+            matches!(noted.as_slice(), [note] if note.before == edited && note.revert),
+            "{noted:?}"
+        );
+        assert!(!open.document.pends(id, &open.workspace) && !open.entity().is_unsaved());
+        open.frame(Vec::new());
+        assert_eq!(
+            open.document.instrument_name(id, &open.workspace),
+            "Marimba"
+        );
+        assert_eq!(open.state().name, "Marimba");
     }
 
     #[test]

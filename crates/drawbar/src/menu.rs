@@ -1056,6 +1056,7 @@ impl DrawbarApp {
                         for (command, offer) in &recent {
                             if self.item(ui, *command, offer) {
                                 self.run(ui.ctx(), frame, *command, acts);
+                                ui.close();
                             }
                         }
                         #[cfg(not(target_arch = "wasm32"))]
@@ -1063,6 +1064,7 @@ impl DrawbarApp {
                             ui.separator();
                             if self.item(ui, Command::ForgetRecent, &offer) {
                                 self.run(ui.ctx(), frame, Command::ForgetRecent, acts);
+                                ui.close();
                             }
                         }
                     });
@@ -1161,30 +1163,18 @@ fn lists(ui: &egui::Ui) -> egui::containers::menu::MenuConfig {
 }
 
 /// ⚠️ egui's default closes a menu on any click, a click on the scroll bar included, so a
-/// list closes only on a click outside it, and [`scrolled`] closes it on a click on its
-/// lines.
+/// list closes only on a click outside it, and each of its lines closes it.
 fn lists_close() -> egui::PopupCloseBehavior {
     egui::PopupCloseBehavior::CloseOnClickOutside
 }
 
 /// A menu's `contents`, scrolling where they would be taller than the window less
-/// [`MENU_FOOT`] at each end, and closing the menu on a click on them. egui moves a menu
-/// that fits up into the window.
+/// [`MENU_FOOT`] at each end. egui moves a menu that fits up into the window.
 fn scrolled(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
     let tallest = ui.ctx().screen_rect().height() - 2.0 * MENU_FOOT;
-    let shown = egui::ScrollArea::vertical()
+    egui::ScrollArea::vertical()
         .max_height(tallest)
         .show(ui, contents);
-    let clicked = ui.input(|input| {
-        let pointer = &input.pointer;
-        pointer.interact_pos().filter(|_| pointer.any_click())
-    });
-    let on_lines = clicked.is_some_and(|at| {
-        shown.inner_rect.contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id())
-    });
-    if on_lines {
-        ui.close();
-    }
 }
 
 /// `response`'s context menu, at least [`CONTEXT`] wide.
