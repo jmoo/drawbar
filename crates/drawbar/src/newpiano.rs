@@ -875,7 +875,7 @@ fn read_mono(files: &[(String, Vec<u8>)], i: usize) -> Result<(Vec<f64>, u32), S
 
 /// Each of `files` planned: as the set of layers they are where `layered`, else each on
 /// its own, as one take, a range or a finished stroke is. `alone` is each file's plan on
-/// its own where it is made already. `reading` is called once each file is read.
+/// its own where it is made already. `reading` is called once each file is planned.
 ///
 /// ⚠️ Two ranges playing one note are not refused here: [`clashed`] says so, so the
 /// dialog can still show every row.
@@ -886,22 +886,19 @@ pub(crate) fn planned(
     alone: Option<Vec<Result<Plan, String>>>,
     reading: &(dyn Fn() + Sync),
 ) -> Vec<Result<Plan, String>> {
-    let read = |i| {
-        let read = read_mono(files, i);
-        reading();
-        read
-    };
-    match (layered, alone) {
-        (true, _) => set::plan(files.len(), set::Shape::PerLayer, options, &[], read)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|planned| planned.map(|planned| planned.plan))
-            .collect(),
-        (false, Some(alone)) => alone,
-        (false, None) => take::each_on(at_once(files), files.len(), |i| {
-            read(i).map(|(mono, rate)| plan::plan(&mono, rate, options))
-        }),
+    if let Some(alone) = alone.filter(|_| !layered) {
+        return alone;
     }
+    let count = files.len();
+    take::each_on(at_once(files), count, |i| {
+        let options = match layered {
+            true => set::of_layers(options, i, count),
+            false => options.clone(),
+        };
+        let plan = read_mono(files, i).map(|(mono, rate)| plan::plan(&mono, rate, &options));
+        reading();
+        plan
+    })
 }
 
 /// Why ranges `planned` from `files` cannot be one set, where two play one note: the

@@ -19,7 +19,7 @@ use drawbar_format::formats::npno::encode::{
 use drawbar_format::take;
 use drawbar_format::take::detect::Hit;
 use drawbar_format::take::layers::{self, Placed};
-use drawbar_format::take::plan::{self, Fate, Plan, PlanOptions, SetLayer};
+use drawbar_format::take::plan::{self, Fate, Plan, PlanOptions};
 use drawbar_format::take::set;
 use drawbar_format::wav::{self, Marks};
 use eframe::egui;
@@ -65,11 +65,7 @@ impl Step {
                 let placed = Placed::Layer { note, layer, of };
                 set::as_layer(base, Some(&placed)).unwrap_or_else(|| set::one_note(base))
             }
-            Step::OfLayers { layer, of } => {
-                let mut options = base.clone();
-                options.set = Some(SetLayer { layer, of });
-                options
-            }
+            Step::OfLayers { layer, of } => set::of_layers(base, layer, of),
             Step::Measure | Step::Alone | Step::Named => base.clone(),
         }
     }

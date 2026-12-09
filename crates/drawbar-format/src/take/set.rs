@@ -85,12 +85,8 @@ where
         Shape::PerLayer => Ok((0..count)
             .map(|i| {
                 let (mono, rate) = read(i)?;
-                let mut options = options.clone();
+                let mut options = of_layers(options, i, count);
                 options.skip = skip(i);
-                options.set = Some(SetLayer {
-                    layer: i,
-                    of: count,
-                });
                 Ok(Planned {
                     plan: plan::plan(&mono, rate, &options),
                     placed: None,
@@ -129,6 +125,15 @@ where
             Ok(planned)
         }
         Shape::PerNote => Ok(per_note(count, options, names, read)),
+    }
+}
+
+/// How the `layer`th of a set of `of` takes of layers is planned, each playing every note,
+/// the loudest first.
+pub fn of_layers(options: &PlanOptions, layer: usize, of: usize) -> PlanOptions {
+    PlanOptions {
+        set: Some(SetLayer { layer, of }),
+        ..options.clone()
     }
 }
 
