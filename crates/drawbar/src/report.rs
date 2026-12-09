@@ -180,6 +180,11 @@ impl Report {
         self
     }
 
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn carries_crash(&self) -> bool {
+        self.crash.is_some()
+    }
+
     fn send(&mut self, ctx: &egui::Context, log: &Log) {
         let slot = Arc::new(Mutex::new(None));
         let tail = newest(&log.tail(ENTRIES), LOG);

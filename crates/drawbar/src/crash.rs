@@ -364,6 +364,15 @@ impl Watch {
         }
     }
 
+    /// A sheet that does not carry the reports took the place of the one that did: they
+    /// stay pending, and are looked for again once no sheet is open.
+    pub fn forget(&mut self) {
+        if !self.showing.is_empty() {
+            self.showing.clear();
+            self.seen = None;
+        }
+    }
+
     /// Share the log's newest entries with the hook, when they changed.
     pub fn share(&mut self, log: &Log) {
         let now = (log.len(), log.logged());

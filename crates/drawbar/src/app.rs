@@ -935,7 +935,10 @@ impl DrawbarApp {
     #[cfg(not(target_arch = "wasm32"))]
     fn offer_crash(&mut self) {
         self.crashes.share(&self.log);
-        if self.report.is_some() {
+        if let Some(report) = &self.report {
+            if !report.carries_crash() {
+                self.crashes.forget();
+            }
             return;
         }
         let Some(crash) = self.crashes.due() else {
@@ -2262,6 +2265,64 @@ mod tests {
         run(&mut app, vec![crate::testing::key(egui::Key::Escape)]);
         assert!(app.report.is_none(), "the sheet closed");
         assert!(!pending(), "settled once it closed");
+    }
+
+    /// On the frame the crash sheet opens, egui does not yet count it as covering the
+    /// window, so a key or a menu bar pick that frame can still open another sheet.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_sheet_opened_over_the_crash_sheet_leaves_the_crash_pending() {
+        use crate::menu::Command;
+        use eframe::App as _;
+
+        let reports = crate::testing::Temp::new();
+        crate::crash::kept_at(&reports.0, "a.rs:1:1");
+        let pending = || {
+            crate::crash::Watch::at(Some(reports.0.clone()))
+                .due()
+                .is_some()
+        };
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = DrawbarApp::with_library(&cc, None);
+        app.crashes = crate::crash::Watch::at(Some(reports.0.clone()));
+        let mut window = eframe::Frame::_new_kittest();
+        let mut run = |app: &mut DrawbarApp,
+                       events,
+                       then: &mut dyn FnMut(
+            &mut DrawbarApp,
+            &egui::Context,
+            &mut eframe::Frame,
+        )| {
+            let input = crate::testing::screen(egui::vec2(1280.0, 720.0), events);
+            crate::testing::run(&ctx, input, |ctx| {
+                app.update(ctx, &mut window);
+                then(app, ctx, &mut window);
+            });
+        };
+        run(&mut app, Vec::new(), &mut |app, ctx, window| {
+            assert!(app
+                .report
+                .as_ref()
+                .is_some_and(|report| report.carries_crash()));
+            app.run(ctx, window, Command::SendFeedback, &mut Vec::new());
+        });
+        run(&mut app, Vec::new(), &mut |app, ctx, _| {
+            for command in [Command::ReportProblem, Command::SendFeedback] {
+                let offer = app.offer_now(ctx, command).expect("offered");
+                assert!(!offer.enabled, "{command:?} is disabled behind a sheet");
+            }
+        });
+        run(
+            &mut app,
+            vec![crate::testing::key(egui::Key::Escape)],
+            &mut |_, _, _| {},
+        );
+        assert!(app.report.is_none(), "the feedback sheet closed");
+        assert!(pending(), "the crash it did not carry is still pending");
+        run(&mut app, Vec::new(), &mut |_, _, _| {});
+        let report = app.report.as_ref().expect("a sheet opened");
+        assert!(report.carries_crash(), "the crash is offered again");
     }
 
     #[cfg(not(target_arch = "wasm32"))]
