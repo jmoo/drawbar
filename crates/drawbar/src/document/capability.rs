@@ -277,27 +277,27 @@ fn three(ui: &mut egui::Ui, key: (&str, bool), value: &str, note: &str) {
                 false => egui::FontId::proportional(NAME),
             },
             visuals.weak_text_color(),
-            inner.left(),
+            inner.left()..inner.left() + track - 7.0,
         ),
         (
             value,
             egui::FontId::monospace(NAME),
             visuals.text_color(),
-            inner.left() + track,
+            inner.left() + track..inner.left() + track * 2.0 - 7.0,
         ),
         (
             note,
             egui::FontId::proportional(NOTE),
             app::caption(&visuals),
-            inner.left() + track * 2.0,
+            inner.left() + track * 2.0..inner.right(),
         ),
     ];
-    for (text, font, ink, left) in cells {
+    for (text, font, ink, span) in cells {
         cut(
             painter,
-            left,
+            span.start,
             rect.center().y,
-            inner.right() - left,
+            span.end - span.start,
             text,
             egui::TextFormat::simple(font, ink),
         );
@@ -341,5 +341,32 @@ mod tests {
             "an empty note reads as the state's word"
         );
         assert!(painted.contains(&"baked".to_string()));
+    }
+
+    #[test]
+    fn a_long_key_and_value_are_cut_before_the_next_column() {
+        let long = "a key or value far wider than its column on a narrow page";
+        let rows = [Fact {
+            key: long,
+            value: long.to_string(),
+            note: long,
+        }];
+        let output = testing::run(
+            &context(),
+            testing::screen(egui::vec2(400.0, 200.0), Vec::new()),
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| facts(ui, &rows));
+            },
+        );
+        let cells = testing::painted(&output);
+        assert_eq!(cells.len(), 3, "{cells:?}");
+        for pair in cells.windows(2) {
+            assert!(
+                pair[0].rect.right() < pair[1].rect.left(),
+                "{:?} runs into {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
     }
 }
