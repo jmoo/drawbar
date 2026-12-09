@@ -1338,8 +1338,10 @@ impl eframe::App for DrawbarApp {
             &mut self.log,
         ) {
             // The folder is the session: it opens as its tab, on its first WAV, and the
-            // browser goes to it.
-            self.browser.go_to_folder(folder);
+            // browser, where it is open, goes to it.
+            if self.shell.browser_open {
+                self.browser.go_to_folder(folder);
+            }
             let first = (self.browser.folders.path_of(folder)).and_then(|dir| {
                 crate::sessions::first_in(dir, &self.workspace, &self.browser.sessions)
             });
