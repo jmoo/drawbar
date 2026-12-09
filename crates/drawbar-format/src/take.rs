@@ -72,8 +72,9 @@ pub(crate) fn each<T: Send>(n: usize, job: impl Fn(usize) -> T + Sync) -> Vec<T>
     each_on(MOST_THREADS, n, job)
 }
 
-/// `job` of each of `0..n`, in order, on at most `most` threads, and one after another in
-/// the browser or inside another such job, so threads never multiply.
+/// `job` of each of `0..n`, in order, on at most `most` threads. They run one after
+/// another in the browser and inside a job that another call runs on a thread of its own,
+/// so threads never multiply.
 pub fn each_on<T: Send>(most: usize, n: usize, job: impl Fn(usize) -> T + Sync) -> Vec<T> {
     #[cfg(target_arch = "wasm32")]
     let _ = most;
@@ -149,7 +150,6 @@ mod tests {
         assert_eq!(super::at_once(usize::MAX, u32::MAX), 1);
     }
 
-    /// A header may state any rate: 134_217_728 Hz overflowed a 32-bit count.
     #[test]
     fn any_rate_a_header_states_counts_its_hum_blocks() {
         for rate in [134_217_728, u32::MAX] {
