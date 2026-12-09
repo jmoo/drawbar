@@ -632,8 +632,12 @@ impl Resolver<'_> {
         let rebased = |path: &RelPath| path.rebase(from, to).expect("the file is under the tree");
         let under = self.empty.range(from.clone()..);
         let under = under.take_while(|dir| dir.as_str().starts_with(from.as_str()));
+        // A directory now where a listed file was is left to that file's own check.
+        let listed = |dir: &RelPath| {
+            std::iter::successors(Some(dir.clone()), RelPath::parent).any(|at| files.contains(&at))
+        };
         let empty: Vec<&RelPath> = under
-            .filter(|dir| dir.starts_with(from) && *dir != from)
+            .filter(|dir| dir.starts_with(from) && *dir != from && !listed(dir))
             .collect();
         if rename_dir {
             self.step(EffectStep::Rename {
