@@ -249,8 +249,6 @@ pub enum Act {
     ShowProblems,
     /// Copy the whole activity log to the clipboard.
     CopyLog,
-    /// Ask the window to close. Never reached on the web, where the tab is the window.
-    Quit,
     /// Pick a folder to open as the library.
     PickLibrary,
     /// Open this library in place of the one open now. The app runs it, not [`apply`],
@@ -387,7 +385,6 @@ impl Act {
             | Act::ToggleLog
             | Act::ShowProblems
             | Act::CopyLog
-            | Act::Quit
             | Act::PickLibrary
             | Act::OpenLibrary(_)
             | Act::OpenLibraryDiscarding(_)
@@ -841,9 +838,6 @@ pub fn apply(
                 shell.log_problems = true;
             }
             Act::CopyLog => workspace.ctx().copy_text(log.transcript()),
-            Act::Quit => workspace
-                .ctx()
-                .send_viewport_cmd(eframe::egui::ViewportCommand::Close),
             Act::Refused(why) => log.say(why),
             // The app takes these before the browser's acts run.
             Act::PickLibrary

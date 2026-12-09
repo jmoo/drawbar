@@ -503,25 +503,25 @@ fn typing(ctx: &egui::Context) -> bool {
     focused.is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some())
 }
 
-/// The commands a window too small for drawbar still runs.
-pub(crate) fn zooms(command: Command) -> bool {
-    matches!(command, Command::Zoom(_))
+/// The commands a window too small for drawbar still runs, and a modal leaves working:
+/// they act on no part of the window.
+pub(crate) fn zooms_or_quits(command: Command) -> bool {
+    matches!(command, Command::Zoom(_) | Command::Quit)
 }
 
 impl DrawbarApp {
     /// What a key or the Mac's menu bar may do with `command` now: its [`Self::offer`],
-    /// disabled behind a modal unless it quits or zooms, which act on no part of the
-    /// window the modal covers.
+    /// disabled behind a modal unless [`zooms_or_quits`] admits it.
     pub(crate) fn offer_now(&self, ctx: &egui::Context, command: Command) -> Option<Offer> {
         let mut offer = self.offer(command)?;
-        let over = matches!(command, Command::Quit | Command::Zoom(_));
-        offer.enabled &= over || !covered(ctx);
+        offer.enabled &= zooms_or_quits(command) || !covered(ctx);
         offer.enabled &= !(undoes(command) && typing(ctx));
         Some(offer)
     }
 
     /// What the Mac's menu bar offers for `command` now: its [`Self::offer_now`],
     /// disabled where `admit` would drop its pick.
+    #[cfg(any(target_os = "macos", test))]
     pub(crate) fn offer_admitted(
         &self,
         ctx: &egui::Context,
@@ -810,7 +810,7 @@ impl DrawbarApp {
             Command::Revert => acts.extend(active.map(Act::Revert)),
             Command::Export => acts.extend(self.exports()),
             Command::CloseTab => acts.push(Act::CloseTab),
-            Command::Quit => acts.push(Act::Quit),
+            Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Command::Keyboard => acts.push(Act::ShowTab(Spot::Keyboard)),
             Command::Document => acts.extend(
                 self.tabs
@@ -1354,18 +1354,30 @@ mod tests {
     }
 
     #[test]
-    fn a_window_too_small_offers_its_zoom_and_disables_the_rest() {
+    fn a_window_too_small_offers_its_zoom_and_quit_and_disables_the_rest() {
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-        let app = DrawbarApp::with_library(&cc, None);
-        let gated = |command| shown(app.offer_admitted(&ctx, command, zooms));
+        let mut app = DrawbarApp::with_library(&cc, None);
+        app.zoom = crate::zoom::Zoom::read("150");
+        app.room = crate::zoom::Room {
+            native: 2.0,
+            screen: egui::vec2(800.0, 500.0),
+        };
+        let gated = |command| shown(app.offer_admitted(&ctx, command, zooms_or_quits));
         let now = |command| shown(app.offer_now(&ctx, command));
+        let enabled = |offer: Option<(String, bool, Option<bool>)>| offer.map(|(_, on, _)| on);
 
-        assert_eq!(now(Command::Guide).map(|(_, on, _)| on), Some(true));
-        assert_eq!(gated(Command::Guide).map(|(_, on, _)| on), Some(false));
-        for step in [Step::In, Step::Out, Step::Reset] {
-            let zoom = Command::Zoom(step);
-            assert_eq!(gated(zoom), now(zoom), "{step:?}");
+        let offered = [Command::Zoom(Step::Out), Command::Zoom(Step::Reset)];
+        for command in offered.into_iter().chain([Command::Guide, Command::Quit]) {
+            assert_eq!(enabled(now(command)), Some(true), "{command:?} with room");
+        }
+        assert_eq!(enabled(gated(Command::Guide)), Some(false));
+        for command in [Step::In, Step::Out, Step::Reset]
+            .map(Command::Zoom)
+            .into_iter()
+            .chain([Command::Quit])
+        {
+            assert_eq!(gated(command), now(command), "{command:?}");
         }
     }
 

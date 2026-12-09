@@ -427,24 +427,24 @@ impl DrawbarApp {
     /// at this zoom.
     ///
     /// Only the notice and the window's frame draw, so no input reaches a shell with no
-    /// room to lay out, and its state is untouched. The zoom alone still answers its keys
-    /// and menu items.
+    /// room to lay out, and its state is untouched. Only the zoom and Quit still answer
+    /// their keys and menu items.
     fn gated(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // A press in a frame not drawn is never seen, so the gesture it began must not
         // join the one before it.
         self.timeline.close();
-        let zooms = crate::menu::zooms;
+        let admit = crate::menu::zooms_or_quits;
         let mut acts = Vec::new();
         #[cfg(target_os = "macos")]
-        self.menu_bar_picks(ctx, frame, zooms, &mut acts);
-        self.shortcuts(ctx, frame, zooms, &mut acts);
+        self.menu_bar_picks(ctx, frame, admit, &mut acts);
+        self.shortcuts(ctx, frame, admit, &mut acts);
         let smaller = self.zoom.after(crate::zoom::Step::Out, self.room).ok();
         self.frame_alone(ctx);
         if let Some(zoom) = crate::shell::too_small_notice(ctx, smaller) {
             self.pick_zoom(ctx, frame, zoom);
         }
         #[cfg(target_os = "macos")]
-        self.show_menu_bar(ctx, zooms);
+        self.show_menu_bar(ctx, admit);
     }
 
     /// Copy anything dropped on the window into the library, in the folder it was dropped
