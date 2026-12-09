@@ -288,12 +288,6 @@ pub fn placing_hit(
     loudest.filter(|_| pinned || !quiet).cloned()
 }
 
-/// The note a take of one note is placed as, whatever its pitch reads: the one it is
-/// `pinned` to, else the one `proposed` for it.
-pub fn placing_note(pinned: Option<u8>, proposed: Option<u8>) -> Option<u8> {
-    pinned.or(proposed)
-}
-
 /// Where each take of one note is placed, from what each [`struck`] and the takes'
 /// `names`: of a series, its pitch first set back on the series' line. A take `pinned`
 /// to a note is placed as that note, whatever its pitch reads. No names, no series.
@@ -328,19 +322,26 @@ pub fn as_layer(options: &PlanOptions, placed: Option<&Placed>) -> Option<PlanOp
     Some(options)
 }
 
-/// As [`as_layer`], for a take `pinned` to a note: one too `quiet` to keep is kept
-/// however quiet it stands.
+/// `options` for a take whose note the user stated, which is kept however quiet it
+/// stands.
+pub fn stated(options: &PlanOptions) -> PlanOptions {
+    PlanOptions {
+        min_snr_db: 0.0,
+        ..options.clone()
+    }
+}
+
+/// As [`as_layer`], and [`stated`] where the take is `pinned` to its note.
 pub fn layer_options(
     options: &PlanOptions,
     placed: Option<&Placed>,
     pinned: bool,
-    quiet: bool,
 ) -> Option<PlanOptions> {
-    let mut options = as_layer(options, placed)?;
-    if pinned && quiet {
-        options.min_snr_db = 0.0;
-    }
-    Some(options)
+    let options = as_layer(options, placed)?;
+    Some(match pinned {
+        true => stated(&options),
+        false => options,
+    })
 }
 
 /// The loudest of `plan`'s hits, which is a one-note take's note, a hit with no pitch
@@ -554,37 +555,22 @@ mod tests {
     }
 
     #[test]
-    fn a_pinned_note_places_a_take_over_the_note_proposed_for_it() {
-        assert_eq!(placing_note(Some(62), Some(60)), Some(62));
-        assert_eq!(placing_note(None, Some(60)), Some(60));
-        assert_eq!(placing_note(None, None), None);
-    }
-
-    #[test]
-    fn only_a_pinned_take_too_quiet_to_keep_is_planned_as_its_layer_however_quiet() {
+    fn a_pinned_take_is_planned_as_its_layer_however_quiet() {
         let options = PlanOptions::new(Vec::new(), None);
         let placed = Placed::Layer {
             note: 60,
             layer: 1,
             of: 2,
         };
-        let limit = |pinned, quiet| {
-            layer_options(&options, Some(&placed), pinned, quiet).map(|o| o.min_snr_db)
-        };
-        assert_eq!(limit(true, true), Some(0.0));
-        for (pinned, quiet) in [(false, true), (true, false), (false, false)] {
-            assert_eq!(
-                limit(pinned, quiet),
-                Some(options.min_snr_db),
-                "{pinned} {quiet}"
-            );
-        }
-        let laid = layer_options(&options, Some(&placed), false, false).unwrap();
+        let limit = |pinned| layer_options(&options, Some(&placed), pinned).map(|o| o.min_snr_db);
+        assert_eq!(limit(true), Some(0.0));
+        assert_eq!(limit(false), Some(options.min_snr_db));
+        let laid = layer_options(&options, Some(&placed), false).unwrap();
         assert_eq!(
             (laid.notes, laid.set),
             (vec![60], Some(SetLayer { layer: 1, of: 2 }))
         );
-        assert_eq!(layer_options(&options, None, true, true), None);
+        assert_eq!(layer_options(&options, None, true), None);
     }
 
     #[test]

@@ -282,7 +282,7 @@ impl Setup {
         };
         let place = |pins: &[Option<u8>]| {
             let notes: Vec<Option<u8>> = (pins.iter().zip(&proposed))
-                .map(|(pin, named)| set::placing_note(*pin, *named))
+                .map(|(pin, named)| pin.or(*named))
                 .collect();
             set::place_notes(struck(pins), &names, &notes, &options)
         };
@@ -302,9 +302,9 @@ impl Setup {
                 continue;
             };
             found.rows[at] = placed_row(now, struck[at].as_ref(), &self.files);
-            let (pinned, quiet) = (self.pins[at].is_some(), known.quiet.is_some());
+            let pinned = self.pins[at].is_some();
             if let (Placed::Layer { note, layer, of }, Some(layered)) =
-                (now, set::layer_options(&options, Some(now), pinned, quiet))
+                (now, set::layer_options(&options, Some(now), pinned))
             {
                 let (path, bytes) = &self.files[at];
                 let bytes = wire::Handed::new(bytes.clone());
@@ -1325,7 +1325,7 @@ fn one_each(
         .map(|(at, known)| known.as_ref().ok()?.struck(pin(at).is_some()))
         .collect();
     let notes: Vec<Option<u8>> = (proposed(files).into_iter().enumerate())
-        .map(|(at, named)| set::placing_note(pin(at), named))
+        .map(|(at, named)| pin(at).or(named))
         .collect();
     let names: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
     let placed = set::place_notes(struck.clone(), &names, &notes, &options);
@@ -1334,8 +1334,7 @@ fn one_each(
         let Some(Placed::Layer { note, layer, of }) = placed[at] else {
             return None;
         };
-        let (pinned, quiet) = (pin(at).is_some(), known.quiet.is_some());
-        let options = set::layer_options(&options, placed[at].as_ref(), pinned, quiet)?;
+        let options = set::layer_options(&options, placed[at].as_ref(), pin(at).is_some())?;
         let same =
             |was: &&KnownLayer| was.placed == (note, layer, of) && was.limit == options.min_snr_db;
         if let Some(was) = known.layer.as_ref().filter(same) {

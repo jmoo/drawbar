@@ -320,10 +320,10 @@ impl Work for DetectEach {
             let (mono, rate) = wav::read(bytes)
                 .map(|audio| (plan::mono(&audio), audio.rate))
                 .map_err(|e| e.to_string())?;
-            let mut options = step.options(&base);
-            if *marked {
-                options.min_snr_db = 0.0;
-            }
+            let options = match marked {
+                true => set::stated(&step.options(&base)),
+                false => step.options(&base),
+            };
             let plan = plan::plan(&mono, rate, &options);
             Ok(Each::of(&plan, *step))
         })
