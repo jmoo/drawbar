@@ -201,6 +201,9 @@ pub const PANEL: Panel = Panel {
                 "synth.kb_zone",
                 "synth.octave_shift",
                 "synth.sustain_pedal_enabled",
+                "synth.level_on_wheel_enabled",
+                "synth.pitch_stick_enabled",
+                "synth.pitch_bend_range",
                 "synth_data.voice_mode",
                 "synth_data.glide",
                 "synth_data.unison",
@@ -323,7 +326,7 @@ pub const PANEL: Panel = Panel {
                 "Source & drive",
                 switched_on!("global.rotary_enabled"),
                 "global.",
-                ["rotary_source", "rotary_drive"]
+                ["rotary_source", "rotary_speed", "rotary_drive"]
             )],
         },
     ],

@@ -33,7 +33,10 @@ pub struct Global {
     // Confirmed on hardware.
     #[bits(36..=36)]
     pub rotary_enabled: bool,
-    // Confirmed on hardware. The two bits before it are unexplained and may belong to it.
+    // Confirmed on hardware by comparing stored programs: 0 stop, 1 slow, 2 fast.
+    #[bits(40..=41)]
+    pub rotary_speed: RangedU8<2>,
+    // Confirmed on hardware.
     #[bits(42..=43)]
     pub rotary_source: RangedU8<2>,
     // Confirmed on hardware.
@@ -101,12 +104,12 @@ mod tests {
         let mut raw = [0xffu8; 33];
         raw[3] = 0b10_111_100;
         raw[4] = 0b10_111111;
-        raw[5] = 0b11_10_0000;
+        raw[5] = 0b10_10_0000;
         raw[6] = 0b000_11111;
         let mut global = Global::try_from(raw).unwrap();
         assert_eq!(global.rotary_drive, 0);
         global.rotary_drive = Level::try_from(64).unwrap();
-        raw[5] = 0b11_10_1000;
+        raw[5] = 0b10_10_1000;
         assert_eq!(<[u8; 33]>::from(&global), raw);
     }
 }

@@ -13,6 +13,10 @@ pub struct SynthHeader {
     // Confirmed on hardware.
     #[bits(9..=15)]
     pub level: Level,
+    // The wheel controls the synth's level. Confirmed on hardware by comparing stored
+    // programs.
+    #[bits(17..=17)]
+    pub level_on_wheel_enabled: bool,
     // Inferred from specimens; not confirmed on hardware.
     #[bits(18..=19)]
     pub kb_zone: Selector<2>,
@@ -22,6 +26,14 @@ pub struct SynthHeader {
     // Confirmed on hardware.
     #[bits(24..=24)]
     pub sustain_pedal_enabled: bool,
+    // Confirmed on hardware by comparing stored programs.
+    #[bits(25..=25)]
+    pub pitch_stick_enabled: bool,
+    /// The position in the panel's list of ten ranges, counting from 0. Confirmed on
+    /// hardware at positions 1 and 7 by comparing stored programs; the other positions are
+    /// inferred from the list's order.
+    #[bits(26..=29)]
+    pub pitch_bend_range: RangedU8<9>,
 }
 
 /// The synth's 67-byte data chunk.
@@ -187,7 +199,29 @@ mod tests {
     #[test]
     fn the_sustain_pedal_switch_is_the_top_bit_of_the_fourth_byte() {
         assert!(header(|raw| raw[3] = 0x80).sustain_pedal_enabled);
-        assert!(!header(|raw| raw[3] = 0x7f).sustain_pedal_enabled);
+        assert!(!header(|raw| raw[3] = 0x00).sustain_pedal_enabled);
+    }
+
+    #[test]
+    fn the_pitch_stick_switch_and_bend_range_follow_the_sustain_switch() {
+        let synth = header(|raw| raw[3] = 0b0_1_0111_00);
+        assert!(synth.pitch_stick_enabled);
+        assert_eq!(synth.pitch_bend_range, 7);
+        assert!(!header(|raw| raw[3] = 0b0_0_0001_00).pitch_stick_enabled);
+    }
+
+    #[test]
+    fn a_bend_range_past_the_tenth_position_is_refused() {
+        let mut raw = [0u8; 17];
+        raw[0] = 0x10;
+        raw[3] = 0b0_0_1010_00;
+        assert!(SynthHeader::try_from(raw).is_err());
+    }
+
+    #[test]
+    fn the_wheel_switch_sits_before_the_zone() {
+        assert!(header(|raw| raw[2] = 0b0_1_00_0000).level_on_wheel_enabled);
+        assert!(!header(|raw| raw[2] = 0b0_0_11_0000).level_on_wheel_enabled);
     }
 
     #[test]

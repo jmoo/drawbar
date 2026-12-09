@@ -11,7 +11,9 @@
 //! `Confirmed on hardware`. A capture shows which bits a control owns and the raw value
 //! it stores, not what the panel displays, so values are raw and a selector's positions
 //! are numbers. Fields no capture reached are placed from files exported by the vendor's
-//! librarian and say so. Bits no field claims survive a re-encode unchanged.
+//! librarian and say so. A few were placed on OS 1.40 by storing a program at each panel
+//! setting and comparing the files; they say that too. Bits no field claims survive a
+//! re-encode unchanged.
 
 use crate::bits::Packed;
 use crate::error::ParseError;
@@ -55,7 +57,9 @@ pub struct TwosComplement<const BITS: u32, const UNIT: u8, const MIN: i8, const 
     inner: i8,
 }
 
-/// An octave shift. A controller's ends store -6 and +6.
+/// An octave shift. A controller's ends store -6 and +6, which is further than the panel
+/// reaches: it offers one octave either way for the organ and piano and two for the
+/// synth, and more only inside a split.
 pub type OctaveShift = TwosComplement<4, { Unit::Octaves.code() }, -6, 6>;
 
 impl<const BITS: u32, const UNIT: u8, const MIN: i8, const MAX: i8>

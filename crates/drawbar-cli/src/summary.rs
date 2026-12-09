@@ -1289,6 +1289,19 @@ fn ne7_synth(ui: &Ui, p: &ne7::Program) -> Vec<String> {
         field(
             ui,
             4,
+            "pitch stick",
+            format!(
+                "{}  {} {:?}  {} {}",
+                yn(p.synth.pitch_stick_enabled),
+                ui.dim("bend range"),
+                p.synth.pitch_bend_range,
+                ui.dim("level on wheel"),
+                yn(p.synth.level_on_wheel_enabled),
+            ),
+        ),
+        field(
+            ui,
+            4,
             "sample",
             format!(
                 "{} {:?}  {} {}",
@@ -1425,9 +1438,11 @@ fn ne7_effects(ui: &Ui, p: &ne7::Program) -> Vec<String> {
         "rotary",
         if g.rotary_enabled {
             format!(
-                "{} {:?}  {} {:?}",
+                "{} {:?}  {} {:?}  {} {:?}",
                 ui.dim("source"),
                 g.rotary_source,
+                ui.dim("speed"),
+                g.rotary_speed,
                 ui.dim("drive"),
                 g.rotary_drive,
             )
