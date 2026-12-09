@@ -715,7 +715,7 @@ fn loud(
         Tone::Blocked => (warn(&visuals), warn(&visuals), visuals.text_color()),
         Tone::Idle => (visuals.widgets.noninteractive.bg_stroke.color, quiet, quiet),
     };
-    let clicked = pill(
+    let drawn = pill(
         ui,
         Pill {
             glyph: Some((loud.glyph, LOUD, mark)),
@@ -728,9 +728,11 @@ fn loud(
             height: CONTROL,
             live: loud.tone == Tone::Ready,
         },
-    )
-    .on_hover_text(&loud.hint)
-    .clicked();
+    );
+    let clicked = drawn.clicked();
+    if !loud.hint.is_empty() {
+        drawn.on_hover_text(&loud.hint);
+    }
     match (clicked, loud.click) {
         (true, Click::Pick) => act.pick = true,
         (true, Click::Save) => act.save = true,
@@ -2005,6 +2007,57 @@ mod tests {
         let held = action(workspace.get(id).unwrap(), &device.state).unwrap();
         assert_eq!(held.tone, Tone::Ready, "{}", held.hint);
         assert_eq!(held.click, Click::Sync);
+    }
+
+    /// The loud action of `id`, labeled `label`, hovered, and what the next frame painted:
+    /// its words, and whether a tooltip was open.
+    fn hovered_loud(workspace: &Workspace, id: u64, label: &str) -> (Vec<String>, bool) {
+        let ctx = testing::context();
+        ctx.style_mut(|style| style.interaction.tooltip_delay = 0.0);
+        let device = crate::device::Device::new(egui::Context::default());
+        let queue = Queue::default();
+        let facts = facts(&device.state, &queue);
+        let entity = workspace.get(id).unwrap();
+        let frame = |events: Vec<egui::Event>, time: f64| {
+            let input = egui::RawInput {
+                time: Some(time),
+                ..testing::screen(egui::vec2(600.0, 200.0), events)
+            };
+            testing::run(&ctx, input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    loud(ui, entity, &facts, Stage::Full, &mut Clicked::default());
+                });
+            })
+        };
+        let at = testing::where_(&testing::painted(&frame(Vec::new(), 0.0)), label).center();
+        frame(vec![egui::Event::PointerMoved(at)], 1.0);
+        let output = frame(Vec::new(), 2.0);
+        let tooltip = ctx.memory(|memory| {
+            memory
+                .areas()
+                .visible_layer_ids()
+                .iter()
+                .any(|layer| layer.order == egui::Order::Tooltip)
+        });
+        (testing::words(&output), tooltip)
+    }
+
+    #[test]
+    fn hovering_save_shows_no_tooltip() {
+        let (mut workspace, mut log) = workspace();
+        let id = workspace.create(Fresh::Program, &mut log).unwrap();
+
+        let (said, tooltip) = hovered_loud(&workspace, id, SEND_TO);
+        let hint = "no keyboard attached, so there is nothing to send to";
+        assert!(said.iter().any(|word| word == hint), "{said:?}");
+        assert!(tooltip, "an action with a hint shows it");
+
+        let mut edited = workspace.get(id).unwrap().bytes.to_vec();
+        *edited.last_mut().expect("a byte to move") ^= 0xff;
+        workspace.replace_bytes(id, edited, crate::workspace::Cause::User, &mut log);
+        let (said, tooltip) = hovered_loud(&workspace, id, "Save");
+        assert!(said.iter().any(|word| word == "Save"), "{said:?}");
+        assert!(!tooltip, "Save has no hint, so no tooltip opens: {said:?}");
     }
 
     #[test]
