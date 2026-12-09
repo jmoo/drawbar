@@ -50,8 +50,9 @@ drawbar-cli piano split grand.npno --at C4 -o halves/
 
 Use `drawbar-cli piano edit` to rename, retune or remap. For example,
 `drawbar-cli piano edit grand.npno --name "My Grand" --tune C4=-2c -o tuned.npno`
-lowers middle C by about two cents. For a remap such as `--map C8=C7`, choose
-a destination root that the library actually contains. These edits, trimming
+lowers middle C by about two cents. For a remap such as `--map C7=C8`, choose
+a root the library contains. A key may play a root above it, or one at most a
+semitone below it. These edits, trimming
 and splitting preserve the retained audio. Use `drawbar-cli piano verify` with
 the resulting filename to check the file.
 

@@ -414,7 +414,7 @@ const BAND_KEYS: u8 = 2;
 ///
 /// An edge with nowhere to land, because the row or its neighbor is already down to
 /// [`Room::fewest`] keys, leaves every bound unchanged instead of stepping onto the next
-/// row.
+/// row. No row's top is dragged past `reach` of that row.
 fn dragged(
     bounds: &[(u8, u8)],
     span: Span,
@@ -422,6 +422,7 @@ fn dragged(
     edge: Edge,
     note: u8,
     room: Room,
+    reach: impl Fn(usize) -> u8,
 ) -> Vec<(u8, u8)> {
     let mut next = bounds.to_vec();
     let (span_low, span_high) = span.ends();
@@ -443,6 +444,7 @@ fn dragged(
                 (Some(above), false) => next[above].0.saturating_sub(1),
                 (None, _) => span_high,
             };
+            let ceiling = ceiling.min(reach(row));
             let floor = low.saturating_add(apart);
             if floor > ceiling {
                 return next;
@@ -465,7 +467,11 @@ fn dragged(
                 (Some(below), false) => next[below].1.saturating_add(1),
                 (None, _) => span_low,
             };
-            let ceiling = top.saturating_sub(apart);
+            let ceiling = match (below, room.shared) {
+                (Some(below), true) => reach(below).saturating_add(1),
+                _ => u8::MAX,
+            };
+            let ceiling = ceiling.min(top.saturating_sub(apart));
             if floor > ceiling {
                 return next;
             }
@@ -496,7 +502,7 @@ fn clamped(
         shared: edges == Edges::TopOnly,
         fewest: BAND_KEYS,
     };
-    dragged(bounds, span, zone, edge, note, room)
+    dragged(bounds, span, zone, edge, note, room, |_| span.ends().1)
 }
 
 /// The zone lane: one band per zone, the keys between them hatched.
@@ -787,6 +793,8 @@ pub struct SizeCell {
     pub original: f32,
     /// Whether a range trim still reaches this root.
     pub in_range: bool,
+    /// The highest key a drag may route to this root.
+    pub reach: u8,
     pub hint: String,
 }
 
@@ -806,9 +814,11 @@ const TRIMMED: f32 = 0.05;
 /// The two roots on either side of a boundary share it: what one gives up the other
 /// takes, and neither is left without a key. The outer end of the lowest or highest root
 /// has no neighbor, so it covers or uncovers keys instead. `bounds` may be in any order;
-/// the neighbor is the next cell along the keyboard, not the next index.
+/// the neighbor is the next cell along the keyboard, not the next index. No cell's top
+/// passes its `reach`.
 pub fn boundary(
     bounds: &[(u8, u8)],
+    reach: &[u8],
     span: Span,
     cell: usize,
     edge: Edge,
@@ -818,7 +828,7 @@ pub fn boundary(
         shared: true,
         fewest: 1,
     };
-    dragged(bounds, span, cell, edge, note, room)
+    dragged(bounds, span, cell, edge, note, room, |cell| reach[cell])
 }
 
 /// The size lane: one cell per root, with its kept megabytes as a bar inside a dashed
@@ -923,6 +933,7 @@ pub fn size_cells(
     }
 
     let bounds: Vec<(u8, u8)> = cells.iter().map(|cell| (cell.low, cell.top)).collect();
+    let reach: Vec<u8> = cells.iter().map(|cell| cell.reach).collect();
     let (act, grabs) = drag_edges(
         ui,
         &painter,
@@ -935,7 +946,7 @@ pub fn size_cells(
             let subject = format!("root {}", cells[index].name);
             edge_hint(&subject, "key", bounds[index], edge, "")
         },
-        |index, edge, note| boundary(&bounds, span, index, edge, note),
+        |index, edge, note| boundary(&bounds, &reach, span, index, edge, note),
     );
     answered(&response, hint, act, &grabs, |at| {
         row_at(rect, span, &bounds, at.x).map(BandAct::Pick)
@@ -1831,6 +1842,7 @@ mod tests {
             kept,
             original,
             in_range: true,
+            reach: u8::MAX,
             hint: String::new(),
         }
     }
@@ -1897,22 +1909,60 @@ mod tests {
     fn a_dragged_root_boundary_moves_keys_from_one_root_to_the_next() {
         let span = Span { low: 48, high: 95 };
         let bounds = [(48, 59), (60, 71), (72, 95)];
+        let anywhere = [u8::MAX; 3];
 
-        let up = boundary(&bounds, span, 1, Edge::Top, 77);
+        let up = boundary(&bounds, &anywhere, span, 1, Edge::Top, 77);
         assert_eq!((up[1], up[2]), ((60, 77), (78, 95)));
         assert_eq!(up[0], bounds[0], "and the root below is left alone");
 
-        let down = boundary(&bounds, span, 1, Edge::Low, 55);
+        let down = boundary(&bounds, &anywhere, span, 1, Edge::Low, 55);
         assert_eq!((down[0], down[1]), ((48, 54), (55, 71)));
 
         // Neither root may be left without a key.
-        assert_eq!(boundary(&bounds, span, 1, Edge::Top, 127)[2], (95, 95));
-        assert_eq!(boundary(&bounds, span, 1, Edge::Low, 0)[0], (48, 48));
-        assert_eq!(boundary(&bounds, span, 1, Edge::Low, 127)[1], (71, 71));
+        assert_eq!(
+            boundary(&bounds, &anywhere, span, 1, Edge::Top, 127)[2],
+            (95, 95)
+        );
+        assert_eq!(
+            boundary(&bounds, &anywhere, span, 1, Edge::Low, 0)[0],
+            (48, 48)
+        );
+        assert_eq!(
+            boundary(&bounds, &anywhere, span, 1, Edge::Low, 127)[1],
+            (71, 71)
+        );
 
         // The outer ends have no root to share with: they cover and uncover keys.
-        assert_eq!(boundary(&bounds, span, 0, Edge::Low, 48), bounds);
-        assert_eq!(boundary(&bounds, span, 2, Edge::Top, 90)[2], (72, 90));
+        assert_eq!(boundary(&bounds, &anywhere, span, 0, Edge::Low, 48), bounds);
+        assert_eq!(
+            boundary(&bounds, &anywhere, span, 2, Edge::Top, 90)[2],
+            (72, 90)
+        );
+    }
+
+    #[test]
+    fn a_dragged_root_boundary_stops_at_the_reach_of_the_root_taking_the_keys() {
+        let span = Span { low: 48, high: 95 };
+        let bounds = [(48, 59), (60, 71), (72, 95)];
+        let reach = [59, 73, 95];
+
+        assert_eq!(
+            boundary(&bounds, &reach, span, 1, Edge::Top, 77)[1],
+            (60, 73)
+        );
+        assert_eq!(
+            boundary(&bounds, &reach, span, 2, Edge::Low, 80)[1],
+            (60, 73)
+        );
+        assert_eq!(
+            boundary(&bounds, &reach, span, 1, Edge::Low, 50)[1],
+            (50, 71)
+        );
+        assert_eq!(
+            boundary(&bounds, &reach, span, 0, Edge::Top, 70),
+            bounds,
+            "a root already at its reach takes no key above it"
+        );
     }
 
     fn vel_blocks(of: &[(u8, u8, (u8, u8))]) -> Vec<VelBlock> {

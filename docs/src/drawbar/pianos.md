@@ -49,7 +49,7 @@ The velocity ranges shown assume the program's **KBD Touch** is at 0.
 
 | Section | What it changes |
 |---|---|
-| **Key map** | Drag the boundary between two roots to give keys to the neighbor. Drag the outer edges to change the range. |
+| **Key map** | Drag the boundary between two roots to give keys to the neighbor. Drag the outer edges to change the range. A drag gives no root a key more than a semitone above it. |
 | **Playback** | **Instrument gain** sets the overall level. **Keys ring on above** sets the highest key that is damped when you let go. **Kind** changes where the keyboard files the piano. |
 | **Roots** | Open a row to adjust a recording's level or drop that root. |
 | **Per key** | Fine-tune one key, or draw a tuning change across several. |

@@ -82,6 +82,9 @@ pub const NOTES: usize = 128;
 /// A key map entry for a note the library does not cover.
 pub const UNCOVERED: u8 = 0xff;
 
+/// The most semitones a key may sit above the root it plays; see [`Library::set_key_root`].
+pub const MOST_ABOVE_ROOT: u8 = 1;
+
 /// The stream versions the prefix offsets are validated against. A body with another
 /// version still reads and writes unchanged, but its fields are refused, since the
 /// offsets may not hold them.
@@ -1233,10 +1236,16 @@ impl<'a> Library<'a> {
     /// Route `key` to `root`, or to nothing when `root` is `None`.
     ///
     /// A root the directory does not record is refused: the instrument would have
-    /// no stroke to play.
+    /// no stroke to play. So is a key more than [`MOST_ABOVE_ROOT`] semitones above
+    /// its root. A map that already holds one still reads and writes unchanged.
     ///
-    /// That the instrument follows a rewritten map, with a key routed to another root
-    /// or to nothing: Inferred from specimens; not confirmed on hardware.
+    /// That the instrument follows a rewritten map: Confirmed on hardware. An Electro 5
+    /// played keys routed one semitone above their root, and 6 and 12 below it. A key
+    /// routed two above was silent, and the instrument stopped answering USB until it
+    /// was power cycled. No other model, and no distance past two, was tried.
+    ///
+    /// That a key routed to nothing is silent: Inferred from specimens; not confirmed
+    /// on hardware.
     pub fn set_key_root(&mut self, key: u8, root: Option<u8>) -> Result<(), Error> {
         let key = midi_key("key", key)?;
         if let Some(root) = root {
@@ -1245,6 +1254,13 @@ impl<'a> Library<'a> {
                 return Err(ParseError::OutOfBounds {
                     value: format!("root {root}"),
                     bound: "a root the directory records".into(),
+                }
+                .into());
+            }
+            if key > usize::from(root + MOST_ABOVE_ROOT) {
+                return Err(ParseError::OutOfBounds {
+                    value: format!("key {key}"),
+                    bound: format!("the keys at most {MOST_ABOVE_ROOT} semitone above root {root}"),
                 }
                 .into());
             }
@@ -2031,6 +2047,52 @@ mod tests {
         library.set_key_root(64, None).unwrap();
         assert_eq!(library.keys_for(72), [72]);
         assert_eq!(library.key_root(64).unwrap(), None);
+    }
+
+    #[test]
+    fn a_key_more_than_a_semitone_above_its_root_is_refused() {
+        let piano = Build::new().piano();
+        let mut library = piano.library().unwrap();
+        library.set_key_root(60, Some(60)).unwrap();
+        library.set_key_root(61, Some(60)).unwrap();
+        library.set_key_root(40, Some(72)).unwrap();
+        assert_eq!(library.keys_for(60), [60, 61]);
+        assert_eq!(library.keys_for(72), [40, 72]);
+
+        let before = library.to_body().unwrap();
+        let refused = library.set_key_root(62, Some(60)).unwrap_err().to_string();
+        assert!(refused.contains("key 62"), "{refused}");
+        assert!(library.set_key_root(127, Some(72)).is_err());
+        assert_eq!(
+            library.to_body().unwrap(),
+            before,
+            "a refused route changes nothing"
+        );
+
+        library.set_key_root(61, None).unwrap();
+        assert_eq!(library.key_root(61).unwrap(), None);
+    }
+
+    #[test]
+    fn a_map_already_routing_a_key_two_above_its_root_reads_writes_and_edits() {
+        let mut build = Build::new();
+        build.map.push((62, 60));
+        let bytes = build.bytes().unwrap();
+        let entity = crate::from_stream(&mut std::io::Cursor::new(&bytes)).unwrap();
+        assert_eq!(crate::to_bytes(&entity).unwrap(), bytes);
+
+        let piano = build.piano();
+        let mut library = piano.library().unwrap();
+        assert_eq!(library.key_root(62).unwrap(), Some(60));
+        let before = library.to_body().unwrap();
+        library.set_fine_tune(62, 3).unwrap();
+        library.set_key_root(72, None).unwrap();
+        assert_eq!(
+            changed(&before, &library.to_body().unwrap()),
+            [KEY_MAP_AT + 72, FINE_TUNE_AT + 62],
+            "edits beside the route write only their own bytes"
+        );
+        assert_eq!(library.key_root(62).unwrap(), Some(60));
     }
 
     #[test]
