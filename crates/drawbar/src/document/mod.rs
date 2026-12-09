@@ -2677,8 +2677,15 @@ mod tests {
             assert_eq!(shown, before, "at {width} wide the page moved");
             if output.platform_output.requested_discard() {
                 unsettled += 1;
-                let wait = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
-                assert_eq!(wait, std::time::Duration::ZERO, "at {width} wide");
+                // egui hands a pass's repaint causes over when the next pass starts.
+                open.ctx
+                    .options_mut(|options| options.max_passes = 1.try_into().unwrap());
+                open.run(Vec::new());
+                let asked = open.ctx.repaint_causes();
+                assert!(
+                    asked.iter().any(|cause| cause.file.ends_with("header.rs")),
+                    "at {width} wide: {asked:?}"
+                );
             }
         }
         assert!(
