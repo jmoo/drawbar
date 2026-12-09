@@ -1360,7 +1360,7 @@ fn state(entity: &LocalEntity, facts: &Facts<'_>) -> Option<StateLine> {
 
 /// The one loud action: Save while it is edited, else a send to a slot the user picks
 /// for a document with no link, a load of a slot that holds it, or Sync where the two
-/// differ.
+/// differ. A document whose class is not loaded live, with nothing to sync, has none.
 ///
 /// A project's is its build, which [`project::loud`] gives.
 ///

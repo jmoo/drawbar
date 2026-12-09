@@ -1036,8 +1036,8 @@ impl ObjectClass {
         !matches!(self, ObjectClass::Live | ObjectClass::Settings)
     }
 
-    /// Whether [`cmd::SELECT`] is sent for this class: false where an instrument is known
-    /// to refuse it.
+    /// Whether this class is offered for loading on the panel: false where an instrument
+    /// is reported to refuse [`cmd::SELECT`] for it.
     ///
     /// An Electro 5 loads a program. Confirmed on hardware, by the captured exchange in
     /// `tests/scripts/program/open_on_device_2-12.script`.
