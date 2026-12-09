@@ -35,9 +35,11 @@ field:
 {"path":"center_panel.transpose","value":"0","accepts":["-6","-5","-4","-3","-2","-1","0","1","2","3","4","5","6"]}
 ```
 
-`value` is spelled as `--set` takes it. `accepts` holds every value the field
-takes, and is empty where `--fields` describes the values instead of listing
-them. Errors go to stderr as plain text.
+`value` is spelled as `--set` takes it, except that `--set` trims spaces from
+both ends, so a name or file path that starts or ends with one cannot be set
+back as listed. `accepts` holds every value the field takes, and is empty where
+`--fields` describes the values instead of listing them. Errors go to stderr as
+plain text.
 
 ## Songs, samples and projects
 

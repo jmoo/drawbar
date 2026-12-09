@@ -478,7 +478,7 @@ impl Fields for ProjectEditor<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use drawbar_format::cbin::Header;
     use drawbar_format::formats::ne5;
@@ -486,7 +486,7 @@ mod tests {
     use drawbar_format::formats::nsmp::{self, encode, section, SampleV3};
     use drawbar_format::formats::nsmpproj::NewZone;
 
-    fn project() -> Project {
+    pub(crate) fn project() -> Project {
         Project::new(
             "Marimba",
             &[
@@ -563,6 +563,44 @@ mod tests {
         })
     }
 
+    #[test]
+    fn a_registry_row_prints_bits_control_its_display_and_a_long_list_as_a_range() {
+        let row = Row {
+            path: "center_panel.gain".into(),
+            value: "0x40".into(),
+            accepts: Accepts::OneOf((0..=127).map(|n: u8| n.to_string()).collect()),
+            declared: Some(Declared {
+                placement: "8..=14",
+                control: "knob 0-10".into(),
+                display: "64".into(),
+            }),
+        };
+        assert_eq!(
+            table(&Ui::piped(), &[row]),
+            [
+                "path                                     bits         control        value                        accepts",
+                "center_panel.gain                        8..=14       knob 0-10      0x40 64                      0 .. 127",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_accessor_row_prints_path_value_and_its_description() {
+        let row = Row {
+            path: "slot1".into(),
+            value: "1:1".into(),
+            accepts: "a program slot, BANK:SLOT (1:1 .. 8:50)".into(),
+            declared: None,
+        };
+        assert_eq!(
+            table(&Ui::piped(), &[row]),
+            [
+                "path                                     value                                    accepts",
+                "slot1                                    1:1                                      a program slot, BANK:SLOT (1:1 .. 8:50)",
+            ]
+        );
+    }
+
     /// A wide sample whose `map` is too short to hold a zone table.
     fn sample_with_unreadable_map() -> Sample {
         let Sample::V3(mut body) = sample_with_key_map() else {
@@ -596,7 +634,7 @@ mod tests {
     }
 
     /// An instrument of `layout`, with its `hdr` cut to `hdr_len` bytes when given.
-    fn encoded(layout: Layout, hdr_len: Option<usize>) -> Sample {
+    pub(crate) fn encoded(layout: Layout, hdr_len: Option<usize>) -> Sample {
         let mut sample = encode::instrument(
             &[0i16; encode::MIN_FRAMES],
             &encode::Options::new("Tone").layout(layout),

@@ -449,6 +449,7 @@ fn control(kind: ControlKind) -> String {
 pub(crate) mod tests {
     use super::*;
     use drawbar_format::formats::ne5;
+    use drawbar_format::formats::nsmp::codec::Layout;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// A wrong-format target points to the noun whose `edit` reads it, or to the file
@@ -712,39 +713,55 @@ pub(crate) mod tests {
         drawbar_format::from_stream(&mut std::io::Cursor::new(bytes)).unwrap()
     }
 
-    fn rows(bytes: &[u8]) -> Vec<Row> {
-        editor(&mut decode(bytes)).unwrap().rows().unwrap()
-    }
-
     /// `--fields --json` for `bytes`, parsed back.
     fn listed(bytes: &[u8]) -> Vec<Listed> {
-        let rows = rows(bytes);
+        let rows = editor(&mut decode(bytes)).unwrap().rows().unwrap();
         let json: Vec<editors::JsonRow> = rows.iter().map(editors::JsonRow::from).collect();
         serde_json::from_str(&serde_json::to_string(&json).unwrap()).unwrap()
     }
 
-    const LISTED: [ObjectClass; 3] = [
-        ObjectClass::Program,
-        ObjectClass::Settings,
-        ObjectClass::SetList,
-    ];
+    /// A file of each shape `--fields` lists: registry bodies, the set list, and the
+    /// accessor-backed bodies whose values are free text.
+    fn listable() -> Vec<(String, Vec<u8>)> {
+        let mut files: Vec<(String, Vec<u8>)> = [
+            ObjectClass::Program,
+            ObjectClass::Live,
+            ObjectClass::Settings,
+            ObjectClass::SetList,
+        ]
+        .into_iter()
+        .map(|class| (class.label(), fresh(class).unwrap()))
+        .collect();
+        for layout in [Layout::V2, Layout::V3, Layout::V4] {
+            let sample = Entity::Sample(editors::tests::encoded(layout, None));
+            let bytes = drawbar_format::to_bytes(&sample).unwrap();
+            files.push((format!("{layout:?} sample"), bytes));
+        }
+        let project = editors::tests::project().render().into_bytes();
+        files.push(("project".into(), project));
+        files
+    }
 
     #[test]
     fn every_value_fields_json_lists_sets_back_without_changing_a_byte() {
-        for class in LISTED {
-            let original = fresh(class).unwrap();
+        for (what, original) in listable() {
             let listed = listed(&original);
-            assert!(!listed.is_empty(), "{} lists no fields", class.label());
+            assert!(!listed.is_empty(), "{what} lists no fields");
             for Listed { path, value, .. } in listed {
+                let set = format!("{path}={value}");
                 let mut entity = decode(&original);
-                editor(&mut entity)
-                    .unwrap()
-                    .set(&path, &value)
-                    .unwrap_or_else(|e| panic!("{}: --set {path}={value}: {e}", class.label()));
+                let changed = editors::stage(
+                    &Ui::piped(),
+                    false,
+                    false,
+                    std::slice::from_ref(&set),
+                    editor(&mut entity).unwrap().as_mut(),
+                )
+                .unwrap_or_else(|e| panic!("{what}: --set {set}: {e}"));
+                assert_eq!(changed, Some(0), "{what}: --set {set}");
                 assert!(
                     drawbar_format::to_bytes(&entity).unwrap() == original,
-                    "{}: --set {path}={value} changed the file",
-                    class.label()
+                    "{what}: --set {set} changed the file"
                 );
             }
         }
@@ -765,20 +782,6 @@ pub(crate) mod tests {
             transpose.value,
             transpose.accepts
         );
-    }
-
-    #[test]
-    fn fields_json_and_the_table_list_the_same_paths_in_the_same_order() {
-        for class in LISTED {
-            let original = fresh(class).unwrap();
-            let json: Vec<String> = listed(&original).into_iter().map(|r| r.path).collect();
-            let table: Vec<String> = editors::table(&Ui::piped(), &rows(&original))
-                .iter()
-                .skip(1)
-                .map(|line| line.split_whitespace().next().unwrap().to_string())
-                .collect();
-            assert_eq!(json, table, "{}", class.label());
-        }
     }
 
     /// The smallest container-verified stub: enough bytes to decode, nothing to edit.
