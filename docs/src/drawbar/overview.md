@@ -28,7 +28,7 @@ right end of the top bar.
 | Menu | What you'll find there |
 |---|---|
 | **File** | New files and folders, **Import…**, **Open folder…** for a library, **Save** and **Export…** |
-| **Edit** | **Undo** and **Redo** |
+| **Edit** | **Undo**, **Redo** and **Clear selection** |
 | **View** | The **Keyboard** tab, the side panels, the **Activity log**, zoom and **Theme** |
 | **Instrument** | **Connect…** and **Sync…** |
 | **Help** | This guide, **Welcome**, **Report a problem…** and **About drawbar** |

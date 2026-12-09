@@ -33,6 +33,8 @@ pub enum Command {
     Undo,
     /// Make again the change undone last.
     Redo,
+    /// Let go of the rows picked in the library.
+    ClearSelection,
     New(Fresh),
     FromWavs(Making),
     NewFolder,
@@ -122,6 +124,7 @@ pub fn label(command: Command) -> String {
         Command::Import => IMPORT,
         Command::Undo => "Undo",
         Command::Redo => "Redo",
+        Command::ClearSelection => "Clear selection",
         Command::New(kind) if Fresh::LOOSE.contains(&kind) => kind.label(),
         Command::New(kind) => return format!("{} (.{})", kind.label(), kind.tag()),
         Command::FromWavs(making) => {
@@ -289,7 +292,7 @@ pub fn menus(platform: Platform) -> Vec<Menu> {
         },
         Menu {
             title: "Edit",
-            entries: vec![Do(C::Undo), Do(C::Redo)],
+            entries: vec![Do(C::Undo), Do(C::Redo), Rule, Do(C::ClearSelection)],
         },
         Menu {
             title: "View",
@@ -421,6 +424,11 @@ pub fn key_text(command: Command, platform: Platform, mac: bool) -> Option<Strin
     match (command, platform) {
         // Windows closes a window with its own key, which the app does not bind.
         (Command::Quit, Platform::Windows) => Some("Alt+F4".to_string()),
+        // Written, not bound: `Browser::let_go` takes Escape, after a rename or a question.
+        (Command::ClearSelection, _) => {
+            let escape = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::Escape);
+            Some(written(escape, mac))
+        }
         _ => shortcut(command, platform, mac).map(|keys| written(keys, mac)),
     }
 }
@@ -615,6 +623,10 @@ impl DrawbarApp {
                     },
                 }
             }
+            Command::ClearSelection => Offer {
+                enabled: self.browser.picked().items().next().is_some(),
+                ..plain
+            },
             Command::Save => active.map(|_| plain)?,
             Command::Export => (!self.exports().is_empty()).then_some(plain)?,
             Command::Revert => {
@@ -753,6 +765,7 @@ impl DrawbarApp {
         match command {
             Command::Import => acts.push(Act::OpenFiles),
             Command::Undo | Command::Redo => self.undoing.extend(self.aim(command)),
+            Command::ClearSelection => self.browser.unpick(),
             Command::New(_) | Command::FromWavs(_) | Command::NewFolder => {
                 acts.extend(made(command))
             }

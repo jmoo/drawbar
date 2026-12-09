@@ -2412,6 +2412,41 @@ mod tests {
         }
     }
 
+    /// Edit ▸ Clear selection lets go of the rows picked in the library, shows Escape,
+    /// which does the same, and is grayed out while nothing is picked.
+    #[test]
+    fn clear_selection_lets_go_of_the_picked_rows() {
+        use crate::menu::Command;
+        use crate::workspace::Fresh;
+
+        let screen = egui::vec2(1440.0, 1400.0);
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx, None);
+        app.platform = Platform::Web;
+        let id = app.workspace.create(Fresh::Program, &mut app.log).unwrap();
+        app.workspace.rename(id, "Africa Split.ne5p".into());
+        let painted = settled(&ctx, &mut app, screen);
+        let enabled = |app: &DrawbarApp| app.offer(Command::ClearSelection).unwrap().enabled;
+        assert!(!enabled(&app), "nothing is picked");
+
+        let row = painted.at("Africa Split").expect("the row").center();
+        let _ = frame_of(&ctx, &mut app, screen, testing::click(row));
+        assert_eq!(app.browser.picked().items().count(), 1, "the row is picked");
+        assert!(enabled(&app));
+
+        let f10 = pressed(egui::Key::F10, egui::Modifiers::NONE);
+        let _ = frame_of(&ctx, &mut app, screen, vec![f10]);
+        let painted = settled(&ctx, &mut app, screen);
+        let item = painted.at("Clear selection").expect("in the Edit menu");
+        let key = painted.at("Escape").expect("its key");
+        assert!(
+            item.y_range().intersects(key.y_range()),
+            "{item:?} and {key:?}"
+        );
+        let _ = frame_of(&ctx, &mut app, screen, testing::click(item.center()));
+        assert_eq!(app.browser.picked().items().count(), 0, "nothing is picked");
+    }
+
     /// Without WebUSB, the top bar's pill and Instrument ▸ Connect… stay where they are,
     /// grayed out, and say why.
     #[test]
