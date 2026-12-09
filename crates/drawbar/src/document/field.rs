@@ -1008,9 +1008,12 @@ fn named_caption(ui: &mut egui::Ui, path: &str, edited: bool, note: &str) {
                     .font(egui::FontId::proportional(LABEL))
                     .color(quiet),
             ));
-            if edited {
-                app::dot(ui, app::warn(ui.visuals()), DOT);
-            }
+            // The dot keeps its place while it is not lit, so an edit moves no cell.
+            let ink = match edited {
+                true => app::warn(ui.visuals()),
+                false => egui::Color32::TRANSPARENT,
+            };
+            app::dot(ui, ink, DOT);
         })
         .response;
     let hint = match note {
@@ -2392,6 +2395,22 @@ mod tests {
             1,
             "with no lens, the parameter's"
         );
+    }
+
+    #[test]
+    fn a_caption_is_as_wide_with_its_edited_dot_as_without() {
+        let width = |edited: bool| -> f32 {
+            let ctx = testing::context();
+            let mut width = 0.0;
+            testing::run(&ctx, headless(Vec::new()), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let drawn = ui.scope(|ui| named_caption(ui, "organ_a_volume", edited, ""));
+                    width = drawn.response.rect.width();
+                });
+            });
+            width
+        };
+        assert_eq!(width(true), width(false));
     }
 
     /// Enter and leaving the box both commit; Escape leaves the file as it was.
