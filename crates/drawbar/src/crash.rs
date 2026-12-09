@@ -399,6 +399,18 @@ fn fnv(text: &str) -> u64 {
     })
 }
 
+/// Keep a report of a panic at `location` in `dir`, as the hook would.
+#[cfg(test)]
+pub(crate) fn kept_at(dir: &Path, location: &str) -> PathBuf {
+    let panic = Panic {
+        message: "made".to_string(),
+        thread: "main".to_string(),
+        location: location.to_string(),
+        backtrace: String::new(),
+    };
+    keep(dir, &panic, "").expect("kept")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

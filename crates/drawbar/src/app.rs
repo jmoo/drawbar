@@ -2235,6 +2235,36 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_crash_sheet_settles_its_report_only_once_it_closes() {
+        use eframe::App as _;
+
+        let reports = crate::testing::Temp::new();
+        crate::crash::kept_at(&reports.0, "a.rs:1:1");
+        let pending = || {
+            crate::crash::Watch::at(Some(reports.0.clone()))
+                .due()
+                .is_some()
+        };
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = DrawbarApp::with_library(&cc, None);
+        app.crashes = crate::crash::Watch::at(Some(reports.0.clone()));
+        let mut window = eframe::Frame::_new_kittest();
+        let mut run = |app: &mut DrawbarApp, events| {
+            let input = crate::testing::screen(egui::vec2(1280.0, 720.0), events);
+            crate::testing::run(&ctx, input, |ctx| app.update(ctx, &mut window));
+        };
+        run(&mut app, Vec::new());
+        run(&mut app, Vec::new());
+        assert!(app.report.is_some(), "the sheet opened");
+        assert!(pending(), "still pending while it is open");
+        run(&mut app, vec![crate::testing::key(egui::Key::Escape)]);
+        assert!(app.report.is_none(), "the sheet closed");
+        assert!(!pending(), "settled once it closed");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn frame(ctx: &egui::Context, app: &mut DrawbarApp) {
         use eframe::App as _;
 
