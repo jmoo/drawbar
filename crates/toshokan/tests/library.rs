@@ -722,6 +722,7 @@ through_both!(
     an_empty_folder_a_save_made_and_a_trash_emptied_moves_with_its_folder,
     a_folder_holding_only_unlisted_entries_stays_with_them_and_is_reported,
     a_file_by_file_move_another_rolls_back_brings_back_the_empty_folders_it_removed,
+    a_folder_whose_listing_fails_moves_its_files_and_leaves_its_folders,
     files_rescanned_together_list_their_directory_once,
     a_view_says_what_changed_since_the_view_before,
     adopting_a_file_reads_no_other_file_of_its_length,
@@ -5879,6 +5880,30 @@ fn a_folder_holding_only_unlisted_entries_stays_with_them_and_is_reported<F: Fac
         "the unlisted file stays where it was"
     );
     assert_eq!(library_dirs(&folder), ["new", "old", "old/swap"]);
+    assert_eq!(moved.left, [path("old")]);
+}
+
+fn a_folder_whose_listing_fails_moves_its_files_and_leaves_its_folders<F: Facade>() {
+    let file_by_file = Capabilities {
+        rename_dir: false,
+        ..FOLDER.get()
+    };
+    let folder = MemDisk::with_capabilities(file_by_file, Capabilities::ALL);
+    let clock = TestClock::at(1_000);
+    put(&folder, "old/a.wav", b"a");
+    make_dirs(&folder, &["old/empty"]);
+    let probe = Probe::new(&machine(&folder));
+    let (mut a, _) = F::open(probe.clone(), env("a", 1, &clock)).unwrap();
+    a.rescan().unwrap();
+    fail(
+        &probe,
+        |io| matches!(io, Io::List { dir, .. } if dir.as_str() == "old/empty"),
+    );
+    let moved = a.commit("Rename", |i| i.move_tree(&path("old"), &path("new")));
+    heal(&probe);
+    let moved = moved.unwrap();
+    assert_eq!(read(&folder, "new/a.wav").as_deref(), Some(&b"a"[..]));
+    assert_eq!(library_dirs(&folder), ["new", "old", "old/empty"]);
     assert_eq!(moved.left, [path("old")]);
 }
 

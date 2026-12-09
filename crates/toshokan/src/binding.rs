@@ -631,7 +631,7 @@ fn walk<'a>(layout: Rc<Layout>, dir: RelPath, scan: Scan) -> flow::Fallible<'a, 
 /// The directories at any depth under each of `trees` that hold nothing, as
 /// listing them now finds them; none under a tree a listing of which fails. An
 /// entry the layout does not hold counts as something. Requests only
-/// [`crate::Io::ListStat`], one per directory.
+/// [`crate::Io::List`], one per directory.
 pub(crate) fn empty_dirs<'a>(
     layout: &Layout,
     trees: Vec<RelPath>,
@@ -653,14 +653,16 @@ pub(crate) fn empty_dirs<'a>(
 
 /// Whether `dir` holds anything, and the directories under it that hold nothing.
 fn holding<'a>(layout: Rc<Layout>, dir: RelPath) -> flow::Fallible<'a, (bool, Vec<RelPath>)> {
-    flow::list_stat(Root::Folder, &dir).and_then(move |entries| {
+    flow::list(Root::Folder, &dir).and_then(move |entries| {
         let found = (false, Vec::new());
         fold(
             entries.into_iter(),
             found,
-            move |(held, mut empty), (name, meta)| {
-                let path = dir.join(&name).expect("a listed name is one component");
-                match meta.kind {
+            move |(held, mut empty), entry| {
+                let path = dir
+                    .join(&entry.name)
+                    .expect("a listed name is one component");
+                match entry.kind {
                     _ if !layout.holds(&path) => ok((true, empty)),
                     Kind::File => ok((true, empty)),
                     Kind::Directory => {
