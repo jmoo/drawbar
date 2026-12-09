@@ -943,6 +943,15 @@ impl DrawbarApp {
         self.browser.folders.libraries = self.recent.offered(default.as_deref(), open.as_deref());
     }
 
+    /// Whether the recent libraries hold one [`Self::forget_recent`] would forget.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn recent_to_forget(&self) -> bool {
+        let default = crate::store::default_root();
+        let open = self.store.as_ref().map(|store| store.root().to_path_buf());
+        self.recent
+            .holds_others(open.as_deref(), default.as_deref())
+    }
+
     /// Forget every recent library but the open one. Each folder stays where it is.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn forget_recent(&mut self) {
@@ -2225,15 +2234,18 @@ mod tests {
     }
 
     /// Open recent ▸ Clear forgets every recent library but the open one, and leaves each
-    /// folder where it is.
+    /// folder where it is. It is offered only while there is one to forget.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn clearing_open_recent_forgets_all_but_the_open_library() {
         use crate::menu::Command;
 
         let (root, elsewhere) = (crate::testing::Temp::new(), crate::testing::Temp::new());
-        let (_ctx, mut app) = opened_over(&root);
+        let (ctx, mut app) = opened_over(&root);
         let open = app.store.as_ref().expect("a library").root().to_path_buf();
+        let offered = |app: &DrawbarApp| app.offer(Command::ForgetRecent).is_some();
+        assert!(!offered(&app), "the open library is all there is to keep");
+
         app.recent.opened(&elsewhere.0);
         app.opened();
         let listed = |app: &DrawbarApp| -> Vec<std::path::PathBuf> {
@@ -2248,10 +2260,13 @@ mod tests {
             .offer(Command::ForgetRecent)
             .is_some_and(|offer| offer.enabled));
 
-        app.forget_recent();
+        let mut window = eframe::Frame::_new_kittest();
+        let mut acts = Vec::new();
+        app.run(&ctx, &mut window, Command::ForgetRecent, &mut acts);
         let now = listed(&app);
         assert_eq!(now.first(), Some(&open), "the open library stays: {now:?}");
         assert!(!now.contains(&elsewhere.0), "{now:?}");
+        assert!(!offered(&app), "nothing is left to forget");
         assert!(elsewhere.0.is_dir() && open.is_dir(), "both folders stay");
     }
 

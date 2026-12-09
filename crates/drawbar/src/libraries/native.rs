@@ -48,6 +48,13 @@ impl Recent {
         self.0.truncate(Recent::MOST);
     }
 
+    /// Whether the list holds a library other than `open` and the default library, which
+    /// every menu offers anyway.
+    pub fn holds_others(&self, open: Option<&Path>, default: Option<&Path>) -> bool {
+        let others = |held: &PathBuf| ![open, default].contains(&Some(held.as_path()));
+        self.0.iter().any(others)
+    }
+
     /// Forget every library but `open`.
     pub fn keep_only(&mut self, open: Option<&Path>) {
         self.0.retain(|held| Some(held.as_path()) == open);

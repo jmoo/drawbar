@@ -575,9 +575,7 @@ impl DrawbarApp {
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
-            Command::ForgetRecent => {
-                crate::browser::offers_recent(&self.browser.folders).then_some(plain)?
-            }
+            Command::ForgetRecent => self.recent_to_forget().then_some(plain)?,
             Command::RevealLibrary => {
                 let place = self.browser.folders.place.as_ref();
                 place.and_then(|at| at.reveal.as_ref()).map(|_| plain)?
