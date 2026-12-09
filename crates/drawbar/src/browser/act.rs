@@ -1605,10 +1605,14 @@ pub(crate) fn bound_for(entity: &LocalEntity, state: &DeviceState, queue: &Queue
 
 /// Where Send to… first puts an asset: a slot its header or origin names that a walk has
 /// read, unless it is the slot the asset is linked to or another asset waits for it, or
-/// else the first free slot of its folder.
+/// else the first free slot of its folder. A new asset names no slot: its header holds
+/// the address it was made with, not one it came from.
 pub(crate) fn first_pick(entity: &LocalEntity, state: &DeviceState, queue: &Queue) -> Bound {
     let linked = crate::device::slot_of(state, entity);
-    let named = Kind::of(entity).home().and_then(|class| {
+    let home = Kind::of(entity)
+        .home()
+        .filter(|_| !matches!(entity.origin, Origin::Fresh));
+    let named = home.and_then(|class| {
         crate::device::named_slots(entity, class)
             .map(|at| (class, at))
             .filter(|(class, at)| state.slot(*class, *at).is_some())
@@ -4288,6 +4292,29 @@ mod tests {
         assert_eq!(
             first_pick(entity, &bench.device.state, &bench.queue),
             Bound::At(class, at(2))
+        );
+    }
+
+    #[test]
+    fn a_new_file_send_to_opens_on_a_free_slot_not_the_occupied_one_its_header_names() {
+        let mut bench = Bench::new();
+        let class = ObjectClass::Program;
+        bench.device.pretend_partitions(&crate::device::ELECTRO5);
+        bench.device.pretend_scanned(class, 1, &["Main", ""]);
+        let id = bench
+            .workspace
+            .create(Fresh::Program, &mut bench.log)
+            .unwrap();
+        poll(&mut bench);
+        let entity = bench.workspace.get(id).unwrap();
+        assert_eq!(
+            crate::device::named_slots(entity, class).next(),
+            Some(Location::from_user(1, 1)),
+            "a new file is addressed to the first slot"
+        );
+        assert_eq!(
+            first_pick(entity, &bench.device.state, &bench.queue),
+            Bound::At(class, Location::from_user(1, 2))
         );
     }
 
