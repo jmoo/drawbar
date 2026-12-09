@@ -111,6 +111,11 @@ pub enum Stage {
     Narrow,
 }
 
+/// The passes one frame may take, so that a header settles in the frame its left group
+/// changes: the first pass, one to start again from [`Stage::Full`], and one for each
+/// stage it then steps down.
+pub(crate) const PASSES: std::num::NonZeroUsize = std::num::NonZeroUsize::new(5).unwrap();
+
 /// The least widths of [`Stage::Full`], [`Stage::Quiet`] and [`Stage::Faces`].
 const BREAKPOINTS: [f32; 3] = [1000.0, 860.0, 720.0];
 

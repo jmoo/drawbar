@@ -150,6 +150,11 @@ impl ThemeChoice {
 ///
 /// ⚠️ Painted, not drawn as text. The bundled fonts have no glyph for `●`, and a missing
 /// glyph renders as an empty box that looks like a checkbox.
+/// Let a frame that asks to be drawn again be drawn as often as a document header needs.
+pub(crate) fn passes(ctx: &egui::Context) {
+    ctx.options_mut(|options| options.max_passes = crate::document::PASSES);
+}
+
 pub fn dot(ui: &mut egui::Ui, color: egui::Color32, size: f32) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
     ui.painter()
@@ -276,6 +281,7 @@ impl DrawbarApp {
         // ⚠️ Both themes, not only the visible one: egui keeps a `Style` per theme, and
         // resolving a named text style that a theme lacks panics.
         cc.egui_ctx.all_styles_mut(metrics);
+        passes(&cc.egui_ctx);
         let theme = cc
             .storage
             .and_then(|storage| storage.get_string(ThemeChoice::KEY))

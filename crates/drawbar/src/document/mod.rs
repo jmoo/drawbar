@@ -25,6 +25,7 @@ pub mod capability;
 pub mod controls;
 mod field;
 mod header;
+pub(crate) use header::PASSES;
 mod hit;
 pub mod keys;
 mod panel;
@@ -2619,6 +2620,28 @@ mod tests {
         open.set(&[("center_panel.split", "true")]);
         let said = open.twice();
         assert!(said.iter().any(|word| word == "2 pending"), "{said:?}");
+    }
+
+    /// A header whose words change starts again from its widest stage, and steps down
+    /// until its left group fits. A frame shown before that ends has the page a line lower.
+    #[test]
+    fn a_header_settles_in_the_frame_its_pending_count_changes() {
+        let mut restaged = 0;
+        for width in (700..=1100).step_by(10) {
+            let mut open = Open::fresh(Fresh::Program);
+            open.width = width as f32;
+            open.set(&[("center_panel.gain", "96")]);
+            open.twice();
+
+            open.set(&[("center_panel.split", "true")]);
+            let shown = open.output(Vec::new()).platform_output;
+            restaged += usize::from(shown.num_completed_passes > 1);
+            assert!(
+                !shown.requested_discard(),
+                "at {width} wide the frame was shown while its header still asked for another"
+            );
+        }
+        assert!(restaged > 0, "no width made the header draw twice");
     }
 
     /// A group is not in use when the file's state leaves its controls without effect.
