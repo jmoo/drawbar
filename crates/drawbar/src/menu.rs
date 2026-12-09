@@ -42,6 +42,9 @@ pub enum Command {
     PickLibrary,
     /// Switch to the recent library at this place in [`crate::folders::Folders::libraries`].
     Recent(usize),
+    /// Forget every recent library but the open one.
+    #[cfg(not(target_arch = "wasm32"))]
+    ForgetRecent,
     RevealLibrary,
     /// Download a copy of the library, where it is in the browser.
     #[cfg(target_arch = "wasm32")]
@@ -136,6 +139,8 @@ pub fn label(command: Command) -> String {
         Command::NewFolder => "New folder",
         Command::PickLibrary => OPEN_FOLDER,
         Command::Recent(_) => "Recent library",
+        #[cfg(not(target_arch = "wasm32"))]
+        Command::ForgetRecent => "Clear",
         Command::RevealLibrary => SHOW_FOLDER,
         #[cfg(target_arch = "wasm32")]
         Command::SaveCopy => EXPORT_LIBRARY,
@@ -569,6 +574,10 @@ impl DrawbarApp {
                     ..check(library.open)
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::ForgetRecent => {
+                crate::browser::offers_recent(&self.browser.folders).then_some(plain)?
+            }
             Command::RevealLibrary => {
                 let place = self.browser.folders.place.as_ref();
                 place.and_then(|at| at.reveal.as_ref()).map(|_| plain)?
@@ -784,6 +793,8 @@ impl DrawbarApp {
                 let chosen = folders.libraries.get(at);
                 acts.extend(chosen.and_then(|library| crate::browser::recent(folders, library)));
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::ForgetRecent => self.forget_recent(),
             Command::RevealLibrary => {
                 let place = self.browser.folders.place.as_ref();
                 if let Some(url) = place.and_then(|at| at.reveal.as_ref()) {
@@ -1048,6 +1059,14 @@ impl DrawbarApp {
                             for (command, offer) in &recent {
                                 if self.item(ui, *command, offer) {
                                     self.run(ui.ctx(), frame, *command, acts);
+                                    ui.close();
+                                }
+                            }
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if let Some(offer) = self.offer(Command::ForgetRecent) {
+                                ui.separator();
+                                if self.item(ui, Command::ForgetRecent, &offer) {
+                                    self.run(ui.ctx(), frame, Command::ForgetRecent, acts);
                                     ui.close();
                                 }
                             }

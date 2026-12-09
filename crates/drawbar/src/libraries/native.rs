@@ -48,6 +48,11 @@ impl Recent {
         self.0.truncate(Recent::MOST);
     }
 
+    /// Forget every library but `open`.
+    pub fn keep_only(&mut self, open: Option<&Path>) {
+        self.0.retain(|held| Some(held.as_path()) == open);
+    }
+
     /// The library to open at start: the one open last, if its folder is still there.
     pub fn last(&self) -> Option<&Path> {
         self.0
