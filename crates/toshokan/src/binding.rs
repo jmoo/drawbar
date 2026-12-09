@@ -206,7 +206,7 @@ pub fn scan(
     let (facts, previous) = (facts.clone(), previous.clone());
     let identify = Rc::clone(identify);
     list_all(layout)
-        .and_then(move |(mut scan, _)| {
+        .and_then(move |mut scan| {
             let unknown = resolve(&mut scan, &facts, &previous, &ExactNames);
             identified(scan, unknown, &identify)
         })
@@ -219,16 +219,11 @@ pub fn scan(
         .task()
 }
 
-/// Every library file outside toshokan's root, without identities, and every
-/// directory below the root. Requests only [`crate::Io::ListStat`], one per
-/// directory.
-pub(crate) fn list_all<'a>(layout: &Layout) -> flow::Fallible<'a, Seen> {
-    let seen = (Scan::default(), BTreeSet::new());
-    walk(Rc::new(layout.clone()), RelPath::ROOT, seen)
+/// Every library file outside toshokan's root, without identities. Requests only
+/// [`crate::Io::ListStat`], one per directory.
+pub(crate) fn list_all<'a>(layout: &Layout) -> flow::Fallible<'a, Scan> {
+    walk(Rc::new(layout.clone()), RelPath::ROOT, Scan::default())
 }
-
-/// The files a listing found, and the directories below the root it listed.
-pub(crate) type Seen = (Scan, BTreeSet<RelPath>);
 
 /// A scan of every library file a directory at a time, which keeps what it listed
 /// so that a scan that stopped goes on where it stopped.
@@ -388,28 +383,24 @@ fn subtree<'a, V>(
         .filter(move |path| path.starts_with(dir))
 }
 
-/// `previous` and the directories `dirs` with each of `paths` listed again,
-/// without identities: the file at a path, the files and directories under a
-/// directory, or nothing. Requests only [`crate::Io::Stat`] and
-/// [`crate::Io::ListStat`].
+/// `previous` with each of `paths` listed again, without identities: the file at
+/// a path, the files under a directory, or nothing. Requests only
+/// [`crate::Io::Stat`] and [`crate::Io::ListStat`].
 pub(crate) fn relist<'a>(
     layout: &Layout,
     previous: &Scan,
-    dirs: &BTreeSet<RelPath>,
     paths: Vec<RelPath>,
-) -> flow::Fallible<'a, Seen> {
+) -> flow::Fallible<'a, Scan> {
     let touched: BTreeSet<&str> = paths.iter().map(RelPath::as_str).collect();
     let mut scan = previous.clone();
     scan.files.retain(|path, _| !under(path, &touched));
-    let mut dirs = dirs.clone();
-    dirs.retain(|path| !under(path, &touched));
     let layout = Rc::new(layout.clone());
     let visited = fold(
         paths.into_iter(),
-        ((scan, dirs), flow::Listings::default()),
-        move |(seen, listings), path| visit(Rc::clone(&layout), path, seen, listings),
+        (scan, flow::Listings::default()),
+        move |(scan, listings), path| visit(Rc::clone(&layout), path, scan, listings),
     );
-    visited.map_ok(|(seen, _)| seen)
+    visited.map_ok(|(scan, _)| scan)
 }
 
 /// Whether `path` is one of `paths` or under one of them.
@@ -600,54 +591,40 @@ pub(crate) fn identified<'a>(
 fn visit<'a>(
     layout: Rc<Layout>,
     path: RelPath,
-    seen: Seen,
+    scan: Scan,
     listings: flow::Listings,
-) -> flow::Fallible<'a, (Seen, flow::Listings)> {
+) -> flow::Fallible<'a, (Scan, flow::Listings)> {
     if !path.is_root() && !layout.holds(&path) {
-        return ok((seen, listings));
+        return ok((scan, listings));
     }
     flow::stat(Root::Folder, &path).and_then(move |meta| {
         let Some(meta) = meta else {
-            return ok((seen, listings));
+            return ok((scan, listings));
         };
         // A volume that ignores case finds the file by another spelling of its path too,
         // which a listing would never give.
         flow::spelled_in(Root::Folder, path.clone(), listings).and_then(
             move |(exactly, listings)| match exactly {
-                false => ok((seen, listings)),
+                false => ok((scan, listings)),
                 true if meta.kind == Kind::Directory => {
-                    let (scan, mut dirs) = seen;
-                    if !path.is_root() {
-                        dirs.insert(path.clone());
-                    }
-                    walk(layout, path, (scan, dirs)).map_ok(|seen| (seen, listings))
+                    walk(layout, path, scan).map_ok(|scan| (scan, listings))
                 }
-                true => {
-                    let (scan, dirs) = seen;
-                    ok(((found(scan, path, meta), dirs), listings))
-                }
+                true => ok((found(scan, path, meta), listings)),
             },
         )
     })
 }
 
-fn walk<'a>(layout: Rc<Layout>, dir: RelPath, seen: Seen) -> flow::Fallible<'a, Seen> {
+fn walk<'a>(layout: Rc<Layout>, dir: RelPath, scan: Scan) -> flow::Fallible<'a, Scan> {
     flow::list_stat(Root::Folder, &dir).and_then(move |entries| {
-        fold(
-            entries.into_iter(),
-            seen,
-            move |(scan, mut dirs), (name, meta)| {
-                let path = dir.join(&name).expect("a listed name is one component");
-                match meta.kind {
-                    _ if !layout.holds(&path) => ok((scan, dirs)),
-                    Kind::Directory => {
-                        dirs.insert(path.clone());
-                        walk(Rc::clone(&layout), path, (scan, dirs))
-                    }
-                    Kind::File => ok((found(scan, path, meta), dirs)),
-                }
-            },
-        )
+        fold(entries.into_iter(), scan, move |scan, (name, meta)| {
+            let path = dir.join(&name).expect("a listed name is one component");
+            match meta.kind {
+                _ if !layout.holds(&path) => ok(scan),
+                Kind::Directory => walk(Rc::clone(&layout), path, scan),
+                Kind::File => ok(found(scan, path, meta)),
+            }
+        })
     })
 }
 
