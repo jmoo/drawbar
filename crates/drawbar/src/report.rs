@@ -104,6 +104,14 @@ struct Frozen {
     body: String,
 }
 
+/// A crash report as the sheet offers it. Its `log` names files, and goes only with the
+/// activity log.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Crash {
+    pub report: String,
+    pub log: String,
+}
+
 /// What the reader pressed.
 enum Pressed {
     Send,
@@ -128,7 +136,7 @@ pub struct Report {
     faults: Vec<String>,
     build: String,
     /// The crash report it offers, which goes ahead of the activity log.
-    crash: Option<String>,
+    crash: Option<Crash>,
     /// What Send took, which every retry sends again unchanged, so the report the
     /// collector keeps under [`Report::id`] is the one the reader sent. Thawed by a
     /// refusal, since nothing was kept.
@@ -166,7 +174,7 @@ impl Report {
 
     /// This sheet, offering `crash` checked.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    pub fn with_crash(mut self, crash: String) -> Report {
+    pub fn with_crash(mut self, crash: Crash) -> Report {
         self.crash = Some(crash);
         self.with_crash = true;
         self
@@ -234,9 +242,13 @@ impl Report {
 
     /// The crash report and the activity log's `tail`, as far as each is attached.
     fn log(&self, tail: &str) -> String {
-        let crash = self.crash.as_deref().filter(|_| self.with_crash);
-        let tail = self.with_log.then_some(tail);
-        let parts: Vec<&str> = [crash, tail].into_iter().flatten().collect();
+        let crash = self.crash.as_ref().filter(|_| self.with_crash);
+        let crash = crash.map(|crash| match self.with_log {
+            true => format!("{}\nlog:\n{}", crash.report, crash.log),
+            false => crash.report.clone(),
+        });
+        let tail = self.with_log.then(|| tail.to_string());
+        let parts: Vec<String> = [crash, tail].into_iter().flatten().collect();
         parts.join("\n\n")
     }
 
@@ -292,6 +304,7 @@ impl Report {
             self.attachments()
                 .into_iter()
                 .for_each(|on| *on = kind.attaches());
+            self.with_crash = kind.attaches() && self.crash.is_some();
         }
     }
 
@@ -383,7 +396,9 @@ impl Report {
                 .changed();
             self.handpicked |= picked;
             if self.crash.is_some() {
-                ui.checkbox(&mut self.with_crash, "The crash report");
+                self.handpicked |= ui
+                    .checkbox(&mut self.with_crash, "The crash report")
+                    .changed();
             }
         });
         egui::CollapsingHeader::new("What will be sent")
@@ -678,19 +693,51 @@ mod tests {
         assert!(!preview.contains("after Send"), "{preview}");
     }
 
+    fn crashed(state: State) -> Report {
+        report(state).with_crash(Crash {
+            report: "location: a.rs:1:2\n".to_string(),
+            log: "opened Secret.nprog".to_string(),
+        })
+    }
+
     #[test]
-    fn a_crash_report_goes_ahead_of_the_log_and_shows_until_it_is_unchecked() {
-        let mut report = report(State::Drafting).with_crash("location: a.rs:1:2".to_string());
+    fn a_crash_report_and_its_log_go_as_far_as_each_is_attached() {
         let log = Log::default();
-        let body = report.body(&electro(), "connected");
-        assert!(
-            body.contains("\"log\":\"location: a.rs:1:2\\n\\nconnected\""),
-            "{body}"
-        );
-        assert!(report.preview(&log).contains("location: a.rs:1:2"));
-        report.with_crash = false;
+        for (with_crash, with_log, sent) in [
+            (
+                true,
+                true,
+                "location: a.rs:1:2\n\nlog:\nopened Secret.nprog\n\nconnected",
+            ),
+            (true, false, "location: a.rs:1:2\n"),
+            (false, true, "connected"),
+            (false, false, ""),
+        ] {
+            let mut report = crashed(State::Drafting);
+            (report.with_crash, report.with_log) = (with_crash, with_log);
+            let body = report.body(&electro(), "connected");
+            let quoted = telemetry::quoted(sent);
+            assert!(
+                body.contains(&format!("\"log\":{quoted}")),
+                "crash {with_crash}, log {with_log}: {body}"
+            );
+            let preview = report.preview(&log);
+            let shown = (preview.contains("a.rs:1:2"), preview.contains("Secret"));
+            assert_eq!(
+                shown,
+                (with_crash, with_crash && with_log),
+                "crash {with_crash}, log {with_log}: {preview}"
+            );
+        }
+    }
+
+    #[test]
+    fn feedback_leaves_out_the_crash_report() {
+        let mut report = crashed(State::Drafting);
+        report.turn(Kind::Feedback);
         assert!(!report.body(&electro(), "").contains("a.rs:1:2"));
-        assert!(!report.preview(&log).contains("a.rs:1:2"));
+        report.turn(Kind::Problem);
+        assert!(report.body(&electro(), "").contains("a.rs:1:2"));
     }
 
     #[test]

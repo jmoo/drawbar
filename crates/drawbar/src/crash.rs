@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError, TryLockError};
 
 use crate::log::Log;
+use crate::report::Crash;
 
 /// The folder of drawbar's own data that holds the reports.
 const FOLDER: &str = "crashes";
@@ -194,9 +195,11 @@ fn written(panic: &Panic, tail: &str, count: u64) -> String {
         true => format!("(cut to its {which} {most} characters)\n"),
         false => String::new(),
     };
+    let log = format!("{}{log}", cut(log.len() < tail.len(), "last", LOG));
     format!(
-        "{TITLE}\ncount: {count}\nversion: {}\ntarget: {} {}\nthread: {}\n\
-         location: {}\n\nmessage:\n{message}\n{}\nbacktrace:\n{backtrace}\n{}\nlog:\n{}{log}",
+        "{TITLE}\ncount: {count}\n{LOG_BYTES}: {}\nversion: {}\ntarget: {} {}\nthread: {}\n\
+         location: {}\n\nmessage:\n{message}\n{}\nbacktrace:\n{backtrace}\n{}{LOG_HEADING}{log}",
+        log.len(),
         crate::sheet::VERSION,
         std::env::consts::ARCH,
         std::env::consts::OS,
@@ -204,8 +207,24 @@ fn written(panic: &Panic, tail: &str, count: u64) -> String {
         panic.location,
         cut(message_cut, "first", MESSAGE),
         cut(backtrace_cut, "first", BACKTRACE),
-        cut(log.len() < tail.len(), "last", LOG),
     )
+}
+
+/// The header that says how many bytes of the report, at its end, are the activity log.
+const LOG_BYTES: &str = "log bytes";
+const LOG_HEADING: &str = "\nlog:\n";
+
+/// `text`, a report, as the sheet offers it: without [`LOG_BYTES`], and with its log apart.
+fn offer(text: &str) -> Option<Crash> {
+    let bytes = header(text, LOG_BYTES)?;
+    let split = text.len().checked_sub(bytes.parse().ok()?)?;
+    let (report, log) = (text.get(..split)?, text.get(split..)?);
+    let report = report.strip_suffix(LOG_HEADING)?;
+    let report = report.replacen(&format!("\n{LOG_BYTES}: {bytes}\n"), "\n", 1);
+    Some(Crash {
+        report,
+        log: log.to_string(),
+    })
 }
 
 /// Let the reports in `dir` written longest ago go, with what was offered of them, past
@@ -309,7 +328,7 @@ impl Watch {
 
     /// The newest pending report, while none is showing: looked for once at start, and
     /// again after each report this process writes. Missing or unreadable reports are none.
-    pub fn due(&mut self) -> Option<String> {
+    pub fn due(&mut self) -> Option<Crash> {
         if !self.showing.is_empty() {
             return None;
         }
@@ -319,7 +338,7 @@ impl Watch {
         }
         self.seen = Some(written);
         let pending = pending(self.dir.as_deref()?);
-        let newest = pending.first()?.text.clone();
+        let newest = offer(&pending.first()?.text)?;
         self.showing = pending.into_iter().map(|p| (p.path, p.count)).collect();
         Some(newest)
     }
@@ -420,6 +439,22 @@ mod tests {
     }
 
     #[test]
+    fn a_report_is_offered_with_its_log_apart_and_no_bookkeeping() {
+        let dir = Temp::new();
+        let tail = "opened Secret.nprog\nlog:\nmore";
+        let path = keep(&dir.0, &panic("a.rs:1:1", "log:\nx"), tail).expect("kept");
+        let crash = offer(&fs::read_to_string(path).expect("read")).expect("a report");
+        assert_eq!(crash.log, tail);
+        assert!(
+            crash.report.contains("message:\nlog:\nx\n"),
+            "{}",
+            crash.report
+        );
+        assert!(!crash.report.contains("Secret"), "{}", crash.report);
+        assert!(!crash.report.contains(LOG_BYTES), "{}", crash.report);
+    }
+
+    #[test]
     fn a_repeat_rewrites_its_report_and_counts_it() {
         let dir = Temp::new();
         let at = "drawbar/src/app.rs:1:2";
@@ -498,7 +533,7 @@ mod tests {
         keep(&dir.0, &panic("a.rs:1:1", "x"), "").expect("kept");
         let mut start = Watch::at(Some(dir.0.clone()));
         let offered = start.due().expect("offered at start");
-        assert!(offered.contains("location: a.rs:1:1"), "{offered}");
+        assert!(offered.report.contains("location: a.rs:1:1"), "{offered:?}");
         assert_eq!(start.due(), None, "offered once a start");
         start.settle();
         assert_eq!(
@@ -508,7 +543,7 @@ mod tests {
         );
         keep(&dir.0, &panic("a.rs:1:1", "x"), "").expect("kept");
         let again = Watch::at(Some(dir.0.clone())).due().expect("a repeat");
-        assert!(again.contains("count: 2\n"), "{again}");
+        assert!(again.report.contains("count: 2\n"), "{again:?}");
     }
 
     #[test]
@@ -520,7 +555,7 @@ mod tests {
         keep(&dir.0, &panic("a.rs:1:1", "x"), "").expect("kept");
         watch.settle();
         let again = Watch::at(Some(dir.0.clone())).due();
-        assert!(again.is_some_and(|text| text.contains("count: 2\n")));
+        assert!(again.is_some_and(|crash| crash.report.contains("count: 2\n")));
     }
 
     #[test]
@@ -533,7 +568,7 @@ mod tests {
         keep(&dir.0, &panic("b.rs:1:1", "newer"), "").expect("kept");
         let mut watch = Watch::at(Some(dir.0.clone()));
         let offered = watch.due().expect("offered");
-        assert!(offered.contains("newer"), "{offered}");
+        assert!(offered.report.contains("newer"), "{offered:?}");
         watch.settle();
         assert_eq!(Watch::at(Some(dir.0.clone())).due(), None);
     }

@@ -6007,12 +6007,18 @@ fn a_library_whose_thread_panics_leaves_a_report_naming_where_that_is_offered() 
     let offered = crate::crash::Watch::at(Some(reports.0.clone())).due();
     let offered = offered.expect("a report is offered");
     assert!(
-        offered.contains("location: drawbar/src/store/native.rs:"),
-        "{offered}"
+        offered
+            .report
+            .contains("location: drawbar/src/store/native.rs:"),
+        "{}",
+        offered.report
     );
     assert!(
-        offered.contains("the library's thread was made to fault"),
-        "{offered}"
+        offered
+            .report
+            .contains("the library's thread was made to fault"),
+        "{}",
+        offered.report
     );
 }
 
