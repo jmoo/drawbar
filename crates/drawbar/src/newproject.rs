@@ -444,11 +444,11 @@ fn draft_name(making: Making, paths: &[String]) -> String {
         true => stem.rsplitn(4, '-').nth(3).unwrap_or_default(),
         false => stem,
     };
-    let mut name = stem.trim().to_string();
+    let mut name = stem.to_string();
     making.fit(&mut name);
-    match name.is_empty() {
-        true => "Untitled".to_string(),
-        false => name,
+    match name.trim() {
+        "" => "Untitled".to_string(),
+        name => name.to_string(),
     }
 }
 
@@ -1618,6 +1618,9 @@ mod tests {
             "é".repeat(MAX_NAME_LEN / 2),
             "a whole letter at the end"
         );
+        let spaced = [format!("{} tail.wav", "x".repeat(MAX_NAME_LEN - 1))];
+        let cut = draft_name(Making::Instrument, &spaced);
+        assert_eq!(cut, "x".repeat(MAX_NAME_LEN - 1), "a cut ending on a space");
     }
 
     /// The name the New dialog's Name box holds after each frame of `frames` reaches it,
@@ -1708,7 +1711,11 @@ mod tests {
         let opened = draft_name(Making::Piano, &[format!("{long}.wav")]);
         assert_eq!(opened, "Upright felt close mics, octav");
         assert_eq!(check_name(&opened), Ok(()));
-        assert_eq!(draft_name(Making::Piano, &["ü#.wav".into()]), "Untitled");
+        let opens = |file: &str| draft_name(Making::Piano, &[file.to_string()]);
+        assert_eq!(opens("ü#.wav"), "Untitled");
+        assert_eq!(opens("ü ü.wav"), "Untitled");
+        assert_eq!(opens("Ü Grand.wav"), "Grand");
+        assert_eq!(opens("Flügel Ü.wav"), "Flgel");
 
         let typed = name_box_after(
             Making::Piano,
