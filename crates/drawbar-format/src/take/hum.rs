@@ -53,8 +53,14 @@ impl std::fmt::Display for NoHum {
 }
 
 /// The most seconds of a take's quietest stretch its hum and hiss are measured on: the
-/// transforms grow with it.
+/// transforms, and the memory they take, grow with it.
 pub const QUIET_MOST: f64 = 10.0;
+
+/// The most points the quietest stretch is padded to before its hum lines are measured,
+/// which bounds the transform's memory: [`QUIET_MOST`] seconds at 48 kHz pad to about
+/// twice their length, bins 0.05 Hz apart. A stretch longer than this is padded only to
+/// the next power of two, never cut.
+const MOST_POINTS: usize = 1 << 20;
 
 /// The longest run of frames within 3 dB of the floor, as a range of frames, cut to its
 /// first [`QUIET_MOST`] seconds.
@@ -108,7 +114,9 @@ pub fn find(x: &[f64], rate: u32, env: &Envelope) -> Result<Hum, NoHum> {
     if gap.len() < rate as usize {
         return Err(NoHum::NoQuiet);
     }
-    let n = (gap.len() * 4).next_power_of_two();
+    let n = (gap.len() * 4)
+        .next_power_of_two()
+        .min(MOST_POINTS.max(gap.len().next_power_of_two()));
     let power: Vec<f64> = detect::spectrum(gap, &fft::Plan::new(n))
         .iter()
         .map(|m| m * m)

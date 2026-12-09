@@ -349,6 +349,10 @@ pub struct Draft {
     /// Whether a piano library's held notes decay from note-on, as its category's do;
     /// off, each keeps its recording's own decay and its loop holds its level.
     pub decays: bool,
+    /// The assets of this computer its takes were drafted from, which a piano library
+    /// built from them names ([`Workspace::note_built_from`]). Files picked from
+    /// elsewhere have none.
+    pub from: Vec<u64>,
     /// The build in flight, once Create has been pressed.
     job: Option<Job<Result<Built, String>>>,
     /// Why the last build failed, kept with the takes so they can be fixed.
@@ -466,6 +470,7 @@ impl Draft {
                 version: Version::default(),
                 kind: Kind::Grand,
                 decays: true,
+                from: Vec::new(),
                 job: None,
                 refused: None,
             }
@@ -1379,8 +1384,11 @@ fn answered(workspace: &mut Workspace, log: &mut Log) -> Option<u64> {
         }
     };
     let name = format!("{}.{}", draft.name, Making::Piano.extension());
+    let from = std::mem::take(&mut draft.from);
+    let picked = draft.takes.len() - from.len();
     workspace.take_draft();
     let id = workspace.ingest(name, Origin::Fresh, built.bytes, log);
+    let outside = picked + workspace.note_built_from(id, from);
     if built.clipped > 0 {
         log.warn(format!(
             "{} resampled sample(s) saturated at int16",
@@ -1391,6 +1399,11 @@ fn answered(workspace: &mut Workspace, log: &mut Log) -> Option<u64> {
         "Built {} stroke(s) over {} root(s).",
         built.strokes, built.roots
     ));
+    match outside {
+        0 => {}
+        1 => log.say("1 WAV outside the library isn't listed."),
+        n => log.say(format!("{n} WAVs outside the library aren't listed.")),
+    }
     Some(id)
 }
 

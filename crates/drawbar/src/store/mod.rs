@@ -115,7 +115,7 @@ pub fn outside_len(from: &Outside) -> Option<u64> {
 pub use exec::{opens, too_much, MOST_BYTES};
 pub use ids::Key;
 pub use keys::identity_of_bytes;
-pub use mirror::{Pass, Store};
+pub use mirror::{Outcome, Pass, Refusal, Store, Why, Written};
 
 use std::sync::Arc;
 
@@ -669,6 +669,15 @@ pub enum Intent {
         pieces: Arc<Pieces>,
         expect: toshokan::Expect,
     },
+    /// Write over the WAV at `path`, known by `known`, the file `take` makes of it,
+    /// reading the rest of the file by range. Nothing is read or written whole. Refused
+    /// where the file is not the one `known` names. Answered by [`Event::Rewritten`].
+    Retake {
+        id: u64,
+        path: LibPath,
+        take: crate::document::wav::Take,
+        known: Fingerprint,
+    },
     /// Copy a file to `path`, as [`Intent::Save`] writes one. Nothing is read whole: a
     /// piano or sample instrument is left resting in the copy, and any other file is
     /// left unread. Answered by [`Event::Imported`].
@@ -698,6 +707,15 @@ pub enum Intent {
     /// The changes of one gesture, in order, as one change: each is answered as it
     /// would be alone, and those that did not land answer how they failed.
     Batch(Vec<Intent>),
+    /// Have the piano library `library`, the file of the asset `id`, name the WAVs
+    /// `wavs` as those it was built from, making an entity for each file without one. A
+    /// WAV it already names stays as named, and one it names that is not among `wavs`
+    /// goes. Answered by [`Event::BuiltFrom`].
+    BuiltFrom {
+        id: u64,
+        library: Key,
+        wavs: Vec<Key>,
+    },
     /// Add these tags to the library's list of tags, and remember that the library took
     /// in the list an older drawbar kept, by its [`older::List::hash`]: the part of the
     /// batch that takes that list in, which names it.
@@ -716,6 +734,14 @@ fn gesture(parts: &[Intent]) -> Option<&Intent> {
     named.or(parts.first())
 }
 
+/// What an [`Intent::BuiltFrom`] could not name: each WAV, or the piano library itself
+/// where `wavs` is empty, and why.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Unnamed {
+    pub wavs: Vec<Key>,
+    pub why: String,
+}
+
 /// A file's links as an [`Intent::Link`] leaves them: on each keyboard named, the link,
 /// or `None` for none.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -726,6 +752,10 @@ pub struct Relink {
 
 /// What the Edit menu calls the take-in of the list an older drawbar kept.
 pub const TAKE_IN: &str = "Bring in kept sounds";
+
+/// Why a take was not written over its WAV: another in the same write was not, and they
+/// land together or not at all.
+pub(crate) const WITH_ANOTHER: &str = "another WAV in the write was not written";
 
 /// One rename of an [`Intent::Move`]: the file at `from`, which holds what `expect`
 /// says, to `to`.
@@ -785,11 +815,13 @@ impl Intent {
             | Intent::RenameTag { from: name, .. } => tag(name),
             Intent::Save { path, .. }
             | Intent::Rewrite { path, .. }
+            | Intent::Retake { path, .. }
             | Intent::Import { path, .. }
             | Intent::MakeDir { path }
             | Intent::RemoveDir { path }
             | Intent::MoveFolder { from: path, .. } => named(path),
             Intent::Forget { .. }
+            | Intent::BuiltFrom { .. }
             | Intent::Link { .. }
             | Intent::Take { .. }
             | Intent::Dismiss { .. }
@@ -816,6 +848,7 @@ impl Intent {
             Intent::RemoveTag { .. } => verb("Remove tag", "Removing tag"),
             Intent::Forget { .. } => verb("Forget", "Forgetting"),
             Intent::Link { .. } => verb("Link", "Linking"),
+            Intent::BuiltFrom { .. } => verb("Built from", "Noting what it was built from"),
             Intent::Take { .. } => verb("Take kept-apart changes", "Taking kept-apart changes"),
             Intent::Dismiss { .. } => verb(
                 "Dismiss kept-apart changes",
@@ -825,7 +858,9 @@ impl Intent {
                 expect: toshokan::Expect::Absent,
                 ..
             } => verb("New", "Saving"),
-            Intent::Save { .. } | Intent::Rewrite { .. } => verb("Save", "Saving"),
+            Intent::Save { .. } | Intent::Rewrite { .. } | Intent::Retake { .. } => {
+                verb("Save", "Saving")
+            }
             Intent::Import { .. } => verb("Copy in", "Copying in"),
             Intent::Move { moves } => {
                 let renames = |moving: &Moving| moving.from.parent() == moving.to.parent();
@@ -862,11 +897,20 @@ impl Intent {
         }
     }
 
+    /// Whether it writes takes over WAVs, which land all together or not at all.
+    pub fn retakes(&self) -> bool {
+        match self {
+            Intent::Retake { .. } => true,
+            Intent::Batch(parts) => parts.iter().any(Intent::retakes),
+            _ => false,
+        }
+    }
+
     /// Whether what it writes is filled from a file, whose read may fail before
     /// anything is written.
     pub fn reads(&self) -> bool {
         match self {
-            Intent::Rewrite { .. } | Intent::Import { .. } => true,
+            Intent::Rewrite { .. } | Intent::Retake { .. } | Intent::Import { .. } => true,
             Intent::Batch(parts) => parts.iter().any(Intent::reads),
             _ => false,
         }
@@ -1155,6 +1199,13 @@ pub enum Event {
         to: LibPath,
         result: Result<(), Failure>,
     },
+    /// Whether an [`Intent::BuiltFrom`] named the WAVs the piano library asset `id` was
+    /// built from, and what it could not name, which refused its whole change. Nothing
+    /// where the change failed for another reason.
+    BuiltFrom {
+        id: u64,
+        result: Result<(), Unnamed>,
+    },
     /// A command other than a save, a copy or a move failed: what it was doing, and
     /// why.
     Failed(String),
@@ -1210,6 +1261,7 @@ impl Event {
             Event::Committed { result: Err(_), .. } => one("intent"),
             Event::Moved { result: Err(_), .. } => one("move"),
             Event::Failed(_) => one("write"),
+            Event::BuiltFrom { result: Err(_), .. } => one("built from"),
             Event::Unemptied(_) => one("trash"),
             Event::Unjoined(_) => one("join"),
             Event::Unlinked(_) => one("link"),
@@ -1240,6 +1292,7 @@ impl Event {
             | Event::Copied(Ok(_))
             | Event::Scanned(Ok(_))
             | Event::Committed { result: Ok(_), .. }
+            | Event::BuiltFrom { result: Ok(()), .. }
             | Event::Moved { result: Ok(()), .. } => Default::default(),
         }
     }

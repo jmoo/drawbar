@@ -68,7 +68,7 @@ fn library(bytes: &[u8]) -> (crate::workspace::Workspace, u64) {
 /// The document's state on `bytes`, as it opens on them.
 fn opened(bytes: &[u8]) -> State {
     let (workspace, id) = library(bytes);
-    State::new(workspace.get(id).unwrap())
+    State::new(workspace.get(id).unwrap(), None)
 }
 
 /// Put `bytes` in the working copy of `id`, unsaved.
@@ -277,7 +277,7 @@ fn a_wav_closed_with_an_unsaved_gain_opens_on_that_gain() {
     let (mut workspace, id) = library(&saved);
     for db in ["4.0", "-7.5", "12.0"] {
         edited(&mut workspace, id, gained(&saved, db).unwrap());
-        let state = State::new(workspace.get(id).unwrap());
+        let state = State::new(workspace.get(id).unwrap(), None);
         assert_eq!(state.gain, db.parse::<f64>().unwrap(), "{db}");
         assert!(
             state.original() == &saved[..],
@@ -289,7 +289,7 @@ fn a_wav_closed_with_an_unsaved_gain_opens_on_that_gain() {
             "{db}"
         );
     }
-    let state = State::new(workspace.get(id).unwrap());
+    let state = State::new(workspace.get(id).unwrap(), None);
     assert_eq!(state.clipping(12.0), Ok(Some("2 of 3 strikes clip".into())));
 }
 
@@ -304,7 +304,7 @@ fn an_unsaved_gain_among_other_edits_opens_on_that_gain() {
     let (gained, _) = apply(&saved, &kinded, &set(GAIN, "3.0")).unwrap();
     let (moved, _) = apply(&saved, &gained, &[cut(hit::Cut::AttackEnd, 51_000)]).unwrap();
     edited(&mut workspace, id, moved);
-    let state = State::new(workspace.get(id).unwrap());
+    let state = State::new(workspace.get(id).unwrap(), None);
     assert_eq!(state.gain, 3.0);
     assert!(
         state.original() == &saved[..],
@@ -318,7 +318,7 @@ fn a_working_copy_that_is_no_gain_of_the_saved_file_is_its_own_original() {
     let (mut workspace, id) = library(&saved);
     let other = take(&[0.5, 0.5, 0.5]);
     edited(&mut workspace, id, other.clone());
-    let state = State::new(workspace.get(id).unwrap());
+    let state = State::new(workspace.get(id).unwrap(), None);
     assert_eq!(state.gain, 0.0);
     assert!(state.original() == &other[..]);
 }
@@ -327,7 +327,7 @@ fn a_working_copy_that_is_no_gain_of_the_saved_file_is_its_own_original() {
 fn saving_a_gain_makes_the_saved_file_the_new_original() {
     let saved = take(&[0.9, 0.3, 0.05]);
     let (mut workspace, id) = library(&saved);
-    let mut state = State::new(workspace.get(id).unwrap());
+    let mut state = State::new(workspace.get(id).unwrap(), None);
     let (out, db) = apply(
         state.original(),
         state.original(),
@@ -336,11 +336,11 @@ fn saving_a_gain_makes_the_saved_file_the_new_original() {
     .unwrap();
     edited(&mut workspace, id, out.clone());
     state.made(workspace.get(id).unwrap().stamp, db.unwrap());
-    state.follow(workspace.get(id).unwrap());
+    state.follow(workspace.get(id).unwrap(), None);
     assert_eq!(state.gain, 6.0);
 
     workspace.mark_saved(id);
-    state.follow(workspace.get(id).unwrap());
+    state.follow(workspace.get(id).unwrap(), None);
     assert_eq!(state.gain, 0.0);
     assert!(state.original() == &out[..]);
 }
@@ -351,7 +351,7 @@ fn saving_a_gain_makes_the_saved_file_the_new_original() {
 fn a_moved_cut_keeps_the_audio_read() {
     let saved = marked_take(&[0.5, 0.3]);
     let (mut workspace, id) = library(&saved);
-    let mut state = State::new(workspace.get(id).unwrap());
+    let mut state = State::new(workspace.get(id).unwrap(), None);
     let before = state.audio().unwrap().samples.as_ptr();
     let peak = |state: &State| {
         (state.audio().unwrap().samples.iter()).fold(0f32, |most, v| most.max(v.abs()))
@@ -360,7 +360,7 @@ fn a_moved_cut_keeps_the_audio_read() {
     let (out, _) = apply(&saved, &saved, &[cut(hit::Cut::AttackEnd, 51_000)]).unwrap();
     edited(&mut workspace, id, out);
     state.made(workspace.get(id).unwrap().stamp, 0.0);
-    state.follow(workspace.get(id).unwrap());
+    state.follow(workspace.get(id).unwrap(), None);
     assert_eq!(
         state.audio().unwrap().samples.as_ptr(),
         before,
@@ -372,7 +372,7 @@ fn a_moved_cut_keeps_the_audio_read() {
     let (out, db) = apply(&saved, &saved, &[(GAIN.to_string(), "3.0".into())]).unwrap();
     edited(&mut workspace, id, out);
     state.made(workspace.get(id).unwrap().stamp, db.unwrap());
-    state.follow(workspace.get(id).unwrap());
+    state.follow(workspace.get(id).unwrap(), None);
     let louder = 20.0 * (peak(&state) / was).log10();
     assert!((louder - 3.0).abs() < 0.1, "a gain reads anew: {louder} dB");
 }
@@ -383,17 +383,17 @@ fn a_moved_cut_keeps_the_audio_read() {
 fn saving_moved_cuts_makes_the_saved_file_the_new_original() {
     let saved = marked_take(&[0.9, 0.3]);
     let (mut workspace, id) = library(&saved);
-    let mut state = State::new(workspace.get(id).unwrap());
+    let mut state = State::new(workspace.get(id).unwrap(), None);
     let (out, _) = apply(&saved, &saved, &[cut(hit::Cut::AttackEnd, 51_000)]).unwrap();
     edited(&mut workspace, id, out.clone());
-    state.follow(workspace.get(id).unwrap());
+    state.follow(workspace.get(id).unwrap(), None);
     assert!(
         state.original() == &saved[..],
         "unsaved, the original stays"
     );
 
     workspace.mark_saved(id);
-    state.follow(workspace.get(id).unwrap());
+    state.follow(workspace.get(id).unwrap(), None);
     assert!(
         state.original() == &out[..],
         "saved, the saved file is the original"
@@ -642,7 +642,7 @@ fn a_gain_keeps_the_cuts_moved_before_it() {
     // what it is applied to.
     let (mut workspace, id) = library(&saved);
     edited(&mut workspace, id, out);
-    let state = State::new(workspace.get(id).unwrap());
+    let state = State::new(workspace.get(id).unwrap(), None);
     assert_eq!(state.gain, -6.0);
     assert!(state.original() == &saved[..]);
 }

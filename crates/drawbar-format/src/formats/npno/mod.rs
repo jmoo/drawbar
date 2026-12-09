@@ -368,6 +368,54 @@ pub struct Change {
 /// The character the `Name#Variant` field splits on. Neither half may hold it.
 pub const NAME_SEPARATOR: char = '#';
 
+/// The longest name, in bytes, a library with no variant holds: the `Name#Variant` field
+/// less its separator.
+const MOST_NAME_BYTES: usize = TextField::COMBINED.capacity() - NAME_SEPARATOR.len_utf8();
+
+/// Why [`check_name`] refuses a name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameRefusal {
+    /// More bytes than the field holds beside the separator.
+    TooLong { bytes: usize, most: usize },
+    /// A character the field refuses: anything outside printable ASCII, or
+    /// [`NAME_SEPARATOR`].
+    Refuses(char),
+}
+
+/// Check `name` as the name of a library with no variant, by the rules
+/// [`Library::set_name`] applies: printable ASCII without [`NAME_SEPARATOR`], in at most
+/// the field's length less the separator.
+pub fn check_name(name: &str) -> Result<(), NameRefusal> {
+    if let Some(refused) = name.chars().find(|&c| !named_by(c)) {
+        return Err(NameRefusal::Refuses(refused));
+    }
+    match name.len() {
+        bytes if bytes > MOST_NAME_BYTES => Err(NameRefusal::TooLong {
+            bytes,
+            most: MOST_NAME_BYTES,
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// `text` as a name [`check_name`] accepts: each character it refuses dropped, then cut
+/// to fit.
+pub fn fitted_name(text: &str) -> String {
+    let mut name: String = text.chars().filter(|&c| named_by(c)).collect();
+    name.truncate(MOST_NAME_BYTES);
+    name
+}
+
+/// Whether a library's name may hold `c`.
+fn named_by(c: char) -> bool {
+    printable(c) && c != NAME_SEPARATOR
+}
+
+/// Whether a text field reads `c` back as written.
+fn printable(c: char) -> bool {
+    c.is_ascii_graphic() || c == ' '
+}
+
 /// A fixed-width, NUL-padded text field in the prefix.
 #[derive(Clone, Copy)]
 struct TextField {
@@ -407,7 +455,7 @@ impl TextField {
     /// NUL-terminated and read lossily, so a NUL, a control character or anything
     /// outside printable ASCII is refused.
     fn check_text(text: &str) -> Result<(), Error> {
-        match text.chars().find(|&c| !c.is_ascii_graphic() && c != ' ') {
+        match text.chars().find(|&c| !printable(c)) {
             None => Ok(()),
             Some(bad) => Err(ParseError::AssertFail(format!(
                 "{text:?} holds {bad:?}, which the field would not read back as written; the \
@@ -1371,6 +1419,20 @@ impl<'a> Library<'a> {
             Ok(())
         })?;
         Ok(out)
+    }
+
+    /// Write the library as a file to `w`, each stroke's audio as the library holds it:
+    /// the bytes [`Library::to_piano`] writes, without a copy of the library held beside
+    /// them.
+    pub fn write_to(&self, w: &mut (impl Write + Seek)) -> Result<(), Error> {
+        let (first, _) = self.extent(|stroke| stroke.audio.len() as u64)?;
+        cbin::write_with(&self.header, w, |body| {
+            self.write_body(body, first, |stroke, body| {
+                body.write_all(&stroke.audio)?;
+                Ok(())
+            })
+        })?;
+        Ok(())
     }
 
     /// Write the library as a file to `w`, reading each stroke's audio from `source`,
