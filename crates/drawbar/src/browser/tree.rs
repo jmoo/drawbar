@@ -1385,25 +1385,22 @@ impl Browser {
         if self.folders.all().is_empty() {
             return;
         }
-        menu::button(ui, "Move to folder", |ui| {
-            menu::scrolled(ui, |ui| {
-                for folder in self.folders.all() {
-                    if marked(ui, folder.path.as_str(), filed == Some(folder.id)) {
-                        acts.push(Act::File {
-                            id,
-                            folder: Some(folder.id),
-                        });
-                    }
+        menu::list_button(ui, "Move to folder", |ui| {
+            for folder in self.folders.all() {
+                if marked(ui, folder.path.as_str(), filed == Some(folder.id)) {
+                    acts.push(Act::File {
+                        id,
+                        folder: Some(folder.id),
+                    });
                 }
-                ui.separator();
-                if ui
-                    .add_enabled(filed.is_some(), egui::Button::new("Out to the top level"))
-                    .clicked()
-                {
-                    acts.push(Act::File { id, folder: None });
-                    ui.close();
-                }
-            })
+            }
+            ui.separator();
+            if ui
+                .add_enabled(filed.is_some(), egui::Button::new("Out to the top level"))
+                .clicked()
+            {
+                acts.push(Act::File { id, folder: None });
+            }
         });
     }
 
@@ -1415,9 +1412,7 @@ impl Browser {
                 .on_disabled_hover_text("nothing checked is on this computer");
             return;
         }
-        menu::button(ui, "Tag", |ui| {
-            menu::scrolled(ui, |ui| tag_items(ui, &self.tags, picked, acts))
-        });
+        menu::list_button(ui, "Tag", |ui| tag_items(ui, &self.tags, picked, acts));
     }
 
     fn instrument_row(
@@ -2322,6 +2317,81 @@ mod tests {
                 "{shelf}: {line:?}"
             );
         }
+    }
+
+    /// A click on the scroll bar of a long Move to folder leaves it open, and a click on
+    /// a folder files the row there and closes it.
+    #[test]
+    fn a_long_move_to_folder_stays_open_on_its_scroll_bar_and_closes_on_a_folder() {
+        let mut bench = Bench::new();
+        let [id] = sounds(&mut bench, 1)[..] else {
+            unreachable!()
+        };
+        let shelf = LibPath::root().join("Shelf");
+        bench.browser.folders.add(shelf.clone());
+        for n in 0..60 {
+            bench
+                .browser
+                .folders
+                .add(shelf.join(&format!("Box {n:02}")));
+        }
+        let seen = |bench: &mut Bench, events: Vec<egui::Event>| {
+            let (output, acts) = frame(bench, on_screen(events), None);
+            let menu: Vec<testing::Word> = testing::painted(&output)
+                .into_iter()
+                .filter(|word| word.text.starts_with("Shelf/"))
+                .filter(|word| word.clip.intersects(word.rect))
+                .collect();
+            (menu, acts)
+        };
+        frame(&mut bench, on_screen(Vec::new()), None);
+        let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+        let row = painted_at(&output, "Sound 0000").expect("the row").center();
+        let secondary = |pressed| egui::Event::PointerButton {
+            pos: row,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let opened = vec![
+            egui::Event::PointerMoved(row),
+            secondary(true),
+            secondary(false),
+        ];
+        frame(&mut bench, on_screen(opened), None);
+        let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+        let filing = painted_at(&output, "Move to folder").expect("the row's menu");
+        frame(&mut bench, on_screen(testing::click(filing.center())), None);
+        seen(&mut bench, Vec::new());
+        let (menu, _) = seen(&mut bench, Vec::new());
+        let lowest = menu.last().expect("Move to folder is open");
+        assert!(
+            menu.len() < 60,
+            "{} of 60 folders fit, so it scrolls",
+            menu.len()
+        );
+
+        let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+        let bar = testing::rects(&output)
+            .into_iter()
+            .map(|shape| shape.rect)
+            .find(|rect| rect.width() <= 10.0 && rect.left() > lowest.rect.right())
+            .expect("the scroll bar");
+        let track = egui::pos2(bar.center().x, menu[menu.len() - 2].rect.center().y);
+        assert!(bar.contains(track), "{track:?} is off {bar:?}");
+        let (_, acts) = seen(&mut bench, testing::click(track));
+        assert!(acts.is_empty(), "{acts:?}");
+        let (menu, _) = (0..5).fold(Default::default(), |_, _| seen(&mut bench, Vec::new()));
+        let line = menu.first().expect("still open after a click on the bar");
+
+        let folder = bench
+            .browser
+            .folders
+            .id_of(&LibPath::parse(&line.text).unwrap());
+        let (_, acts) = seen(&mut bench, testing::click(line.rect.center()));
+        assert_eq!(acts, [Act::File { id, folder }], "filed in {}", line.text);
+        let (menu, _) = (0..3).fold(Default::default(), |_, _| seen(&mut bench, Vec::new()));
+        assert!(menu.is_empty(), "closed: {menu:?}");
     }
 
     /// Drawing the tree asks every folder row for its count and its contents, and none

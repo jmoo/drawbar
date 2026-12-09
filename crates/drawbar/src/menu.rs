@@ -1052,23 +1052,19 @@ impl DrawbarApp {
                         continue;
                     }
                     rule_if(ui, &mut owed_rule);
-                    submenu(ui, RECENT, |ui| {
-                        scrolled(ui, |ui| {
-                            for (command, offer) in &recent {
-                                if self.item(ui, *command, offer) {
-                                    self.run(ui.ctx(), frame, *command, acts);
-                                    ui.close();
-                                }
+                    list_submenu(ui, RECENT, |ui| {
+                        for (command, offer) in &recent {
+                            if self.item(ui, *command, offer) {
+                                self.run(ui.ctx(), frame, *command, acts);
                             }
-                            #[cfg(not(target_arch = "wasm32"))]
-                            if let Some(offer) = self.offer(Command::ForgetRecent) {
-                                ui.separator();
-                                if self.item(ui, Command::ForgetRecent, &offer) {
-                                    self.run(ui.ctx(), frame, Command::ForgetRecent, acts);
-                                    ui.close();
-                                }
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if let Some(offer) = self.offer(Command::ForgetRecent) {
+                            ui.separator();
+                            if self.item(ui, Command::ForgetRecent, &offer) {
+                                self.run(ui.ctx(), frame, Command::ForgetRecent, acts);
                             }
-                        })
+                        }
                     });
                     drawn = true;
                 }
@@ -1130,13 +1126,58 @@ fn room(ui: &egui::Ui) -> f32 {
     ui.ctx().screen_rect().bottom() - ui.min_rect().top() - MENU_FOOT
 }
 
+/// A submenu, or a menu where `ui` is in none, whose lines are a [`scrolled`] list.
+pub(crate) fn list_button<'a>(
+    ui: &mut egui::Ui,
+    atoms: impl egui::IntoAtoms<'a>,
+    contents: impl FnOnce(&mut egui::Ui),
+) {
+    use egui::containers::menu::{is_in_menu, MenuButton, SubMenuButton};
+    let config = lists(ui);
+    let contents = |ui: &mut egui::Ui| scrolled(ui, contents);
+    match is_in_menu(ui) {
+        true => {
+            let button = egui::Button::new(atoms).right_text(SUBMENU);
+            SubMenuButton::from_button(button)
+                .config(config)
+                .ui(ui, contents);
+        }
+        false => {
+            MenuButton::new(atoms).config(config).ui(ui, contents);
+        }
+    }
+}
+
+/// The config of a menu holding a [`scrolled`] list.
+fn lists(ui: &egui::Ui) -> egui::containers::menu::MenuConfig {
+    egui::containers::menu::MenuConfig::find(ui).close_behavior(lists_close())
+}
+
+/// ⚠️ egui's default closes a menu on any click, a click on the scroll bar included, so a
+/// list closes only on a click outside it, and [`scrolled`] closes it on a click on its
+/// lines.
+fn lists_close() -> egui::PopupCloseBehavior {
+    egui::PopupCloseBehavior::CloseOnClickOutside
+}
+
 /// A menu's `contents`, scrolling where they would be taller than the window less
-/// [`MENU_FOOT`] at each end. egui moves a menu that fits up into the window.
-pub(crate) fn scrolled(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+/// [`MENU_FOOT`] at each end, and closing the menu on a click on them. egui moves a menu
+/// that fits up into the window.
+fn scrolled(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
     let tallest = ui.ctx().screen_rect().height() - 2.0 * MENU_FOOT;
-    egui::ScrollArea::vertical()
+    let shown = egui::ScrollArea::vertical()
         .max_height(tallest)
         .show(ui, contents);
+    let clicked = ui.input(|input| {
+        let pointer = &input.pointer;
+        pointer.interact_pos().filter(|_| pointer.any_click())
+    });
+    let on_lines = clicked.is_some_and(|at| {
+        shown.inner_rect.contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id())
+    });
+    if on_lines {
+        ui.close();
+    }
 }
 
 /// `response`'s context menu, at least [`CONTEXT`] wide.
@@ -1188,6 +1229,18 @@ fn submenu(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui::Ui)) 
         drop_down_style(ui);
         content(ui);
     });
+}
+
+/// [`submenu`], whose lines are a [`scrolled`] list.
+fn list_submenu(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui::Ui)) {
+    let button = check(ui, title, false).right_text(SUBMENU);
+    let config = lists(ui);
+    egui::containers::menu::SubMenuButton::from_button(button)
+        .config(config)
+        .ui(ui, |ui| {
+            drop_down_style(ui);
+            scrolled(ui, content);
+        });
 }
 
 /// The button behind a checkable item: the check column, then the label.
