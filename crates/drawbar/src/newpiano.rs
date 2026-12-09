@@ -837,16 +837,18 @@ fn passes(shape: Shape, alone: bool) -> usize {
 
 /// How many of `files` are planned at once, as [`take::at_once`] says.
 fn at_once(files: &[(String, Vec<u8>)]) -> usize {
-    take::at_once(longest(files.iter().map(|(_, bytes)| bytes.as_slice())))
+    at_once_of(files.iter().map(|(_, bytes)| bytes.as_slice()))
 }
 
-/// The frames of the longest of `wavs`, read from their heads: none of one whose head
-/// does not read.
-pub(crate) fn longest<'a>(wavs: impl IntoIterator<Item = &'a [u8]>) -> usize {
-    (wavs.into_iter())
-        .filter_map(|bytes| Some(wav::layout(bytes).ok()?.frames()))
-        .max()
-        .unwrap_or(0)
+/// How many of `wavs` are planned at once, as [`take::at_once`] says of the longest and
+/// the fastest, read from their heads: a WAV whose head does not read counts as none.
+pub(crate) fn at_once_of<'a>(wavs: impl IntoIterator<Item = &'a [u8]>) -> usize {
+    let (frames, rate) = (wavs.into_iter())
+        .filter_map(|bytes| wav::layout(bytes).ok())
+        .fold((0, 0), |(frames, rate), layout| {
+            (frames.max(layout.frames()), rate.max(layout.format.rate))
+        });
+    take::at_once(frames, rate)
 }
 
 /// The mono sum and rate of the file at `i`, as the planners read a take.

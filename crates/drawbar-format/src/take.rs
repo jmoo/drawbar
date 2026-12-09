@@ -29,8 +29,7 @@ pub mod resample;
 pub mod set;
 pub mod sustain;
 
-/// The most threads [`each`] runs at once. Each tracking block of [`hum::find`] holds
-/// [`HUM_BYTES`] while it runs.
+/// The most threads [`each`] runs at once.
 pub(crate) const MOST_THREADS: usize = 8;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -39,20 +38,21 @@ std::thread_local! {
     static IN_JOB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// What planning a take holds for each of its frames: its mono sum, that highpassed and
-/// that cleaned of hum, eight bytes a sample each.
-const PLANNING_BYTES_PER_FRAME: usize = 24;
-
-/// What a tracking block of [`hum::find`] holds while it runs, about.
-const HUM_BYTES: usize = 40 << 20;
+/// What planning a take holds at most for each of its frames, its mono sum included, and
+/// for each point of a [`hum::find`] tracking block's transform. Measured with a counting
+/// allocator, one take at a time at 22 to 96 kHz and 5 to 120 s: each held less.
+const PLANNING_BYTES_PER_FRAME: usize = 40;
+const PLANNING_BYTES_PER_POINT: usize = 34;
 
 /// The most the takes planned at once hold together, unless one alone holds more.
 const PLANNING_BYTES: usize = 512 << 20;
 
-/// How many takes are planned at once, the longest of them `frames` long: up to
-/// eight, fewer where together they would hold more than half a gigabyte.
-pub fn at_once(frames: usize) -> usize {
-    let each = (frames.saturating_mul(PLANNING_BYTES_PER_FRAME)).saturating_add(HUM_BYTES);
+/// How many takes are planned at once, the longest of them `frames` long and the
+/// fastest `rate` Hz: up to eight, fewer where together they would hold more than half a
+/// gigabyte.
+pub fn at_once(frames: usize, rate: u32) -> usize {
+    let each = (frames.saturating_mul(PLANNING_BYTES_PER_FRAME))
+        .saturating_add(hum::block_points(rate).saturating_mul(PLANNING_BYTES_PER_POINT));
     (PLANNING_BYTES / each).clamp(1, MOST_THREADS)
 }
 
@@ -97,7 +97,21 @@ pub fn each_on<T: Send>(most: usize, n: usize, job: impl Fn(usize) -> T + Sync) 
             return done.into_iter().map(|(_, result)| result).collect();
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _within = Within(IN_JOB.replace(true));
     (0..n).map(job).collect()
+}
+
+/// Whether the thread ran a job of [`each`] before one began on it, which it is again
+/// once that one ends.
+#[cfg(not(target_arch = "wasm32"))]
+struct Within(bool);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Within {
+    fn drop(&mut self) {
+        IN_JOB.set(self.0);
+    }
 }
 
 #[cfg(test)]
@@ -124,18 +138,28 @@ mod tests {
     #[test]
     fn takes_of_16_bit_mono_are_planned_few_enough_at_once_to_hold_half_a_gigabyte() {
         let frames_of = |mib: usize| (mib << 20) / 2;
-        // 0.5 Mi frames × 24 B + 40 MiB = 52 MiB a take: 9 fit, and 8 run.
-        assert_eq!(super::at_once(frames_of(1)), super::MOST_THREADS);
-        // 4 Mi frames × 24 B + 40 MiB = 136 MiB a take: 3 fit.
-        assert_eq!(super::at_once(frames_of(8)), 3);
-        // 16 Mi frames × 24 B + 40 MiB = 424 MiB a take: 1 fits.
-        assert_eq!(super::at_once(frames_of(32)), 1);
+        // A 44.1 kHz tracking block is 2 Mi points: 68 MiB.
+        // 0.5 Mi frames × 40 B + 68 MiB = 88 MiB a take: 5 fit.
+        assert_eq!(super::at_once(frames_of(1), 44_100), 5);
+        // 4 Mi frames × 40 B + 68 MiB = 228 MiB a take: 2 fit.
+        assert_eq!(super::at_once(frames_of(8), 44_100), 2);
+        // A 96 kHz block is 4 Mi points: 136 MiB. 0.5 Mi frames make 156 MiB: 3 fit.
+        assert_eq!(super::at_once(frames_of(1), 96_000), 3);
         assert_eq!(
-            super::at_once(frames_of(300)),
+            super::at_once(frames_of(32), 44_100),
             1,
             "one runs, whatever it holds"
         );
-        assert_eq!(super::at_once(0), super::MOST_THREADS);
-        assert_eq!(super::at_once(usize::MAX), 1);
+        assert_eq!(super::at_once(0, 0), super::MOST_THREADS);
+        assert_eq!(super::at_once(usize::MAX, u32::MAX), 1);
+    }
+
+    #[test]
+    fn jobs_inside_a_job_run_alone_on_one_thread() {
+        let nested = super::each_on(1, 2, |_| {
+            let outer = std::thread::current().id();
+            super::each(4, |_| std::thread::current().id() == outer)
+        });
+        assert!(nested.into_iter().flatten().all(|same| same));
     }
 }

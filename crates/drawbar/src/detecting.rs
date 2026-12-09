@@ -303,9 +303,9 @@ impl Work for DetectEach {
                 (name, bytes.into_inner().unwrap_or_default(), step, marked)
             })
             .collect();
-        let longest = crate::newpiano::longest(files.iter().map(|(_, bytes, _, _)| &bytes[..]));
+        let at_once = crate::newpiano::at_once_of(files.iter().map(|(_, bytes, _, _)| &bytes[..]));
         let started = std::sync::Mutex::new(first);
-        take::each_on(take::at_once(longest), files.len(), |at| {
+        take::each_on(at_once, files.len(), |at| {
             if let Ok(mut started) = started.lock() {
                 *started += 1;
                 progress.say(format!("Detecting {} of {of}", *started));
