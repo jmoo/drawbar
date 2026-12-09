@@ -157,6 +157,10 @@ pub fn dot(ui: &mut egui::Ui, color: egui::Color32, size: f32) -> egui::Response
     response
 }
 
+/// What the activity log says when drawbar offers a crash report.
+#[cfg(not(target_arch = "wasm32"))]
+const CRASHED: &str = "drawbar crashed. A report was kept.";
+
 pub struct DrawbarApp {
     pub(crate) workspace: Workspace,
     pub(crate) device: Device,
@@ -944,7 +948,9 @@ impl DrawbarApp {
         let Some(crash) = self.crashes.due() else {
             return;
         };
-        self.log.trouble("drawbar crashed. A report was kept.");
+        if self.crashes.news() {
+            self.log.trouble(CRASHED);
+        }
         let report =
             crate::report::Report::problem(&self.device, &self.workspace, self.store.as_ref());
         self.report = Some(report.with_crash(crash));
@@ -2322,7 +2328,43 @@ mod tests {
         assert!(pending(), "the crash it did not carry is still pending");
         run(&mut app, Vec::new(), &mut |_, _, _| {});
         let report = app.report.as_ref().expect("a sheet opened");
+        let said = app.log.iter().filter(|entry| entry.text == CRASHED).count();
+        assert_eq!(said, 1, "one crash, said once");
         assert!(report.carries_crash(), "the crash is offered again");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_crash_sheet_turned_to_feedback_and_closed_settles_the_crash() {
+        use eframe::App as _;
+
+        let reports = crate::testing::Temp::new();
+        crate::crash::kept_at(&reports.0, "a.rs:1:1");
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = DrawbarApp::with_library(&cc, None);
+        app.crashes = crate::crash::Watch::at(Some(reports.0.clone()));
+        let mut window = eframe::Frame::_new_kittest();
+        let mut run = |app: &mut DrawbarApp, events| {
+            let input = crate::testing::screen(egui::vec2(1280.0, 720.0), events);
+            let output = crate::testing::run(&ctx, input, |ctx| app.update(ctx, &mut window));
+            crate::testing::painted(&output)
+        };
+        run(&mut app, Vec::new());
+        let said = run(&mut app, Vec::new());
+        assert!(app
+            .report
+            .as_ref()
+            .is_some_and(|report| report.carries_crash()));
+        let feedback = crate::testing::where_(&said, "Send feedback").center();
+        run(&mut app, crate::testing::click(feedback));
+        run(&mut app, Vec::new());
+        run(&mut app, vec![crate::testing::key(egui::Key::Escape)]);
+        assert!(app.report.is_none(), "the sheet closed");
+        run(&mut app, Vec::new());
+        assert!(app.report.is_none(), "no sheet reopens");
+        let pending = crate::crash::Watch::at(Some(reports.0.clone())).due();
+        assert_eq!(pending, None, "the crash was offered");
     }
 
     #[cfg(not(target_arch = "wasm32"))]

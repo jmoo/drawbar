@@ -326,6 +326,11 @@ pub struct Watch {
     seen: Option<usize>,
     /// The reports pending when the sheet opened, at the counts they had, until it closes.
     showing: Vec<(PathBuf, u64)>,
+    /// [`WRITTEN`] when a sheet replaced the one that showed the reports.
+    replaced: Option<usize>,
+    /// Whether the report [`Watch::due`] last offered is news, not one offered again
+    /// after a sheet replaced its own with nothing written since.
+    news: bool,
     /// The log's length and serial when its tail was last shared.
     shared: Option<(usize, u64)>,
 }
@@ -341,12 +346,15 @@ impl Watch {
             dir,
             seen: None,
             showing: Vec::new(),
+            replaced: None,
+            news: false,
             shared: None,
         }
     }
 
-    /// The newest pending report, while none is showing: looked for once at start, and
-    /// again after each report this process writes. Missing or unreadable reports are none.
+    /// The newest pending report, while none is showing: looked for once at start, again
+    /// after each report this process writes, and again once a sheet that replaced the one
+    /// showing the reports closes. Missing or unreadable reports are none.
     pub fn due(&mut self) -> Option<Crash> {
         if !self.showing.is_empty() {
             return None;
@@ -356,6 +364,7 @@ impl Watch {
             return None;
         }
         self.seen = Some(written);
+        self.news = self.replaced.take() != Some(written);
         let pending = pending(self.dir.as_deref()?);
         let newest = pending.first()?.crash.clone();
         self.showing = pending.into_iter().map(|p| (p.path, p.count)).collect();
@@ -375,8 +384,12 @@ impl Watch {
     pub fn forget(&mut self) {
         if !self.showing.is_empty() {
             self.showing.clear();
-            self.seen = None;
+            self.replaced = self.seen.take();
         }
+    }
+
+    pub fn news(&self) -> bool {
+        self.news
     }
 
     /// Share the log's newest entries with the hook, when they changed.
