@@ -1036,12 +1036,17 @@ impl ObjectClass {
         !matches!(self, ObjectClass::Live | ObjectClass::Settings)
     }
 
-    /// Whether [`cmd::SELECT`] can switch the panel to an object of this class.
+    /// Whether [`cmd::SELECT`] is sent for this class: false where an instrument is known
+    /// to refuse it.
     ///
-    /// An Electro 5 loads a program. Confirmed on hardware.
+    /// An Electro 5 loads a program. Confirmed on hardware, by the captured exchange in
+    /// `tests/scripts/program/open_on_device_2-12.script`.
     ///
     /// An Electro 7 refuses Settings with status `0x15`. Reported by a tester; not
-    /// confirmed on an Electro 5. The other classes are assumed to load, untested.
+    /// confirmed on hardware.
+    ///
+    /// What an Electro 5 answers for Settings, and whether any other class loads, is not
+    /// measured.
     pub fn loads_live(self) -> bool {
         self != ObjectClass::Settings
     }
@@ -1241,26 +1246,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_class_but_settings_loads_live() {
-        let table = [
-            (ObjectClass::Piano, true),
-            (ObjectClass::Sample, true),
-            (ObjectClass::Program, true),
-            (ObjectClass::SetList, true),
-            (ObjectClass::Live, true),
-            (ObjectClass::Settings, false),
-            (ObjectClass::OrganPreset, true),
-            (ObjectClass::PianoPreset, true),
-            (ObjectClass::SynthPreset, true),
-            (ObjectClass::Unknown(9), true),
-        ];
-        let named: Vec<ObjectClass> = table.iter().map(|(class, _)| *class).collect();
-        assert!(
-            ObjectClass::NAMED.iter().all(|class| named.contains(class)),
-            "the table names every class"
-        );
-        for (class, loads) in table {
-            assert_eq!(class.loads_live(), loads, "{class:?}");
+    fn settings_alone_does_not_load_live() {
+        assert!(!ObjectClass::Settings.loads_live());
+        for class in ObjectClass::NAMED
+            .into_iter()
+            .filter(|class| *class != ObjectClass::Settings)
+            .chain([ObjectClass::Unknown(9)])
+        {
+            assert!(class.loads_live(), "{class:?}");
         }
     }
 

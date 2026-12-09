@@ -2943,7 +2943,7 @@ mod tests {
         bench.device.pretend_partitions(&crate::device::ELECTRO5);
         bench
             .device
-            .pretend_bodies(class, 1, &[Some(("Settings", print.crc))]);
+            .pretend_lengths(class, 1, &[Some(("Settings", print.len))]);
         crate::device::link_copy(
             &bench.device.state,
             &mut bench.workspace,

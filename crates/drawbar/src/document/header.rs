@@ -1431,7 +1431,7 @@ pub(crate) fn action(entity: &LocalEntity, device: &DeviceState) -> Option<Loud>
                 )
             })
         }
-        (Standing::Same, _) => Some(idle("the keyboard holds the same".to_string())),
+        (Standing::Same, _) => Some(idle("no change to send".to_string())),
         (Standing::Unread, _) => Some(idle(format!(
             "{} has not been found on the keyboard yet",
             folder(class)
@@ -2023,7 +2023,7 @@ mod tests {
         );
         let print = workspace.get(id).unwrap().saved_print().unwrap();
         let mut device = Device::new(egui::Context::default());
-        device.pretend_bodies(class, 1, &[Some(("Settings", print.crc))]);
+        device.pretend_lengths(class, 1, &[Some(("Settings", print.len))]);
         link_at(&mut workspace, &device.state, id, class, (at, ""), print);
 
         let entity = workspace.get(id).unwrap();
@@ -2032,7 +2032,7 @@ mod tests {
             (held.label.as_str(), held.tone, held.click),
             (SEND_TO, Tone::Idle, Click::Nothing)
         );
-        assert_eq!(held.hint, "the keyboard holds the same");
+        assert_eq!(held.hint, "no change to send");
         assert_eq!(loads(entity, &device.state), None, "no quiet pill either");
     }
 
