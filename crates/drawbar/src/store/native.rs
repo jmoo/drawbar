@@ -227,77 +227,80 @@ impl Backend {
         let left = queued.clone();
         #[cfg(test)]
         let reports = crate::crash::here();
-        let worker = std::thread::spawn(move || {
-            #[cfg(test)]
-            if let Some(reports) = reports {
-                crate::crash::keep_here(Some(reports));
-            }
-            // toshokan's library stays on the thread that opened it. A look at the folder
-            // that hangs is a command that shows no life.
-            living.run(true);
-            let native = Blocking::new(&folder, &kept);
-            #[cfg(test)]
-            let native = native.stamping(&folder, &kept, ambient.stamp);
-            let mut keeper = keeper_of(native, &folder, counted, ambient.clock, ambient.random);
-            living.run(false);
-            drawbar_usb::block_on(async {
-                let mut landed = Vec::new();
+        let worker = std::thread::Builder::new()
+            .name("library".to_string())
+            .spawn(move || {
                 #[cfg(test)]
-                let mut unread = None;
-                while let Ok(cmd) = commands.recv() {
-                    if let_go.load(Ordering::Acquire) {
-                        break;
-                    }
-                    living.run(true);
+                if let Some(reports) = reports {
+                    crate::crash::keep_here(Some(reports));
+                }
+                // toshokan's library stays on the thread that opened it. A look at the folder
+                // that hangs is a command that shows no life.
+                living.run(true);
+                let native = Blocking::new(&folder, &kept);
+                #[cfg(test)]
+                let native = native.stamping(&folder, &kept, ambient.stamp);
+                let mut keeper = keeper_of(native, &folder, counted, ambient.clock, ambient.random);
+                living.run(false);
+                drawbar_usb::block_on(async {
+                    let mut landed = Vec::new();
                     #[cfg(test)]
-                    let fault = faults.lock().expect("never poisoned").take();
-                    #[cfg(test)]
-                    match fault {
-                        Some(super::Fault::Trap) => {
-                            panic!("the library's thread was made to fault")
+                    let mut unread = None;
+                    while let Ok(cmd) = commands.recv() {
+                        if let_go.load(Ordering::Acquire) {
+                            break;
                         }
-                        Some(super::Fault::Stall) => {
-                            while !let_go.load(Ordering::Acquire) {
-                                std::thread::park();
+                        living.run(true);
+                        #[cfg(test)]
+                        let fault = faults.lock().expect("never poisoned").take();
+                        #[cfg(test)]
+                        match fault {
+                            Some(super::Fault::Trap) => {
+                                panic!("the library's thread was made to fault")
                             }
+                            Some(super::Fault::Stall) => {
+                                while !let_go.load(Ordering::Acquire) {
+                                    std::thread::park();
+                                }
+                            }
+                            Some(super::Fault::Unread) => {
+                                unread = Some(super::refusing::refused(&cmd));
+                            }
+                            Some(super::Fault::Next(after)) => {
+                                *faults.lock().expect("never poisoned") = Some(*after);
+                            }
+                            Some(super::Fault::Refuse(which)) => {
+                                *refusing.refuse.lock().expect("never poisoned") = Some(which);
+                            }
+                            None => {}
                         }
-                        Some(super::Fault::Unread) => {
-                            unread = Some(super::refusing::refused(&cmd));
+                        let wrote = cmd.writes();
+                        match cmd {
+                            Cmd::Read { files, room } => {
+                                landed.push(Event::Read(exec::read_all(&disk, files, room).await));
+                            }
+                            cmd => keeper.run(cmd, &mut |event| landed.push(event)).await,
                         }
-                        Some(super::Fault::Next(after)) => {
-                            *faults.lock().expect("never poisoned") = Some(*after);
+                        #[cfg(test)]
+                        if let Some(refusing) = unread.take() {
+                            landed = refusing.answers("its answers were made to be lost", false);
                         }
-                        Some(super::Fault::Refuse(which)) => {
-                            *refusing.refuse.lock().expect("never poisoned") = Some(which);
+                        for event in landed.drain(..) {
+                            let _ = answers.send(exec::rest_landed(&disk, event).await);
+                            ctx.request_repaint();
                         }
-                        None => {}
+                        ran.fetch_sub(usize::from(wrote), Ordering::Release);
+                        #[cfg(test)]
+                        left.fetch_sub(1, Ordering::Release);
+                        living.run(false);
                     }
-                    let wrote = cmd.writes();
-                    match cmd {
-                        Cmd::Read { files, room } => {
-                            landed.push(Event::Read(exec::read_all(&disk, files, room).await));
-                        }
-                        cmd => keeper.run(cmd, &mut |event| landed.push(event)).await,
+                    if !let_go.load(Ordering::Acquire) {
+                        living.run(true);
+                        keeper.close().await;
                     }
-                    #[cfg(test)]
-                    if let Some(refusing) = unread.take() {
-                        landed = refusing.answers("its answers were made to be lost", false);
-                    }
-                    for event in landed.drain(..) {
-                        let _ = answers.send(exec::rest_landed(&disk, event).await);
-                        ctx.request_repaint();
-                    }
-                    ran.fetch_sub(usize::from(wrote), Ordering::Release);
-                    #[cfg(test)]
-                    left.fetch_sub(1, Ordering::Release);
-                    living.run(false);
-                }
-                if !let_go.load(Ordering::Acquire) {
-                    living.run(true);
-                    keeper.close().await;
-                }
+                });
             });
-        });
+        let worker = worker.expect("failed to spawn thread");
         Backend {
             root,
             local,

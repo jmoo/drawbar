@@ -589,7 +589,10 @@ fn spawn(future: impl std::future::Future<Output = ()> + 'static) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn spawn(future: impl std::future::Future<Output = ()> + Send + 'static) {
-    std::thread::spawn(move || drawbar_usb::block_on(future));
+    std::thread::Builder::new()
+        .name("report".to_string())
+        .spawn(move || drawbar_usb::block_on(future))
+        .expect("failed to spawn thread");
 }
 
 /// Draw the sheet if it is open, send it when asked, and close it when the reader is

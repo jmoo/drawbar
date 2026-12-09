@@ -6010,6 +6010,11 @@ fn a_library_whose_thread_panics_leaves_a_report_naming_where_that_is_offered() 
     let at = format!("location: {}:", native.display());
     assert!(offered.report.contains(&at), "{at} in {}", offered.report);
     assert!(
+        offered.report.contains("thread: library\n"),
+        "{}",
+        offered.report
+    );
+    assert!(
         offered
             .report
             .contains("the library's thread was made to fault"),

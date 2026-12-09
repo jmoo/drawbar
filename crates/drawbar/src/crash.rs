@@ -68,10 +68,7 @@ impl Panic {
         let backtrace = std::backtrace::Backtrace::force_capture().to_string();
         Panic {
             message: tilde(message(info), home),
-            thread: std::thread::current()
-                .name()
-                .unwrap_or("unnamed")
-                .to_string(),
+            thread: thread(),
             location: tilde(&at, home),
             backtrace: tilde(&backtrace, home),
         }
@@ -85,6 +82,15 @@ impl Panic {
             .map(|c| if c.is_ascii_digit() { '#' } else { c })
             .collect();
         format!("{:016x}.txt", fnv(&format!("{}\n{same}", self.location)))
+    }
+}
+
+/// The panicking thread's name, or its id where it has none.
+fn thread() -> String {
+    let thread = std::thread::current();
+    match thread.name() {
+        Some(name) => name.to_string(),
+        None => format!("{:?}", thread.id()),
     }
 }
 
@@ -550,6 +556,12 @@ mod tests {
         assert!(text.contains(&format!("(cut to its last {LOG} characters)")));
         assert!(text.ends_with("the newest entry"));
         assert!(!text.contains("the oldest entry"));
+    }
+
+    #[test]
+    fn a_thread_with_no_name_is_named_by_its_id() {
+        let named = std::thread::spawn(thread).join().expect("ran");
+        assert!(named.starts_with("ThreadId("), "{named}");
     }
 
     #[test]
