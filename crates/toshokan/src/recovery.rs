@@ -444,10 +444,9 @@ pub struct Reached {
     /// What each item of its trash a step names that is a directory holds: every
     /// directory and file under it, at its path in the folder.
     trashed: BTreeMap<RelPath, Vec<(RelPath, Kind)>>,
-    /// The directories its steps make or remove that cannot be made, each with the
-    /// file standing there or where a directory holding it would be: one no step
-    /// of the record moves, which may be gone by the time the directory is made.
-    obstructed: BTreeMap<RelPath, RelPath>,
+    /// The directories its steps remove that cannot be made again: a file stands
+    /// there, or where a directory holding one would be.
+    obstructed: BTreeSet<RelPath>,
 }
 
 /// How far another writer's record `name`, `theirs`, got, for [`orphan_plan`].
@@ -475,27 +474,24 @@ pub fn progress(
                 })
             })
             .and_then(move |trashed| {
-                let dirs = theirs.steps.iter().filter_map(|step| match step {
-                    EffectStep::MakeDir { path } | EffectStep::RemoveDir { path } => {
-                        Some(path.clone())
-                    }
+                let removed = theirs.steps.iter().filter_map(|step| match step {
+                    EffectStep::RemoveDir { path } => Some(path.clone()),
                     _ => None,
                 });
-                let dirs: BTreeSet<RelPath> = dirs.collect();
-                fold(dirs.into_iter(), BTreeMap::new(), |mut obstructed, dir| {
-                    flow::obstruction(Root::Folder, &dir).map_ok(move |file| {
-                        obstructed.extend(file.map(|file| (dir, file)));
-                        obstructed
-                    })
-                })
-                .map_ok(move |mut obstructed| {
-                    let moved: BTreeSet<RelPath> = theirs
-                        .steps
-                        .iter()
-                        .filter_map(|step| step.ends(&layout, theirs.writer))
-                        .flat_map(|(from, to)| [from, to])
-                        .collect();
-                    obstructed.retain(|_, file| !moved.contains(file));
+                let removed: BTreeSet<RelPath> = removed.collect();
+                fold(
+                    removed.into_iter(),
+                    BTreeSet::new(),
+                    |mut obstructed, dir| {
+                        flow::obstructed(Root::Folder, &dir).map_ok(move |is| {
+                            if is {
+                                obstructed.insert(dir);
+                            }
+                            obstructed
+                        })
+                    },
+                )
+                .map_ok(move |obstructed| {
                     let progress = effects::reached(&layout, &theirs, &seen, capabilities.fsync);
                     let directories = theirs
                         .steps
@@ -581,7 +577,7 @@ struct Orphaned<'a> {
     present: BTreeSet<RelPath>,
     directories: &'a BTreeSet<RelPath>,
     trashed: &'a BTreeMap<RelPath, Vec<(RelPath, Kind)>>,
-    obstructed: &'a BTreeMap<RelPath, RelPath>,
+    obstructed: &'a BTreeSet<RelPath>,
     rename_dir: bool,
     plan: EffectPlan,
     env: &'a mut Env,
@@ -624,11 +620,12 @@ impl Orphaned<'_> {
             }
             Settlement::RolledBack => {
                 // Directory steps do not count toward progress, so a removal after the
-                // last move done may have run: its directory is made again.
-                let removed = steps[progress.done..]
-                    .iter()
-                    .rev()
-                    .filter(|step| matches!(step, EffectStep::RemoveDir { .. }));
+                // last move done may have run: its directory is made again, unless a
+                // file now stands in its way.
+                let obstructed = self.obstructed;
+                let removed = steps[progress.done..].iter().rev().filter(|step| {
+                    matches!(step, EffectStep::RemoveDir { path } if !obstructed.contains(path))
+                });
                 for step in removed.chain(steps[..progress.done].iter().rev()) {
                     self.undo(step)?;
                 }
@@ -661,16 +658,9 @@ impl Orphaned<'_> {
                 None => return self.copy(self.layout.trash(writer, *item), path),
             },
             EffectStep::Rename { from, to } => return self.rename(from, to),
-            EffectStep::MakeDir { path } => {
-                let checks = self.obstructed.get(path).map(|file| Precondition {
-                    path: file.clone(),
-                    expect: Expect::Absent,
-                    spelled: false,
-                });
-                self.plan.checks.extend(checks);
+            EffectStep::MakeDir { .. } | EffectStep::RemoveDir { .. } => {
                 self.plan.steps.push(step.clone());
             }
-            EffectStep::RemoveDir { .. } => self.plan.steps.push(step.clone()),
         }
         Ok(())
     }
@@ -695,7 +685,6 @@ impl Orphaned<'_> {
             }
             EffectStep::Rename { from, to } => return self.rename(to, from),
             EffectStep::MakeDir { .. } => {}
-            EffectStep::RemoveDir { path } if self.obstructed.contains_key(path) => {}
             EffectStep::RemoveDir { path } => self
                 .plan
                 .steps

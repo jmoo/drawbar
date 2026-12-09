@@ -739,14 +739,13 @@ the user, as an intent of its own: to finish, it carries out the remaining
 steps, skipping a `to_trash` whose path holds nothing, and logs the facts the
 record planned and its file ops with the record's `replaces`; to roll back, it
 reverses the done ones, skipping a file it would trash that is not there, and
-makes again each directory a later step removes, except where a file no step of
-the record moves now stands in its way; to dismiss, it changes no file.
+makes again each directory a later step removes, unless a file now stands in its
+way; to dismiss, it changes no file.
 Finishing or rolling back is refused, and changes nothing, where a step would
 move what the folder no longer holds. Finishing checks each `to_trash` source
 the folder holds against its `held` contents as a precondition, and is refused
 where it holds anything else; so is finishing or rolling back a step that puts a
-file where the folder holds one no earlier step moves away, and finishing a
-`make_dir` with such a file standing in its way. It finds how far the
+file where the folder holds one no earlier step moves away. It finds how far the
 steps got by checking them from the last, whichever way they move, since its own
 settling may have carried them further or reversed some; a `to_trash` of a
 record whose moves copy shows done as any other move does. A copy cut short, as

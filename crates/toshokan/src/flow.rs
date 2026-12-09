@@ -426,9 +426,9 @@ fn make_missing<'a>(root: Root, dir: &RelPath) -> Fallible<'a, ()> {
     })
 }
 
-/// The file standing at `dir` or where a directory holding it would be, which
+/// Whether a file stands at `dir` or where a directory holding it would be, which
 /// [`ensure_dir`] fails on.
-pub(crate) fn obstruction<'a>(root: Root, dir: &RelPath) -> Fallible<'a, Option<RelPath>> {
+pub(crate) fn obstructed<'a>(root: Root, dir: &RelPath) -> Fallible<'a, bool> {
     let mut chain: Vec<RelPath> =
         std::iter::successors(Some(dir.clone()), RelPath::parent).collect();
     chain.reverse();
@@ -436,11 +436,11 @@ pub(crate) fn obstruction<'a>(root: Root, dir: &RelPath) -> Fallible<'a, Option<
         Some(_) => ok(found),
         None => stat(root, &path).map_ok(|meta| match meta.map(|meta| meta.kind) {
             Some(Kind::Directory) => None,
-            Some(Kind::File) => Some(Some(path)),
-            None => Some(None),
+            Some(Kind::File) => Some(true),
+            None => Some(false),
         }),
     })
-    .map_ok(Option::flatten)
+    .map_ok(|found| found == Some(true))
 }
 
 /// A removal of something that may already be gone, without syncing.

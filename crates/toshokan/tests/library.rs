@@ -723,7 +723,6 @@ through_both!(
     a_folder_holding_only_unlisted_entries_stays_with_them_and_is_reported,
     a_file_by_file_move_another_rolls_back_brings_back_the_empty_folders_it_removed,
     a_file_by_file_move_another_finishes_ends_with_its_empty_folders_at_the_new_name,
-    a_finish_is_refused_while_a_file_stands_where_it_would_make_a_folder,
     a_rollback_leaves_a_file_put_where_a_folder_it_would_make_again_was,
     a_file_replaced_outside_by_an_empty_folder_refuses_its_trees_move_as_a_directory,
     a_folder_whose_listing_fails_moves_its_files_and_leaves_its_folders,
@@ -5994,41 +5993,6 @@ fn a_file_by_file_move_another_finishes_ends_with_its_empty_folders_at_the_new_n
             "stopped at {stopped_at}"
         );
     }
-}
-
-fn a_finish_is_refused_while_a_file_stands_where_it_would_make_a_folder<F: Facade>() {
-    let file_by_file = Capabilities {
-        rename_dir: false,
-        ..FOLDER.get()
-    };
-    let folder = MemDisk::with_capabilities(file_by_file, Capabilities::ALL);
-    let clock = TestClock::at(1_000);
-    put(&folder, "old/a.wav", b"a");
-    make_dirs(&folder, &["old/e1/e2"]);
-    let probe = Probe::new(&machine(&folder));
-    let (mut theirs, _) = F::open(probe.clone(), env("a", 1, &clock)).unwrap();
-    theirs.rescan().unwrap();
-    create(&mut theirs, "old/song.npno", b"song");
-    let step = |io: &Io| matches!(io, Io::MakeDir { path, .. } if path.as_str() == "new/e1");
-    let logging = |io: &Io| io.root() == Root::Folder && io.path().as_str().ends_with(".txt");
-    fail(&probe, move |io| io.mutates() && (step(io) || logging(io)));
-    let stopped = theirs.commit("Rename", |i| i.move_tree(&path("old"), &path("new")));
-    heal(&probe);
-    assert!(stopped.is_err(), "{stopped:?}");
-    drop(theirs);
-    put(&folder, "new/e1", b"theirs");
-    let (mut ours, opened) = F::open(Probe::new(&machine(&folder)), env("b", 2, &clock)).unwrap();
-    let [orphan] = opened.orphaned.as_slice() else {
-        panic!("one orphan: {:?}", opened.orphaned);
-    };
-    let refused = ours.settle(orphan.clone(), Settlement::Finished);
-    assert!(
-        matches!(&refused, Err(Error::Refused(Refusal::Changed(found))) if found.path == path("new/e1")),
-        "{refused:?}"
-    );
-    ours.settle(orphan.clone(), Settlement::RolledBack).unwrap();
-    assert_eq!(read(&folder, "old/a.wav").as_deref(), Some(&b"a"[..]));
-    assert_eq!(read(&folder, "new/e1").as_deref(), Some(&b"theirs"[..]));
 }
 
 fn a_rollback_leaves_a_file_put_where_a_folder_it_would_make_again_was<F: Facade>() {
