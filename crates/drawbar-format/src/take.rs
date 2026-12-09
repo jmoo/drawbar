@@ -154,6 +154,15 @@ mod tests {
         assert_eq!(super::at_once(usize::MAX, u32::MAX), 1);
     }
 
+    /// A header may state any rate: 134_217_728 Hz overflowed a 32-bit count.
+    #[test]
+    fn any_rate_a_header_states_counts_its_hum_blocks() {
+        for rate in [134_217_728, u32::MAX] {
+            assert!(super::hum::block_points(rate) > 0, "{rate}");
+            assert_eq!(super::at_once(0, rate), 1, "{rate}");
+        }
+    }
+
     #[test]
     fn jobs_inside_a_job_run_alone_on_one_thread() {
         let nested = super::each_on(1, 2, |_| {
