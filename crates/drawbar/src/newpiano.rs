@@ -755,7 +755,21 @@ pub(crate) fn detect_set(
     shape: Shape,
     options: &PlanOptions,
 ) -> Result<SetDetected, String> {
-    let planned = planned(files, shape, options, None, &|| ())?;
+    let (planned, marks) = match shape {
+        Shape::PerNote => {
+            let planned = set::per_note(files.len(), options, &[], |i| read_mono(files, i));
+            let marks = placed_marks(&planned);
+            (
+                planned.into_iter().map(|p| p.map(|p| p.plan)).collect(),
+                marks,
+            )
+        }
+        _ => {
+            let planned = planned(files, shape == Shape::PerLayer, options, None, &|| ());
+            let marks = marks_each(&planned);
+            (planned, marks)
+        }
+    };
     for ((path, _), planned) in files.iter().zip(&planned) {
         if let Err(why) = planned {
             return Err(format!("{path} did not read: {why}"));
@@ -766,15 +780,14 @@ pub(crate) fn detect_set(
             return Err(why);
         }
     }
-    let marks = marks_by(shape, &planned);
     let (mut kept, mut too_quiet, mut notes) = (0, 0, BTreeSet::new());
-    for (planned, marked) in planned.iter().zip(&marks) {
-        let Ok(planned) = planned else { continue };
+    for (plan, marked) in planned.iter().zip(&marks) {
+        let Ok(plan) = plan else { continue };
         let quiet = |p: &&plan::Planned| matches!(p.fate, Fate::TooQuiet { .. });
-        too_quiet += planned.plan.hits.iter().filter(quiet).count();
+        too_quiet += plan.hits.iter().filter(quiet).count();
         if marked.is_some() {
-            kept += self::kept(&planned.plan).len();
-            notes.extend(kept_notes(&planned.plan));
+            kept += self::kept(plan).len();
+            notes.extend(kept_notes(plan));
         }
     }
     Ok(SetDetected {
@@ -860,59 +873,45 @@ fn read_mono(files: &[(String, Vec<u8>)], i: usize) -> Result<(Vec<f64>, u32), S
     Ok((plan::mono(&audio), audio.rate))
 }
 
-/// Each of `files` planned as a set of `shape`: as the set places it for layers and one
-/// note per file, and on its own for one take, ranges and finished strokes. `alone` is
-/// each file's plan on its own where it is made already, which ranges reuse. `reading`
-/// is called once each file is read.
+/// Each of `files` planned: as the set of layers they are where `layered`, else each on
+/// its own, as one take, a range or a finished stroke is. `alone` is each file's plan on
+/// its own where it is made already. `reading` is called once each file is read.
 ///
 /// ⚠️ Two ranges playing one note are not refused here: [`clashed`] says so, so the
 /// dialog can still show every row.
 pub(crate) fn planned(
     files: &[(String, Vec<u8>)],
-    shape: Shape,
+    layered: bool,
     options: &PlanOptions,
     alone: Option<Vec<Result<Plan, String>>>,
     reading: &(dyn Fn() + Sync),
-) -> Result<Vec<Result<set::Planned, String>>, String> {
-    let one_each = per_note_options(options.min_snr_db);
-    let threads = at_once(files);
+) -> Vec<Result<Plan, String>> {
     let read = |i| {
         let read = read_mono(files, i);
         reading();
         read
     };
-    let each_alone = |alone: Option<Vec<Result<Plan, String>>>| {
-        let alone = alone.unwrap_or_else(|| {
-            take::each_on(threads, files.len(), |i| {
-                read(i).map(|(mono, rate)| plan::plan(&mono, rate, options))
-            })
-        });
-        (alone.into_iter())
-            .map(|plan| {
-                plan.map(|plan| set::Planned {
-                    plan,
-                    placed: None,
-                    struck: None,
-                })
-            })
-            .collect()
-    };
-    Ok(match shape {
-        Shape::PerLayer => set::plan(files.len(), set::Shape::PerLayer, options, &[], read)
-            .map_err(|why| why.to_string())?,
-        Shape::PerNote => set::per_note(files.len(), &one_each, &[], read),
-        Shape::Take | Shape::PerRange | Shape::Strokes => each_alone(alone),
-    })
+    match (layered, alone) {
+        (true, _) => set::plan(files.len(), set::Shape::PerLayer, options, &[], read)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|planned| planned.map(|planned| planned.plan))
+            .collect(),
+        (false, Some(alone)) => alone,
+        (false, None) => take::each_on(at_once(files), files.len(), |i| {
+            read(i).map(|(mono, rate)| plan::plan(&mono, rate, options))
+        }),
+    }
 }
 
 /// Why ranges `planned` from `files` cannot be one set, where two play one note: the
 /// files named.
 pub(crate) fn clashed(
     files: &[(String, Vec<u8>)],
-    planned: &[Result<set::Planned, String>],
+    planned: &[Result<Plan, String>],
 ) -> Option<(String, [usize; 2])> {
     let notes = (planned.iter().enumerate())
-        .filter_map(|(at, planned)| Some((at, kept_notes(&planned.as_ref().ok()?.plan))));
+        .filter_map(|(at, plan)| Some((at, kept_notes(plan.as_ref().ok()?))));
     let (note, [a, b]) = shared_note(BTreeMap::new(), notes)?;
     Some((shared_said(&files[a].0, &files[b].0, note), [a, b]))
 }
@@ -925,21 +924,26 @@ pub(crate) fn shared_said(a: &str, b: &str, note: u8) -> String {
     )
 }
 
-/// The marks each file of a set of `shape` gets from `planned`, as a `detect` set's
-/// value, or none where it keeps no hit or, of one note per file, was not placed as a
-/// layer: such a file is left unmarked, where its name or else the end puts it.
-pub(crate) fn marks_by(
-    shape: Shape,
-    planned: &[Result<set::Planned, String>],
-) -> Vec<Option<String>> {
+/// The marks each of `planned` gets, as a `detect` set's value, or none where it keeps no
+/// hit: such a file is left unmarked, where its name or else the end puts it.
+fn marks_each(planned: &[Result<Plan, String>]) -> Vec<Option<String>> {
     (planned.iter())
-        .map(|planned| {
-            let planned = planned.as_ref().ok()?;
-            match (shape, &planned.placed) {
-                (Shape::PerNote, Some(Placed::Layer { .. })) => marks_of(&planned.plan),
-                (Shape::PerNote, _) => None,
-                _ => marks_of(&planned.plan),
-            }
+        .map(|plan| marks_of(plan.as_ref().ok()?))
+        .collect()
+}
+
+/// As [`marks_each`] of takes of one note each, `planned` as the set places them: one not
+/// placed as a layer is left unmarked.
+#[cfg(test)]
+fn placed_marks(planned: &[Result<set::Planned, String>]) -> Vec<Option<String>> {
+    (planned.iter())
+        .map(|planned| match planned.as_ref().ok()? {
+            set::Planned {
+                plan,
+                placed: Some(Placed::Layer { .. }),
+                ..
+            } => marks_of(plan),
+            _ => None,
         })
         .collect()
 }
@@ -1056,23 +1060,26 @@ fn found_each(
     if shape == Shape::PerNote {
         return one_each(files, have, pins, limit, known, &reading);
     }
-    let planned = match planned(files, shape, &options, Some(alone), &reading) {
-        Ok(planned) => planned,
-        Err(why) => return Found::refused(count, why),
-    };
+    let planned = planned(
+        files,
+        shape == Shape::PerLayer,
+        &options,
+        Some(alone),
+        &reading,
+    );
     let layer = |i| (shape == Shape::PerLayer).then_some((i, count));
     let rows = (planned.iter().enumerate())
         .map(|(i, planned)| match planned {
             Err(why) => unread(why),
-            Ok(planned) => taken(&planned.plan, layer(i)),
+            Ok(plan) => taken(plan, layer(i)),
         })
         .collect();
-    let mut found = made(have, shape, rows, marks_by(shape, &planned));
+    let mut found = made(have, shape, rows, marks_each(&planned));
     found.notes = (planned.iter().zip(&found.marks).zip(files))
-        .map(|((planned, marks), (path, _))| match marks {
+        .map(|((plan, marks), (path, _))| match marks {
             Some(_) => None,
-            None => (planned.as_ref().ok())
-                .and_then(|planned| set::loudest(&planned.plan)?.note)
+            None => (plan.as_ref().ok())
+                .and_then(|plan| set::loudest(plan)?.note)
                 .or_else(|| drawbar_format::take::folder::named_note(path)),
         })
         .collect();
@@ -2716,7 +2723,7 @@ pub(crate) mod tests {
                 None => assert_eq!(found.rows[at].note, None, "{at}"),
             }
         }
-        assert_eq!(found.marks, marks_by(Shape::PerNote, &planned));
+        assert_eq!(found.marks, placed_marks(&planned));
     }
 
     /// A WAV whose layer another's leaving changes is planned again as the one it now is.
