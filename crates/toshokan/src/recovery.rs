@@ -445,7 +445,8 @@ pub struct Reached {
     /// directory and file under it, at its path in the folder.
     trashed: BTreeMap<RelPath, Vec<(RelPath, Kind)>>,
     /// The directories its steps make or remove that cannot be made, each with the
-    /// file standing there or where a directory holding it would be.
+    /// file standing there or where a directory holding it would be: one no step
+    /// of the record moves, which may be gone by the time the directory is made.
     obstructed: BTreeMap<RelPath, RelPath>,
 }
 
@@ -487,7 +488,14 @@ pub fn progress(
                         obstructed
                     })
                 })
-                .map_ok(move |obstructed| {
+                .map_ok(move |mut obstructed| {
+                    let moved: BTreeSet<RelPath> = theirs
+                        .steps
+                        .iter()
+                        .filter_map(|step| step.ends(&layout, theirs.writer))
+                        .flat_map(|(from, to)| [from, to])
+                        .collect();
+                    obstructed.retain(|_, file| !moved.contains(file));
                     let progress = effects::reached(&layout, &theirs, &seen, capabilities.fsync);
                     let directories = theirs
                         .steps
