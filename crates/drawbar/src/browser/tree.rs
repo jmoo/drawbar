@@ -2270,6 +2270,60 @@ mod tests {
         }
     }
 
+    /// Move to folder, opened from a row near the bottom of the window, shows every
+    /// folder inside the window.
+    #[test]
+    fn move_to_folder_from_a_low_row_shows_every_folder_in_the_window() {
+        let mut bench = Bench::new();
+        sounds(&mut bench, 40);
+        let shelves = ["Shelf", "Shelf/A", "Shelf/B"];
+        let boxed = LibPath::root().join("Shelf");
+        bench.browser.folders.add(boxed.clone());
+        for shelf in ["A", "B"] {
+            bench.browser.folders.add(boxed.join(shelf));
+        }
+        frame(&mut bench, on_screen(Vec::new()), None);
+        let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+        let row = testing::painted(&output)
+            .into_iter()
+            .filter(|word| word.text.starts_with("Sound ") && word.rect.bottom() < SCREEN.y)
+            .map(|word| word.rect.center())
+            .max_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("a row");
+        assert!(row.y > SCREEN.y - 60.0, "{row:?} is near the bottom");
+        let secondary = |pressed| egui::Event::PointerButton {
+            pos: row,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let opened = vec![
+            egui::Event::PointerMoved(row),
+            secondary(true),
+            secondary(false),
+        ];
+        frame(&mut bench, on_screen(opened), None);
+        let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+        let filing = painted_at(&output, "Move to folder").expect("the row's menu");
+        frame(&mut bench, on_screen(testing::click(filing.center())), None);
+        let (output, _) = (0..5).fold(Default::default(), |_, _| {
+            frame(&mut bench, on_screen(Vec::new()), None)
+        });
+        let menu: Vec<testing::Word> = testing::painted(&output)
+            .into_iter()
+            .filter(|word| word.clip.intersects(word.rect))
+            .filter(|word| word.rect.left() > crate::shell::BROWSER)
+            .collect();
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN);
+        for shelf in shelves {
+            let line = menu.iter().find(|word| word.text == shelf);
+            assert!(
+                line.is_some_and(|line| window.contains_rect(line.rect)),
+                "{shelf}: {line:?}"
+            );
+        }
+    }
+
     /// Drawing the tree asks every folder row for its count and its contents, and none
     /// of that is taken again until something moves.
     #[test]

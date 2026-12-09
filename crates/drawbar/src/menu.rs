@@ -1126,16 +1126,18 @@ pub fn button<'a, R>(
     egui::InnerResponse::new(inner.map(|inner| inner.inner), response)
 }
 
-/// The height a menu starting where `ui` does has before [`MENU_FOOT`] above the window's
-/// bottom edge.
+/// The height the one-button menu, hanging from the top bar where `ui` starts, has before
+/// [`MENU_FOOT`] above the window's bottom edge.
 fn room(ui: &egui::Ui) -> f32 {
     ui.ctx().screen_rect().bottom() - ui.min_rect().top() - MENU_FOOT
 }
 
-/// A menu's `contents`, scrolling where they would run past the [`room`] it has.
+/// A menu's `contents`, scrolling where they would be taller than the window less
+/// [`MENU_FOOT`] at each end. egui moves a menu that fits up into the window.
 pub(crate) fn scrolled(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+    let tallest = ui.ctx().screen_rect().height() - 2.0 * MENU_FOOT;
     egui::ScrollArea::vertical()
-        .max_height(room(ui))
+        .max_height(tallest)
         .show(ui, contents);
 }
 
