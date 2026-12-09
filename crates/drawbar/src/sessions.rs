@@ -1037,7 +1037,7 @@ impl Open {
                 ui.label(egui::RichText::new(said).small().color(ink));
             }
         }
-        if let Some(said) = self.save_first(workspace) {
+        if let Some(said) = self.save_first(session, workspace) {
             let ink = crate::app::bad(ui.visuals());
             ui.label(egui::RichText::new(said).small().color(ink));
         }
@@ -1160,11 +1160,12 @@ impl Open {
         false
     }
 
-    /// "Save or revert “Ivy_C3.wav” first", while a WAV Detect would not run over still
-    /// holds an unsaved edit.
-    fn save_first(&mut self, workspace: &Workspace) -> Option<String> {
+    /// "Save or revert “Ivy_C3.wav” first", while a WAV of `session` Detect would not run
+    /// over still holds an unsaved edit.
+    fn save_first(&mut self, session: &Session, workspace: &Workspace) -> Option<String> {
+        let unsaved = |id: &u64| workspace.get(*id).is_some_and(|entity| entity.is_unsaved());
         self.unsaved
-            .retain(|id| workspace.get(*id).is_some_and(|entity| entity.is_unsaved()));
+            .retain(|id| session.wavs.contains(id) && unsaved(id));
         let names: Vec<&str> = (self.unsaved.iter())
             .filter_map(|id| Some(workspace.get(*id)?.name.as_str()))
             .collect();
@@ -1984,12 +1985,26 @@ mod tests {
         open.detect(&session, &mut workspace);
         assert!(open.detecting.is_none(), "Detect did not start");
         assert_eq!(
-            open.save_first(&workspace).as_deref(),
+            open.save_first(&session, &workspace).as_deref(),
             Some("Save or revert “Ivy_C3.wav” first")
         );
 
+        let left = Session {
+            wavs: vec![ids[1]],
+            ..session.clone()
+        };
+        assert_eq!(
+            open.save_first(&left, &workspace),
+            None,
+            "left: the line goes"
+        );
+        open.detect(&session, &mut workspace);
         workspace.mark_saved(ids[0]);
-        assert_eq!(open.save_first(&workspace), None, "saved: the line goes");
+        assert_eq!(
+            open.save_first(&session, &workspace),
+            None,
+            "saved: the line goes"
+        );
         let wavs = wavs_in(&LibPath::parse("Ivy").unwrap(), &workspace);
         assert!((0..10).any(|_| open.refresh(&wavs, &workspace, &sessions)));
         open.detect(&session, &mut workspace);
@@ -2000,7 +2015,7 @@ mod tests {
     /// that WAV was marked already and Detect only names its layer again.
     #[test]
     fn detect_writes_nothing_where_a_marked_wav_it_renames_is_unsaved() {
-        let (mut workspace, ids, _, sessions, mut open) = drawn_session();
+        let (mut workspace, ids, session, sessions, mut open) = drawn_session();
         let bytes = workspace.get(ids[0]).unwrap().whole().unwrap().into_owned();
         let marked = wav::with_marks(&bytes, &marking("048-b0-v00")).unwrap();
         let mut log = Log::default();
@@ -2048,7 +2063,7 @@ mod tests {
         );
         assert!(open.unknown.is_empty(), "the last write's line goes");
         assert_eq!(
-            open.save_first(&workspace).as_deref(),
+            open.save_first(&session, &workspace).as_deref(),
             Some("Save or revert “Ivy_C3.wav” first")
         );
     }
