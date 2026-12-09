@@ -27,7 +27,7 @@ use eframe::egui;
 use serde::{Deserialize, Serialize};
 
 use crate::app::warn;
-use crate::document::note_picker;
+use crate::document::note_field;
 use crate::folders::Folders;
 use crate::log::Log;
 use crate::store::{names, wire, LibPath};
@@ -1521,7 +1521,9 @@ pub fn dialog(
                 match setup.files.is_empty() {
                     true => pick = drop_zone(ui),
                     false => {
-                        removed = rows(ui, setup, reading);
+                        let typing;
+                        (removed, typing) = rows(ui, setup, reading);
+                        editing |= typing;
                         ui.add_space(crate::sheet::GAP);
                         pick = ui.button("Add WAVs…").clicked();
                     }
@@ -1627,12 +1629,13 @@ fn drop_zone(ui: &mut egui::Ui) -> bool {
 }
 
 /// A row per WAV: its name, its note where it may be set, what was found, and a button
-/// that leaves it out. Gives the row left out, if one was.
-fn rows(ui: &mut egui::Ui, setup: &mut Setup, reading: bool) -> Option<usize> {
+/// that leaves it out. Gives the row left out, if one was, and whether a note is being
+/// typed or dragged.
+fn rows(ui: &mut egui::Ui, setup: &mut Setup, reading: bool) -> (Option<usize>, bool) {
     let shown: Vec<Option<u8>> = (0..setup.files.len())
         .map(|at| setup.shown_note(at))
         .collect();
-    let mut removed = None;
+    let (mut removed, mut editing) = (None, false);
     let height = ui.spacing().interact_size.y;
     let spacing = ui.spacing().item_spacing.x;
     let found = ui.available_width() - NAME_WIDTH - NOTE_WIDTH - LEAVE_WIDTH - 4.0 * spacing;
@@ -1656,7 +1659,9 @@ fn rows(ui: &mut egui::Ui, setup: &mut Setup, reading: bool) -> Option<usize> {
                         ui.allocate_ui_with_layout(egui::vec2(NOTE_WIDTH, height), note, |ui| {
                             ui.set_min_width(NOTE_WIDTH);
                             if row.is_some_and(|row| row.settable) {
-                                let picked = note_picker(ui, ("new_piano_note", i), shown[i]);
+                                let (picked, field) =
+                                    note_field(ui, ("new_piano_note", i), shown[i]);
+                                editing |= field.has_focus() || field.dragged();
                                 if let Some(set) = picked {
                                     setup.pins[i] = Some(set);
                                 }
@@ -1680,7 +1685,7 @@ fn rows(ui: &mut egui::Ui, setup: &mut Setup, reading: bool) -> Option<usize> {
                     }
                 });
         });
-    removed
+    (removed, editing)
 }
 
 /// What was found in one WAV: a pitch that disagrees with its note, then the row's words.
@@ -2618,6 +2623,51 @@ pub(crate) mod tests {
         sheet_frame(&ctx, &mut setup, Vec::new());
         assert_eq!(setup.read_limit, 20.0);
         assert!(setup.job.is_some(), "read");
+    }
+
+    #[test]
+    fn a_note_being_typed_is_placed_once_it_is_left() {
+        let ctx = crate::testing::context();
+        let mut setup = read_set();
+        sheet_frame(&ctx, &mut setup, Vec::new());
+        let output = sheet_frame(&ctx, &mut setup, Vec::new());
+        let picker = (output.shapes.iter())
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == "C3" => Some(text.pos),
+                _ => None,
+            })
+            .expect("the first row's note");
+        let at = picker + egui::vec2(4.0, 4.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        sheet_frame(&ctx, &mut setup, vec![egui::Event::PointerMoved(at)]);
+        sheet_frame(&ctx, &mut setup, vec![button(true)]);
+        sheet_frame(&ctx, &mut setup, vec![button(false)]);
+        sheet_frame(&ctx, &mut setup, vec![egui::Event::Text("6".into())]);
+        assert_eq!(setup.pins[0], Some(6), "typed");
+        assert!(
+            setup.replanning.is_none() && setup.job.is_none(),
+            "nothing placed while typing"
+        );
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        sheet_frame(&ctx, &mut setup, vec![egui::Event::Text("0".into())]);
+        sheet_frame(&ctx, &mut setup, vec![enter]);
+        sheet_frame(&ctx, &mut setup, Vec::new());
+        assert_eq!(setup.pins[0], Some(60));
+        assert!(
+            setup.replanning.is_some() || setup.job.is_some(),
+            "placed once left"
+        );
     }
 
     #[test]

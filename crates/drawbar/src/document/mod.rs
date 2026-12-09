@@ -46,7 +46,7 @@ use controls::{Ctx, Sets};
 
 pub(crate) use header::action;
 pub use header::{Body, Cell, Click, Extras, Face, Ink, Loud, SizeLine, Stage, StateLine, Tone};
-pub use sample::note_picker;
+pub use sample::{note_field, note_picker};
 
 /// The body's scroll id. See [`crate::tabs::SCROLL`].
 pub const SCROLL: &str = "document_body";

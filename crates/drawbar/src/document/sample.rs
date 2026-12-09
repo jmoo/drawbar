@@ -2105,6 +2105,15 @@ pub fn offsets(snapshot: &Snapshot) -> Vec<Offset> {
 /// A MIDI note as a name: `C4` is middle C. Typing a number works too. With no note it
 /// shows `?`, a drag starting from middle C, and any note typed is picked.
 pub fn note_picker(ui: &mut egui::Ui, id: (&str, usize), note: Option<u8>) -> Option<u8> {
+    note_field(ui, id, note).0
+}
+
+/// As [`note_picker`], with the response of its value.
+pub fn note_field(
+    ui: &mut egui::Ui,
+    id: (&str, usize),
+    note: Option<u8>,
+) -> (Option<u8>, egui::Response) {
     let mut value = f64::from(note.unwrap_or(60));
     let typed = std::cell::Cell::new(false);
     let response = ui.push_id(id, |ui| {
@@ -2125,7 +2134,8 @@ pub fn note_picker(ui: &mut egui::Ui, id: (&str, usize), note: Option<u8>) -> Op
     });
     let picked = value.round() as u8;
     let changed = response.inner.changed() && Some(picked) != note;
-    (changed || (note.is_none() && typed.get())).then_some(picked)
+    let picked = (changed || (note.is_none() && typed.get())).then_some(picked);
+    (picked, response.inner)
 }
 
 #[cfg(test)]
