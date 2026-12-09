@@ -5992,7 +5992,7 @@ mod tests {
     }
 
     #[test]
-    fn a_save_over_a_nord_file_reads_its_head_and_tail_not_its_whole_length() {
+    fn a_save_over_a_nord_file_does_not_read_it_whole_to_log_its_identity() {
         let root = Temp::new();
         let len = 8 << 20;
         fs::write(root.at("Big.ne5p"), vec![b'a'; len]).unwrap();
@@ -6037,10 +6037,16 @@ mod tests {
                 .any(|event| matches!(event, Event::Committed { .. })),
             "{answers:?}"
         );
-        let read = storage_of(&keeper.library).unwrap().bytes.get();
+        let storage = storage_of(&keeper.library).unwrap();
+        // A folder that renames nothing copies the file to the trash, which reads it once.
+        let moving = match storage.capabilities(Root::Folder).rename_file {
+            true => 0,
+            false => len as u64,
+        };
+        let read = storage.bytes.get().saturating_sub(moving);
         assert!(
             read < len as u64 / 16,
-            "a save over {len} bytes read {read} bytes of the folder"
+            "a save over {len} bytes read {read} bytes of the folder past moving it"
         );
     }
 
