@@ -941,8 +941,7 @@ impl DrawbarApp {
         let Some(crash) = self.crashes.due() else {
             return;
         };
-        self.log
-            .trouble("drawbar ran into a bug and kept a report of it.");
+        self.log.trouble("drawbar crashed. A report was kept.");
         let report =
             crate::report::Report::problem(&self.device, &self.workspace, self.store.as_ref());
         self.report = Some(report.with_crash(crash));

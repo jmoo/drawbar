@@ -6006,13 +6006,9 @@ fn a_library_whose_thread_panics_leaves_a_report_naming_where_that_is_offered() 
     assert!(session.store.stopped().is_some(), "the thread stopped");
     let offered = crate::crash::Watch::at(Some(reports.0.clone())).due();
     let offered = offered.expect("a report is offered");
-    assert!(
-        offered
-            .report
-            .contains("location: drawbar/src/store/native.rs:"),
-        "{}",
-        offered.report
-    );
+    let native = std::path::Path::new(file!()).with_file_name("native.rs");
+    let at = format!("location: {}:", native.display());
+    assert!(offered.report.contains(&at), "{at} in {}", offered.report);
     assert!(
         offered
             .report

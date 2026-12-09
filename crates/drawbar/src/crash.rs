@@ -181,10 +181,11 @@ fn keep(dir: &Path, panic: &Panic, tail: &str) -> io::Result<PathBuf> {
 fn replace(path: &Path, text: &str) -> io::Result<()> {
     let n = STAGED.fetch_add(1, Ordering::Relaxed);
     let staged = path.with_extension(format!("{}.{n}.tmp", std::process::id()));
-    fs::write(&staged, text)?;
-    fs::rename(&staged, path).inspect_err(|_| {
-        let _ = fs::remove_file(&staged);
-    })
+    fs::write(&staged, text)
+        .and_then(|()| fs::rename(&staged, path))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&staged);
+        })
 }
 
 fn written(panic: &Panic, tail: &str, count: u64) -> String {
@@ -238,7 +239,18 @@ fn prune(dir: &Path, written: &Path) {
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(path.with_extension(OFFERED));
     }
+    let stale = |path: &Path| modified(path).and_then(|at| at.elapsed().ok()) > Some(STALE);
+    for path in files(dir, "tmp").filter(|path| stale(path)) {
+        let _ = fs::remove_file(path);
+    }
+    for path in files(dir, OFFERED).filter(|path| !path.with_extension(REPORT).exists()) {
+        let _ = fs::remove_file(path);
+    }
 }
+
+/// How long a staged write may stand before it counts as left behind by a write that
+/// never finished.
+const STALE: std::time::Duration = std::time::Duration::from_secs(60);
 
 const REPORT: &str = "txt";
 const OFFERED: &str = "offered";
@@ -571,6 +583,21 @@ mod tests {
         assert!(offered.report.contains("newer"), "{offered:?}");
         watch.settle();
         assert_eq!(Watch::at(Some(dir.0.clone())).due(), None);
+    }
+
+    #[test]
+    fn a_staged_write_left_behind_goes_with_the_next_report() {
+        let dir = Temp::new();
+        let stale = dir.at("0123.tmp");
+        fs::write(&stale, "half").expect("written");
+        let file = fs::File::options().write(true).open(&stale).expect("open");
+        file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .expect("dated");
+        let orphan = dir.at("0123.offered");
+        fs::write(&orphan, "1").expect("written");
+        keep(&dir.0, &panic("a.rs:1:1", "x"), "").expect("kept");
+        assert!(!stale.exists(), "{:?}", reports(&dir));
+        assert!(!orphan.exists(), "{:?}", reports(&dir));
     }
 
     #[test]
