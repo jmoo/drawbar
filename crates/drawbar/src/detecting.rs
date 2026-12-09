@@ -326,8 +326,7 @@ impl Work for DetectEach {
     }
 }
 
-/// The options a set of `shape` is planned with, as [`crate::newpiano::planned`] gives
-/// them.
+/// The options a set of `shape` is planned with, as the New piano library sheet plans it.
 fn base(shape: Shape, min_snr_db: f64) -> PlanOptions {
     if shape == Shape::PerNote {
         return crate::newpiano::per_note_options(min_snr_db);

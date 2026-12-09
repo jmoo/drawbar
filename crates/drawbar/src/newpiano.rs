@@ -763,7 +763,11 @@ pub(crate) fn detect_set(
             )
         }
         _ => {
-            let planned = planned(files, shape == Shape::PerLayer, options, None, &|| ());
+            let count = files.len();
+            let planned = match shape {
+                Shape::PerLayer => planned(files, &|| (), |i| set::of_layers(options, i, count)),
+                _ => planned(files, &|| (), |_| options.clone()),
+            };
             let marks = marks_each(&planned);
             (planned, marks)
         }
@@ -871,29 +875,18 @@ fn read_mono(files: &[(String, Vec<u8>)], i: usize) -> Result<(Vec<f64>, u32), S
     Ok((plan::mono(&audio), audio.rate))
 }
 
-/// Each of `files` planned: as the set of layers they are where `layered`, else each on
-/// its own, as one take, a range or a finished stroke is. `alone` is each file's plan on
-/// its own where it is made already. `reading` is called once each file is planned.
+/// Each of `files` planned with the `options` of its place, up to [`at_once`] at a time.
+/// `reading` is called once each file is planned.
 ///
 /// ⚠️ Two ranges playing one note are not refused here: [`clashed`] says so, so the
 /// dialog can still show every row.
-pub(crate) fn planned(
+fn planned(
     files: &[(String, Vec<u8>)],
-    layered: bool,
-    options: &PlanOptions,
-    alone: Option<Vec<Result<Plan, String>>>,
     reading: &(dyn Fn() + Sync),
+    options: impl Fn(usize) -> PlanOptions + Sync,
 ) -> Vec<Result<Plan, String>> {
-    if let Some(alone) = alone.filter(|_| !layered) {
-        return alone;
-    }
-    let count = files.len();
-    take::each_on(at_once(files), count, |i| {
-        let options = match layered {
-            true => set::of_layers(options, i, count),
-            false => options.clone(),
-        };
-        let plan = read_mono(files, i).map(|(mono, rate)| plan::plan(&mono, rate, &options));
+    take::each_on(at_once(files), files.len(), |i| {
+        let plan = read_mono(files, i).map(|(mono, rate)| plan::plan(&mono, rate, &options(i)));
         reading();
         plan
     })
@@ -1008,11 +1001,7 @@ fn found_each(
         reads: std::sync::Mutex::new(0),
     };
     let alone: Vec<Result<Plan, String>> = match needed {
-        true => take::each_on(at_once(files), count, |i| {
-            let plan = read_mono(files, i).map(|(mono, rate)| plan::plan(&mono, rate, &options));
-            counted.read();
-            plan
-        }),
+        true => planned(files, &|| counted.read(), |_| options.clone()),
         false => Vec::new(),
     };
     let have = match count {
@@ -1055,13 +1044,10 @@ fn found_each(
     if shape == Shape::PerNote {
         return one_each(files, have, pins, limit, known, &reading);
     }
-    let planned = planned(
-        files,
-        shape == Shape::PerLayer,
-        &options,
-        Some(alone),
-        &reading,
-    );
+    let planned = match shape {
+        Shape::PerLayer => planned(files, &reading, |i| set::of_layers(&options, i, count)),
+        _ => alone,
+    };
     let layer = |i| (shape == Shape::PerLayer).then_some((i, count));
     let rows = (planned.iter().enumerate())
         .map(|(i, planned)| match planned {
