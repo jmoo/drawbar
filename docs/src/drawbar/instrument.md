@@ -30,7 +30,8 @@ The instrument has a folder for each kind of sound it holds, such as
 same slots bank by bank, empty ones included.
 
 Sync reads the whole instrument again before it compares. To read one folder
-again, right-click it and choose **Read this folder again**. A folder drawbar doesn't recognize is listed but read-only.
+again, right-click it and choose **Read this folder again**. A folder drawbar
+doesn't recognize is listed but read-only.
 
 ## Work with a slot
 
