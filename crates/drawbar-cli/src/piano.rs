@@ -812,6 +812,14 @@ impl StrokeFile<'_> {
         }
     }
 
+    /// Semitones the stroke is pitched by from its recording.
+    fn shift(&self) -> i32 {
+        match self {
+            StrokeFile::File { .. } => 0,
+            StrokeFile::Region(stroke) => stroke.shift,
+        }
+    }
+
     /// The stroke as an error names it.
     fn whose(&self) -> String {
         match self {
@@ -999,9 +1007,15 @@ fn recordings(
     let mut counts = Counts::default();
     for (((file, layer), gain), under_attack) in files.iter().zip(values).zip(gains).zip(balances) {
         let pcm = file.pcm(gain)?;
-        let (recording, clipped) =
-            build::recording(&pcm, file.root(), file.bank(), layer, under_attack)
-                .map_err(|e| format!("{}: {e}", file.whose()))?;
+        let (recording, clipped) = build::recording(
+            &pcm,
+            file.root(),
+            file.bank(),
+            layer,
+            under_attack,
+            file.shift(),
+        )
+        .map_err(|e| format!("{}: {e}", file.whose()))?;
         let sustain = recording.sustain;
         counts.looped += usize::from(sustain.is_some());
         counts.clipped += clipped;
@@ -1085,10 +1099,15 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
         }
     };
     let balanced = balances.iter().flatten().count();
-    let raised = gains.iter().filter(|&&gain| gain != 1.0).count();
-    let (least, most) = gains
-        .iter()
-        .fold((1.0f32, 1.0f32), |(l, m), &gain| (l.min(gain), m.max(gain)));
+    let shares = |at: usize| files[at].bank() == Bank::Release && balances[at].is_none();
+    let (shared, own): (Vec<usize>, Vec<usize>) = (0..files.len())
+        .filter(|&at| gains[at] != 1.0)
+        .partition(|&at| shares(at));
+    let (least, most) = own.iter().fold((1.0f32, 1.0f32), |(l, m), &at| {
+        (l.min(gains[at]), m.max(gains[at]))
+    });
+    let shared_gain = shared.first().map(|&at| gains[at]);
+    let raised = own.len();
     let (recordings, counts) = recordings(ui, &files, values, gains, balances)?;
 
     let options = encode::Options::new(&args.name).variant(&args.variant);
@@ -1119,6 +1138,14 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
         ui.note(format!(
             "{balanced} release(s) play at their recorded level under their own attack, \
              lifted by at most 12 dB toward 14 dB under it"
+        ));
+    }
+    if let Some(gain) = shared_gain {
+        ui.note(format!(
+            "{} release(s) with no attack in the same WAV share one gain of {:+.1} dB \
+             and one trim, which keep their recorded balance",
+            shared.len(),
+            20.0 * gain.log10()
         ));
     }
     if raised > 0 {
@@ -1827,7 +1854,7 @@ mod tests {
 
     /// A soft layer and a release, 32 dB under their root's loudest layer, are raised
     /// to its peak before rounding. The soft layer still plays as loud against it as
-    /// unraised, and the release, which the WAVs' build plays 18 dB under the loudest
+    /// unraised, and the release, which the WAVs' build plays 10.5 dB under the loudest
     /// attack, plays at its recorded balance lifted by 12 dB: 20 dB under its attack.
     #[test]
     fn a_takes_soft_regions_are_raised_without_changing_how_loud_they_play() {
