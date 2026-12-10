@@ -708,10 +708,10 @@ fn actions(
         };
         if let Some((id, (label, hint, click))) = own {
             let live = *click != Click::Nothing;
-            let button = ui
-                .add_enabled(live, egui::Button::new(label))
-                .on_hover_text(hint)
-                .on_disabled_hover_text(hint);
+            let mut button = ui.add_enabled(live, egui::Button::new(label));
+            if !hint.is_empty() {
+                button = button.on_hover_text(hint).on_disabled_hover_text(hint);
+            }
             if let (true, Some(act)) = (button.clicked(), clicked(*click, id)) {
                 acts.push(act);
             }
@@ -2180,6 +2180,64 @@ mod tests {
             !said.iter().any(|word| word.starts_with("Also at")),
             "{said:?}"
         );
+    }
+
+    /// The single row's action labeled `label` hovered, and what the next frame painted:
+    /// its words, and whether a tooltip was open.
+    fn hovered(bench: &mut Bench, label: &str) -> (Vec<String>, bool) {
+        bench
+            .ctx
+            .style_mut(|style| style.interaction.tooltip_delay = 0.0);
+        let at = testing::where_(&testing::painted(&inspect(bench, Vec::new())), label).center();
+        inspect(bench, vec![egui::Event::PointerMoved(at)]);
+        let said = testing::words(&inspect(bench, Vec::new()));
+        (said, testing::tooltip_open(&bench.ctx))
+    }
+
+    #[test]
+    fn hovering_save_or_sync_shows_no_tooltip() {
+        let mut bench = Bench::new();
+        let class = ObjectClass::Program;
+        let bytes = Fresh::Program.bytes().unwrap();
+        let id = bench
+            .workspace
+            .ingest("Jazzy.ne5p".into(), Origin::Fresh, bytes, &mut bench.log);
+        let print = bench.workspace.get(id).unwrap().saved_print().unwrap();
+        bench
+            .device
+            .pretend_bodies(class, 5, &[Some(("Jazzy", print.crc))]);
+        let link = |bench: &mut Bench, base| {
+            let held = crate::link::Held::new(class, Location { bank: 4, slot: 0 }, "", base);
+            let keyboard = bench.device.state.keyboard().cloned().unwrap();
+            bench.workspace.link(id, &keyboard, held.unwrap());
+        };
+        link(&mut bench, print);
+        bench.browser.check(Item::Local(id));
+
+        let (said, tooltip) = hovered(&mut bench, LOAD_ON_INSTRUMENT);
+        let hint = "plays Programs 5:1 on the keyboard";
+        assert!(said.iter().any(|word| word == hint), "{said:?}");
+        assert!(tooltip, "an action with a hint shows it");
+
+        let earlier = crate::link::Print {
+            crc: !print.crc,
+            len: 121,
+        };
+        link(&mut bench, earlier);
+        bench
+            .device
+            .pretend_bodies(class, 5, &[Some(("Jazzy", earlier.crc))]);
+        let (said, tooltip) = hovered(&mut bench, "Sync…");
+        assert!(!tooltip, "Sync… has no hint, so no tooltip opens: {said:?}");
+
+        let mut edited = bench.workspace.get(id).unwrap().bytes.to_vec();
+        *edited.last_mut().expect("a byte to move") ^= 0xff;
+        let user = crate::workspace::Cause::User;
+        bench
+            .workspace
+            .replace_bytes(id, edited, user, &mut bench.log);
+        let (said, tooltip) = hovered(&mut bench, "Save");
+        assert!(!tooltip, "Save has no hint, so no tooltip opens: {said:?}");
     }
 
     /// ⚠️ Every class is addressed by the same banks and slots, so the sample at a
