@@ -2923,6 +2923,43 @@ mod tests {
     }
 
     #[test]
+    fn linked_settings_menu_offers_no_load_on_instrument() {
+        let mut bench = Bench::new();
+        let class = ObjectClass::Settings;
+        let spot = Location { bank: 0, slot: 0 };
+        let id = bench.workspace.ingest(
+            "Settings.ne5s".to_string(),
+            Origin::Fresh,
+            Fresh::Settings.bytes().unwrap(),
+            &mut bench.log,
+        );
+        let print = bench.workspace.get(id).unwrap().saved_print().unwrap();
+        bench.device.pretend_partitions(&crate::device::ELECTRO5);
+        bench
+            .device
+            .pretend_lengths(class, 1, &[Some(("Settings", print.len))]);
+        crate::device::link_copy(
+            &bench.device.state,
+            &mut bench.workspace,
+            id,
+            class,
+            spot,
+            print,
+        );
+        let entity = bench.workspace.get(id).unwrap();
+        let linked = crate::device::standing_of(&bench.device.state, entity).unwrap();
+        assert_eq!((linked.at, linked.standing), (Some(spot), Standing::Same));
+
+        let items = slot_items(entity, &bench.workspace, &bench.device.state);
+        let labels: Vec<&str> = items
+            .sends
+            .iter()
+            .map(|(label, _)| label.as_str())
+            .collect();
+        assert_eq!(labels, ["Send to another slot…"]);
+    }
+
+    #[test]
     fn send_to_queues_for_the_slot_the_file_came_off_and_opens_the_sheet_on_it() {
         let mut bench = Bench::new();
         let id = hinted(&mut bench);

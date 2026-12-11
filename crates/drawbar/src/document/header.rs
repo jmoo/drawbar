@@ -1362,7 +1362,7 @@ fn state(entity: &LocalEntity, facts: &Facts<'_>) -> Option<StateLine> {
 
 /// The one loud action: Save while it is edited, else a send to a slot the user picks
 /// for a document with no link, a load of a slot that holds it, or Sync where the two
-/// differ.
+/// differ. A document whose class is not loaded live, with nothing to sync, has none.
 ///
 /// A project's is its build, which [`project::loud`] gives.
 ///
@@ -1433,6 +1433,7 @@ pub(crate) fn action(entity: &LocalEntity, device: &DeviceState) -> Option<Loud>
                 )
             })
         }
+        (Standing::Same | Standing::Unread, _) if !class.loads_live() => None,
         (Standing::Same | Standing::Unread, _) => Some(idle(format!(
             "{} has not been found on the keyboard yet",
             folder(class)
@@ -2007,6 +2008,65 @@ mod tests {
         let held = action(workspace.get(id).unwrap(), &device.state).unwrap();
         assert_eq!(held.tone, Tone::Ready, "{}", held.hint);
         assert_eq!(held.click, Click::Sync);
+    }
+
+    /// A Settings file linked to its slot, listed as an Electro 5 lists it: no checksum,
+    /// the body's length.
+    fn linked_settings() -> (Workspace, crate::device::Device, u64) {
+        let (mut workspace, mut log) = workspace();
+        let class = ObjectClass::Settings;
+        let id = workspace.ingest(
+            "Settings.ne5s".into(),
+            Origin::Fresh,
+            Fresh::Settings.bytes().unwrap(),
+            &mut log,
+        );
+        let print = workspace.get(id).unwrap().saved_print().unwrap();
+        let mut device = crate::device::Device::new(egui::Context::default());
+        device.pretend_lengths(class, 1, &[Some(("Settings", print.len))]);
+        let at = Location { bank: 0, slot: 0 };
+        link_at(&mut workspace, &device.state, id, class, (at, ""), print);
+        (workspace, device, id)
+    }
+
+    #[test]
+    fn settings_in_sync_is_not_offered_load_on_instrument() {
+        let (workspace, device, id) = linked_settings();
+        let entity = workspace.get(id).unwrap();
+        let linked = crate::device::standing_of(&device.state, entity).unwrap();
+        assert_eq!(linked.standing, Standing::Same);
+        assert!(action(entity, &device.state).is_none(), "no loud action");
+        assert_eq!(loads(entity, &device.state), None, "no quiet pill");
+    }
+
+    #[test]
+    fn settings_not_read_yet_is_offered_nothing_and_not_told_the_keyboard_lacks_it() {
+        let (mut workspace, device, read) = linked_settings();
+        let print = workspace.get(read).unwrap().saved_print().unwrap();
+        let listed = crate::workspace::Saved {
+            id: 9,
+            name: "Listed.ne5s".into(),
+            path: Some(crate::store::LibPath::root().join("Listed.ne5s")),
+            origin: Origin::Fresh,
+            content: crate::workspace::Content::unread(u64::from(print.len)),
+            unsaved: None,
+        };
+        workspace.restore(vec![listed], None, &mut Log::default());
+        let at = Location { bank: 0, slot: 0 };
+        link_at(
+            &mut workspace,
+            &device.state,
+            9,
+            ObjectClass::Settings,
+            (at, ""),
+            print,
+        );
+
+        let entity = workspace.get(9).unwrap();
+        let linked = crate::device::standing_of(&device.state, entity).unwrap();
+        assert_eq!(linked.standing, Standing::Unread);
+        assert_eq!(action(entity, &device.state).map(|loud| loud.hint), None);
+        assert_eq!(loads(entity, &device.state), None);
     }
 
     /// The loud action of `id`, labeled `label`, hovered, and what the next frame painted:

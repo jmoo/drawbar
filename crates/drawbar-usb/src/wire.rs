@@ -1035,6 +1035,21 @@ impl ObjectClass {
     pub fn reports_dependencies(self) -> bool {
         !matches!(self, ObjectClass::Live | ObjectClass::Settings)
     }
+
+    /// Whether this class is offered for loading on the panel: false where an instrument
+    /// is reported to refuse [`cmd::SELECT`] for it.
+    ///
+    /// An Electro 5 loads a program. Confirmed on hardware, by the captured exchange in
+    /// `tests/scripts/program/open_on_device_2-12.script`.
+    ///
+    /// An Electro 7 refuses Settings with status `0x15`. Reported by a tester; not
+    /// confirmed on hardware.
+    ///
+    /// What an Electro 5 answers for Settings, and whether any other class loads, is not
+    /// measured.
+    pub fn loads_live(self) -> bool {
+        self != ObjectClass::Settings
+    }
 }
 
 /// What [`cmd::STATUS`] reports, for whichever [`ObjectClass`] the session opened.
@@ -1229,6 +1244,18 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn settings_alone_does_not_load_live() {
+        assert!(!ObjectClass::Settings.loads_live());
+        for class in ObjectClass::NAMED
+            .into_iter()
+            .filter(|class| *class != ObjectClass::Settings)
+            .chain([ObjectClass::Unknown(9)])
+        {
+            assert!(class.loads_live(), "{class:?}");
+        }
+    }
 
     fn partitions(names: &[&str]) -> Vec<Partition> {
         (0..)
