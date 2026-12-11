@@ -595,10 +595,6 @@ impl Document {
                 (None, _) => {}
             }
         }
-        if act.revert {
-            self.revert(id, workspace, log);
-            return wants;
-        }
         // The take's cards in the dock ran earlier this frame.
         sets.append(&mut self.docked);
         if !sets.is_empty() {
@@ -2263,9 +2259,19 @@ mod tests {
                 assert!(has("Basic"), "{kind:?} in {dark}: {said:?}");
                 assert!(has("Advanced"), "{kind:?} in {dark}: {said:?}");
                 assert!(has("Send to…"), "the loud action: {said:?}");
-                assert!(has("Revert") && has("Export…"), "the quiet ones: {said:?}");
+                assert!(has("Export…"), "the quiet one: {said:?}");
             }
         }
+    }
+
+    #[test]
+    fn an_unsaved_documents_header_leaves_revert_to_the_file_menu() {
+        let mut open = Open::fresh(Fresh::Program);
+        open.set(&[("center_panel.organ_type", "Vox")]);
+        assert!(open.entity().is_unsaved());
+        let said = open.twice();
+        assert!(said.iter().any(|word| word == "Export…"), "{said:?}");
+        assert!(!said.iter().any(|word| word == "Revert"), "{said:?}");
     }
 
     /// The controls hold the right edge, and the words on the left wrap to a row below
@@ -2307,15 +2313,7 @@ mod tests {
         }
         // The controls, and the glyphs painted where their icons would load. The kind
         // glyph at the far left is the only glyph that is not a control.
-        const CONTROLS: [&str; 7] = [
-            "Send",
-            "Send to…",
-            "Save",
-            "Basic",
-            "Advanced",
-            "Revert",
-            "Export…",
-        ];
+        const CONTROLS: [&str; 6] = ["Send", "Send to…", "Save", "Basic", "Advanced", "Export…"];
         type Placed<'a> = Vec<&'a (String, egui::Rect)>;
         let (right, left): (Placed, Placed) = header.iter().partition(|(word, rect)| {
             CONTROLS.contains(&word.as_str()) || (word == "⚠" && rect.left() > 300.0)
@@ -3973,10 +3971,7 @@ mod tests {
         assert!(open.entity().is_unsaved());
         assert!(prep::read(&open.body()).unwrap().samples == prep::read(&bytes).unwrap().samples);
 
-        // The header's Revert gives the file back as it was.
-        let said = open.painted(Vec::new());
-        open.frame(testing::click(testing::where_(&said, "Revert").center()));
-        open.frame(Vec::new());
+        open.act(vec![crate::browser::Act::Revert(open.id)]);
         assert!(open.entity().bytes == bytes, "reverted: the file as it was");
         assert!(!open.entity().is_unsaved());
     }
@@ -6313,44 +6308,37 @@ mod tests {
         }
     }
 
-    /// Each revert drops the edit from the editor and the bytes alike, and notes, once,
+    /// A revert drops the edit from the editor and the bytes alike, and notes, once,
     /// what the document held before it.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn a_revert_from_the_document_or_the_menu_notes_what_the_document_held() {
-        for from_menu in [false, true] {
-            let dir = testing::Temp::new();
-            let mut open = resting_sample(&dir, &[("name", "Vibes")]);
-            let edited = open.working();
-            open.workspace.take_notes();
-            let ctx = open.ctx.clone();
-            let id = open.id;
-            let Open {
-                document,
-                workspace,
-                log,
-                ..
-            } = &mut open;
-            match from_menu {
-                true => {
-                    let acts = vec![crate::browser::Act::Revert(id)];
-                    assert_eq!(document.settle(&ctx, acts, workspace, &[], log), []);
-                }
-                false => document.revert(id, workspace, log),
-            }
-            let noted = workspace.take_notes();
-            assert!(
-                matches!(noted.as_slice(), [note] if note.before == edited && note.revert),
-                "{noted:?}"
-            );
-            assert!(!open.document.pends(id, &open.workspace) && !open.entity().is_unsaved());
-            open.frame(Vec::new());
-            assert_eq!(
-                open.document.instrument_name(id, &open.workspace),
-                "Marimba"
-            );
-            assert_eq!(open.state().name, "Marimba");
-        }
+    fn a_revert_notes_what_the_document_held() {
+        let dir = testing::Temp::new();
+        let mut open = resting_sample(&dir, &[("name", "Vibes")]);
+        let edited = open.working();
+        open.workspace.take_notes();
+        let ctx = open.ctx.clone();
+        let id = open.id;
+        let Open {
+            document,
+            workspace,
+            log,
+            ..
+        } = &mut open;
+        let acts = vec![crate::browser::Act::Revert(id)];
+        assert_eq!(document.settle(&ctx, acts, workspace, &[], log), []);
+        let noted = workspace.take_notes();
+        assert!(
+            matches!(noted.as_slice(), [note] if note.before == edited && note.revert),
+            "{noted:?}"
+        );
+        assert!(!open.document.pends(id, &open.workspace) && !open.entity().is_unsaved());
+        open.frame(Vec::new());
+        assert_eq!(
+            open.document.instrument_name(id, &open.workspace),
+            "Marimba"
+        );
+        assert_eq!(open.state().name, "Marimba");
     }
 
     #[test]

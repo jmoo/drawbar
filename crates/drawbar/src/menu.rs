@@ -33,6 +33,8 @@ pub enum Command {
     Undo,
     /// Make again the change undone last.
     Redo,
+    /// Let go of the rows picked in the library.
+    ClearSelection,
     New(Fresh),
     FromWavs(Making),
     NewFolder,
@@ -40,6 +42,9 @@ pub enum Command {
     PickLibrary,
     /// Switch to the recent library at this place in [`crate::folders::Folders::libraries`].
     Recent(usize),
+    /// Forget every recent library but the open one.
+    #[cfg(not(target_arch = "wasm32"))]
+    ForgetRecent,
     RevealLibrary,
     /// Download a copy of the library, where it is in the browser.
     #[cfg(target_arch = "wasm32")]
@@ -62,11 +67,13 @@ pub enum Command {
     Theme(ThemeChoice),
     Connect,
     Disconnect,
-    ReadEverything,
     ReadAgain,
     Sync,
     Unqueue,
     Guide,
+    /// Open the guide's page on installing the desktop app.
+    #[cfg(target_arch = "wasm32")]
+    DesktopApp,
     WhatsNew,
     Welcome,
     ReportProblem,
@@ -123,6 +130,7 @@ pub fn label(command: Command) -> String {
         Command::Import => IMPORT,
         Command::Undo => "Undo",
         Command::Redo => "Redo",
+        Command::ClearSelection => "Clear selection",
         Command::New(kind) if Fresh::LOOSE.contains(&kind) => kind.label(),
         Command::New(kind) => return format!("{} (.{})", kind.label(), kind.tag()),
         Command::FromWavs(making) => {
@@ -131,6 +139,8 @@ pub fn label(command: Command) -> String {
         Command::NewFolder => "New folder",
         Command::PickLibrary => OPEN_FOLDER,
         Command::Recent(_) => "Recent library",
+        #[cfg(not(target_arch = "wasm32"))]
+        Command::ForgetRecent => "Clear",
         Command::RevealLibrary => SHOW_FOLDER,
         #[cfg(target_arch = "wasm32")]
         Command::SaveCopy => EXPORT_LIBRARY,
@@ -153,11 +163,12 @@ pub fn label(command: Command) -> String {
         Command::Theme(choice) => choice.name(),
         Command::Connect => "Connect…",
         Command::Disconnect => "Disconnect",
-        Command::ReadEverything => "Read everything",
         Command::ReadAgain => "Read again",
         Command::Sync => "Sync…",
         Command::Unqueue => "Leave out of Sync",
         Command::Guide => "User guide",
+        #[cfg(target_arch = "wasm32")]
+        Command::DesktopApp => "Get the desktop app",
         Command::WhatsNew => "What's new",
         Command::Welcome => "Welcome",
         Command::ReportProblem => "Report a problem…",
@@ -267,14 +278,16 @@ pub fn menus(platform: Platform) -> Vec<Menu> {
                 .collect(),
         ),
     ];
-    let mut help = vec![
-        Do(C::Guide),
+    let mut help = vec![Do(C::Guide)];
+    #[cfg(target_arch = "wasm32")]
+    help.push(Do(C::DesktopApp));
+    help.extend([
         Do(C::WhatsNew),
         Do(C::Welcome),
         Rule,
         Do(C::ReportProblem),
         Do(C::SendFeedback),
-    ];
+    ]);
     // The desktop sends no usage counts, so it has no switch for them.
     #[cfg(target_arch = "wasm32")]
     help.push(Do(C::ShareUsage));
@@ -291,7 +304,7 @@ pub fn menus(platform: Platform) -> Vec<Menu> {
         },
         Menu {
             title: "Edit",
-            entries: vec![Do(C::Undo), Do(C::Redo)],
+            entries: vec![Do(C::Undo), Do(C::Redo), Rule, Do(C::ClearSelection)],
         },
         Menu {
             title: "View",
@@ -317,7 +330,6 @@ fn instrument_entries() -> Vec<Entry> {
         Do(C::Connect),
         Do(C::Disconnect),
         Rule,
-        Do(C::ReadEverything),
         Do(C::ReadAgain),
         Rule,
         Do(C::Sync),
@@ -379,7 +391,6 @@ pub fn shortcut(command: Command, platform: Platform, mac: bool) -> Option<egui:
         Command::Browser => command_and(With::ALT, Key::B),
         Command::Inspector => command_and(With::ALT, Key::I),
         Command::Activity => command_and(With::ALT, Key::L),
-        Command::ReadEverything => Shortcut::new(With::COMMAND, Key::R),
         Command::Sync => command_and(With::SHIFT, Key::S),
         // A browser zooms its page with these, so the web build leaves them to it.
         Command::Zoom(step) if platform.windowed() => Shortcut::new(
@@ -425,6 +436,11 @@ pub fn key_text(command: Command, platform: Platform, mac: bool) -> Option<Strin
     match (command, platform) {
         // Windows closes a window with its own key, which the app does not bind.
         (Command::Quit, Platform::Windows) => Some("Alt+F4".to_string()),
+        // Written, not bound: `Browser::let_go` takes Escape, after a rename or a question.
+        (Command::ClearSelection, _) => {
+            let escape = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::Escape);
+            Some(written(escape, mac))
+        }
         _ => shortcut(command, platform, mac).map(|keys| written(keys, mac)),
     }
 }
@@ -436,7 +452,7 @@ pub fn key_text(command: Command, platform: Platform, mac: bool) -> Option<Strin
 /// document and lose its revert. A bound key is consumed whether or not its command is
 /// offered now, so it never falls through to a shorter one. In a browser, `index.html`
 /// also keeps each of these keys from the browser's own action.
-const KEYED: [Command; 17] = [
+const KEYED: [Command; 16] = [
     Command::Sync,
     Command::Redo,
     Command::Undo,
@@ -446,7 +462,6 @@ const KEYED: [Command; 17] = [
     Command::Activity,
     Command::Import,
     Command::Save,
-    Command::ReadEverything,
     Command::CloseTab,
     Command::Quit,
     Command::Keyboard,
@@ -557,6 +572,8 @@ impl DrawbarApp {
             | Command::Welcome
             | Command::CopyLog
             | Command::About => plain,
+            #[cfg(target_arch = "wasm32")]
+            Command::DesktopApp => plain,
             Command::PickLibrary => match crate::libraries::picking() {
                 Picking::On => plain,
                 Picking::TurnedOff => Offer {
@@ -575,6 +592,8 @@ impl DrawbarApp {
                     ..check(library.open)
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::ForgetRecent => self.recent_to_forget().then_some(plain)?,
             Command::RevealLibrary => {
                 let place = self.browser.folders.place.as_ref();
                 place.and_then(|at| at.reveal.as_ref()).map(|_| plain)?
@@ -638,6 +657,10 @@ impl DrawbarApp {
                     },
                 }
             }
+            Command::ClearSelection => Offer {
+                enabled: self.browser.picked().items().next().is_some(),
+                ..plain
+            },
             Command::Save => active.map(|_| plain)?,
             Command::Export => (!self.exports().is_empty()).then_some(plain)?,
             Command::Revert => {
@@ -673,9 +696,7 @@ impl DrawbarApp {
                     ..plain
                 })?
             }
-            Command::Disconnect | Command::ReadEverything | Command::Sync => {
-                attached.then_some(plain)?
-            }
+            Command::Disconnect | Command::Sync => attached.then_some(plain)?,
             Command::ReadAgain => {
                 let class = self.open_class().filter(|_| attached)?;
                 relabeled(format!("Read {} again", folder(class)))
@@ -778,6 +799,7 @@ impl DrawbarApp {
         match command {
             Command::Import => acts.push(Act::OpenFiles),
             Command::Undo | Command::Redo => self.undoing.extend(self.aim(command)),
+            Command::ClearSelection => self.browser.unpick(),
             Command::New(_) | Command::FromWavs(_) | Command::NewFolder => {
                 acts.extend(made(command))
             }
@@ -787,6 +809,8 @@ impl DrawbarApp {
                 let chosen = folders.libraries.get(at);
                 acts.extend(chosen.and_then(|library| crate::browser::recent(folders, library)));
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::ForgetRecent => self.forget_recent(),
             Command::RevealLibrary => {
                 let place = self.browser.folders.place.as_ref();
                 if let Some(url) = place.and_then(|at| at.reveal.as_ref()) {
@@ -828,11 +852,15 @@ impl DrawbarApp {
             Command::Theme(choice) => self.pick_theme(ctx, frame, choice),
             Command::Connect => acts.push(Act::Connect),
             Command::Disconnect => acts.push(Act::Disconnect),
-            Command::ReadEverything => acts.push(Act::Resync),
             Command::ReadAgain => acts.extend(self.open_class().map(Act::ReadAgain)),
             Command::Sync => acts.push(Act::Sync(None)),
             Command::Unqueue => acts.extend(self.queued_picks().into_iter().map(Act::Unqueue)),
             Command::Guide => ctx.open_url(egui::OpenUrl::new_tab(crate::shell::GUIDE)),
+            #[cfg(target_arch = "wasm32")]
+            Command::DesktopApp => ctx.open_url(egui::OpenUrl::new_tab(format!(
+                "{}getting-started/install.html#on-the-desktop",
+                crate::shell::GUIDE
+            ))),
             Command::WhatsNew => self.whats_new(ctx),
             Command::Welcome => self.splash.open_welcome(),
             Command::ReportProblem => {
@@ -981,9 +1009,8 @@ impl DrawbarApp {
             .ui(ui, |ui| {
                 drop_down_style(ui);
                 let flat = egui::Id::new("menu_flat_height");
-                let room = ui.ctx().screen_rect().bottom() - ui.min_rect().top() - MENU_FOOT;
                 let tall = ui.ctx().data(|data| data.get_temp::<f32>(flat));
-                if tall.is_some_and(|tall| tall > room) {
+                if tall.is_some_and(|tall| tall > room(ui)) {
                     for menu in &menus {
                         button(ui, menu.title, |ui| {
                             drop_down_style(ui);
@@ -1043,10 +1070,18 @@ impl DrawbarApp {
                         continue;
                     }
                     rule_if(ui, &mut owed_rule);
-                    submenu(ui, RECENT, |ui| {
+                    list_submenu(ui, RECENT, |ui| {
                         for (command, offer) in &recent {
                             if self.item(ui, *command, offer) {
                                 self.run(ui.ctx(), frame, *command, acts);
+                                ui.close();
+                            }
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if let Some(offer) = self.offer(Command::ForgetRecent) {
+                            ui.separator();
+                            if self.item(ui, Command::ForgetRecent, &offer) {
+                                self.run(ui.ctx(), frame, Command::ForgetRecent, acts);
                                 ui.close();
                             }
                         }
@@ -1105,6 +1140,61 @@ pub fn button<'a, R>(
     egui::InnerResponse::new(inner.map(|inner| inner.inner), response)
 }
 
+/// The height the one-button menu, hanging from the top bar where `ui` starts, has before
+/// [`MENU_FOOT`] above the window's bottom edge.
+fn room(ui: &egui::Ui) -> f32 {
+    ui.ctx().screen_rect().bottom() - ui.min_rect().top() - MENU_FOOT
+}
+
+/// A submenu, or a menu where `ui` is in none, whose lines are a [`scrolled`] list.
+pub(crate) fn list_button<'a>(
+    ui: &mut egui::Ui,
+    atoms: impl egui::IntoAtoms<'a>,
+    contents: impl FnOnce(&mut egui::Ui),
+) {
+    use egui::containers::menu::{is_in_menu, MenuButton, SubMenuButton};
+    let config = lists(ui);
+    let contents = |ui: &mut egui::Ui| scrolled(ui, contents);
+    match is_in_menu(ui) {
+        true => {
+            let button = egui::Button::new(atoms).right_text(SUBMENU);
+            SubMenuButton::from_button(button)
+                .config(config)
+                .ui(ui, contents);
+        }
+        false => {
+            MenuButton::new(atoms).config(config).ui(ui, contents);
+        }
+    }
+}
+
+/// `anchor`'s menu, whose lines are a [`scrolled`] list.
+pub(crate) fn list_popup(anchor: &egui::Response, contents: impl FnOnce(&mut egui::Ui)) {
+    egui::Popup::menu(anchor)
+        .close_behavior(lists_close())
+        .show(|ui| scrolled(ui, contents));
+}
+
+/// The config of a menu holding a [`scrolled`] list.
+fn lists(ui: &egui::Ui) -> egui::containers::menu::MenuConfig {
+    egui::containers::menu::MenuConfig::find(ui).close_behavior(lists_close())
+}
+
+/// ⚠️ egui's default closes a menu on any click, a click on the scroll bar included, so a
+/// list closes only on a click outside it, and each of its lines closes it.
+fn lists_close() -> egui::PopupCloseBehavior {
+    egui::PopupCloseBehavior::CloseOnClickOutside
+}
+
+/// A menu's `contents`, scrolling where they would be taller than the window less
+/// [`MENU_FOOT`] at each end. egui moves a menu that fits up into the window.
+fn scrolled(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+    let tallest = ui.ctx().screen_rect().height() - 2.0 * MENU_FOOT;
+    egui::ScrollArea::vertical()
+        .max_height(tallest)
+        .show(ui, contents);
+}
+
 /// `response`'s context menu, at least [`CONTEXT`] wide.
 pub(crate) fn context(response: &egui::Response, contents: impl FnOnce(&mut egui::Ui)) {
     response.context_menu(|ui| {
@@ -1154,6 +1244,18 @@ fn submenu(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui::Ui)) 
         drop_down_style(ui);
         content(ui);
     });
+}
+
+/// [`submenu`], whose lines are a [`scrolled`] list.
+fn list_submenu(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui::Ui)) {
+    let button = check(ui, title, false).right_text(SUBMENU);
+    let config = lists(ui);
+    egui::containers::menu::SubMenuButton::from_button(button)
+        .config(config)
+        .ui(ui, |ui| {
+            drop_down_style(ui);
+            scrolled(ui, content);
+        });
 }
 
 /// The button behind a checkable item: the check column, then the label.
@@ -1506,22 +1608,33 @@ mod tests {
         held.join("+")
     }
 
-    /// ⚠️ A browser acts on ⌘R and the rest even when the app takes them: it would reload
-    /// the page out from under unsaved work. Every key the web build binds is kept from
-    /// it.
+    /// ⚠️ A browser acts on ⌘S and the rest even when the app takes them: it would save
+    /// the page instead of the document. Every key the web build binds is kept from it,
+    /// and no other key is, so the browser's own keys, reload among them, still work.
     #[test]
-    fn the_page_keeps_every_key_the_web_build_binds_from_the_browser() {
+    fn the_page_keeps_the_keys_the_web_build_binds_from_the_browser_and_no_others() {
         let page = include_str!("../index.html");
-        for mac in [true, false] {
-            let bound = KEYED
-                .iter()
-                .filter_map(|command| shortcut(*command, Platform::Web, mac))
-                .chain([search_key()]);
-            for keys in bound {
-                let name = format!("\"{}\"", page_name(keys));
-                assert!(page.contains(&name), "index.html does not take {name}");
-            }
-        }
+        let (_, list) = page
+            .split_once("const TAKEN = new Set([")
+            .expect("the list");
+        let (list, _) = list.split_once("])").expect("its end");
+        let taken: std::collections::BTreeSet<&str> = list
+            .split(',')
+            .map(|key| key.trim().trim_matches('"'))
+            .filter(|key| !key.is_empty())
+            .collect();
+        let bound: std::collections::BTreeSet<String> = [true, false]
+            .into_iter()
+            .flat_map(|mac| {
+                KEYED
+                    .iter()
+                    .filter_map(move |command| shortcut(*command, Platform::Web, mac))
+                    .chain([search_key()])
+            })
+            .map(page_name)
+            .collect();
+        let bound: std::collections::BTreeSet<&str> = bound.iter().map(String::as_str).collect();
+        assert_eq!(taken, bound);
     }
 
     /// ⚠️ A key with more modifiers is matched before any key it contains, or egui's

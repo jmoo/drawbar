@@ -47,3 +47,5 @@ developer. [Privacy](../privacy.md).
   The desktop app sends no counts. [See what drawbar collects](../privacy.md#anonymous-usage-and-error-counts).
 - **Help ▸ User guide** opens this guide, and **Help ▸ Welcome** brings back
   the choices to connect, import files or start with demo sounds.
+- In a browser, **Help ▸ Get the desktop app** opens
+  [the desktop downloads](../getting-started/install.md#on-the-desktop).

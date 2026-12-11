@@ -9,8 +9,8 @@
 | Undo | <kbd>⌘Z</kbd> | <kbd>Ctrl+Z</kbd> |
 | Redo | <kbd>⇧⌘Z</kbd> | <kbd>Ctrl+Shift+Z</kbd> |
 | Rename the selected file | <kbd>F2</kbd> | <kbd>F2</kbd> |
+| Clear the selection | <kbd>Esc</kbd> | <kbd>Esc</kbd> |
 | Sync with the keyboard | <kbd>⇧⌘S</kbd> | <kbd>Ctrl+Shift+S</kbd> |
-| Read everything from the instrument | <kbd>⌘R</kbd> | <kbd>Ctrl+R</kbd> |
 | Close the tab | <kbd>⌘W</kbd> | <kbd>Ctrl+W</kbd> |
 | Show the Keyboard tab | <kbd>⌘2</kbd> | <kbd>Ctrl+2</kbd> |
 | Show the last document you had open | <kbd>⌘3</kbd> | <kbd>Ctrl+3</kbd> |

@@ -352,7 +352,7 @@ impl Browser {
         }
     }
 
-    /// Clear the selection, because a click landed below the last row.
+    /// Clear the selection.
     pub fn unpick(&mut self) {
         self.selection.clear();
     }

@@ -2344,7 +2344,7 @@ mod tests {
         let _ = words_at(&ctx, &mut app, screen, testing::click(pill));
         let _ = settled(&ctx, &mut app, screen);
         let said = words_at(&ctx, &mut app, screen, Vec::new());
-        for item in ["Disconnect", "Read everything"] {
+        for item in ["Disconnect", "Sync…"] {
             assert!(
                 said.iter().any(|word| word.text == item),
                 "{item}: {said:?}"
@@ -2425,6 +2425,41 @@ mod tests {
                 app.browser.folders.place.is_some()
             );
         }
+    }
+
+    /// Edit ▸ Clear selection lets go of the rows picked in the library, shows Escape,
+    /// which does the same, and is grayed out while nothing is picked.
+    #[test]
+    fn clear_selection_lets_go_of_the_picked_rows() {
+        use crate::menu::Command;
+        use crate::workspace::Fresh;
+
+        let screen = egui::vec2(1440.0, 1400.0);
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx, None);
+        app.platform = Platform::Web;
+        let id = app.workspace.create(Fresh::Program, &mut app.log).unwrap();
+        app.workspace.rename(id, "Africa Split.ne5p".into());
+        let painted = settled(&ctx, &mut app, screen);
+        let enabled = |app: &DrawbarApp| app.offer(Command::ClearSelection).unwrap().enabled;
+        assert!(!enabled(&app), "nothing is picked");
+
+        let row = painted.at("Africa Split").expect("the row").center();
+        let _ = frame_of(&ctx, &mut app, screen, testing::click(row));
+        assert_eq!(app.browser.picked().items().count(), 1, "the row is picked");
+        assert!(enabled(&app));
+
+        let f10 = pressed(egui::Key::F10, egui::Modifiers::NONE);
+        let _ = frame_of(&ctx, &mut app, screen, vec![f10]);
+        let painted = settled(&ctx, &mut app, screen);
+        let item = painted.at("Clear selection").expect("in the Edit menu");
+        let key = painted.at("Escape").expect("its key");
+        assert!(
+            item.y_range().intersects(key.y_range()),
+            "{item:?} and {key:?}"
+        );
+        let _ = frame_of(&ctx, &mut app, screen, testing::click(item.center()));
+        assert_eq!(app.browser.picked().items().count(), 0, "nothing is picked");
     }
 
     /// Without WebUSB, the top bar's pill and Instrument ▸ Connect… stay where they are,
@@ -2854,27 +2889,39 @@ mod tests {
         );
     }
 
-    /// ⚠️ ⌘R is bound with or without an instrument, so it never falls through to
-    /// anything else that would take it.
+    /// Sync reads the whole instrument before it compares, so the Instrument menu offers
+    /// no read of everything, and ⌘R is left to the browser.
     #[test]
-    fn the_read_everything_shortcut_is_taken_with_nothing_attached() {
+    fn reading_the_whole_instrument_is_left_to_sync() {
         let ctx = egui::Context::default();
         let mut app = app(&ctx, None);
-        let reload = |event: &egui::Event| match event {
-            egui::Event::Key { key, .. } => *key == egui::Key::R,
-            _ => false,
-        };
-        let left = |ctx: &egui::Context| ctx.input(|input| input.events.iter().any(reload));
-        let command_r = || pressed(egui::Key::R, egui::Modifiers::COMMAND);
-
-        let _ = drawn(&ctx, &mut app);
-        let _ = frame_of(&ctx, &mut app, SCREEN, vec![command_r()]);
-        assert!(!left(&ctx), "⌘R reached the tab with nothing attached");
-
         attach(&mut app);
-        let _ = drawn(&ctx, &mut app);
-        let _ = frame_of(&ctx, &mut app, SCREEN, vec![command_r()]);
-        assert!(!left(&ctx), "⌘R reached the tab with one attached");
+        let product = app.device.state.product().unwrap().to_string();
+        let screen = egui::vec2(1440.0, 900.0);
+        let _ = settled(&ctx, &mut app, screen);
+        let said = words_at(&ctx, &mut app, screen, Vec::new());
+        let pill = testing::where_(&said, &product).center();
+        let _ = words_at(&ctx, &mut app, screen, testing::click(pill));
+        let _ = settled(&ctx, &mut app, screen);
+        let said = words_at(&ctx, &mut app, screen, Vec::new());
+        let has = |item: &str| said.iter().any(|word| word.text.starts_with(item));
+        assert!(has("Sync…"), "the Instrument menu is open: {said:?}");
+        assert!(!has("Read everything"), "{said:?}");
+
+        let command_r = pressed(egui::Key::R, egui::Modifiers::COMMAND);
+        let _ = frame_of(&ctx, &mut app, SCREEN, vec![command_r]);
+        let left = ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::R,
+                        ..
+                    }
+                )
+            })
+        });
+        assert!(left, "⌘R was taken by the app");
     }
 
     /// Where the inspector painted `word`, if it did.
@@ -3544,6 +3591,78 @@ mod tests {
         };
         assert_eq!(assets, &[named], "the row alone");
         assert_eq!((name.as_str(), make), ("Sunday", &true));
+    }
+
+    /// A row's Move to folder, with more folders than the window has room for, stays in
+    /// the window and scrolls to its last line.
+    #[test]
+    fn move_to_folder_scrolls_where_its_folders_would_run_past_the_window() {
+        use crate::workspace::Fresh;
+
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx, None);
+        let id = app.workspace.create(Fresh::Program, &mut app.log).unwrap();
+        app.workspace.rename(id, "Africa Split.ne5p".into());
+        let shelf = crate::store::LibPath::root().join("Shelf");
+        app.browser.folders.add(shelf.clone());
+        for n in 0..60 {
+            app.browser.folders.add(shelf.join(&format!("Box {n:02}")));
+        }
+
+        let mut run = |events: Vec<egui::Event>| -> Vec<testing::Word> {
+            let mut frame = eframe::Frame::_new_kittest();
+            let output = testing::run(&ctx, testing::screen(SCREEN, events), |ctx| {
+                app.update(ctx, &mut frame)
+            });
+            testing::painted(&output)
+                .into_iter()
+                .filter(|word| word.clip.intersects(word.rect))
+                .collect()
+        };
+        let shown = |seen: &[testing::Word], text: &str| {
+            seen.iter()
+                .find(|word| word.text == text)
+                .map(|word| word.rect)
+        };
+        run(Vec::new());
+        let seen = run(Vec::new());
+        let row = testing::where_(&seen, "Africa Split").center();
+        let secondary = |pressed| egui::Event::PointerButton {
+            pos: row,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(vec![
+            egui::Event::PointerMoved(row),
+            secondary(true),
+            secondary(false),
+        ]);
+        let seen = run(Vec::new());
+        run(testing::click(
+            testing::where_(&seen, "Move to folder").center(),
+        ));
+        let seen = run(Vec::new());
+        let first = shown(&seen, "Shelf/Box 00").expect("the menu is open");
+        assert!(shown(&seen, "Out to the top level").is_none(), "all 60 fit");
+        for word in seen.iter().filter(|word| word.text.starts_with("Shelf/")) {
+            assert!(
+                word.rect.bottom() <= SCREEN.y,
+                "{word:?} is past the window"
+            );
+        }
+
+        run(vec![
+            egui::Event::PointerMoved(first.center()),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -10_000.0),
+                modifiers: egui::Modifiers::default(),
+            },
+        ]);
+        let seen = (0..10).fold(Vec::new(), |_, _| run(Vec::new()));
+        let last = shown(&seen, "Out to the top level").expect("scrolled to the last line");
+        assert!(last.bottom() <= SCREEN.y, "{last:?} is past the window");
     }
 
     /// A question raised outside the browser is asked with the browser hidden.

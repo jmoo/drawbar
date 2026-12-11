@@ -468,7 +468,7 @@ pub fn library_items(
         Picking::Absent => {}
     }
     if offers_recent(folders) {
-        menu::button(ui, crate::menu::RECENT, |ui| {
+        menu::list_button(ui, crate::menu::RECENT, |ui| {
             for library in &folders.libraries {
                 if marked(ui, &library.name, library.open) {
                     acts.extend(recent(folders, library));
@@ -1387,7 +1387,7 @@ impl Browser {
         if self.folders.all().is_empty() {
             return;
         }
-        menu::button(ui, "Move to folder", |ui| {
+        menu::list_button(ui, "Move to folder", |ui| {
             for folder in self.folders.all() {
                 if marked(ui, folder.path.as_str(), filed == Some(folder.id)) {
                     acts.push(Act::File {
@@ -1415,7 +1415,7 @@ impl Browser {
                 .on_disabled_hover_text("nothing checked is on this computer");
             return;
         }
-        menu::button(ui, "Tag", |ui| tag_items(ui, &self.tags, picked, acts));
+        menu::list_button(ui, "Tag", |ui| tag_items(ui, &self.tags, picked, acts));
     }
 
     fn instrument_row(
@@ -1456,28 +1456,12 @@ impl Browser {
                 }
             }
         }
-        let reading = device
-            .state
-            .classes()
-            .into_iter()
-            .filter_map(|class| device.state.scan.progress(class))
-            .any(|progress| progress.running);
         // What this row stands for on this computer: every asset that stands for a slot.
         let off_it = Browser::standing_for(workspace, |entity| {
             crate::device::slot_of(&device.state, entity).is_some()
         });
         menu::context(&drawn.response, |ui| {
             self.set_menu(ui, &off_it, workspace, device, acts, |_, ui, acts| {
-                if ui
-                    .add_enabled(!reading, egui::Button::new("Read everything again"))
-                    .on_disabled_hover_text("already reading")
-                    .clicked()
-                {
-                    acts.push(Act::Resync);
-                    ui.close();
-                }
-                offer(ui, "Sync…", None, Act::Sync(None), acts);
-                ui.separator();
                 offer(ui, "Disconnect", None, Act::Disconnect, acts);
             });
         });
@@ -1528,7 +1512,7 @@ impl Browser {
                 offer(
                     ui,
                     "Read this folder again",
-                    Some("Read everything reads the whole instrument; this reads one folder"),
+                    None,
                     Act::ReadAgain(class),
                     acts,
                 );
@@ -2083,6 +2067,54 @@ mod tests {
         assert!(said.iter().any(|word| word == hint), "{said:?}");
     }
 
+    /// The sidebar's Open recent, with more libraries than the window has room for,
+    /// scrolls to its last library.
+    #[test]
+    fn a_long_open_recent_in_the_sidebar_scrolls_to_its_last_library() {
+        let ctx = context();
+        let mut folders = Folders::default();
+        folders.libraries = (0..40)
+            .map(|n| crate::folders::Library {
+                root: format!("library {n:02}").into(),
+                name: format!("Library {n:02}"),
+                open: n == 0,
+            })
+            .collect();
+        let screen = egui::vec2(800.0, 400.0);
+        let frame = |events: Vec<egui::Event>| {
+            let mut acts = Vec::new();
+            let output = testing::run(&ctx, testing::screen(screen, events), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    library_items(ui, &folders, Picking::Absent, &mut acts);
+                });
+            });
+            testing::painted(&output)
+                .into_iter()
+                .filter(|word| word.clip.intersects(word.rect))
+                .collect::<Vec<_>>()
+        };
+        let recent = testing::where_(&frame(Vec::new()), crate::menu::RECENT).center();
+        frame(testing::click(recent));
+        let said = (0..3).fold(Vec::new(), |_, _| frame(Vec::new()));
+        let first = testing::where_(&said, "Library 01");
+        assert!(
+            !said.iter().any(|word| word.text == "Library 39"),
+            "all 40 fit"
+        );
+
+        frame(vec![
+            egui::Event::PointerMoved(first.center()),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -10_000.0),
+                modifiers: egui::Modifiers::default(),
+            },
+        ]);
+        let said = (0..10).fold(Vec::new(), |_, _| frame(Vec::new()));
+        let last = testing::where_(&said, "Library 39");
+        assert!(last.bottom() <= screen.y, "{last:?} is past the window");
+    }
+
     /// ⚠️ A row shows the sound's name without its format tag. The name the workspace
     /// holds keeps the tag; only the drawn text drops it.
     #[test]
@@ -2249,6 +2281,212 @@ mod tests {
             matches!(acts.as_slice(), [Act::DeleteHidden(path)] if *path == cover),
             "{acts:?}"
         );
+    }
+
+    /// The instrument's menu leaves reading and syncing to the top bar's Sync.
+    #[test]
+    fn the_instrument_rows_menu_offers_disconnect_and_leaves_sync_to_the_top_bar() {
+        let mut bench = Bench::new();
+        bench
+            .device
+            .pretend_scanned(ObjectClass::Program, 1, &["Africa Split"]);
+        let product = bench.device.state.product().unwrap().to_string();
+        frame(&mut bench, on_screen(Vec::new()), None);
+        let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+        let row = painted_at(&output, &product)
+            .expect("the instrument's row")
+            .center();
+        let secondary = |pressed| egui::Event::PointerButton {
+            pos: row,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let opened = vec![
+            egui::Event::PointerMoved(row),
+            secondary(true),
+            secondary(false),
+        ];
+        frame(&mut bench, on_screen(opened), None);
+        let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+        let said = words(&output);
+        assert!(said.iter().any(|word| word == "Disconnect"), "{said:?}");
+        for gone in ["Read everything again", "Sync…"] {
+            assert!(!said.iter().any(|word| word == gone), "{gone}: {said:?}");
+        }
+    }
+
+    /// Move to folder, opened from a row near the bottom of the window, shows every
+    /// folder inside the window.
+    #[test]
+    fn move_to_folder_from_a_low_row_shows_every_folder_in_the_window() {
+        let mut bench = Bench::new();
+        sounds(&mut bench, 40);
+        let shelves = ["Shelf", "Shelf/A", "Shelf/B"];
+        let boxed = LibPath::root().join("Shelf");
+        bench.browser.folders.add(boxed.clone());
+        for shelf in ["A", "B"] {
+            bench.browser.folders.add(boxed.join(shelf));
+        }
+        frame(&mut bench, on_screen(Vec::new()), None);
+        let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+        let row = testing::painted(&output)
+            .into_iter()
+            .filter(|word| word.text.starts_with("Sound ") && word.rect.bottom() < SCREEN.y)
+            .map(|word| word.rect.center())
+            .max_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("a row");
+        assert!(row.y > SCREEN.y - 60.0, "{row:?} is near the bottom");
+        let secondary = |pressed| egui::Event::PointerButton {
+            pos: row,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let opened = vec![
+            egui::Event::PointerMoved(row),
+            secondary(true),
+            secondary(false),
+        ];
+        frame(&mut bench, on_screen(opened), None);
+        let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+        let filing = painted_at(&output, "Move to folder").expect("the row's menu");
+        frame(&mut bench, on_screen(testing::click(filing.center())), None);
+        let (output, _) = (0..5).fold(Default::default(), |_, _| {
+            frame(&mut bench, on_screen(Vec::new()), None)
+        });
+        let menu: Vec<testing::Word> = testing::painted(&output)
+            .into_iter()
+            .filter(|word| word.clip.intersects(word.rect))
+            .filter(|word| word.rect.left() > crate::shell::BROWSER)
+            .collect();
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN);
+        for shelf in shelves {
+            let line = menu.iter().find(|word| word.text == shelf);
+            assert!(
+                line.is_some_and(|line| window.contains_rect(line.rect)),
+                "{shelf}: {line:?}"
+            );
+        }
+    }
+
+    /// A click on the scroll bar of a long Move to folder leaves it open, and a click on
+    /// a folder files the row there and closes it.
+    #[test]
+    fn a_long_move_to_folder_stays_open_on_its_scroll_bar_and_closes_on_a_folder() {
+        let mut bench = Bench::new();
+        let [id] = sounds(&mut bench, 1)[..] else {
+            unreachable!()
+        };
+        let shelf = LibPath::root().join("Shelf");
+        bench.browser.folders.add(shelf.clone());
+        for n in 0..60 {
+            bench
+                .browser
+                .folders
+                .add(shelf.join(&format!("Box {n:02}")));
+        }
+        let seen = |bench: &mut Bench, events: Vec<egui::Event>| {
+            let (output, acts) = frame(bench, on_screen(events), None);
+            let menu: Vec<testing::Word> = testing::painted(&output)
+                .into_iter()
+                .filter(|word| word.text.starts_with("Shelf/"))
+                .filter(|word| word.clip.intersects(word.rect))
+                .collect();
+            (menu, acts)
+        };
+        frame(&mut bench, on_screen(Vec::new()), None);
+        let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+        let row = painted_at(&output, "Sound 0000").expect("the row").center();
+        let secondary = |pressed| egui::Event::PointerButton {
+            pos: row,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let opened = vec![
+            egui::Event::PointerMoved(row),
+            secondary(true),
+            secondary(false),
+        ];
+        frame(&mut bench, on_screen(opened), None);
+        let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+        let filing = painted_at(&output, "Move to folder").expect("the row's menu");
+        frame(&mut bench, on_screen(testing::click(filing.center())), None);
+        seen(&mut bench, Vec::new());
+        let (menu, _) = seen(&mut bench, Vec::new());
+        let lowest = menu.last().expect("Move to folder is open");
+        assert!(
+            menu.len() < 60,
+            "{} of 60 folders fit, so it scrolls",
+            menu.len()
+        );
+
+        let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+        let bar = testing::rects(&output)
+            .into_iter()
+            .map(|shape| shape.rect)
+            .find(|rect| rect.width() <= 10.0 && rect.left() > lowest.rect.right())
+            .expect("the scroll bar");
+        let track = egui::pos2(bar.center().x, menu[menu.len() - 2].rect.center().y);
+        assert!(bar.contains(track), "{track:?} is off {bar:?}");
+        let (_, acts) = seen(&mut bench, testing::click(track));
+        assert!(acts.is_empty(), "{acts:?}");
+        let (menu, _) = (0..5).fold(Default::default(), |_, _| seen(&mut bench, Vec::new()));
+        let line = menu.first().expect("still open after a click on the bar");
+
+        let folder = bench
+            .browser
+            .folders
+            .id_of(&LibPath::parse(&line.text).unwrap());
+        let (_, acts) = seen(&mut bench, testing::click(line.rect.center()));
+        assert_eq!(acts, [Act::File { id, folder }], "filed in {}", line.text);
+        let (menu, _) = (0..3).fold(Default::default(), |_, _| seen(&mut bench, Vec::new()));
+        assert!(menu.is_empty(), "closed: {menu:?}");
+        let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+        assert_eq!(painted_at(&output, "Move to folder"), None);
+    }
+
+    #[test]
+    fn out_to_the_top_level_closes_the_rows_menu() {
+        let mut bench = Bench::new();
+        let [id] = sounds(&mut bench, 1)[..] else {
+            unreachable!()
+        };
+        let shelf = LibPath::root().join("Shelf");
+        bench.browser.folders.add(shelf.clone());
+        let folder = bench.browser.folders.id_of(&shelf);
+        bench.browser.folders.file(&mut bench.workspace, id, folder);
+        bench.browser.open.extend(folder.map(Branch::Folder));
+        frame(&mut bench, on_screen(Vec::new()), None);
+        let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+        let row = painted_at(&output, "Sound 0000").expect("the row").center();
+        let secondary = |pressed| egui::Event::PointerButton {
+            pos: row,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let opened = vec![
+            egui::Event::PointerMoved(row),
+            secondary(true),
+            secondary(false),
+        ];
+        frame(&mut bench, on_screen(opened), None);
+        let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
+        let filing = painted_at(&output, "Move to folder").expect("the row's menu");
+        frame(&mut bench, on_screen(testing::click(filing.center())), None);
+        let (output, _) = (0..3).fold(Default::default(), |_, _| {
+            frame(&mut bench, on_screen(Vec::new()), None)
+        });
+        let out = painted_at(&output, "Out to the top level").expect("Move to folder is open");
+
+        let (_, acts) = frame(&mut bench, on_screen(testing::click(out.center())), None);
+        assert_eq!(acts, [Act::File { id, folder: None }]);
+        let (output, _) = (0..3).fold(Default::default(), |_, _| {
+            frame(&mut bench, on_screen(Vec::new()), None)
+        });
+        assert_eq!(painted_at(&output, "Move to folder"), None);
     }
 
     /// Drawing the tree asks every folder row for its count and its contents, and none
