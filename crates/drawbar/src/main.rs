@@ -10,6 +10,8 @@ use eframe::egui::ViewportBuilder;
 fn main() -> eframe::Result {
     use drawbar::platform::{Frame, Platform};
 
+    drawbar::crash::install();
+
     let mut viewport = ViewportBuilder::default()
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([900.0, 560.0])
