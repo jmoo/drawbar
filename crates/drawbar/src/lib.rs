@@ -11,6 +11,8 @@ pub mod builds;
 pub mod bundle;
 #[cfg(target_arch = "wasm32")]
 mod closing;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod crash;
 pub mod demo;
 pub mod device;
 pub mod document;

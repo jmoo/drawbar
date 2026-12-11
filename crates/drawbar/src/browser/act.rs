@@ -249,8 +249,6 @@ pub enum Act {
     ShowProblems,
     /// Copy the whole activity log to the clipboard.
     CopyLog,
-    /// Ask the window to close. Never reached on the web, where the tab is the window.
-    Quit,
     /// Pick a folder to open as the library.
     PickLibrary,
     /// Open this library in place of the one open now. The app runs it, not [`apply`],
@@ -387,7 +385,6 @@ impl Act {
             | Act::ToggleLog
             | Act::ShowProblems
             | Act::CopyLog
-            | Act::Quit
             | Act::PickLibrary
             | Act::OpenLibrary(_)
             | Act::OpenLibraryDiscarding(_)
@@ -814,7 +811,7 @@ pub fn apply(
                 device.send(DeviceCmd::Delete { class, at }, log)
             }
             Act::Remove(id) => remove(browser, workspace, tabs, queue, log, id),
-            Act::Export(id) => workspace.export(id),
+            Act::Export(id) => workspace.export(id, log),
             Act::SaveDoc(id) => save_doc(browser, workspace, device, log, id, true),
             Act::WriteBack(id) => save_doc(browser, workspace, device, log, id, false),
             Act::Revert(id) => workspace.revert(id, log),
@@ -841,9 +838,6 @@ pub fn apply(
                 shell.log_problems = true;
             }
             Act::CopyLog => workspace.ctx().copy_text(log.transcript()),
-            Act::Quit => workspace
-                .ctx()
-                .send_viewport_cmd(eframe::egui::ViewportCommand::Close),
             Act::Refused(why) => log.say(why),
             // The app takes these before the browser's acts run.
             Act::PickLibrary
@@ -937,7 +931,7 @@ fn put(
             let over = match entity.rests() {
                 Some(_) => overwritable(occupant, workspace)
                     .map(|held| vec![Act::CopyOver { id: held, from: id }]),
-                None => match entity.whole() {
+                None => match workspace.whole(id) {
                     Ok(bytes) => over(occupant, workspace, bytes.into_owned(), Some(id)),
                     Err(e) => {
                         log.error(format!("{}: {e}", entity.name));
@@ -1313,7 +1307,7 @@ fn keep_both(browser: &mut Browser, workspace: &mut Workspace, log: &mut Log, id
         let len = entity.size();
         workspace.arrive(dir.join(&name), origin, copy, len);
     } else {
-        let mine = match entity.whole() {
+        let mine = match workspace.whole(id) {
             Ok(mine) => mine.into_owned(),
             Err(e) => {
                 log.error(format!("{}: {e}", entity.name));
@@ -1806,6 +1800,14 @@ fn save_doc(
         return;
     };
     if entity.kept {
+        let name = entity.name.clone();
+        if let Err(why) = workspace.lay_take(id) {
+            log.error(format!("{name}: {why}"));
+            return log.trouble(format!("“{name}” was not saved."));
+        }
+        let Some(entity) = workspace.get(id) else {
+            return;
+        };
         let saved = match browser.folders.read_only() {
             false => format!("“{}” is saved on this computer.", entity.name),
             true => format!(

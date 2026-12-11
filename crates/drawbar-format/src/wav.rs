@@ -2,13 +2,17 @@
 //! `WAVE_FORMAT_EXTENSIBLE`, read to `f32`.
 
 mod gain;
+mod head;
 mod marks;
 mod pcm16;
 mod settings;
 
+use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
 
 pub use gain::{int_samples, scale, scaled};
+use head::Piece;
+pub use head::{Head, Part, Reading};
 pub use marks::{read_marks, with_marks, Loop, Marks, Play, Region};
 pub use pcm16::{
     dithered, mono_pcm16, pcm16, pcm16_layout, quantize, read_pcm16, Pcm16, Pcm16Layout,
@@ -85,20 +89,6 @@ impl Audio {
     }
 }
 
-/// A top-level chunk: its id and where its body sits in the file.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Chunk {
-    pub id: [u8; 4],
-    pub body: Range<usize>,
-}
-
-impl Chunk {
-    /// The chunk with its header and any pad byte, as it sits in the file.
-    pub fn whole(&self) -> Range<usize> {
-        self.body.start - 8..self.body.end + self.body.len() % 2
-    }
-}
-
 fn u16_at(bytes: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([bytes[at], bytes[at + 1]])
 }
@@ -107,59 +97,36 @@ fn u32_at(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
 }
 
-/// The top-level chunks of a RIFF/WAVE file, in file order.
-pub(crate) fn chunks(bytes: &[u8]) -> Result<Vec<Chunk>, Error> {
-    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-        return malformed("not a RIFF/WAVE file");
-    }
-    let declared = u32_at(bytes, 4) as usize;
-    if declared.checked_add(8) != Some(bytes.len()) {
-        return malformed(format!(
-            "RIFF declares {declared} payload bytes but the file is {} bytes",
-            bytes.len()
-        ));
-    }
-    let mut found = Vec::new();
-    let mut at = 12;
-    while bytes.len() - at >= 8 {
-        let id: [u8; 4] = std::array::from_fn(|i| bytes[at + i]);
-        let size = u32_at(bytes, at + 4) as usize;
-        let body = at + 8;
-        let Some(end) = body.checked_add(size).filter(|&e| e <= bytes.len()) else {
-            return malformed(format!(
-                "chunk {} claims {size} bytes but the file ends first",
-                String::from_utf8_lossy(&id)
-            ));
-        };
-        found.push(Chunk {
-            id,
-            body: body..end,
-        });
-        at = end + size % 2;
-        if at > bytes.len() {
-            return malformed("an odd-sized chunk has no pad byte");
-        }
-    }
-    if at != bytes.len() {
-        return malformed(format!(
-            "{} trailing byte(s) do not form a chunk",
-            bytes.len() - at
-        ));
-    }
-    Ok(found)
+/// What a WAV says of itself besides its samples.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Skim {
+    pub format: Format,
+    pub frames: usize,
+    pub marks: Marks,
+    pub settings: Settings,
 }
 
-/// The one chunk of `id`, if there is one; a second is refused.
-pub(crate) fn only<'a>(chunks: &'a [Chunk], id: &[u8; 4]) -> Result<Option<&'a Chunk>, Error> {
-    let mut of_id = chunks.iter().filter(|c| &c.id == id);
-    let first = of_id.next();
-    if of_id.next().is_some() {
-        return malformed(format!(
-            "more than one {} chunk",
-            String::from_utf8_lossy(id).trim_end()
-        ));
+/// Read a WAV's format, length, marks and settings, as [`layout`], [`read_marks`] and
+/// [`read_settings`] read them, from its chunk headers and the chunks those sit in alone:
+/// every WAV of a set can be known without reading its audio.
+pub fn skim(r: &mut (impl Read + Seek)) -> Result<Skim, Error> {
+    let len = r.seek(SeekFrom::End(0))?;
+    let mut reading = Reading::new(len);
+    while let Some(range) = reading.wants() {
+        let mut bytes =
+            vec![0; usize::try_from(range.end - range.start).map_err(io::Error::other)?];
+        r.seek(SeekFrom::Start(range.start))?;
+        r.read_exact(&mut bytes)?;
+        reading.take(std::borrow::Cow::Owned(bytes))?;
     }
-    Ok(first)
+    let head = reading.head()?;
+    let (format, frames) = head.frames()?;
+    Ok(Skim {
+        format,
+        frames,
+        marks: head.marks()?,
+        settings: head.settings()?,
+    })
 }
 
 const WAVE_FORMAT_PCM: u16 = 1;
@@ -263,24 +230,12 @@ fn read_format(fmt: &[u8]) -> Result<Format, Error> {
 
 /// Check a file as [`read`] does, and say where its samples are.
 pub fn layout(bytes: &[u8]) -> Result<Layout, Error> {
-    let chunks = chunks(bytes)?;
-    let Some(fmt) = only(&chunks, b"fmt ")? else {
-        return malformed("no fmt chunk");
-    };
-    let format = read_format(&bytes[fmt.body.clone()])?;
-    let Some(data) = only(&chunks, b"data")? else {
-        return malformed("no data chunk");
-    };
-    if data.body.len() % format.block() != 0 {
-        return malformed(format!(
-            "data chunk is {} bytes, not a whole {}-byte frame",
-            data.body.len(),
-            format.block()
-        ));
-    }
+    let head = Head::of(bytes)?;
+    let (format, _) = head.frames()?;
+    let data = head.only(b"data")?.map(Piece::body_at).unwrap_or_default();
     Ok(Layout {
         format,
-        data: data.body.clone(),
+        data: data.start as usize..data.end as usize,
     })
 }
 
@@ -354,17 +309,19 @@ pub fn write(audio: &Audio, encoding: Encoding) -> Result<Vec<u8>, Error> {
 pub fn with_audio(bytes: &[u8], audio: &Audio, encoding: Encoding) -> Result<Vec<u8>, Error> {
     let frames = layout(bytes)?.frames();
     let mut out = write(audio, encoding)?;
-    for chunk in &chunks(bytes)? {
-        let body = &bytes[chunk.body.clone()];
-        match &chunk.id {
+    for piece in &Head::of(bytes)?.pieces {
+        match &piece.id {
             b"fmt " | b"fact" | b"data" | b"cue " => {}
-            _ if marks::is_adtl(bytes, chunk) => {}
+            _ if Head::is_adtl(piece) => {}
             b"smpl" => marks::push_chunk(
                 &mut out,
                 b"smpl",
-                &marks::unlooped(body, frames, audio.rate)?,
+                &marks::unlooped(piece.body(), frames, audio.rate)?,
             ),
-            _ => out.extend_from_slice(&bytes[chunk.whole()]),
+            _ => {
+                let whole = piece.whole();
+                out.extend_from_slice(&bytes[whole.start as usize..whole.end as usize]);
+            }
         }
     }
     let Ok(riff) = u32::try_from(out.len() - 8) else {
@@ -467,6 +424,98 @@ pub(crate) fn riff<T: Copy>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::take::folder::SetShape;
+
+    /// A reader that counts the bytes read through it.
+    struct Counted<'a> {
+        inner: io::Cursor<&'a [u8]>,
+        read: usize,
+    }
+
+    impl Read for Counted<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.read += n;
+            Ok(n)
+        }
+    }
+
+    impl Seek for Counted<'_> {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.inner.seek(to)
+        }
+    }
+
+    fn skimmed(bytes: &[u8]) -> (Result<Skim, Error>, usize) {
+        let mut counted = Counted {
+            inner: io::Cursor::new(bytes),
+            read: 0,
+        };
+        (skim(&mut counted), counted.read)
+    }
+
+    /// A stereo take of `frames` with a region, a loop, settings and an odd-sized chunk
+    /// no reader here knows.
+    fn marked_take(frames: usize) -> Vec<u8> {
+        let samples = (0..frames * 2).map(|i| (i % 200) as f32 / 400.0).collect();
+        let audio = Audio {
+            rate: 48_000,
+            channels: 2,
+            samples,
+        };
+        let mut bytes = write(&audio, Encoding::Int { bits: 24 }).unwrap();
+        marks::push_chunk(&mut bytes, b"bext", b"odd");
+        let riff = (bytes.len() - 8) as u32;
+        bytes[4..8].copy_from_slice(&riff.to_le_bytes());
+        let marks = Marks {
+            regions: vec![Region {
+                start: 100,
+                frames: 5_000,
+                label: "060-b0-l00".into(),
+            }],
+            loops: vec![Loop::forward(2_000, 4_000)],
+        };
+        let bytes = with_marks(&bytes, &marks).unwrap();
+        let settings = Settings {
+            kind: Some("grand".into()),
+            shape: Some(SetShape::PerNote),
+            ..Settings::default()
+        };
+        with_settings(&bytes, &settings).unwrap()
+    }
+
+    #[test]
+    fn a_skim_reads_what_the_whole_file_says_without_its_samples() {
+        let bytes = marked_take(100_000);
+        let (skimmed, read) = skimmed(&bytes);
+        let layout = layout(&bytes).unwrap();
+        assert_eq!(
+            skimmed.unwrap(),
+            Skim {
+                format: layout.format,
+                frames: layout.frames(),
+                marks: read_marks(&bytes).unwrap(),
+                settings: read_settings(&bytes).unwrap(),
+            }
+        );
+        assert!(read < 1_000, "{read} of {} bytes read", bytes.len());
+    }
+
+    #[test]
+    fn a_skim_refuses_what_a_whole_read_refuses() {
+        let bytes = marked_take(10_000);
+        let (cut, _) = skimmed(&bytes[..bytes.len() - 3]);
+        assert!(cut.is_err(), "a file shorter than its RIFF says");
+        let (wrong, _) = skimmed(b"RIFX\0\0\0\0WAVE");
+        assert!(wrong.is_err());
+
+        let mut twice = bytes.clone();
+        marks::push_chunk(&mut twice, b"data", &[0; 6]);
+        let riff = (twice.len() - 8) as u32;
+        twice[4..8].copy_from_slice(&riff.to_le_bytes());
+        assert!(layout(&twice).is_err());
+        assert!(skimmed(&twice).0.is_err(), "two data chunks");
+    }
 
     fn audio(channels: u16, samples: &[f32]) -> Audio {
         Audio {
@@ -534,9 +583,8 @@ mod tests {
     #[test]
     fn a_float_file_carries_a_fact_chunk_counting_its_frames() {
         let wav = write(&audio(2, &[0.0; 6]), Encoding::Float { bits: 32 }).unwrap();
-        let chunks = chunks(&wav).unwrap();
-        let fact = only(&chunks, b"fact").unwrap().unwrap();
-        assert_eq!(u32_at(&wav, fact.body.start), 3);
+        let fact = Head::body_of(&wav, b"fact");
+        assert_eq!(u32_at(&wav, fact.start), 3);
     }
 
     /// `wav` with its plain 16-byte fmt chunk rewritten as `WAVE_FORMAT_EXTENSIBLE`
@@ -684,10 +732,9 @@ mod tests {
         let new = with_audio(&bytes, &half, Encoding::Float { bits: 32 }).unwrap();
         assert_eq!(read(&new).unwrap(), half);
         assert_eq!(read_marks(&new).unwrap(), Marks::default());
-        let chunks = chunks(&new).unwrap();
-        let ids: Vec<&[u8; 4]> = chunks.iter().map(|c| &c.id).collect();
-        assert_eq!(ids, [b"fmt ", b"fact", b"data", b"smpl", b"junk"]);
-        let smpl = only(&chunks, b"smpl").unwrap().unwrap().body.start;
+        let ids = Head::ids_of(&new);
+        assert_eq!(ids, [*b"fmt ", *b"fact", *b"data", *b"smpl", *b"junk"]);
+        let smpl = Head::body_of(&new, b"smpl").start;
         assert_eq!(
             u32_at(&new, smpl + 8),
             45_351,

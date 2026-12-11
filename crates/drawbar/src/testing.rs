@@ -288,6 +288,17 @@ pub(crate) fn where_(said: &[Word], text: &str) -> egui::Rect {
         .rect
 }
 
+/// Whether the last frame `ctx` ran left a tooltip open.
+pub(crate) fn tooltip_open(ctx: &egui::Context) -> bool {
+    ctx.memory(|memory| {
+        memory
+            .areas()
+            .visible_layer_ids()
+            .iter()
+            .any(|layer| layer.order == egui::Order::Tooltip)
+    })
+}
+
 /// Every rectangle a frame painted, in paint order.
 pub(crate) fn rects(output: &egui::FullOutput) -> Vec<egui::epaint::RectShape> {
     shapes(output)

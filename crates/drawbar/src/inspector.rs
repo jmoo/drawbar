@@ -256,6 +256,8 @@ struct Shown {
     wearing: Vec<(u64, String, bool)>,
     /// What one picked row plays, or what plays it.
     sounds: Option<Sounds>,
+    /// What one picked row was built from, or what was built from it.
+    built: Option<Built>,
 }
 
 /// What the selection card says about what is picked.
@@ -351,9 +353,12 @@ impl Shown {
             .filter(|(action, offer)| !(one && *action == Bulk::Copy && !offer.live))
             .collect();
         let wearing = wearing(&locals, browser.tags());
-        let sounds = match checked.as_slice() {
-            [item] => sounds(*item, workspace, &device.state),
-            _ => None,
+        let (sounds, built) = match checked.as_slice() {
+            [item] => (
+                sounds(*item, workspace, &device.state),
+                built(*item, workspace),
+            ),
+            _ => (None, None),
         };
         Shown {
             sources,
@@ -364,6 +369,7 @@ impl Shown {
             offers,
             wearing,
             sounds,
+            built,
         }
     }
 }
@@ -406,6 +412,9 @@ fn selection(
     kept_apart(ui, &shown.locals, browser, acts);
     if let Some(sounds) = &shown.sounds {
         sounds_card(ui, sounds, acts);
+    }
+    if let Some(built) = &shown.built {
+        built_card(ui, built, acts);
     }
     let answer = answered(browser, device).filter(|_| shown.sources.front.is_none());
     if let Some((slot, deps)) = answer {
@@ -699,10 +708,10 @@ fn actions(
         };
         if let Some((id, (label, hint, click))) = own {
             let live = *click != Click::Nothing;
-            let button = ui
-                .add_enabled(live, egui::Button::new(label))
-                .on_hover_text(hint)
-                .on_disabled_hover_text(hint);
+            let mut button = ui.add_enabled(live, egui::Button::new(label));
+            if !hint.is_empty() {
+                button = button.on_hover_text(hint).on_disabled_hover_text(hint);
+            }
             if let (true, Some(act)) = (button.clicked(), clicked(*click, id)) {
                 acts.push(act);
             }
@@ -1000,6 +1009,100 @@ fn sounds_card(ui: &mut egui::Ui, sounds: &Sounds, acts: &mut Vec<Act>) {
     }
 }
 
+/// What the Built from or Built into card lists for the one picked row.
+#[derive(Debug, PartialEq, Eq)]
+enum Built {
+    /// The WAVs a piano library was built from: each one's asset and name, or `None` and
+    /// its name when it was built, where it is gone.
+    From(Vec<(Option<u64>, String)>),
+    /// The piano libraries built from a WAV.
+    Into(Vec<(u64, String)>),
+}
+
+/// What the one picked row was built from, or what was built from it: `None` for a row
+/// the library names neither way.
+fn built(item: Item, workspace: &Workspace) -> Option<Built> {
+    let Item::Local(id) = item else {
+        return None;
+    };
+    let named = |id: u64| {
+        let entity = workspace.get(id)?;
+        Some((id, crate::strings::display_name(&entity.name).to_string()))
+    };
+    let from = workspace.built_from(id);
+    if !from.is_empty() {
+        let wavs = from.iter().map(|wav| match wav.wav.and_then(named) {
+            Some((id, name)) => (Some(id), name),
+            None => (None, crate::strings::display_name(&wav.name).to_string()),
+        });
+        return Some(Built::From(wavs.collect()));
+    }
+    let into: Vec<_> = workspace
+        .built_into(id)
+        .into_iter()
+        .filter_map(named)
+        .collect();
+    (!into.is_empty()).then_some(Built::Into(into))
+}
+
+/// The Built from card of a piano library, or the Built into card of a WAV.
+fn built_card(ui: &mut egui::Ui, built: &Built, acts: &mut Vec<Act>) {
+    let (title, count) = match built {
+        Built::From(wavs) => ("Built from", wavs.len()),
+        Built::Into(libraries) => ("Built into", libraries.len()),
+    };
+    let head = Head {
+        badge: Some((count.to_string(), caption(ui.visuals()))),
+        ..Head::fixed(Glyph::Hammer, title)
+    };
+    let open = |ui: &mut egui::Ui, id: u64, name: &str, acts: &mut Vec<Act>| {
+        if ui
+            .link(egui::RichText::new(name).text_style(ui_text()))
+            .clicked()
+        {
+            acts.push(Act::Open(Item::Local(id)));
+        }
+    };
+    card(ui, head, |ui| match built {
+        Built::From(wavs) => {
+            for (id, name) in wavs {
+                match id {
+                    Some(id) => open(ui, *id, name, acts),
+                    None => gone(ui, name),
+                }
+            }
+        }
+        Built::Into(libraries) => {
+            for (id, name) in libraries {
+                open(ui, *id, name, acts);
+            }
+        }
+    });
+}
+
+/// A WAV a piano library was built from that is gone: its name, marked as a missing
+/// sound is, and under it that it is missing.
+fn gone(ui: &mut egui::Ui, name: &str) {
+    let quiet = ui.visuals().weak_text_color();
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new("!")
+                .text_style(ui_text())
+                .color(warn(ui.visuals())),
+        );
+        let named = egui::RichText::new(name).text_style(ui_text());
+        ui.add(egui::Label::new(named).truncate())
+            .on_hover_text(name);
+    });
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new("missing")
+                .text_style(ui_text())
+                .color(quiet),
+        );
+    });
+}
+
 /// One piano or sample a program plays: its name, shortened to the room Copy leaves, and
 /// under it where it is when that is not here.
 fn sound_line(ui: &mut egui::Ui, sound: &Sound, acts: &mut Vec<Act>) {
@@ -1199,7 +1302,7 @@ mod tests {
     use crate::link::Standing;
     use crate::tags::Asked;
     use crate::testing::{self, context, Bench};
-    use crate::workspace::{Fresh, Origin};
+    use crate::workspace::{BuiltFrom, Fresh, Origin};
     use drawbar_usb::wire::{Dependency, Status};
 
     /// An instrument that has counted a library, holds a program, and has answered which
@@ -1634,6 +1737,112 @@ mod tests {
     }
 
     #[test]
+    fn a_piano_library_is_built_from_its_wavs_and_each_wav_is_built_into_it() {
+        let Bench {
+            mut workspace,
+            mut log,
+            ..
+        } = Bench::new();
+        let mut ingest =
+            |name: &str, bytes| workspace.ingest(name.into(), Origin::Fresh, bytes, &mut log);
+        let c3 = ingest("Take-C3.wav", testing::wav_bytes());
+        let other = ingest("Other.wav", testing::wav_bytes());
+        let grand = ingest("Grand.npno", testing::piano(1));
+        let wavs = vec![
+            BuiltFrom {
+                name: "Take-C3.wav".into(),
+                wav: Some(c3),
+            },
+            BuiltFrom {
+                name: "Take-C4.wav".into(),
+                wav: None,
+            },
+        ];
+        workspace.follow_built([(grand, wavs)].into());
+
+        assert_eq!(
+            built(Item::Local(grand), &workspace),
+            Some(Built::From(vec![
+                (Some(c3), "Take-C3".into()),
+                (None, "Take-C4".into()),
+            ]))
+        );
+        assert_eq!(
+            built(Item::Local(c3), &workspace),
+            Some(Built::Into(vec![(grand, "Grand".into())]))
+        );
+        assert_eq!(built(Item::Local(other), &workspace), None);
+    }
+
+    #[test]
+    fn a_wav_is_built_into_its_libraries_in_the_order_of_their_names() {
+        let Bench {
+            mut workspace,
+            mut log,
+            ..
+        } = Bench::new();
+        let mut ingest =
+            |name: &str, bytes| workspace.ingest(name.into(), Origin::Fresh, bytes, &mut log);
+        let take = ingest("Take.wav", testing::wav_bytes());
+        let zeta = ingest("Zeta.npno", testing::piano(1));
+        let alpha = ingest("Alpha.npno", testing::piano(1));
+        let wavs = || {
+            vec![BuiltFrom {
+                name: "Take.wav".into(),
+                wav: Some(take),
+            }]
+        };
+        workspace.follow_built([(zeta, wavs()), (alpha, wavs())].into());
+        assert_eq!(
+            built(Item::Local(take), &workspace),
+            Some(Built::Into(vec![
+                (alpha, "Alpha".into()),
+                (zeta, "Zeta".into())
+            ]))
+        );
+    }
+
+    #[test]
+    fn the_built_from_card_says_which_wav_is_missing_and_opens_one_clicked() {
+        let ctx = context();
+        let built = Built::From(vec![
+            (Some(7), "Take-C3.wav".into()),
+            (None, "Take-C4.wav".into()),
+        ]);
+        let draw = |input| {
+            let mut acts = Vec::new();
+            let output = testing::run(&ctx, input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| built_card(ui, &built, &mut acts));
+            });
+            (output, acts)
+        };
+        let (output, _) = draw(egui::RawInput::default());
+        let said = testing::words(&output);
+        for word in [
+            "Built from",
+            "2",
+            "Take-C3.wav",
+            "!",
+            "Take-C4.wav",
+            "missing",
+        ] {
+            assert!(said.iter().any(|held| held == word), "{word}: {said:?}");
+        }
+        let painted = testing::painted(&output);
+        for (name, opens) in [
+            ("Take-C3.wav", vec![Act::Open(Item::Local(7))]),
+            ("Take-C4.wav", vec![]),
+        ] {
+            let at = testing::where_(&painted, name).center();
+            let input = egui::RawInput {
+                events: testing::click(at),
+                ..Default::default()
+            };
+            assert_eq!(draw(input).1, opens, "{name}");
+        }
+    }
+
+    #[test]
     fn a_long_name_in_the_plays_card_is_shortened_and_its_note_and_copy_stay_in_the_card() {
         let ctx = context();
         let plays = Sounds::Plays(vec![Sound {
@@ -1971,6 +2180,64 @@ mod tests {
             !said.iter().any(|word| word.starts_with("Also at")),
             "{said:?}"
         );
+    }
+
+    /// The single row's action labeled `label` hovered, and what the next frame painted:
+    /// its words, and whether a tooltip was open.
+    fn hovered(bench: &mut Bench, label: &str) -> (Vec<String>, bool) {
+        bench
+            .ctx
+            .style_mut(|style| style.interaction.tooltip_delay = 0.0);
+        let at = testing::where_(&testing::painted(&inspect(bench, Vec::new())), label).center();
+        inspect(bench, vec![egui::Event::PointerMoved(at)]);
+        let said = testing::words(&inspect(bench, Vec::new()));
+        (said, testing::tooltip_open(&bench.ctx))
+    }
+
+    #[test]
+    fn hovering_save_or_sync_shows_no_tooltip() {
+        let mut bench = Bench::new();
+        let class = ObjectClass::Program;
+        let bytes = Fresh::Program.bytes().unwrap();
+        let id = bench
+            .workspace
+            .ingest("Jazzy.ne5p".into(), Origin::Fresh, bytes, &mut bench.log);
+        let print = bench.workspace.get(id).unwrap().saved_print().unwrap();
+        bench
+            .device
+            .pretend_bodies(class, 5, &[Some(("Jazzy", print.crc))]);
+        let link = |bench: &mut Bench, base| {
+            let held = crate::link::Held::new(class, Location { bank: 4, slot: 0 }, "", base);
+            let keyboard = bench.device.state.keyboard().cloned().unwrap();
+            bench.workspace.link(id, &keyboard, held.unwrap());
+        };
+        link(&mut bench, print);
+        bench.browser.check(Item::Local(id));
+
+        let (said, tooltip) = hovered(&mut bench, LOAD_ON_INSTRUMENT);
+        let hint = "plays Programs 5:1 on the keyboard";
+        assert!(said.iter().any(|word| word == hint), "{said:?}");
+        assert!(tooltip, "an action with a hint shows it");
+
+        let earlier = crate::link::Print {
+            crc: !print.crc,
+            len: 121,
+        };
+        link(&mut bench, earlier);
+        bench
+            .device
+            .pretend_bodies(class, 5, &[Some(("Jazzy", earlier.crc))]);
+        let (said, tooltip) = hovered(&mut bench, "Sync…");
+        assert!(!tooltip, "Sync… has no hint, so no tooltip opens: {said:?}");
+
+        let mut edited = bench.workspace.get(id).unwrap().bytes.to_vec();
+        *edited.last_mut().expect("a byte to move") ^= 0xff;
+        let user = crate::workspace::Cause::User;
+        bench
+            .workspace
+            .replace_bytes(id, edited, user, &mut bench.log);
+        let (said, tooltip) = hovered(&mut bench, "Save");
+        assert!(!tooltip, "Save has no hint, so no tooltip opens: {said:?}");
     }
 
     /// ⚠️ Every class is addressed by the same banks and slots, so the sample at a

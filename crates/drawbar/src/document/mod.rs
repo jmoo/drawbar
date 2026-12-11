@@ -254,7 +254,7 @@ impl Opened {
             filled,
             error: None,
             wav: match asset.shape {
-                Shape::Wav => Some(parked.unwrap_or_else(|| wav::State::new(entity))),
+                Shape::Wav => Some(parked.unwrap_or_else(|| wav::State::new(entity, None))),
                 Shape::Fields
                 | Shape::SetList
                 | Shape::Sample
@@ -399,7 +399,7 @@ impl Document {
             open.fields.follow(entity);
         }
         if let Some(held) = self.open.as_mut().and_then(|open| open.wav.as_mut()) {
-            held.follow(entity);
+            held.follow(entity, workspace.take(id));
         }
         let doc = match (decoded, registry.as_deref()) {
             (Some(decoded), Some(fields)) => Some(field::of(decoded, fields)),
@@ -466,6 +466,7 @@ impl Document {
                 view: viewing,
                 renaming,
                 shape,
+                take: workspace.take(id).map(|(take, _)| take),
                 extras,
             },
             (&mut open.name, &mut open.variant),
@@ -581,9 +582,17 @@ impl Document {
         }
         if act.piano {
             // The take as it is now, unsaved edits and all, as if picked from disk.
-            if let Some(held) = workspace.get(id) {
-                let files = vec![(held.name.clone(), held.bytes.to_vec())];
-                workspace.draft_from(crate::newproject::Making::Piano, files);
+            let laid = workspace.whole(id).map(std::borrow::Cow::into_owned);
+            match (workspace.get(id), laid) {
+                (Some(held), Ok(bytes)) => {
+                    let files = vec![(held.name.clone(), bytes)];
+                    workspace.draft_from(crate::newproject::Making::Piano, files);
+                    if let Some(draft) = workspace.draft_mut() {
+                        draft.from = vec![id];
+                    }
+                }
+                (Some(held), Err(e)) => log.error(format!("{}: {e}", held.name)),
+                (None, _) => {}
             }
         }
         if act.revert {
@@ -725,12 +734,15 @@ impl Document {
         else {
             return false;
         };
-        match (entity.rests(), working) {
-            (None, Working::Body(held)) => shares(held, &entity.bytes),
+        match (entity.rests(), &mut *working) {
+            (None, Working::Body(held)) => {
+                workspace.take(id).is_none() && shares(held, &entity.bytes)
+            }
             (Some(_), Working::Edit { over, edit }) => {
                 *over == entity.saved.stamp() && edit.as_ref() == workspace.edit(id)
             }
-            (None, Working::Edit { .. }) | (Some(_), Working::Body(_)) => false,
+            (None, Working::Edit { .. }) => workspace.working(id).as_ref() == Some(&*working),
+            (Some(_), Working::Body(_)) => false,
         }
     }
 
@@ -806,7 +818,7 @@ impl Document {
         };
         let plan = match workspace.edit(id) {
             Some(Edit::Piano(plan)) => Some(plan),
-            Some(Edit::Sample(_)) | None => None,
+            Some(Edit::Sample(_) | Edit::Wav(_)) | None => None,
         };
         self.piano.adopt(entity, plan);
     }
@@ -1020,7 +1032,7 @@ impl Document {
             .save_first(crate::browser::Act::Export(id), &[id], workspace, log)
             .and_then(|act| self.piano.hold(ctx, act, workspace));
         if held.is_some() {
-            workspace.export(id);
+            workspace.export(id, log);
         }
     }
 
@@ -1368,7 +1380,7 @@ impl Document {
             return Ok(());
         };
         let edited = shape(entity);
-        let mut gained = None;
+        let (mut gained, mut retaken) = (None, None);
         if let (Shape::Sample, Some((file, index))) = (edited, sample::resting(entity)) {
             let kept = match workspace.edit(id) {
                 Some(Edit::Sample(kept)) => kept.as_slice(),
@@ -1402,9 +1414,16 @@ impl Document {
                 let held = (self.open.as_ref())
                     .filter(|open| open.id == id)
                     .and_then(|open| open.wav.as_ref());
-                wav::edited(held, entity, &sets, log).map(|(out, db)| {
-                    gained = Some(db);
-                    Some(out)
+                let take = workspace.take(id).map(|(take, _)| take);
+                wav::edited(held, entity, take, &sets, log).map(|edited| match edited {
+                    wav::Edited::Take(take) => {
+                        retaken = Some(take);
+                        None
+                    }
+                    wav::Edited::Bytes(out, db) => {
+                        gained = Some(db);
+                        Some(out)
+                    }
                 })
             }
             Shape::Fields | Shape::Verbatim | Shape::Undecoded => {
@@ -1432,6 +1451,9 @@ impl Document {
         // bodies are compared.
         if let Some(out) = made {
             workspace.replace_bytes(id, out, Cause::User, log);
+        }
+        if let Some(take) = retaken {
+            workspace.hold_take(id, take, Cause::User);
         }
         if let (Some(db), Some(held)) = (gained, workspace.get(id)) {
             let stamp = held.stamp;
@@ -1482,6 +1504,10 @@ fn holdable(workspace: &Workspace, id: u64, working: &Working) -> bool {
         Working::Body(bytes) => {
             !piano::is_piano(entity) && entity.rests().is_none_or(|file| !file.holds(bytes))
         }
+        Working::Edit {
+            over,
+            edit: Some(Edit::Wav(take)),
+        } => workspace.holds_ground(id, *over, take),
         Working::Edit { over, edit } => {
             let file = (entity.saved.file()).filter(|_| *over == entity.saved.stamp());
             let changes = |file: &crate::ondisk::OnDisk| {
@@ -1501,7 +1527,7 @@ fn held_plan(workspace: &Workspace, id: u64) -> Option<&piano::Plan> {
         .filter(|_| workspace.edit_of(id).is_some())
     {
         Some(Edit::Piano(plan)) => Some(plan),
-        Some(Edit::Sample(_)) | None => None,
+        Some(Edit::Sample(_) | Edit::Wav(_)) | None => None,
     }
 }
 
@@ -1846,6 +1872,12 @@ mod tests {
 
         fn entity(&self) -> &LocalEntity {
             self.workspace.get(self.id).expect("it is still open")
+        }
+
+        /// The bytes the working copy makes, a take held over them laid in.
+        fn body(&self) -> Vec<u8> {
+            let body = self.workspace.whole(self.id);
+            body.expect("it is read").into_owned()
         }
 
         /// Run `acts` as the app runs a frame's acts: held here first where they wait on
@@ -3932,17 +3964,14 @@ mod tests {
         open.frame(vec![testing::button(to, false)]);
         open.frame(Vec::new());
 
-        let moved = prep::read_marks(&open.entity().bytes).unwrap();
+        let moved = prep::read_marks(&open.body()).unwrap();
         let attack = &moved.regions[0];
         assert!(attack.start < rate, "moved earlier: {attack:?}");
         assert_eq!(attack.start + attack.frames, 4 * rate, "its end stays");
         assert_eq!(moved.regions[1], marks.regions[1]);
         assert_eq!(moved.loops, marks.loops);
         assert!(open.entity().is_unsaved());
-        assert!(
-            prep::read(&open.entity().bytes).unwrap().samples
-                == prep::read(&bytes).unwrap().samples
-        );
+        assert!(prep::read(&open.body()).unwrap().samples == prep::read(&bytes).unwrap().samples);
 
         // The header's Revert gives the file back as it was.
         let said = open.painted(Vec::new());
@@ -4154,14 +4183,11 @@ mod tests {
             "the kind is an edit, written on Save"
         );
         assert_eq!(
-            prep::read_settings(&open.entity().bytes)
-                .unwrap()
-                .kind
-                .as_deref(),
+            prep::read_settings(&open.body()).unwrap().kind.as_deref(),
             Some("wurlitzer")
         );
         assert_eq!(
-            prep::read(&open.entity().bytes).unwrap(),
+            prep::read(&open.body()).unwrap(),
             prep::read(&before).unwrap(),
             "no sample changed"
         );
@@ -5345,6 +5371,331 @@ mod tests {
         open.frame(Vec::new());
         assert_eq!(open.state().wav.as_ref().unwrap().view.picked, picked);
         open.holds(&after);
+    }
+
+    /// The edit [`a_take_edited`] makes: the hit of v60 renamed to v90, and the kind.
+    fn take_edit() -> [(String, &'static str); 2] {
+        [
+            (format!("{}069-b0-v60", wav::RENAMED), "069-b0-v90"),
+            (wav::KIND.to_string(), "wurlitzer"),
+        ]
+    }
+
+    /// A take of two hits, saved in the library as take.wav and open.
+    fn a_take() -> Open {
+        let mut open = Open::file("take.wav", marked_take(&["069-b0-v22", "069-b0-v60"]));
+        let path = crate::store::LibPath::parse("take.wav").unwrap();
+        open.workspace.place(open.id, path);
+        open.workspace.take_file_asks();
+        open.frame(Vec::new());
+        open
+    }
+
+    /// [`a_take`] with [`take_edit`] made of it.
+    fn a_take_edited() -> Open {
+        let mut open = a_take();
+        let edit = take_edit();
+        open.apply(&edit.each_ref().map(|(path, value)| (path.as_str(), *value)));
+        open.frame(Vec::new());
+        open
+    }
+
+    /// What [`take_edit`] makes of `saved`, a take [`marked_take`] made of two hits,
+    /// written by the format's own writers.
+    fn take_edited(saved: &[u8]) -> Vec<u8> {
+        use drawbar_format::wav as prep;
+        let settings = prep::Settings {
+            kind: Some("wurlitzer".into()),
+            ..prep::Settings::default()
+        };
+        let region = |start, label: &str| prep::Region {
+            start,
+            frames: 30_000,
+            label: label.into(),
+        };
+        let marks = prep::Marks {
+            regions: vec![region(10_000, "069-b0-v22"), region(70_000, "069-b0-v90")],
+            loops: Vec::new(),
+        };
+        prep::with_marks(&prep::with_settings(saved, &settings).unwrap(), &marks).unwrap()
+    }
+
+    /// Save the open document as the app does, and land the save.
+    fn saved(open: &mut Open) {
+        open.workspace.mark_saved(open.id);
+        assert_eq!(
+            open.workspace.take_file_asks(),
+            vec![crate::workspace::FileAsk::Save(open.id)]
+        );
+        open.workspace.send_save(open.id, true);
+        open.workspace.save_landed(open.id);
+    }
+
+    #[test]
+    fn an_unsaved_edit_of_a_takes_marks_holds_its_audio_once() {
+        let mut open = a_take_edited();
+        let len = marked_take(&["069-b0-v22", "069-b0-v60"]).len() as u64;
+        assert!(open.entity().is_unsaved());
+        assert_eq!(open.entity().held_whole(), len, "the take's bytes, once");
+        let working = open.working();
+        assert!(working.size() < 1024, "{}", told(&working));
+        let said = open.frame(Vec::new());
+        assert!(said.iter().any(|word| word == "Reed piano"), "{said:?}");
+    }
+
+    #[test]
+    fn saving_an_edit_of_a_takes_marks_writes_them_into_the_saved_file() {
+        let mut open = a_take_edited();
+        let filed = marked_take(&["069-b0-v22", "069-b0-v60"]);
+        saved(&mut open);
+        assert!(!open.entity().is_unsaved());
+        assert!(*open.entity().saved.bytes() == take_edited(&filed));
+        assert_eq!(open.entity().held_whole(), take_edited(&filed).len() as u64);
+    }
+
+    #[test]
+    fn an_edit_of_a_takes_marks_undone_past_its_save_is_saved_back() {
+        use drawbar_format::wav as prep;
+        let mut open = a_take();
+        let filed = open.entity().bytes.to_vec();
+        let before = open.working();
+        let edit = take_edit();
+        open.apply(&edit.each_ref().map(|(path, value)| (path.as_str(), *value)));
+        let after = open.working();
+        saved(&mut open);
+        assert!(open.working() == after, "the save leaves the working copy");
+
+        open.holds(&before);
+        assert!(open.entity().is_unsaved(), "the file holds the edit");
+        saved(&mut open);
+        let back = open.entity().saved.bytes();
+        assert_eq!(
+            prep::read_marks(back).unwrap(),
+            prep::read_marks(&filed).unwrap()
+        );
+        assert_eq!(
+            prep::read_settings(back).unwrap(),
+            prep::read_settings(&filed).unwrap()
+        );
+        assert!(prep::read(back).unwrap() == prep::read(&filed).unwrap());
+
+        let back = back.to_vec();
+        open.holds(&after);
+        saved(&mut open);
+        assert!(
+            *open.entity().saved.bytes() == take_edited(&back),
+            "and redone"
+        );
+    }
+
+    #[test]
+    fn a_takes_marks_edit_is_kept_as_its_bytes_under_a_file_changed_outside() {
+        let mut open = a_take();
+        let edit = take_edit();
+        open.apply(&edit.each_ref().map(|(path, value)| (path.as_str(), *value)));
+        let after = open.working();
+        let theirs = marked_take(&["069-b0-v22"]);
+        open.workspace
+            .rebase(open.id, theirs.clone(), &mut open.log);
+        open.frame(Vec::new());
+        let mine = take_edited(&marked_take(&["069-b0-v22", "069-b0-v60"]));
+        assert!(open.working() == Working::Body(mine.clone().into()));
+        assert!(open.entity().is_unsaved());
+        let held = open
+            .document
+            .holds(&open.workspace, open.id, &mut after.clone());
+        assert!(!held, "Undo lets the edit's step go");
+
+        let kept = open.working();
+        open.document
+            .revert(open.id, &mut open.workspace, &mut open.log);
+        assert!(open.entity().bytes == theirs, "theirs taken");
+        open.holds(&kept);
+        assert!(open.entity().bytes == mine);
+    }
+
+    #[test]
+    fn a_takes_marks_edit_stays_after_its_save_fails() {
+        let mut open = a_take_edited();
+        let filed = marked_take(&["069-b0-v22", "069-b0-v60"]);
+        let working = open.working();
+        open.workspace.mark_saved(open.id);
+        open.workspace.take_file_asks();
+        open.workspace.send_save(open.id, true);
+        assert!(!open.workspace.unsave(open.id));
+        assert!(open.entity().is_unsaved(), "the file holds what it held");
+        assert!(open.working() == working);
+        saved(&mut open);
+        assert!(*open.entity().saved.bytes() == take_edited(&filed));
+    }
+
+    #[test]
+    fn a_gain_over_a_takes_marks_edit_is_a_body_that_undoes_back_to_the_edit() {
+        use drawbar_format::wav as prep;
+        let mut open = a_take_edited();
+        let edited = take_edited(&marked_take(&["069-b0-v22", "069-b0-v60"]));
+        let take = open.working();
+        open.apply(&[(wav::GAIN, "6.0")]);
+        let gained = open.working();
+        assert!(matches!(gained, Working::Body(_)), "{}", told(&gained));
+        assert_eq!(
+            prep::read_marks(&open.body()).unwrap(),
+            prep::read_marks(&edited).unwrap()
+        );
+
+        open.holds(&take);
+        assert!(open.body() == edited);
+        open.holds(&gained);
+    }
+
+    #[test]
+    fn a_gain_undone_past_its_save_puts_the_take_back_as_it_was() {
+        let mut open = a_take();
+        let filed = open.entity().bytes.to_vec();
+        let before = open.working();
+        open.apply(&[(wav::GAIN, "6.0")]);
+        saved(&mut open);
+        assert!(*open.entity().saved.bytes() != filed);
+
+        open.holds(&before);
+        assert!(open.entity().is_unsaved());
+        saved(&mut open);
+        assert!(*open.entity().saved.bytes() == filed, "the take as it was");
+    }
+
+    impl Open {
+        /// Make `sets` as the user does, and return the step the timeline records of it:
+        /// what the document held before, as noted, and after.
+        fn step(&mut self, sets: &[(&str, &str)]) -> (Working, Working) {
+            self.workspace.take_notes();
+            self.apply(sets);
+            let notes = self.workspace.take_notes();
+            let note = notes.into_iter().find(|note| note.id == self.id);
+            (note.expect("the edit is noted").before, self.working())
+        }
+    }
+
+    #[test]
+    fn a_gain_between_edits_of_the_marks_undoes_past_their_save() {
+        let mut open = a_take();
+        let filed = open.entity().bytes.to_vec();
+        let edit = take_edit();
+        open.step(&edit.each_ref().map(|(path, value)| (path.as_str(), *value)));
+        let (before_gain, _) = open.step(&[(wav::GAIN, "6.0")]);
+        let (before_clean, _) = open.step(&[(wav::CLEAN, "off")]);
+        saved(&mut open);
+
+        open.holds(&before_clean);
+        open.holds(&before_gain);
+        assert!(open.entity().is_unsaved());
+        saved(&mut open);
+        assert!(*open.entity().saved.bytes() == take_edited(&filed));
+    }
+
+    #[test]
+    fn a_take_stays_over_its_bytes_when_they_are_counted_saved_again() {
+        let mut open = a_take_edited();
+        let working = open.working();
+        let bytes = open.entity().bytes.clone();
+        let stamp = open.entity().saved.stamp() + 1_000;
+        open.workspace
+            .refile(open.id, crate::workspace::Baseline::read(bytes, stamp));
+        assert!(open.working() == working, "{}", told(&open.working()));
+        assert!(open.entity().is_unsaved());
+    }
+
+    #[test]
+    fn a_take_overwritten_by_its_own_bytes_is_let_go() {
+        let mut open = a_take_edited();
+        let filed = marked_take(&["069-b0-v22", "069-b0-v60"]);
+        open.workspace
+            .save_over(open.id, filed.clone(), None, &mut open.log);
+        open.workspace.mark_saved(open.id);
+        assert!(
+            *open.entity().saved.bytes() == filed,
+            "the bytes written over it"
+        );
+        assert!(open.workspace.take(open.id).is_none());
+    }
+
+    #[test]
+    fn a_take_is_not_laid_over_audio_it_was_not_made_over() {
+        let mut open = a_take();
+        let edit = take_edit();
+        open.apply(&edit.each_ref().map(|(path, value)| (path.as_str(), *value)));
+        saved(&mut open);
+        open.apply(&[(wav::CLEAN, "off")]);
+        let after = open.working();
+        saved(&mut open);
+        let theirs = crate::testing::wav_bytes();
+        open.workspace.adopt(open.id, theirs.clone(), &mut open.log);
+        assert!(!open.hold(&after), "the step's audio is gone");
+        assert!(open.entity().bytes == theirs);
+        assert!(!open.entity().is_unsaved());
+    }
+
+    #[test]
+    fn an_edit_of_a_takes_marks_reverted_after_a_save_is_redone_after_every_undo() {
+        let mut open = a_take();
+        let first = open.entity().saved.clone();
+        let edit = take_edit();
+        let (b1, a1) = open.step(&edit.each_ref().map(|(path, value)| (path.as_str(), *value)));
+        saved(&mut open);
+        let (b2, _) = open.step(&[(wav::CLEAN, "off")]);
+        open.workspace.take_notes();
+        open.document
+            .revert(open.id, &mut open.workspace, &mut open.log);
+        let notes = open.workspace.take_notes();
+        let reverted = notes.into_iter().find(|note| note.id == open.id).unwrap();
+
+        open.holds(&reverted.before);
+        open.holds(&b2);
+        open.workspace.refile(open.id, first);
+        open.holds(&b1);
+        open.holds(&a1);
+        assert!(open.entity().is_unsaved());
+    }
+
+    #[test]
+    fn a_take_a_gain_left_is_let_go_when_its_bytes_are_written_over_it() {
+        let mut open = a_take_edited();
+        let filed = marked_take(&["069-b0-v22", "069-b0-v60"]);
+        open.apply(&[(wav::GAIN, "6.0")]);
+        open.workspace
+            .save_over(open.id, filed.clone(), None, &mut open.log);
+        open.workspace.mark_saved(open.id);
+        assert!(
+            *open.entity().saved.bytes() == filed,
+            "the bytes written over it"
+        );
+    }
+
+    #[test]
+    fn a_takes_row_is_named_by_the_marks_its_unsaved_edit_leaves() {
+        use crate::browser::{qualifier, Kept, Qualifier};
+        let mut open = Open::file("take.wav", marked_take(&[]));
+        open.frame(Vec::new());
+        let named = |open: &Open| {
+            let kept = Kept::of(&open.workspace);
+            qualifier(&open.workspace, open.entity(), &kept, None)
+        };
+        assert_eq!(named(&open), None, "as recorded");
+        open.apply(&[(&format!("{}069-b0-v22", wav::ADDED), "10000..40000")]);
+        assert!(open.entity().is_unsaved());
+        assert_eq!(
+            named(&open),
+            Some(Qualifier::Processed),
+            "it marks a hit now"
+        );
+    }
+
+    #[test]
+    fn a_duplicate_of_a_take_holds_its_unsaved_marks() {
+        let mut open = a_take_edited();
+        let filed = marked_take(&["069-b0-v22", "069-b0-v60"]);
+        let copy = open.workspace.duplicate(open.id, &mut open.log).unwrap();
+        let copy = open.workspace.get(copy).unwrap();
+        assert!(copy.bytes == take_edited(&filed));
     }
 
     /// A sample instrument resting in its file, with the edit `sets` make of it.

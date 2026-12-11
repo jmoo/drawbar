@@ -343,13 +343,14 @@ pub struct Audition {
     /// The noise of the audio whose [`print`] this is with its floor read so, found or
     /// being found.
     noise: Option<((u64, Floor), Search)>,
-    /// The picked sample made ready to play, and what it was made from: the bytes'
-    /// stamp, the sample, the kind and whether it is cleaned.
+    /// The picked sample made ready to play, and what it was made from: the stamps of the
+    /// bytes and of the take held over them, the sample, the kind and whether it is
+    /// cleaned.
     pub(super) ready: Option<(Made, Option<Sounding>)>,
 }
 
 /// What a ready [`Sounding`] was made from.
-pub(super) type Made = (u64, super::take::Hit, Kind, bool);
+pub(super) type Made = ((u64, u64), super::take::Hit, Kind, bool);
 
 /// The take's noise, as the search for it goes.
 enum Search {
