@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use super::marks::read_loops;
-use super::{chunks, layout, only, riff, to_int, Encoding, Format, Loop};
+use super::{layout, riff, to_int, Encoding, Format, Head, Loop};
 use crate::error::{malformed, Error};
 
 /// Uncompressed 16-bit PCM read off a RIFF/WAVE file.
@@ -111,10 +111,8 @@ pub fn pcm16_layout(bytes: &[u8]) -> Result<Pcm16Layout, Error> {
         }
     }
     let frames = found.frames();
-    let sample_loop = match only(&chunks(bytes)?, b"smpl")? {
-        Some(smpl) => read_loops(&bytes[smpl.body.clone()], frames)?
-            .first()
-            .copied(),
+    let sample_loop = match Head::of(bytes)?.only(b"smpl")? {
+        Some(smpl) => read_loops(smpl.body(), frames)?.first().copied(),
         None => None,
     };
     Ok(Pcm16Layout {

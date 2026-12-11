@@ -19,7 +19,9 @@ use toshokan::report::{
 };
 use toshokan::{EntryHash, Env, Error, Expect, Nonce, RelPath, Set, View, WriterId};
 
-use super::keys::{self, Came, AGREED, LINKS, ORIGIN, TAGS, TAG_NAMES, TAKEN_IN};
+use super::keys::{
+    self, Came, Recording, AGREED, BUILT_FROM, LINKS, ORIGIN, TAGS, TAG_NAMES, TAKEN_IN,
+};
 use super::shown::{self, Change};
 use super::storage::{self, CHUNK};
 use super::unsaved::{self, Base, Of};
@@ -78,7 +80,7 @@ pub struct Keeper<F> {
     /// The most bytes this writer's trash holds before its oldest go.
     trash: u64,
     /// The view the app was last shown.
-    shown: Option<View>,
+    shown: Option<shown::Seen>,
     /// Whether the app was told the library may not be written.
     told_read_only: bool,
     /// The writer the library wrote as, as the app was last told.
@@ -593,7 +595,8 @@ impl<F: Fs> Keeper<F> {
 
     /// Read what other writers logged since, and scan every file where `whole`, or else
     /// only the files their entries moved. Where the library may be written, join each
-    /// entity the scan found joined into the one its file is bound to.
+    /// entity that waits to be joined into another ([`shown::Joins`]), as the library
+    /// stands once orphans are settled.
     async fn scanned(
         &mut self,
         whole: bool,
@@ -632,30 +635,38 @@ impl<F: Fs> Keeper<F> {
                 }
             }
         }
+        let (seen, change) = shown::Seen::next(library.view(), self.shown.take());
+        let pairs: Vec<Joined> = seen.joins().pairs().collect();
         // Not while this session's own change waits: committing would finish it unheard.
         let joining = writable
             && *library.mode() == Mode::Writable
             && library.finishing().is_empty()
-            && !refreshed.scan.joined.is_empty();
+            && !pairs.is_empty();
         let joined = match joining {
-            true => Some(join(library, &refreshed.scan.joined, &mut refreshed.changes).await),
+            true => Some(join(library, &pairs, &mut refreshed.changes).await),
             false => None,
         };
         let view = library.view();
         let joined = match joined {
-            Some(Ok(())) => joined_files(&refreshed.scan.joined, &view),
+            Some(Ok(())) => joined_files(&pairs, &view),
             Some(Err(why)) => {
                 answer_some(answer, self.unjoined(why));
                 Vec::new()
             }
             None => Vec::new(),
         };
+        // A join changes what waits, so the app is shown all of it again.
+        let (seen, change) = match view.changed_since(seen.view()).entities.is_empty() {
+            true => (seen, change),
+            false => shown::Seen::next(view.clone(), None),
+        };
+        self.shown = Some(seen);
         let ambiguous = self.ambiguous(&refreshed.scan, &view);
         let library = self.library.as_ref().ok_or("the library is not open")?;
         Ok(Viewed {
             ambiguous,
             joined,
-            ..viewed(library, &mut self.shown, refreshed, unfinishable)
+            ..viewed(library, change, refreshed, unfinishable)
         })
     }
 
@@ -751,6 +762,23 @@ impl<F: Fs> Keeper<F> {
                 Err(e) => return Err(not_made(intent, told(&e), answer)),
             }
         }
+        // A WAV another drawbar made an entity of since is named by that entity, and one
+        // moved outside since the last scan is not named where it was: a rescan of the
+        // files named reads the other writers too.
+        let named = built_from_keys(&intent);
+        let paths: Vec<RelPath> = named
+            .iter()
+            .filter_map(|key| match key {
+                Key::File(path) => relative(path),
+                Key::Entity(_) => None,
+            })
+            .collect();
+        if !paths.is_empty() {
+            match library.rescan_paths(paths).await {
+                Ok(mut rescanned) => looked.append(&mut rescanned.changes),
+                Err(e) => return Err(not_made(intent, told(&e), answer)),
+            }
+        }
         let changes = match intent {
             Intent::Tag { files, name, make } => {
                 let mut changes = adopting(library, &files).await?;
@@ -769,11 +797,8 @@ impl<F: Fs> Keeper<F> {
                 })
             }
             Intent::Untag { entities, name } => Some(
-                facts(library, label, |mut built, _| {
-                    for entity in entities {
-                        built = built.remove(entity, TAGS, &name);
-                    }
-                    Ok(built)
+                facts(library, label, |built, view| {
+                    Ok(untag(built, view, &entities, &name))
                 })
                 .await?,
             ),
@@ -784,11 +809,10 @@ impl<F: Fs> Keeper<F> {
                 Some(made.await?)
             }
             Intent::RenameTag { entities, from, to } => Some(
-                facts(library, label, |mut built, view| {
+                facts(library, label, |built, view| {
+                    let mut built = untag(built, view, &entities, &from);
                     for entity in entities {
-                        built = built
-                            .remove(entity, TAGS, &from)
-                            .add(entity, TAGS, to.clone());
+                        built = built.add(entity, TAGS, to.clone());
                     }
                     for list in view.find(TAG_NAMES, &from) {
                         built =
@@ -801,10 +825,8 @@ impl<F: Fs> Keeper<F> {
                 .await?,
             ),
             Intent::RemoveTag { entities, name } => Some(
-                facts(library, label, |mut built, view| {
-                    for entity in entities {
-                        built = built.remove(entity, TAGS, &name);
-                    }
+                facts(library, label, |built, view| {
+                    let mut built = untag(built, view, &entities, &name);
                     for list in view.find(TAG_NAMES, &name) {
                         built = built.remove(list, TAG_NAMES, &name);
                     }
@@ -900,7 +922,11 @@ async fn join<F: Fs>(
     let intos: BTreeSet<toshokan::EntityId> = joined.iter().map(|joined| joined.into).collect();
     let mut gathered = Vec::new();
     for into in intos {
-        let held = shown::agreed(&view, &shown::holders(&view, into));
+        let goes = joined.iter().filter(|joined| joined.into == into);
+        let holders: Vec<_> = std::iter::once(into)
+            .chain(goes.map(|joined| joined.entity))
+            .collect();
+        let held = shown::agreed(&view, &holders);
         gathered.extend(settle(&view, into, &held)?);
     }
     if !gathered.is_empty() {
@@ -1061,6 +1087,17 @@ async fn adopting<F: Fs>(
     Ok(library.refresh().await.map_err(|e| told(&e))?.changes)
 }
 
+/// The files the [`Intent::BuiltFrom`] parts of `intent` name.
+fn built_from_keys(intent: &Intent) -> Vec<Key> {
+    match intent {
+        Intent::BuiltFrom { library, wavs, .. } => {
+            std::iter::once(library).chain(wavs).cloned().collect()
+        }
+        Intent::Batch(parts) => parts.iter().flat_map(built_from_keys).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The entity of the file `key` names: the one bound to its path in `view` where another
 /// writer made one since the app looked, or a new one that adopts it.
 fn entity_of<'l, F: Fs + 'l>(
@@ -1108,6 +1145,34 @@ fn made<'l, F: Fs + 'l>(built: Built<'l, F>, holder: Holder) -> (Built<'l, F>, t
     }
 }
 
+/// `built` with the tag `name` off each of `entities`, and off each entity whose join
+/// into one of them waits, whose tags show on it and the join would bring back.
+fn untag<'l, F: Fs + 'l>(
+    mut built: Built<'l, F>,
+    view: &View,
+    entities: &[toshokan::EntityId],
+    name: &str,
+) -> Built<'l, F> {
+    let joins = shown::Joins::of(view);
+    let wears = |held: toshokan::EntityId| {
+        let held = view.entity(held).map(|held| held.members(TAGS).values);
+        held.is_some_and(|tags| tags.iter().any(|tag| tag == name))
+    };
+    for entity in entities {
+        let name = name.to_owned();
+        built = built.remove(*entity, TAGS, &name);
+        for held in joins
+            .holders(*entity)
+            .into_iter()
+            .skip(1)
+            .filter(|held| wears(*held))
+        {
+            built = built.remove(held, TAGS, &name);
+        }
+    }
+    built
+}
+
 /// Put a tag on each file of `files`, on its entity ([`entity_of`]).
 fn tag<'l, F: Fs + 'l>(
     mut built: Built<'l, F>,
@@ -1131,6 +1196,7 @@ fn link<'l, F: Fs + 'l>(
     files: &[Relink],
     marks: &mut keys::Marks,
 ) -> (Option<Built<'l, F>>, Vec<String>) {
+    let joins = shown::Joins::of(view);
     let mut asked = BTreeMap::new();
     let (mut writes, mut skipped) = (false, Vec::new());
     for relink in files {
@@ -1155,15 +1221,15 @@ fn link<'l, F: Fs + 'l>(
         }
         let (next, entity) = made(built, holder);
         built = next;
-        match changes(view, entity, asked, marks) {
+        match changes(view, &joins, entity, asked, marks) {
             Ok(changes) => {
                 writes |= !changes.is_empty();
                 built = changes.into_iter().fold(built, Built::change);
             }
             Err(why) => {
-                let goes = view.joined().iter().find(|joined| joined.entity == entity);
-                let bound = goes.map_or(entity, |joined| joined.into);
-                let at = view.entity(bound).and_then(|held| held.file());
+                let at = view
+                    .entity(joins.shown(entity))
+                    .and_then(|held| held.file());
                 let at = at.map_or(String::new(), |file| format!("“{}”: ", file.path));
                 skipped.push(format!("{at}{why}"));
             }
@@ -1187,16 +1253,16 @@ const NEWER: &str = "a newer drawbar wrote its link";
 /// link. Refused for [`UNJOINED`], [`NEWER`] and [`keys::SPENT`].
 fn changes(
     view: &View,
+    joins: &shown::Joins,
     entity: toshokan::EntityId,
     asked: BTreeMap<crate::link::Keyboard, Option<Link>>,
     marks: &mut keys::Marks,
 ) -> Result<Vec<FactChange>, String> {
     let members =
         |held: &toshokan::EntityId| keys::members(view.folded().members(*held, LINKS.name()));
-    let holders = shown::holders(view, entity);
+    let holders = joins.holders(entity);
     let mut waits = holders[1..].iter().flat_map(members);
-    let goes = view.joined().iter().any(|joined| joined.entity == entity);
-    if goes || waits.any(|(_, member)| asked.contains_key(&member.keyboard)) {
+    if joins.goes(entity) || waits.any(|(_, member)| asked.contains_key(&member.keyboard)) {
         return Err(UNJOINED.to_string());
     }
     let mut agreed = shown::agreed(view, &holders);
@@ -1359,16 +1425,16 @@ type FillFailure = Rc<RefCell<Option<io::Error>>>;
 
 /// `built` with the write of the file `to` names from `fill`: as the file of the
 /// entity bound there, as a new entity's file where `to` says where it came from, or
-/// as one no entity is bound to, unless `tags` are to go on it, which makes it an
-/// entity's.
+/// as one no entity is bound to, unless `tags` are to go on it or it is `entitled`,
+/// which makes it an entity's. With the entity it is the file of, if any.
 fn save_part<'l, F: Fs + 'l>(
     built: Built<'l, F>,
     view: &View,
     at: &RelPath,
     to: To<'_>,
     fill: Fill,
-    tags: &[String],
-) -> (Built<'l, F>, FillFailure) {
+    (tags, entitled): (&[String], bool),
+) -> (Built<'l, F>, FillFailure, Option<toshokan::EntityId>) {
     let To { expect, came, .. } = to;
     let failed = Rc::new(RefCell::new(None));
     let source = || -> Box<dyn Filler<F> + 'l> {
@@ -1381,35 +1447,84 @@ fn save_part<'l, F: Fs + 'l>(
         .at(at)
         .map(|entity| entity.id())
         .or_else(|| missing_at(view, at));
-    let built = match (entity, came) {
+    let (built, entity) = match (entity, came) {
         (Some(entity), _) => {
             let built = built.save_from(entity, at, source(), expect);
-            tags.iter()
-                .fold(built, |built, name| built.add(entity, TAGS, name.clone()))
+            let built = tags
+                .iter()
+                .fold(built, |built, name| built.add(entity, TAGS, name.clone()));
+            (built, Some(entity))
         }
         (None, Some(came)) => {
             let source = source();
-            let (built, _) = built.create(|e| {
+            let (built, made) = built.create(|e| {
                 e.set(ORIGIN, came).save_from(at, source, expect);
                 for name in tags {
                     e.add(TAGS, name.clone());
                 }
             });
-            built
+            (built, Some(made))
         }
-        (None, None) if tags.is_empty() => built.save_file_from(at, source(), expect),
+        (None, None) if tags.is_empty() && !entitled => {
+            (built.save_file_from(at, source(), expect), None)
+        }
         (None, None) => {
             let source = source();
-            let (built, _) = built.create(|e| {
+            let (built, made) = built.create(|e| {
                 e.save_from(at, source, expect);
                 for name in tags {
                     e.add(TAGS, name.clone());
                 }
             });
-            built
+            (built, Some(made))
         }
     };
-    (built, failed)
+    (built, failed, entity)
+}
+
+/// `built` with `library` naming under [`BUILT_FROM`] each of `wavs` once, and nothing
+/// else. Members compare by the entity they name now, so of those that name a WAV of
+/// `wavs` the first as stored stays, though the WAV was renamed since.
+fn built_from<'l, F: Fs + 'l>(
+    mut built: Built<'l, F>,
+    view: &View,
+    joins: &shown::Joins,
+    library: toshokan::EntityId,
+    wavs: &[Recording],
+) -> Built<'l, F> {
+    let now = |named: toshokan::EntityId| {
+        let resolved = view.resolve(named).map(|to| joins.shown(to));
+        resolved.unwrap_or(named)
+    };
+    let wanted: BTreeSet<_> = wavs.iter().map(|wav| now(wav.to)).collect();
+    let mut kept = BTreeSet::new();
+    let stored = view
+        .folded()
+        .members(library, BUILT_FROM.name())
+        .into_iter();
+    for raw in stored {
+        let Ok(member) = raw.decode::<Recording>() else {
+            continue;
+        };
+        let to = now(member.to);
+        if !wanted.contains(&to) || !kept.insert(to) {
+            built = built.remove_stored(library, BUILT_FROM, raw);
+        }
+    }
+    for wav in wavs {
+        if kept.insert(now(wav.to)) {
+            built = built.add(library, BUILT_FROM, wav.clone());
+        }
+    }
+    built
+}
+
+/// The file `key` names, as a failure to name it says.
+fn shown_key(key: &Key) -> String {
+    match key {
+        Key::File(path) => format!("“{path}”"),
+        Key::Entity(entity) => format!("the file of entity {entity}"),
+    }
 }
 
 /// How one part of a batch is answered once the batch is committed: the event it
@@ -1441,6 +1556,9 @@ enum Answering {
         from: LibPath,
         to: LibPath,
     },
+    BuiltFrom {
+        id: u64,
+    },
     /// Answered only where it did not land: what it was doing.
     Quiet(String),
 }
@@ -1469,6 +1587,7 @@ impl Answering {
                 to,
                 result: Err(failure),
             },
+            Answering::BuiltFrom { .. } => return None,
             Answering::Quiet(doing) => Event::Failed(format!("{doing}: {failure}")),
         })
     }
@@ -1517,6 +1636,7 @@ impl Answering {
                 to,
                 result: Ok(()),
             },
+            Answering::BuiltFrom { id } => Event::BuiltFrom { id, result: Ok(()) },
             Answering::Quiet(_) => return None,
         })
     }
@@ -1533,7 +1653,8 @@ async fn batch<F: Fs>(
     answer: &mut impl FnMut(Event),
 ) -> Option<toshokan::Committed> {
     loop {
-        let again = parts.iter().any(Intent::reads).then(|| parts.clone());
+        let retakes = parts.iter().any(Intent::retakes);
+        let again = (parts.iter().any(Intent::reads) && !retakes).then(|| parts.clone());
         let tried = attempt(library, label, parts).await;
         let unread: BTreeSet<usize> = tried
             .owed
@@ -1655,20 +1776,65 @@ struct Tried {
 }
 
 impl Tried {
+    /// Nothing tried, as a part of takes written all together, already answered in
+    /// `refused`, was refused: every other part is answered as refused with it.
+    fn none(parts: Vec<Intent>, answered: BTreeSet<usize>, mut refused: Vec<Event>) -> Tried {
+        let others = parts
+            .into_iter()
+            .enumerate()
+            .filter(|(at, _)| !answered.contains(at));
+        for (_, part) in others {
+            if let Intent::Retake { id, path, .. } = part {
+                let result = Err(Failure::Io(super::WITH_ANOTHER.to_string()));
+                refused.push(Event::Rewritten { id, path, result });
+            }
+        }
+        Tried {
+            owed: Vec::new(),
+            refused,
+            changes: None,
+            why: None,
+        }
+    }
+
     /// Answer each part, and return what the commit changed.
     async fn answer<F: Fs>(
         self,
         fs: &F,
         answer: &mut impl FnMut(Event),
     ) -> Option<toshokan::Committed> {
+        // A part of a change some other part of could not be filled was not written
+        // for that.
+        let unfilled = (self.owed.iter()).any(|owed| {
+            owed.failed
+                .as_ref()
+                .is_some_and(|failed| failed.borrow().is_some())
+        });
         let Tried {
             owed,
             refused,
             changes,
             why,
         } = self;
+        // A take its file held already was not written where the write was refused.
+        let failed = changes.is_none()
+            && (unfilled
+                || why.is_some()
+                || (refused.iter())
+                    .any(|event| matches!(event, Event::Rewritten { result: Err(_), .. })));
         for event in refused {
-            answer(event);
+            match event {
+                Event::Rewritten {
+                    id,
+                    path,
+                    result: Ok(_),
+                } if failed => answer(Event::Rewritten {
+                    id,
+                    path,
+                    result: Err(Failure::Io(super::WITH_ANOTHER.to_string())),
+                }),
+                event => answer(event),
+            }
         }
         for Owed {
             failed,
@@ -1680,7 +1846,11 @@ impl Tried {
                 Some(committed) => answering.landed(fs, &committed.files).await,
                 None => {
                     let filled = failed.and_then(|failed| failed.take()).map(fill_failure);
-                    let failure = filled.or_else(|| why.clone());
+                    let failure = match (filled, unfilled) {
+                        (Some(filled), _) => Some(filled),
+                        (None, true) => Some(Failure::Io(super::WITH_ANOTHER.to_string())),
+                        (None, false) => why.clone(),
+                    };
                     answering.refused(failure.unwrap_or(Failure::Io("not made".to_string())))
                 }
             };
@@ -1712,6 +1882,19 @@ async fn attempt<F: Fs>(library: &mut Library<F>, label: &str, parts: Vec<Intent
             }
         }
     }
+    let entitled: BTreeSet<LibPath> = parts
+        .iter()
+        .flat_map(|part| match part {
+            Intent::BuiltFrom { library, wavs, .. } => {
+                std::iter::once(library).chain(wavs).collect()
+            }
+            _ => Vec::new(),
+        })
+        .filter_map(|key| match key {
+            Key::File(path) if saved.contains(path) => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
     let mut refused = Vec::new();
     let mut unchecked = BTreeSet::new();
     for (at, part) in parts.iter().enumerate() {
@@ -1720,10 +1903,19 @@ async fn attempt<F: Fs>(library: &mut Library<F>, label: &str, parts: Vec<Intent
             unchecked.insert(at);
         }
     }
+    let together = parts.iter().any(Intent::retakes);
+    let one_refused =
+        (refused.iter()).any(|event| matches!(event, Event::Rewritten { result: Err(_), .. }));
+    if together && one_refused {
+        return Tried::none(parts, unchecked, refused);
+    }
     let mut parting = Parting {
         built: Some(library.intent(label)),
         view: &view,
         tags: &tags,
+        entitled: &entitled,
+        made: BTreeMap::new(),
+        unnamed: false,
         part: 0,
         owed: Vec::new(),
     };
@@ -1736,7 +1928,20 @@ async fn attempt<F: Fs>(library: &mut Library<F>, label: &str, parts: Vec<Intent
             refused.push(*event);
         }
     }
-    let Parting { built, owed, .. } = parting;
+    let Parting {
+        built,
+        owed,
+        unnamed,
+        ..
+    } = parting;
+    if unnamed {
+        return Tried {
+            owed,
+            refused,
+            changes: None,
+            why: Some(Failure::Moved),
+        };
+    }
     let built = built.expect("each part puts the intent back");
     let (changes, why) = match built.commit().await {
         Ok(committed) => (Some(committed), None),
@@ -1753,6 +1958,15 @@ async fn attempt<F: Fs>(library: &mut Library<F>, label: &str, parts: Vec<Intent
 /// Look, before anything is built, at what `part` copies from the library: a copy of a
 /// file no longer what the app knew of it is refused.
 async fn checked<F: Fs>(part: &Intent, fs: &F) -> Result<(), Box<Event>> {
+    if let Intent::Retake {
+        id,
+        path,
+        take,
+        known,
+    } = part
+    {
+        return retake_checked(*id, path, take, known, fs).await;
+    }
     let Intent::Import { id, path, from, .. } = part else {
         return Ok(());
     };
@@ -1772,6 +1986,39 @@ async fn checked<F: Fs>(part: &Intent, fs: &F) -> Result<(), Box<Event>> {
     ))
 }
 
+/// Look, before anything is built, at the WAV a take is written over: one that is no
+/// longer the file the app knew is refused, and one that already marks and states what
+/// the take does is answered as written, with nothing staged.
+async fn retake_checked<F: Fs>(
+    id: u64,
+    path: &LibPath,
+    take: &crate::document::wav::Take,
+    known: &Fingerprint,
+    fs: &F,
+) -> Result<(), Box<Event>> {
+    let answered = |result| {
+        let path = path.clone();
+        Err(Box::new(Event::Rewritten { id, path, result }))
+    };
+    if !still(fs, path, known).await.unwrap_or(false) {
+        return answered(Err(Failure::Moved));
+    }
+    let Some(at) = relative(path) else {
+        return Ok(());
+    };
+    let read = async |range: std::ops::Range<u64>| {
+        let range = Range {
+            offset: range.start,
+            len: range.end - range.start,
+        };
+        storage::read(fs, Root::Folder, &at, range).await
+    };
+    match rewrite::changes(take, known.len, read).await {
+        false => answered(landed(fs, path).await),
+        true => Ok(()),
+    }
+}
+
 fn answer_some(answer: &mut impl FnMut(Event), event: Option<Event>) {
     if let Some(event) = event {
         answer(event);
@@ -1784,6 +2031,14 @@ struct Parting<'l, 'v, F: Fs + 'l> {
     built: Option<Built<'l, F>>,
     view: &'v View,
     tags: &'v BTreeMap<LibPath, Vec<String>>,
+    /// The files saved that a part names as a piano library or a WAV it was built from,
+    /// which are made an entity's.
+    entitled: &'v BTreeSet<LibPath>,
+    /// The entity of each file saved so far, where it has one.
+    made: BTreeMap<LibPath, toshokan::EntityId>,
+    /// Whether a part could not name every WAV a piano library was built from, which
+    /// refuses the whole change.
+    unnamed: bool,
     /// The part being built.
     part: usize,
     owed: Vec<Owed>,
@@ -1831,6 +2086,23 @@ impl<'l, F: Fs + 'l> Parting<'l, '_, F> {
                     came: None,
                 };
                 self.save(to, Fill::Edited(path.clone(), pieces), answering)
+            }
+            Intent::Retake {
+                id,
+                path,
+                take,
+                known,
+            } => {
+                let answering = Answering::Rewritten {
+                    id,
+                    path: path.clone(),
+                };
+                let to = To {
+                    path: &path,
+                    expect: known.expect(),
+                    came: None,
+                };
+                self.save(to, Fill::Retaken(path.clone(), take, known), answering)
             }
             Intent::Import {
                 id,
@@ -1955,6 +2227,29 @@ impl<'l, F: Fs + 'l> Parting<'l, '_, F> {
                 self.owe(None, doing);
                 Ok(())
             }
+            Intent::BuiltFrom { id, library, wavs } => {
+                let joins = shown::Joins::of(self.view);
+                let found = self.naming(&joins, &library, &wavs);
+                let (library, found) = found.map_err(|unnamed| {
+                    self.unnamed = true;
+                    Box::new(Event::BuiltFrom {
+                        id,
+                        result: Err(unnamed),
+                    })
+                })?;
+                let mut built = self.take();
+                let mut recordings = Vec::new();
+                for (wav, name) in found {
+                    let (next, to) = made(built, wav);
+                    built = next;
+                    recordings.push(Recording { to, name });
+                }
+                let (built, library) = made(built, library);
+                let built = built_from(built, self.view, &joins, library, &recordings);
+                self.built = Some(built);
+                self.owe(None, Answering::BuiltFrom { id });
+                Ok(())
+            }
             Intent::TakeIn { tags, hash } => {
                 let names = tags.into_iter().map(|name| (TAG_NAMES, name));
                 let values = names.chain([(TAKEN_IN, hash)]).collect();
@@ -1977,8 +2272,12 @@ impl<'l, F: Fs + 'l> Parting<'l, '_, F> {
             ));
         };
         let tags = self.tags.get(to.path).map_or(&[][..], Vec::as_slice);
+        let entitled = self.entitled.contains(to.path);
         let built = self.take();
-        let (built, failed) = save_part(built, self.view, &at, to, fill, tags);
+        let (built, failed, entity) = save_part(built, self.view, &at, to, fill, (tags, entitled));
+        if let Some(entity) = entity {
+            self.made.insert(to.path.clone(), entity);
+        }
         self.built = Some(built);
         self.owe(Some(failed), answering);
         Ok(())
@@ -1986,6 +2285,77 @@ impl<'l, F: Fs + 'l> Parting<'l, '_, F> {
 
     fn take(&mut self) -> Built<'l, F> {
         self.built.take().expect("each part puts the intent back")
+    }
+
+    /// What gives the file `key` names its entity: one this batch saved it with, the
+    /// entity an entity named shows as now, or [`holder`]'s.
+    fn holder(&self, key: &Key, joins: &shown::Joins) -> Result<Holder, String> {
+        match key {
+            Key::File(path) => match self.made.get(path) {
+                Some(entity) => Ok(Holder::Entity(*entity)),
+                None => holder(self.view, key),
+            },
+            Key::Entity(entity) => {
+                let now = self.view.resolve(*entity).ok_or(GONE)?;
+                Ok(Holder::Entity(joins.shown(now)))
+            }
+        }
+    }
+
+    /// What gives `library` and each of `wavs` its entity, each WAV with its name, or
+    /// what cannot be named and why.
+    fn naming(
+        &self,
+        joins: &shown::Joins,
+        library: &Key,
+        wavs: &[Key],
+    ) -> Result<(Holder, Vec<(Holder, String)>), super::Unnamed> {
+        let unnamed = |wavs: Vec<Key>, why: Vec<String>| super::Unnamed {
+            wavs,
+            why: why.join("; "),
+        };
+        let named = |key: &Key| {
+            let held = self.holder(key, joins);
+            held.map_err(|why| format!("{}: {why}", shown_key(key)))
+        };
+        let library = named(library).map_err(|why| unnamed(Vec::new(), vec![why]))?;
+        if let Holder::Entity(entity) = library {
+            if joins.goes(entity) || joins.holders(entity).len() > 1 {
+                return Err(unnamed(Vec::new(), vec![UNJOINED.to_string()]));
+            }
+        }
+        let (mut found, mut missed, mut why) = (Vec::new(), Vec::new(), Vec::new());
+        for key in BTreeSet::from_iter(wavs) {
+            match named(key) {
+                Ok(wav) => {
+                    let name = self.name_of(&wav);
+                    found.push((wav, name));
+                }
+                Err(not) => {
+                    missed.push(key.clone());
+                    why.push(not);
+                }
+            }
+        }
+        match missed.is_empty() {
+            true => Ok((library, found)),
+            false => Err(unnamed(missed, why)),
+        }
+    }
+
+    /// The name of the file `holder` gives an entity, as it is now.
+    fn name_of(&self, holder: &Holder) -> String {
+        let path = match holder {
+            Holder::Adopt(at, _) => Some(at.clone()),
+            Holder::Entity(entity) => {
+                let saved = self.made.iter().find(|(_, made)| *made == entity);
+                let saved = saved.and_then(|(path, _)| relative(path));
+                let file = || Some(self.view.entity(*entity)?.file()?.path);
+                saved.or_else(file)
+            }
+        };
+        let name = path.as_ref().and_then(RelPath::name);
+        name.unwrap_or_default().to_string()
     }
 
     fn owe(&mut self, failed: Option<FillFailure>, answer: Answering) {
@@ -2089,6 +2459,9 @@ enum Fill {
     /// The file an edit makes of a piano or sample instrument resting in the library at
     /// this path, which it replaces, read by range and never held whole.
     Edited(LibPath, Arc<Pieces>),
+    /// The file a take makes of the WAV at this path, which it replaces, read by range
+    /// and never held whole. It fails where the file is not the one known.
+    Retaken(LibPath, crate::document::wav::Take, Fingerprint),
 }
 
 /// A [`Fill`] as toshokan takes it. What failed is kept in `failed`, since toshokan
@@ -2159,6 +2532,21 @@ impl Fill {
                     async |range: Range| staging.read(&from, range).await.map_err(storage::failed);
                 rewrite::stream(&pieces, by_range(read), put).await
             }
+            Fill::Retaken(from, take, known) => {
+                let from = relative(&from).ok_or_else(|| io::Error::other(no_path(&from)))?;
+                let read =
+                    async |range: Range| staging.read(&from, range).await.map_err(storage::failed);
+                let still = async || {
+                    let stat = staging.stat(&from).await.map_err(storage::failed)?;
+                    match holds(&from, &known, storage::file(stat), read).await? {
+                        true => Ok(()),
+                        false => Err(rewrite::changed("it changed on disk".into())),
+                    }
+                };
+                still().await?;
+                rewrite::retake(&take, known.len, by_range(read), put).await?;
+                still().await
+            }
         }
     }
 }
@@ -2224,7 +2612,7 @@ async fn copy(
 
 fn committed_view<F: Fs>(
     library: &Library<F>,
-    shown: &mut Option<View>,
+    shown: &mut Option<shown::Seen>,
     changes: Vec<toshokan::report::Change>,
 ) -> Viewed {
     Viewed {
@@ -2576,7 +2964,7 @@ fn kept<F: Fs>(library: &Library<F>) -> Vec<super::KeptApart> {
 /// What the answer to a scan shows, with every folder where it scanned every file.
 fn viewed<F: Fs>(
     library: &Library<F>,
-    shown: &mut Option<View>,
+    shown: Change,
     refreshed: Refreshed,
     unfinishable: Vec<Leftover>,
 ) -> Viewed {
@@ -2596,7 +2984,7 @@ fn viewed<F: Fs>(
         shown.collect::<Vec<_>>()
     });
     Viewed {
-        shown: show(shown, library.view()),
+        shown,
         unlisted: dirs.is_some().then(|| unlisted.collect()),
         dirs,
         moves: moves.collect(),
@@ -2614,9 +3002,9 @@ fn viewed<F: Fs>(
 
 /// What `view` changed of what the app was last `shown`: everything where it was shown
 /// nothing yet.
-fn show(shown: &mut Option<View>, view: View) -> Change {
-    let change = Change::since(&view, shown.as_ref());
-    *shown = Some(view);
+fn show(shown: &mut Option<shown::Seen>, view: View) -> Change {
+    let (seen, change) = shown::Seen::next(view, shown.take());
+    *shown = Some(seen);
     change
 }
 
@@ -3634,7 +4022,8 @@ mod tests {
 
         /// How many joins wait.
         fn joins_waiting(&self) -> usize {
-            self.library.as_ref().unwrap().view().joined().len()
+            let view = self.library.as_ref().unwrap().view();
+            shown::Joins::of(&view).pairs().count()
         }
     }
 
@@ -3760,11 +4149,12 @@ mod tests {
 
     /// Each of two drawbars made an entity of one file unseen, and a third joined them.
     /// Before either reads the join, one syncs the link on its own entity and the other
-    /// syncs or unlinks the link on its own. The join deleted one of those entities, and
-    /// toshokan lets go of what is written to it since: one of the two writes is lost,
-    /// and every drawbar reads the file's links alike.
+    /// syncs or unlinks the link on its own. A sync to the entity the join deleted shows
+    /// it again with no file, and the next scan joins it again: both syncs are kept. An
+    /// unlink there holds nothing to show it again, and the join copied the member it
+    /// took off, so it is lost. Every drawbar reads the file's links alike.
     #[test]
-    fn a_link_write_to_an_entity_joined_away_unseen_is_lost_and_the_links_read_alike() {
+    fn a_link_write_to_an_entity_joined_away_unseen_is_joined_again_or_lost_alike() {
         for unlinks in [false, true] {
             let (root, other, third) = (Temp::new(), Temp::new(), Temp::new());
             let (a1, b2) = (electro("A1", 6, 1), electro("B2", 9, 1));
@@ -3788,16 +4178,571 @@ mod tests {
             for (keeper, own) in wrote {
                 assert_eq!(keeper.shown_links(keeper.bound("Grand.ne5p")), own);
             }
-            let ours_lost = std::iter::once(a1).chain(theirs).collect::<Vec<_>>();
-            let kept_one = [vec![now_a1, b2], ours_lost];
+            let kept = match theirs {
+                Some(theirs) => vec![vec![now_a1, theirs]],
+                None => vec![vec![now_a1.clone()], vec![now_a1, b2]],
+            };
             let mut shown = BTreeSet::new();
             for keeper in [&mut here, &mut there, &mut joiner] {
                 keeper.run_one(Cmd::Refresh);
                 let links = keeper.shown_links(keeper.bound("Grand.ne5p"));
-                assert!(kept_one.contains(&links), "{unlinks}: {links:?}");
+                assert!(kept.contains(&links), "{unlinks}: {links:?}");
                 shown.insert(links);
             }
             assert_eq!(shown.len(), 1, "alike: {shown:?}");
+        }
+    }
+
+    impl Keeper {
+        /// Save the piano library at `at`, new or over the file there, built from the
+        /// WAVs at `wavs`, in one change as a build saves it.
+        fn build(&mut self, at: &str, wavs: &[&str]) {
+            let view = self.library.as_ref().unwrap().view();
+            let expect = match view.listed(&RelPath::new(at).unwrap()) {
+                Some(_) => self.listed(at),
+                None => Expect::Absent,
+            };
+            let save = Intent::Save {
+                id: 1,
+                path: path(at),
+                bytes: wavs.join("\n").into_bytes(),
+                expect,
+                came: Some(Came::New),
+            };
+            let built = Intent::BuiltFrom {
+                id: 1,
+                library: Key::File(path(at)),
+                wavs: wavs.iter().map(|wav| Key::File(path(wav))).collect(),
+            };
+            let answers = self.run_one(Cmd::Intent(Intent::Batch(vec![save, built])));
+            let made = |event: &Event| matches!(event, Event::Committed { result: Ok(_), .. });
+            assert!(answers.iter().any(made), "{at}: {answers:?}");
+        }
+
+        /// What the app is shown the piano library at `at` was built from: each WAV's
+        /// name when it was built, and the path of its file now, if it has one.
+        fn built_from(&self, at: &str) -> Vec<(String, Option<String>)> {
+            let view = self.library.as_ref().unwrap().view();
+            let shown = super::super::shown::Shown::of(&view);
+            let file = |to: toshokan::EntityId| {
+                let file = view.entity(to)?.file()?;
+                (file.state != toshokan::FileState::Missing).then(|| file.path.to_string())
+            };
+            let sources = shown.built_from.get(&self.bound(at)).into_iter().flatten();
+            let sources = sources.map(|source| (source.name.clone(), source.to.and_then(file)));
+            sources.collect()
+        }
+    }
+
+    /// `(name, path)` of a WAV built from, as [`Keeper::built_from`] gives it.
+    fn wav(name: &str, at: Option<&str>) -> (String, Option<String>) {
+        (name.to_string(), at.map(str::to_string))
+    }
+
+    /// Distinct bytes for the WAV `name`, as a scan tells files apart by their contents.
+    fn wav_bytes(name: &str) -> Vec<u8> {
+        format!("RIFF {name} ").repeat(64).into_bytes()
+    }
+
+    #[test]
+    fn a_piano_library_names_the_wavs_it_was_built_from_through_renames_in_and_outside() {
+        let root = Temp::new();
+        for name in ["Take-C3.wav", "Take-C4.wav"] {
+            fs::write(root.at(name), wav_bytes(name)).unwrap();
+        }
+        let mut keeper = keeper(&root);
+        keeper.build("Grand.npno", &["Take-C3.wav", "Take-C4.wav"]);
+        assert_eq!(
+            keeper.built_from("Grand.npno"),
+            [
+                wav("Take-C3.wav", Some("Take-C3.wav")),
+                wav("Take-C4.wav", Some("Take-C4.wav")),
+            ]
+        );
+
+        let expect = keeper.listed("Take-C3.wav");
+        keeper.run_one(Cmd::Intent(Intent::Move {
+            moves: vec![Moving {
+                from: path("Take-C3.wav"),
+                to: path("Low.wav"),
+                expect,
+            }],
+        }));
+        fs::rename(root.at("Take-C4.wav"), root.at("High.wav")).unwrap();
+        keeper.run_one(Cmd::Rescan);
+        assert_eq!(
+            keeper.built_from("Grand.npno"),
+            [
+                wav("Take-C3.wav", Some("Low.wav")),
+                wav("Take-C4.wav", Some("High.wav")),
+            ]
+        );
+    }
+
+    #[test]
+    fn building_again_keeps_one_member_for_a_renamed_wav_and_drops_one_no_longer_used() {
+        let root = Temp::new();
+        for name in ["A.wav", "B.wav"] {
+            fs::write(root.at(name), wav_bytes(name)).unwrap();
+        }
+        let mut keeper = keeper(&root);
+        keeper.build("Grand.npno", &["A.wav", "B.wav"]);
+        let expect = keeper.listed("A.wav");
+        keeper.run_one(Cmd::Intent(Intent::Move {
+            moves: vec![Moving {
+                from: path("A.wav"),
+                to: path("C.wav"),
+                expect,
+            }],
+        }));
+        keeper.build("Grand.npno", &["C.wav"]);
+        let view = keeper.library.as_ref().unwrap().view();
+        let grand = keeper.bound("Grand.npno");
+        let members = view.folded().members(grand, BUILT_FROM.name());
+        assert_eq!(members.len(), 1, "{members:?}");
+        assert_eq!(
+            keeper.built_from("Grand.npno"),
+            [wav("A.wav", Some("C.wav"))]
+        );
+    }
+
+    #[test]
+    fn a_deleted_wav_is_shown_missing_by_its_name_until_undo_brings_it_back() {
+        let root = Temp::new();
+        fs::write(root.at("Take.wav"), wav_bytes("Take.wav")).unwrap();
+        let mut keeper = keeper(&root);
+        keeper.build("Grand.npno", &["Take.wav"]);
+        let files = vec![(path("Take.wav"), keeper.listed("Take.wav"))];
+        keeper.run_one(Cmd::Intent(Intent::Delete { files }));
+        assert_eq!(keeper.built_from("Grand.npno"), [wav("Take.wav", None)]);
+        keeper.run_one(Cmd::Undo);
+        assert_eq!(
+            keeper.built_from("Grand.npno"),
+            [wav("Take.wav", Some("Take.wav"))]
+        );
+    }
+
+    /// Two drawbars each build a piano library from Take.wav before either reads the
+    /// other's, so each makes an entity of it. Once each has read both and one has
+    /// joined the two, each library names the one entity bound to Take.wav.
+    #[test]
+    fn libraries_two_drawbars_built_from_one_wav_unseen_name_its_one_entity_on_both() {
+        let (root, other) = (Temp::new(), Temp::new());
+        fs::write(root.at("Take.wav"), wav_bytes("Take.wav")).unwrap();
+        let (mut here, mut there) = (keeper(&root), elsewhere(&root, &other));
+        here.build("Here.npno", &["Take.wav"]);
+        before_it_arrives(&root, &here, || there.build("There.npno", &["Take.wav"]));
+        assert_ne!(
+            here.bound("Take.wav"),
+            there.bound("Take.wav"),
+            "made apart"
+        );
+        for keeper in [&mut here, &mut there] {
+            keeper.run_one(Cmd::Refresh);
+        }
+        here.run_one(Cmd::Refresh);
+        for keeper in [&here, &there] {
+            assert_eq!(keeper.joins_waiting(), 0, "joined");
+            let view = keeper.library.as_ref().unwrap().view();
+            let take = keeper.bound("Take.wav");
+            for library in ["Here.npno", "There.npno"] {
+                let related = view.relations(BUILT_FROM).related;
+                let from = keeper.bound(library);
+                let named = related.iter().filter(|related| related.from == from);
+                let named: Vec<_> = named.map(|related| related.to).collect();
+                assert_eq!(named, [Some(take)], "{library}");
+                assert_eq!(
+                    keeper.built_from(library),
+                    [wav("Take.wav", Some("Take.wav"))]
+                );
+            }
+        }
+    }
+
+    /// Two drawbars each build from Take.wav unseen, and a third joins their entities of
+    /// it. The drawbar whose entity was joined away tags it before it reads the join,
+    /// which shows that entity again with no file. The next scan joins it again: the tag
+    /// is on Take.wav, and both libraries name Take.wav's file.
+    #[test]
+    fn an_entity_a_write_shows_again_after_its_join_is_joined_again() {
+        let (root, other, third) = (Temp::new(), Temp::new(), Temp::new());
+        fs::write(root.at("Take.wav"), wav_bytes("Take.wav")).unwrap();
+        let (mut here, mut there) = (keeper(&root), elsewhere(&root, &other));
+        here.build("Here.npno", &["Take.wav"]);
+        before_it_arrives(&root, &here, || there.build("There.npno", &["Take.wav"]));
+        let mut joiner = elsewhere(&root, &third);
+        joiner.run_one(Cmd::Refresh);
+        assert_eq!(joiner.joins_waiting(), 0, "joined");
+        let [ours, theirs] = [&here, &there].map(|keeper| keeper.bound("Take.wav"));
+        let (stays, goes) = (ours.min(theirs), ours.max(theirs));
+        let tagger = if goes == ours { &mut here } else { &mut there };
+        tagger.run_one(Cmd::Intent(Intent::Tag {
+            files: vec![Key::Entity(goes)],
+            name: "Keep".into(),
+            make: false,
+        }));
+        for keeper in [&mut here, &mut there, &mut joiner] {
+            keeper.run_one(Cmd::Refresh);
+        }
+        for keeper in [&mut here, &mut there, &mut joiner] {
+            keeper.run_one(Cmd::Refresh);
+            let view = keeper.library.as_ref().unwrap().view();
+            assert!(view.entity(goes).is_none(), "joined again");
+            assert_eq!(view.resolve(goes), Some(stays));
+            let tags = view.entity(stays).unwrap().members(TAGS).values;
+            assert_eq!(tags, ["Keep"]);
+            for library in ["Here.npno", "There.npno"] {
+                assert_eq!(
+                    keeper.built_from(library),
+                    [wav("Take.wav", Some("Take.wav"))]
+                );
+            }
+        }
+    }
+
+    /// A build naming a WAV that is not in the library is refused whole: the library is
+    /// not saved, and the answer says which WAV could not be named.
+    #[test]
+    fn a_build_naming_a_wav_not_in_the_library_is_refused_and_says_which() {
+        let root = Temp::new();
+        fs::write(root.at("Take.wav"), wav_bytes("Take.wav")).unwrap();
+        let mut keeper = keeper(&root);
+        let save = Intent::Save {
+            id: 1,
+            path: path("Grand.npno"),
+            bytes: b"grand".to_vec(),
+            expect: Expect::Absent,
+            came: Some(Came::New),
+        };
+        let built = Intent::BuiltFrom {
+            id: 1,
+            library: Key::File(path("Grand.npno")),
+            wavs: vec![Key::File(path("Take.wav")), Key::File(path("Gone.wav"))],
+        };
+        let answers = keeper.run_one(Cmd::Intent(Intent::Batch(vec![save, built])));
+        let said: Vec<&super::super::Unnamed> = answers
+            .iter()
+            .filter_map(|event| match event {
+                Event::BuiltFrom { id: 1, result } => result.as_ref().err(),
+                _ => None,
+            })
+            .collect();
+        let gone = [Key::File(path("Gone.wav"))];
+        assert!(
+            matches!(&said[..], [unnamed] if unnamed.wavs == gone && unnamed.why.contains("“Gone.wav”")),
+            "{answers:?}"
+        );
+        let refused = |event: &Event| {
+            matches!(
+                event,
+                Event::Saved {
+                    result: Err(Failure::Moved),
+                    ..
+                }
+            )
+        };
+        assert!(answers.iter().any(refused), "{answers:?}");
+        assert!(!root.at("Grand.npno").exists(), "not saved");
+    }
+
+    #[test]
+    fn a_library_saved_with_the_wav_it_was_built_from_names_it() {
+        let root = Temp::new();
+        let mut keeper = keeper(&root);
+        let save = |at: &str, bytes: Vec<u8>, came| Intent::Save {
+            id: 1,
+            path: path(at),
+            bytes,
+            expect: Expect::Absent,
+            came,
+        };
+        let built = Intent::BuiltFrom {
+            id: 1,
+            library: Key::File(path("Grand.npno")),
+            wavs: vec![Key::File(path("Take.wav"))],
+        };
+        let parts = vec![
+            save("Take.wav", wav_bytes("Take.wav"), None),
+            save("Grand.npno", b"grand".to_vec(), Some(Came::New)),
+            built,
+        ];
+        let answers = keeper.run_one(Cmd::Intent(Intent::Batch(parts)));
+        let made = |event: &Event| matches!(event, Event::Committed { result: Ok(_), .. });
+        assert!(answers.iter().any(made), "{answers:?}");
+        assert_eq!(
+            keeper.built_from("Grand.npno"),
+            [wav("Take.wav", Some("Take.wav"))]
+        );
+    }
+
+    /// Another drawbar made an entity of Take.wav since this one last read the library:
+    /// a build here names that entity and makes none of its own.
+    #[test]
+    fn a_build_names_the_entity_another_drawbar_made_of_its_wav_since() {
+        let (root, other) = (Temp::new(), Temp::new());
+        fs::write(root.at("Take.wav"), wav_bytes("Take.wav")).unwrap();
+        let (mut here, mut there) = (keeper(&root), elsewhere(&root, &other));
+        there.run_one(Cmd::Intent(Intent::Tag {
+            files: vec![Key::File(path("Take.wav"))],
+            name: "Keep".into(),
+            make: false,
+        }));
+        here.build("Grand.npno", &["Take.wav"]);
+        assert_eq!(here.joins_waiting(), 0);
+        assert_eq!(here.bound("Take.wav"), there.bound("Take.wav"));
+    }
+
+    impl Keeper {
+        /// Make, in a change no undo takes back and without reading the library first,
+        /// an entity of Grand.npno and one of Take.wav, the first naming the second
+        /// under [`BUILT_FROM`].
+        fn named_apart(&mut self) {
+            let view = self.library.as_ref().unwrap().view();
+            let expect = |at: &str| {
+                let listed = view.listed(&RelPath::new(at).unwrap()).unwrap();
+                Expect::Listed {
+                    len: listed.len,
+                    modified: listed.modified,
+                }
+            };
+            let (grand, take) = (expect("Grand.npno"), expect("Take.wav"));
+            let library = self.library.as_mut().unwrap();
+            let (made, wav) = library.intent("Build").create(|e| {
+                e.adopt(&RelPath::new("Take.wav").unwrap(), take);
+            });
+            let (made, piano) = made.create(|e| {
+                e.adopt(&RelPath::new("Grand.npno").unwrap(), grand);
+            });
+            let recording = Recording {
+                to: wav,
+                name: "Take.wav".into(),
+            };
+            let made = made.add(piano, BUILT_FROM, recording);
+            drawbar_usb::block_on(made.as_final().commit()).unwrap();
+        }
+    }
+
+    /// Two drawbars each name Take.wav from Grand.npno before either reads the other's,
+    /// each by an entity of its own. Once the entities are joined, the library lists the
+    /// WAV once, and building it again leaves one member.
+    #[test]
+    fn a_wav_named_through_two_entities_is_listed_once_and_built_again_into_one_member() {
+        let (root, other) = (Temp::new(), Temp::new());
+        fs::write(root.at("Grand.npno"), b"grand").unwrap();
+        fs::write(root.at("Take.wav"), wav_bytes("Take.wav")).unwrap();
+        let (mut here, mut there) = (keeper(&root), elsewhere(&root, &other));
+        here.named_apart();
+        there.named_apart();
+        here.run_one(Cmd::Refresh);
+        assert_eq!(here.joins_waiting(), 0, "joined");
+        let members = |keeper: &Keeper| {
+            let view = keeper.library.as_ref().unwrap().view();
+            let grand = keeper.bound("Grand.npno");
+            view.folded().members(grand, BUILT_FROM.name()).len()
+        };
+        assert_eq!(members(&here), 2);
+        let once = [wav("Take.wav", Some("Take.wav"))];
+        assert_eq!(here.built_from("Grand.npno"), once);
+        here.build("Grand.npno", &["Take.wav"]);
+        assert_eq!(members(&here), 1);
+        assert_eq!(here.built_from("Grand.npno"), once);
+    }
+
+    impl Keeper {
+        /// `built` with the entity of the file at `path` as this keeper last read the
+        /// library, made where it has none.
+        fn entity_at<'l>(
+            built: Built<'l, Counted<Blocking>>,
+            view: &View,
+            path: &str,
+        ) -> (Built<'l, Counted<Blocking>>, toshokan::EntityId) {
+            let at = RelPath::new(path).unwrap();
+            if let Some(entity) = view.at(&at) {
+                return (built, entity.id());
+            }
+            let listed = view.listed(&at).unwrap();
+            let expect = Expect::Listed {
+                len: listed.len,
+                modified: listed.modified,
+            };
+            built.create(|e| {
+                e.adopt(&at, expect);
+            })
+        }
+
+        /// Put `tag` on the file at `path`, without reading the library first.
+        fn tag_unseen(&mut self, path: &str, tag: &str) {
+            let library = self.library.as_mut().unwrap();
+            let view = library.view();
+            let (built, entity) = Keeper::entity_at(library.intent("Tag"), &view, path);
+            let built = built.add(entity, TAGS, tag.to_string());
+            drawbar_usb::block_on(built.commit()).unwrap();
+        }
+
+        /// Have Grand.npno name Take.wav as built from, without reading the library
+        /// first.
+        fn build_unseen(&mut self) {
+            let library = self.library.as_mut().unwrap();
+            let view = library.view();
+            let (built, wav) = Keeper::entity_at(library.intent("Build"), &view, "Take.wav");
+            let (built, piano) = Keeper::entity_at(built, &view, "Grand.npno");
+            let recording = Recording {
+                to: wav,
+                name: "Take.wav".into(),
+            };
+            let built = built.add(piano, BUILT_FROM, recording);
+            drawbar_usb::block_on(built.commit()).unwrap();
+        }
+    }
+
+    /// Take into `shown` what each of `answers` changed of what the app is shown.
+    fn shows(shown: &mut super::super::shown::Shown, answers: Vec<Event>) {
+        for answer in answers {
+            let viewed = match answer {
+                Event::Opened(Ok(opened)) => opened.viewed,
+                Event::Scanned(Ok(viewed)) => viewed,
+                Event::Committed {
+                    result: Ok(viewed), ..
+                } => viewed,
+                _ => continue,
+            };
+            shown.apply(viewed.shown);
+        }
+    }
+
+    /// Three drawbars tag Take.wav and Grand.npno, build Grand.npno from Take.wav, each
+    /// through the entities it last read, and read the library at random, joining as a
+    /// scan finds. Once each has read the library twice more, nothing waits, every tag and
+    /// Built from written is on the entity that holds its file, naming Take.wav's, and
+    /// what each sent the app adds up to the whole library.
+    #[test]
+    fn what_three_drawbars_write_through_entities_joined_unseen_ends_on_each_files_entity() {
+        for seed in 0..12u64 {
+            let root = Temp::new();
+            fs::write(root.at("Take.wav"), wav_bytes("Take.wav")).unwrap();
+            fs::write(root.at("Grand.npno"), b"grand").unwrap();
+            let locals = [Temp::new(), Temp::new(), Temp::new()];
+            let mut shown = vec![super::super::shown::Shown::default(); 3];
+            let mut keepers: Vec<Keeper> = locals
+                .iter()
+                .zip(&mut shown)
+                .map(|(local, shown)| {
+                    let clock = Box::new(SystemClock);
+                    let mut keeper = native::keeper(&root.0, &local.0, Arc::default(), clock);
+                    for cmd in [Cmd::Open, Cmd::Rescan] {
+                        shows(shown, keeper.run_one(cmd));
+                    }
+                    keeper
+                })
+                .collect();
+            let mut random = seed.wrapping_mul(6364136223846793005) | 1;
+            let mut next = |below: u64| {
+                random ^= random << 13;
+                random ^= random >> 7;
+                random ^= random << 17;
+                random % below
+            };
+            let mut wrote: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+            let mut built = false;
+            for step in 0..24 {
+                let at = next(3) as usize;
+                let keeper = &mut keepers[at];
+                match next(4) {
+                    0 => shows(&mut shown[at], keeper.run_one(Cmd::Refresh)),
+                    3 => {
+                        keeper.build_unseen();
+                        built = true;
+                    }
+                    file => {
+                        let path = ["Take.wav", "Grand.npno"][file as usize - 1];
+                        let tag = format!("{step}");
+                        keeper.tag_unseen(path, &tag);
+                        wrote.entry(path).or_default().insert(tag);
+                    }
+                }
+            }
+            for _ in 0..2 {
+                for (keeper, shown) in keepers.iter_mut().zip(&mut shown) {
+                    shows(shown, keeper.run_one(Cmd::Refresh));
+                }
+            }
+            for (keeper, shown) in keepers.iter().zip(&shown) {
+                assert_eq!(keeper.joins_waiting(), 0, "{seed}: waits");
+                let view = keeper.library.as_ref().unwrap().view();
+                let whole = super::super::shown::Shown::of(&view);
+                assert_eq!(*shown, whole, "{seed}: what the app was sent");
+                for (path, tags) in &wrote {
+                    let held = view.entity(keeper.bound(path)).unwrap();
+                    let worn: BTreeSet<String> = held.members(TAGS).values.into_iter().collect();
+                    assert!(worn.is_superset(tags), "{seed}: {path} {worn:?} {tags:?}");
+                }
+                let related = view.relations(BUILT_FROM).related;
+                assert_eq!(!related.is_empty(), built, "{seed}");
+                for related in related {
+                    assert_eq!(related.from, keeper.bound("Grand.npno"), "{seed}");
+                    assert_eq!(related.to, Some(keeper.bound("Take.wav")), "{seed}");
+                }
+            }
+        }
+    }
+
+    /// Two drawbars each tag Grand.ne5p Live through an entity of its own, and their join
+    /// waits, as storage failed it. An untag of the file takes the tag off both, so the
+    /// join does not bring it back.
+    #[test]
+    fn an_untag_while_a_join_waits_takes_the_tag_off_both_entities() {
+        fn an_append(io: &toshokan::Io) -> bool {
+            matches!(io, toshokan::Io::Append { .. })
+        }
+
+        let (root, other) = (Temp::new(), Temp::new());
+        fs::write(root.at("Grand.ne5p"), b"grand").unwrap();
+        let signs = Arc::<Signs>::default();
+        let clock = Box::new(SystemClock);
+        let mut here = native::keeper(&root.0, &root.local(), signs.clone(), clock);
+        here.run_one(Cmd::Open);
+        here.run_one(Cmd::Rescan);
+        let mut there = elsewhere(&root, &other);
+        here.tag_unseen("Grand.ne5p", "Live");
+        there.tag_unseen("Grand.ne5p", "Live");
+        *signs.refuse.lock().unwrap() = Some(an_append);
+        here.run_one(Cmd::Refresh);
+        assert_eq!(here.joins_waiting(), 1, "the join waits");
+        *signs.refuse.lock().unwrap() = None;
+        let grand = here.bound("Grand.ne5p");
+        here.run_one(Cmd::Intent(Intent::Untag {
+            entities: vec![grand],
+            name: "Live".into(),
+        }));
+        here.run_one(Cmd::Refresh);
+        assert_eq!(here.joins_waiting(), 0, "joined");
+        let view = here.library.as_ref().unwrap().view();
+        let worn = view.entity(here.bound("Grand.ne5p")).unwrap().members(TAGS);
+        assert_eq!(worn.values, Vec::<String>::new());
+    }
+
+    /// This drawbar's build made the entity of Take.wav, another drawbar's library names
+    /// it, and this one undoes its build, before or after it reads the other's. Each
+    /// shows that library's WAV as missing, by its name.
+    #[test]
+    fn a_wav_whose_entity_an_undo_ended_shows_missing_by_its_name() {
+        for read_first in [false, true] {
+            let (root, other) = (Temp::new(), Temp::new());
+            fs::write(root.at("Take.wav"), wav_bytes("Take.wav")).unwrap();
+            let (mut here, mut there) = (keeper(&root), elsewhere(&root, &other));
+            here.build("Here.npno", &["Take.wav"]);
+            there.run_one(Cmd::Refresh);
+            there.build("There.npno", &["Take.wav"]);
+            if read_first {
+                here.run_one(Cmd::Refresh);
+            }
+            here.run_one(Cmd::Undo);
+            assert!(!root.at("Here.npno").exists(), "{read_first}: undone");
+            for keeper in [&mut here, &mut there] {
+                keeper.run_one(Cmd::Refresh);
+                let missing = [wav("Take.wav", None)];
+                assert_eq!(keeper.built_from("There.npno"), missing, "{read_first}");
+            }
         }
     }
 

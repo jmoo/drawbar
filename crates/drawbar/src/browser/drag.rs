@@ -316,14 +316,19 @@ impl Kept {
 
 /// The qualifier to put before an asset's kind word, or `None` when the word alone is
 /// clear. Shared by the tree, the library's table and the inspector, which draw the same
-/// word.
+/// word. A WAV is a take by what it marks, the take held over its bytes where there is one.
 pub fn qualifier(
+    workspace: &Workspace,
     entity: &LocalEntity,
     kept: &Kept,
     instrument: Option<Family>,
 ) -> Option<Qualifier> {
     if Kind::of(entity) == Kind::Wav {
-        return crate::document::wav::is_take(&entity.bytes).then_some(Qualifier::Processed);
+        let take = match workspace.take(entity.id) {
+            Some((held, _)) => crate::document::wav::marks_a_stroke(&held.marks),
+            None => crate::document::wav::is_take(&entity.bytes),
+        };
+        return take.then_some(Qualifier::Processed);
     }
     if let Some(generation) = entity.generation() {
         return (kept.generations.len() > 1).then_some(Qualifier::Generation(generation));
@@ -671,7 +676,7 @@ mod tests {
         };
         let word = |workspace: &Workspace, id| {
             let entity = workspace.get(id).unwrap();
-            let qualifier = qualifier(entity, &Kept::of(workspace), None);
+            let qualifier = qualifier(workspace, entity, &Kept::of(workspace), None);
             kind_word(Kind::of(entity), qualifier)
         };
         let v2 = add(

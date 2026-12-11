@@ -27,6 +27,11 @@ log** copies the whole log, including filenames.
 3. Add an email address if you'd like a reply, then send the report. Keep the
    report number if you want to ask about it later.
 
+When the desktop app crashes, it keeps a crash report and opens this sheet with
+the report attached: at once, or when you next start drawbar. The crash report
+names where drawbar stopped and holds the newest log entries. Nothing is sent
+until you choose **Send**.
+
 Use **Help ▸ Send feedback…** for an idea or comment. Feedback starts with no
 attachments selected. Without the app open, this guide's
 [feedback form](../feedback.md) does the same. Reports go directly to the

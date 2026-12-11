@@ -162,6 +162,10 @@ pub(crate) fn passes(ctx: &egui::Context) {
     ctx.options_mut(|options| options.max_passes = crate::document::PASSES);
 }
 
+/// What the activity log says when drawbar offers a crash report.
+#[cfg(not(target_arch = "wasm32"))]
+const CRASHED: &str = "drawbar crashed. A report was kept.";
+
 pub struct DrawbarApp {
     pub(crate) workspace: Workspace,
     pub(crate) device: Device,
@@ -183,6 +187,8 @@ pub struct DrawbarApp {
     pub(crate) about: bool,
     /// The report sheet while it is showing. Not kept between sessions.
     pub(crate) report: Option<crate::report::Report>,
+    #[cfg(not(target_arch = "wasm32"))]
+    crashes: crate::crash::Watch,
     /// Where this build runs, and who draws the window's frame on this run.
     pub(crate) platform: Platform,
     pub(crate) chrome: crate::platform::Frame,
@@ -316,6 +322,8 @@ impl DrawbarApp {
             splash: crate::splash::Splash::new(&cc.egui_ctx),
             about: false,
             report: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            crashes: crate::crash::Watch::installed(),
             platform: Platform::current(),
             chrome: crate::platform::Frame::of(Platform::current()),
             #[cfg(target_os = "macos")]
@@ -419,12 +427,12 @@ impl DrawbarApp {
     }
 
     /// Bring the macOS menu bar's items up to date as the frame ends, and with them the
-    /// steps its Undo and Redo name.
+    /// steps its Undo and Redo name. A command `admit` drops is disabled.
     #[cfg(target_os = "macos")]
-    fn show_menu_bar(&mut self, ctx: &egui::Context) {
+    fn show_menu_bar(&mut self, ctx: &egui::Context, admit: fn(crate::menu::Command) -> bool) {
         self.named = (self.timeline.aim_undo(), self.timeline.aim_redo());
         if let Some(mut bar) = self.menubar.take() {
-            bar.refresh(|command| self.offer_now(ctx, command));
+            bar.refresh(|command| self.offer_admitted(ctx, command, admit));
             self.menubar = Some(bar);
         }
     }
@@ -433,25 +441,24 @@ impl DrawbarApp {
     /// at this zoom.
     ///
     /// Only the notice and the window's frame draw, so no input reaches a shell with no
-    /// room to lay out, and its state is untouched. The zoom alone still answers its keys
-    /// and menu items.
+    /// room to lay out, and its state is untouched. Only the zoom and Quit still answer
+    /// their keys and menu items.
     fn gated(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // A press in a frame not drawn is never seen, so the gesture it began must not
         // join the one before it.
         self.timeline.close();
-        let zooms =
-            |command: crate::menu::Command| matches!(command, crate::menu::Command::Zoom(_));
+        let admit = crate::menu::zooms_or_quits;
         let mut acts = Vec::new();
         #[cfg(target_os = "macos")]
-        self.menu_bar_picks(ctx, frame, zooms, &mut acts);
-        self.shortcuts(ctx, frame, zooms, &mut acts);
+        self.menu_bar_picks(ctx, frame, admit, &mut acts);
+        self.shortcuts(ctx, frame, admit, &mut acts);
         let smaller = self.zoom.after(crate::zoom::Step::Out, self.room).ok();
         self.frame_alone(ctx);
         if let Some(zoom) = crate::shell::too_small_notice(ctx, smaller) {
             self.pick_zoom(ctx, frame, zoom);
         }
         #[cfg(target_os = "macos")]
-        self.show_menu_bar(ctx);
+        self.show_menu_bar(ctx, admit);
     }
 
     /// Copy anything dropped on the window into the library, in the folder it was dropped
@@ -831,7 +838,8 @@ impl DrawbarApp {
     /// Let the open library go, and its assets leave the window.
     fn let_library_go(&mut self) {
         if let Some(store) = self.store.take() {
-            store.hand_over(
+            // Nothing here writes takes, so no answer to one waits on the store.
+            let _written = store.hand_over(
                 &mut self.workspace,
                 &mut self.browser,
                 &self.queue,
@@ -930,6 +938,27 @@ impl DrawbarApp {
             crate::libraries::THIS_COMPUTER
         ));
         self.switch_library(ctx, crate::store::Root::Private);
+    }
+
+    /// Offer the report of a crash, last time or just now, while no report sheet is open.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn offer_crash(&mut self) {
+        self.crashes.share(&self.log);
+        if let Some(report) = &self.report {
+            if !report.carries_crash() {
+                self.crashes.forget();
+            }
+            return;
+        }
+        let Some(crash) = self.crashes.due() else {
+            return;
+        };
+        if self.crashes.news() {
+            self.log.trouble(CRASHED);
+        }
+        let report =
+            crate::report::Report::problem(&self.device, &self.workspace, self.store.as_ref());
+        self.report = Some(report.with_crash(crash));
     }
 
     /// Put the library just opened first among the recent ones.
@@ -1289,7 +1318,13 @@ impl eframe::App for DrawbarApp {
                 self.store.as_ref(),
             ));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.offer_crash();
         crate::report::dialog(ctx, &mut self.report, &self.log);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.report.is_none() {
+            self.crashes.settle();
+        }
 
         // Before the panels, so an editor open this frame still has focus when Escape is
         // handled. An overlay takes Escape for itself: the activity log, the zoom popover,
@@ -1308,9 +1343,10 @@ impl eframe::App for DrawbarApp {
         if !self.store.as_ref().is_some_and(Store::listing) {
             acts.extend(self.workspace.take_demos().map(browser::Act::Demos));
         }
+        let admit: fn(crate::menu::Command) -> bool = |_| true;
         #[cfg(target_os = "macos")]
-        self.menu_bar_picks(ctx, frame, |_| true, &mut acts);
-        self.shortcuts(ctx, frame, |_| true, &mut acts);
+        self.menu_bar_picks(ctx, frame, admit, &mut acts);
+        self.shortcuts(ctx, frame, admit, &mut acts);
         self.browser.dialog(ctx, &mut acts);
         self.changing(ctx);
         self.backdrop(ctx);
@@ -1364,7 +1400,7 @@ impl eframe::App for DrawbarApp {
         self.record(ctx, began);
         self.undo_asked(ctx);
         #[cfg(target_os = "macos")]
-        self.show_menu_bar(ctx);
+        self.show_menu_bar(ctx, admit);
         self.device
             .keep_occupants_in(self.store.as_ref().and_then(Store::tmp));
         // Last, so a command the user just requested takes the protocol's single slot
@@ -2295,6 +2331,130 @@ mod tests {
             "the frame was drawn as often as a header may ask"
         );
         assert_eq!(app.workspace.polls(), before + 1);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_crash_sheet_settles_its_report_only_once_it_closes() {
+        use eframe::App as _;
+
+        let reports = crate::testing::Temp::new();
+        crate::crash::kept_at(&reports.0, "a.rs:1:1");
+        let pending = || {
+            crate::crash::Watch::at(Some(reports.0.clone()))
+                .due()
+                .is_some()
+        };
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = DrawbarApp::with_library(&cc, None);
+        app.crashes = crate::crash::Watch::at(Some(reports.0.clone()));
+        let mut window = eframe::Frame::_new_kittest();
+        let mut run = |app: &mut DrawbarApp, events| {
+            let input = crate::testing::screen(egui::vec2(1280.0, 720.0), events);
+            crate::testing::run(&ctx, input, |ctx| app.update(ctx, &mut window));
+        };
+        run(&mut app, Vec::new());
+        run(&mut app, Vec::new());
+        assert!(app.report.is_some(), "the sheet opened");
+        assert!(pending(), "still pending while it is open");
+        run(&mut app, vec![crate::testing::key(egui::Key::Escape)]);
+        assert!(app.report.is_none(), "the sheet closed");
+        assert!(!pending(), "settled once it closed");
+    }
+
+    /// On the frame the crash sheet opens, egui does not yet count it as covering the
+    /// window, so a key or a menu bar pick that frame can still open another sheet.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_sheet_opened_over_the_crash_sheet_leaves_the_crash_pending() {
+        use crate::menu::Command;
+        use eframe::App as _;
+
+        let reports = crate::testing::Temp::new();
+        crate::crash::kept_at(&reports.0, "a.rs:1:1");
+        let pending = || {
+            crate::crash::Watch::at(Some(reports.0.clone()))
+                .due()
+                .is_some()
+        };
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = DrawbarApp::with_library(&cc, None);
+        app.crashes = crate::crash::Watch::at(Some(reports.0.clone()));
+        let mut window = eframe::Frame::_new_kittest();
+        let mut run = |app: &mut DrawbarApp,
+                       events,
+                       then: &mut dyn FnMut(
+            &mut DrawbarApp,
+            &egui::Context,
+            &mut eframe::Frame,
+        )| {
+            let input = crate::testing::screen(egui::vec2(1280.0, 720.0), events);
+            crate::testing::run(&ctx, input, |ctx| {
+                app.update(ctx, &mut window);
+                then(app, ctx, &mut window);
+            });
+        };
+        run(&mut app, Vec::new(), &mut |app, ctx, window| {
+            assert!(app
+                .report
+                .as_ref()
+                .is_some_and(|report| report.carries_crash()));
+            app.run(ctx, window, Command::SendFeedback, &mut Vec::new());
+        });
+        run(&mut app, Vec::new(), &mut |app, ctx, _| {
+            for command in [Command::ReportProblem, Command::SendFeedback] {
+                let offer = app.offer_now(ctx, command).expect("offered");
+                assert!(!offer.enabled, "{command:?} is disabled behind a sheet");
+            }
+        });
+        run(
+            &mut app,
+            vec![crate::testing::key(egui::Key::Escape)],
+            &mut |_, _, _| {},
+        );
+        assert!(app.report.is_none(), "the feedback sheet closed");
+        assert!(pending(), "the crash it did not carry is still pending");
+        run(&mut app, Vec::new(), &mut |_, _, _| {});
+        let report = app.report.as_ref().expect("a sheet opened");
+        let said = app.log.iter().filter(|entry| entry.text == CRASHED).count();
+        assert_eq!(said, 1, "one crash, said once");
+        assert!(report.carries_crash(), "the crash is offered again");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_crash_sheet_turned_to_feedback_and_closed_settles_the_crash() {
+        use eframe::App as _;
+
+        let reports = crate::testing::Temp::new();
+        crate::crash::kept_at(&reports.0, "a.rs:1:1");
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = DrawbarApp::with_library(&cc, None);
+        app.crashes = crate::crash::Watch::at(Some(reports.0.clone()));
+        let mut window = eframe::Frame::_new_kittest();
+        let mut run = |app: &mut DrawbarApp, events| {
+            let input = crate::testing::screen(egui::vec2(1280.0, 720.0), events);
+            let output = crate::testing::run(&ctx, input, |ctx| app.update(ctx, &mut window));
+            crate::testing::painted(&output)
+        };
+        run(&mut app, Vec::new());
+        let said = run(&mut app, Vec::new());
+        assert!(app
+            .report
+            .as_ref()
+            .is_some_and(|report| report.carries_crash()));
+        let feedback = crate::testing::where_(&said, "Send feedback").center();
+        run(&mut app, crate::testing::click(feedback));
+        run(&mut app, Vec::new());
+        run(&mut app, vec![crate::testing::key(egui::Key::Escape)]);
+        assert!(app.report.is_none(), "the sheet closed");
+        run(&mut app, Vec::new());
+        assert!(app.report.is_none(), "no sheet reopens");
+        let pending = crate::crash::Watch::at(Some(reports.0.clone())).due();
+        assert_eq!(pending, None, "the crash was offered");
     }
 
     #[cfg(not(target_arch = "wasm32"))]

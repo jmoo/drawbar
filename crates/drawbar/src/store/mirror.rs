@@ -31,8 +31,8 @@ use crate::queue::Queue;
 use crate::tags::Asked;
 use crate::timeline::{self, Taken, Timeline};
 use crate::workspace::{
-    library_filename, precious, Baseline, Cause, Content, FileAsk, Leaving, LinkAsks, LocalEntity,
-    Origin, Saved, Workspace,
+    library_filename, precious, Baseline, BuiltFrom, Cause, Content, FileAsk, Leaving, LinkAsks,
+    LocalEntity, Origin, Saved, Workspace,
 };
 
 /// How far opening has got.
@@ -77,6 +77,76 @@ pub enum Pass {
     /// A full pass at exit, which runs even while a rescan is in flight, since nothing
     /// will read its answer.
     Last,
+}
+
+/// How a write of takes ended, by the ticket [`Store::write_takes`] gave it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Written {
+    pub ticket: u64,
+    pub outcome: Outcome,
+}
+
+/// A write of takes lands whole, as one change, or not at all.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outcome {
+    /// Every take was written, as one change one Undo takes back. A WAV whose take
+    /// changes nothing is among them, its file left as it is.
+    Landed(Vec<u64>),
+    /// Nothing was written, because of these WAVs.
+    Refused(Vec<Refusal>),
+    /// Whether these WAVs were written is not known: the library's answer was lost, or
+    /// it stopped answering. Each file is read again where the library still answers.
+    Unknown(Vec<u64>),
+}
+
+/// A WAV a write of takes was refused for, by name, and why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refusal {
+    pub id: u64,
+    pub name: String,
+    pub why: Why,
+}
+
+/// Why a take could not be written over a WAV's file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// The workspace holds no such asset.
+    Gone,
+    /// It holds an unsaved edit, which the take would write over.
+    Unsaved,
+    /// Something else is asked of its file or under way: a save, a move, a copy over
+    /// it, a change still to finish, a read again, or an undo.
+    Saving,
+    /// It has no file drawbar knows.
+    Unknown,
+    /// The write names it more than once.
+    Twice,
+    /// The library may not be written.
+    ReadOnly,
+    /// The write of it failed, for this.
+    Failed(String),
+}
+
+impl std::fmt::Display for Why {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Why::Gone => "it is gone",
+            Why::Unsaved => "it has unsaved edits",
+            Why::Saving => "its file is being saved, moved or read",
+            Why::Unknown => "its file is not known",
+            Why::Twice => "it is named twice",
+            Why::ReadOnly => "the library is read-only",
+            Why::Failed(why) => why,
+        })
+    }
+}
+
+/// A write of takes sent, until its change is answered: its ticket, its WAVs, and those
+/// whose own answer said they were not written, with why.
+struct Retaking {
+    ticket: u64,
+    sent: Vec<u64>,
+    refused: Vec<Refusal>,
 }
 
 /// What drawbar knows of one asset's file.
@@ -213,6 +283,15 @@ pub struct Store {
     /// or since it opened where it cannot keep them. A projection leaves their links as
     /// they are until it has.
     linking: BTreeSet<u64>,
+    /// The piano library assets whose last save was refused as a WAV it was built from
+    /// could not be named.
+    unnamed: BTreeSet<u64>,
+    /// The WAVs left out of what a piano library asset is to name, as no file of the
+    /// library, each by its library and its name, to say once a log is at hand.
+    unlisted: Vec<(u64, String)>,
+    /// The WAVs each piano library asset's save in flight names, each by the key it was
+    /// sent as.
+    naming: BTreeMap<u64, Vec<(u64, Key)>>,
     /// Whether the log has said the library cannot keep links.
     told_unlinked: bool,
     /// Changes to files the user asked for, each carried out once the one before it has
@@ -251,6 +330,9 @@ pub struct Store {
     /// Assets whose file changed outside drawbar while they held it, read again to see
     /// what it holds now.
     rechecking: BTreeSet<u64>,
+    /// The WAVs read again after a write of takes, as [`Store::follow_retake`] asked, whose
+    /// saves wait for that read.
+    following: BTreeSet<u64>,
     /// The assets whose files the rescan in flight found moved or changed.
     moved: BTreeSet<u64>,
     /// The unsaved edits kept as drafts, by asset: the key each is kept under, the stamp
@@ -284,6 +366,9 @@ pub struct Store {
     /// The assets whose edits a save was asked of and refused, since nothing is
     /// written here, which the next poll names.
     refused: Vec<u64>,
+    /// Each write of takes sent and not wholly answered, and those answered, to be taken.
+    retaking: Vec<Retaking>,
+    written: Vec<Written>,
     /// The assets a projection passed over while a save or a rename of their files was
     /// in flight, which the next one looks at again.
     deferred: BTreeSet<u64>,
@@ -397,6 +482,9 @@ impl Store {
             asked: Vec::new(),
             link_asks: LinkAsks::new(),
             linking: BTreeSet::new(),
+            unnamed: BTreeSet::new(),
+            unlisted: Vec::new(),
+            naming: BTreeMap::new(),
             told_unlinked: false,
             asks: VecDeque::new(),
             passes: 0,
@@ -410,6 +498,7 @@ impl Store {
             waits: false,
             answering: VecDeque::new(),
             rechecking: BTreeSet::new(),
+            following: BTreeSet::new(),
             moved: BTreeSet::new(),
             drafted: BTreeMap::new(),
             drafting: VecDeque::new(),
@@ -421,6 +510,8 @@ impl Store {
             told_unkept: false,
             turned_read_only: false,
             refused: Vec::new(),
+            retaking: Vec::new(),
+            written: Vec::new(),
             deferred: BTreeSet::new(),
             focused: true,
             scan: Scan::Idle,
@@ -665,7 +756,7 @@ impl Store {
                 continue;
             };
             let edit = workspace.kept_edit(entity.id);
-            let stamp = edit.map_or(entity.stamp, |(_, stamp)| stamp);
+            let stamp = workspace.kept_stamp(entity.id).unwrap_or(entity.stamp);
             let sent = self.drafting.iter().rev().find(|sent| sent.0 == entity.id);
             let latest = sent.map(|(_, key, stamp, base)| (key, *stamp, *base));
             let latest = latest.or_else(|| {
@@ -677,7 +768,9 @@ impl Store {
             }
             let encoded = match edit {
                 Some((edit, _)) => Draft::encode_edit(edit),
-                None => Ok(Draft::encode_bytes(&entity.bytes)),
+                None => workspace
+                    .body(entity.id)
+                    .map(|bytes| Draft::encode_bytes(&bytes)),
             };
             let Ok(bytes) = encoded else {
                 continue;
@@ -1097,6 +1190,7 @@ impl Store {
         self.ask(workspace, browser, queue, log);
         self.ask_tags(workspace, browser, log);
         self.ask_links(workspace, log);
+        self.tell_unlisted(workspace, log);
         let mut released = false;
         while let Some(event) = self.backend.try_recv() {
             released |= self.react(event, workspace, browser, queue, timeline, log);
@@ -1109,6 +1203,9 @@ impl Store {
         }
         self.tell_unfinished(workspace.ctx(), browser, log);
         self.watch(browser);
+        if self.stopped().is_some() {
+            self.retakes_unknown(log);
+        }
         if self.backend.waiting().is_some() {
             workspace
                 .ctx()
@@ -1175,10 +1272,7 @@ impl Store {
     fn undrafted(&self, workspace: &Workspace) -> Vec<String> {
         let unsaved = workspace.listed().filter(|entity| entity.is_unsaved());
         let undrafted = unsaved.filter(|entity| {
-            let stamp = match workspace.kept_edit(entity.id) {
-                Some((_, stamp)) => stamp,
-                None => entity.stamp,
-            };
+            let stamp = workspace.kept_stamp(entity.id).unwrap_or(entity.stamp);
             self.drafted.get(&entity.id).map(|kept| kept.1) != Some(stamp)
         });
         undrafted.map(|entity| entity.name.clone()).collect()
@@ -1226,6 +1320,7 @@ impl Store {
     ) -> bool {
         self.ask_tags(workspace, browser, log);
         self.ask_links(workspace, log);
+        self.tell_unlisted(workspace, log);
         let Some(event) = self.backend.recv() else {
             return false;
         };
@@ -1442,6 +1537,7 @@ impl Store {
         let background = answers.iter().any(|(id, _)| self.fetching.contains(id));
         for (id, answer) in answers {
             if self.rechecking.remove(&id) {
+                self.following.remove(&id);
                 match answer {
                     Ok(found) => self.changed(id, found, workspace, browser, log),
                     Err(why) => {
@@ -1677,7 +1773,22 @@ impl Store {
                 let mut deleted = self.uncommit();
                 let landed = made.is_some();
                 self.waits = waiting != Waiting::Nothing;
-                let asked = self.answering.pop_front().map(Sent::asked);
+                let sent = self.answering.pop_front();
+                let ticket = sent.as_ref().and_then(|sent| sent.ticket);
+                let asked = sent.map(Sent::asked);
+                match (ticket, landed, waiting) {
+                    // Some files may hold their takes, and the next write puts the rest.
+                    (Some(ticket), false, Waiting::This) => {
+                        for id in self.retake_unknown(ticket, log) {
+                            self.follow_retake(id, workspace);
+                        }
+                    }
+                    (Some(ticket), ..) => {
+                        let refused = result.as_ref().err().map(String::as_str);
+                        self.retake_answered(ticket, landed, refused, workspace, log);
+                    }
+                    (None, ..) => {}
+                }
                 // A step that stopped partway is taken to finish at the next write or open.
                 match (&asked, landed, waiting) {
                     (Some(asked), true, _) => self.refiled(asked.leaves(), workspace),
@@ -1763,6 +1874,11 @@ impl Store {
             Event::Unheard { label } => {
                 self.uncommit();
                 let sent = self.answering.pop_front();
+                if let Some(ticket) = sent.as_ref().and_then(|sent| sent.ticket) {
+                    for id in self.retake_unknown(ticket, log) {
+                        self.follow_retake(id, workspace);
+                    }
+                }
                 // What an undo or redo of a save left in each file is not known until the
                 // file is read.
                 let asked = sent.iter().map(|sent| &sent.step);
@@ -1922,6 +2038,7 @@ impl Store {
                 self.turned_read_only = true;
             }
             Event::ReadOnly(_) => {}
+            Event::BuiltFrom { id, result } => self.built(id, result, workspace, log),
             Event::Failed(why) => {
                 log.error(why.as_str());
                 log.trouble(format!(
@@ -1947,11 +2064,12 @@ impl Store {
     /// names any.
     fn write(&mut self, intent: Intent, saving: Vec<Saving>) {
         self.sent += 1;
-        self.commit(intent, saving);
+        self.commit(intent, saving, None);
     }
 
-    /// Send a change to the facts.
-    fn commit(&mut self, intent: Intent, saving: Vec<Saving>) {
+    /// Send a change to the facts, which answers the write of takes `ticket` where it
+    /// is one.
+    fn commit(&mut self, intent: Intent, saving: Vec<Saving>, ticket: Option<u64>) {
         let step = match intent.lasting() {
             true => timeline::Asked::Lasting,
             false => change(intent.describe()),
@@ -1961,6 +2079,7 @@ impl Store {
             step,
             doing,
             saving,
+            ticket,
         });
         self.send(Cmd::Intent(intent));
     }
@@ -2068,6 +2187,7 @@ impl Store {
         const ROUNDS: usize = 8;
         if self.stopped().is_some() || self.stalled() {
             self.name_lost(workspace, log);
+            self.retakes_unknown(log);
             self.backend.abandon();
             return;
         }
@@ -2076,6 +2196,7 @@ impl Store {
         browser.tags.named();
         self.ask_tags(workspace, browser, log);
         self.ask_links(workspace, log);
+        self.tell_unlisted(workspace, log);
         for _ in 0..ROUNDS {
             if !self.answered(workspace, browser, queue, timeline, log) {
                 break;
@@ -2096,6 +2217,7 @@ impl Store {
         }
         #[cfg(target_arch = "wasm32")]
         self.backend.finish();
+        self.retakes_unknown(log);
     }
 
     /// Name the unsaved edits not kept, which a library let go without waiting for it
@@ -2122,7 +2244,11 @@ impl Store {
         timeline: &mut Timeline,
         log: &mut Log,
     ) -> bool {
-        while self.saving() || !self.moving.is_empty() || self.committing > 0 {
+        while self.saving()
+            || !self.moving.is_empty()
+            || self.committing > 0
+            || !self.following.is_empty()
+        {
             match self.backend.recv() {
                 None => return false,
                 // ⚠️ A scan taken before the last pass's moves would read each as a
@@ -2132,6 +2258,7 @@ impl Store {
                     self.react(event, workspace, browser, queue, timeline, log);
                     self.ask_tags(workspace, browser, log);
                     self.ask_links(workspace, log);
+                    self.tell_unlisted(workspace, log);
                 }
             }
         }
@@ -2139,7 +2266,8 @@ impl Store {
     }
 
     /// Write everything, as [`Store::close`] does, before another library takes this one's
-    /// place.
+    /// place, and return how the writes of takes it answered last ended.
+    #[must_use]
     pub fn hand_over(
         mut self,
         workspace: &mut Workspace,
@@ -2147,8 +2275,9 @@ impl Store {
         queue: &Queue,
         timeline: &mut Timeline,
         log: &mut Log,
-    ) {
+    ) -> Vec<Written> {
         self.close(workspace, browser, queue, timeline, log);
+        self.take_written()
     }
 
     /// Refuse a held send, since what the file of `id` holds now is not known.
@@ -2492,6 +2621,9 @@ impl Store {
         self.lose(&shown, workspace, browser);
         self.project_tags(&shown, browser);
         self.project_links(&shown, workspace);
+        if reach.as_ref().is_none_or(|keys| !keys.is_empty()) {
+            self.project_built(&shown, workspace);
+        }
         browser.forget_gone(workspace);
         if retired {
             timeline.forget_library();
@@ -2867,6 +2999,20 @@ impl Store {
         }
     }
 
+    /// Bring what the workspace shows of the WAVs each piano library was built from level
+    /// with the view.
+    fn project_built(&self, shown: &Shown, workspace: &mut Workspace) {
+        let id = |entity: &toshokan::EntityId| self.ids.id(&Key::Entity(*entity));
+        let built = shown.built_from.iter().filter_map(|(library, sources)| {
+            let sources = sources.iter().map(|source| BuiltFrom {
+                name: source.name.clone(),
+                wav: source.to.as_ref().and_then(id),
+            });
+            Some((id(library)?, sources.collect()))
+        });
+        workspace.follow_built(built.collect());
+    }
+
     /// Take the changes to links the workspace asked for.
     fn take_link_asks(&mut self, workspace: &mut Workspace) {
         for (id, keyboards) in workspace.take_link_asks() {
@@ -2917,7 +3063,7 @@ impl Store {
             }
         }
         if !files.is_empty() {
-            self.commit(Intent::Link { files }, Vec::new());
+            self.commit(Intent::Link { files }, Vec::new(), None);
         }
     }
 
@@ -2974,7 +3120,7 @@ impl Store {
                     let asked = self.asked.remove(0);
                     self.tell_untagged(&asked, workspace, log);
                     if let Some(intent) = intent {
-                        self.commit(intent, Vec::new());
+                        self.commit(intent, Vec::new(), None);
                     }
                 }
             }
@@ -3902,6 +4048,7 @@ impl Store {
         log: &mut Log,
     ) {
         self.deleted_with(id, result.is_ok());
+        let unnamed = self.unnamed.remove(&id);
         let identity = result.as_ref().ok().and_then(|print| print.identity);
         if let (Some(after), Some(sent)) = (identity, self.answering.front_mut()) {
             sent.saved(id, after);
@@ -3913,6 +4060,18 @@ impl Store {
         // ⚠️ The asset an overwrite came from holds its bytes until they are saved here.
         if let Some(leaving) = workspace.saved_over(id, record.saved, result.is_ok()) {
             leave(&mut self.left, leaving, workspace, log);
+        }
+        // A WAV it could not name is left out, and it is saved again where it was.
+        if unnamed && result.is_err() {
+            match record.fingerprint {
+                Some(_) => record.saved = 0,
+                None => {
+                    self.records.remove(&id);
+                }
+            }
+            workspace.save_again(id);
+            self.rescan();
+            return;
         }
         let name = workspace
             .get(id)
@@ -3941,8 +4100,12 @@ impl Store {
             Err(Failure::Room(_)) => Some(too_much()),
             Err(Failure::Io(why)) => Some(why),
             // ⚠️ The file may hold the edit: a read of it says, and moves only the
-            // baseline.
-            Err(Failure::Unheard) => None,
+            // baseline. Whether it names its WAVs is as unheard, and is let go of.
+            Err(Failure::Unheard) => {
+                self.naming.remove(&id);
+                workspace.drop_built_from(id);
+                None
+            }
         };
         // A newer baseline waiting is written still, since the file holds neither.
         let waits = workspace.unsave(id);
@@ -3970,6 +4133,7 @@ impl Store {
         browser: &mut Browser,
         log: &mut Log,
     ) {
+        let retake = self.note_retake(id, &result, workspace);
         let Some(record) = self.records.get_mut(&id) else {
             return;
         };
@@ -3985,11 +4149,13 @@ impl Store {
                         workspace.edit_saved(id, file);
                         self.saved_draft(id, workspace);
                     }
+                    None if retake => self.follow_retake(id, workspace),
                     // A file that no longer indexes is read again like any other.
                     None => {
                         workspace.edit_not_saved(id);
                         workspace.mark_pending(id, false);
                         workspace.relist(id, found.stat.len);
+                        record.saved = workspace.get(id).map_or(0, |it| it.saved.stamp());
                     }
                 }
                 return;
@@ -4000,6 +4166,7 @@ impl Store {
             }
             Err(Failure::Room(_)) => too_much(),
             Err(Failure::Io(why)) => why,
+            Err(Failure::Unheard) if retake => return self.follow_retake(id, workspace),
             Err(Failure::Unheard) => {
                 workspace.edit_unheard(id);
                 self.read_unheard(id, path, workspace);
@@ -4007,11 +4174,255 @@ impl Store {
             }
         };
         workspace.edit_not_saved(id);
+        log.error(format!("saving {path}: {why}"));
+        if retake {
+            return;
+        }
         let entity = workspace.get(id);
         let name = entity.map_or_else(|| path.leaf().to_string(), |entity| entity.name.clone());
-        log.error(format!("saving {path}: {why}"));
         let kept = entity.is_some_and(LocalEntity::is_unsaved);
         not_saved(log, &name, &why, kept);
+    }
+
+    /// Write each take over its WAV's file, all as one change, which one Undo takes
+    /// back, reading the rest of each file by range; or none, where any one cannot be
+    /// written. Returns the ticket that [`Store::take_written`] answers the write by,
+    /// exactly once, and the log says once what was not written.
+    pub fn write_takes(
+        &mut self,
+        takes: Vec<(u64, crate::document::wav::Take)>,
+        workspace: &Workspace,
+        log: &mut Log,
+    ) -> u64 {
+        // Numbered across every library this app opens, so no answer is taken for another's.
+        static TICKETS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let ticket = TICKETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let mut named = BTreeSet::new();
+        let mut refused = Vec::new();
+        let mut parts = Vec::new();
+        let open = self.open();
+        if !open && takes.is_empty() {
+            self.end_retake(ticket, Outcome::Refused(Vec::new()), log);
+            return ticket;
+        }
+        for (id, take) in takes {
+            let part = match (named.insert(id), open) {
+                (false, _) => Err(Why::Twice),
+                (true, false) => Err(Why::ReadOnly),
+                (true, true) => self.retake(id, take, workspace),
+            };
+            match part {
+                Ok(part) => parts.push(part),
+                Err(why) => refused.push(refusal(id, why, workspace)),
+            }
+        }
+        if !refused.is_empty() {
+            self.end_retake(ticket, Outcome::Refused(refused), log);
+            return ticket;
+        }
+        let sent: Vec<u64> = parts.iter().filter_map(retaken_id).collect();
+        for id in &sent {
+            if let Some(record) = self.records.get_mut(id) {
+                record.saving = true;
+            }
+        }
+        let intent = match parts.len() {
+            0 => {
+                self.end_retake(ticket, Outcome::Landed(sent), log);
+                return ticket;
+            }
+            1 => parts.remove(0),
+            _ => Intent::Batch(parts),
+        };
+        self.retaking.push(Retaking {
+            ticket,
+            sent,
+            refused: Vec::new(),
+        });
+        self.sent += 1;
+        self.commit(intent, Vec::new(), Some(ticket));
+        ticket
+    }
+
+    /// The write of `take` over the file of `id`, or why it cannot be written: the asset
+    /// holds an unsaved edit, a save or a move of its file is asked or under way, or its
+    /// file is not known.
+    fn retake(
+        &self,
+        id: u64,
+        take: crate::document::wav::Take,
+        workspace: &Workspace,
+    ) -> Result<Intent, Why> {
+        let entity = workspace.get(id).ok_or(Why::Gone)?;
+        let record = self.records.get(&id);
+        let file = record.and_then(|record| Some((record.path.clone()?, record.fingerprint?)));
+        match (self.writable(id, workspace), file) {
+            (true, Some((path, known))) => Ok(Intent::Retake {
+                id,
+                path,
+                take,
+                known,
+            }),
+            _ if entity.is_unsaved() || self.restoring.contains_key(&id) => Err(Why::Unsaved),
+            (_, None) => Err(Why::Unknown),
+            _ if record.is_some_and(|record| record.missing) => Err(Why::Unknown),
+            (false, Some(_)) => Err(Why::Saving),
+        }
+    }
+
+    /// The stamp of the baseline the file of `id` is known to hold, and whether it may be
+    /// written now.
+    #[cfg(test)]
+    pub(crate) fn writable_at(&self, id: u64, workspace: &Workspace) -> (Option<u64>, bool) {
+        let saved = self.records.get(&id).map(|record| record.saved);
+        (saved, self.writable(id, workspace))
+    }
+
+    /// Whether the file of `id` may be written now: it holds exactly what the asset was
+    /// saved as, nothing is saving, moving, finishing, reading again, asked of, arriving
+    /// over or overwriting it, no undo or redo of a save of it waits for its answer, no
+    /// draft of it waits to be put back, and the asset holds nothing unsaved.
+    fn writable(&self, id: u64, workspace: &Workspace) -> bool {
+        let Some(entity) = workspace.get(id) else {
+            return false;
+        };
+        let at_rest = (self.records.get(&id))
+            .is_some_and(|record| record.at_rest(entity.saved.stamp(), &self.moving));
+        let asked = self.asks.iter().any(|(ask, _)| ask.names(id));
+        let undoing = (self.answering.iter())
+            .any(|sent| sent.step.leaves().iter().any(|(each, _)| *each == id));
+        at_rest
+            && !asked
+            && !undoing
+            && !self.finishes(id)
+            && !self.awaiting.contains(&id)
+            && !self.rechecking.contains(&id)
+            && !self.restoring.contains_key(&id)
+            && !workspace.unfiled(id)
+            && !workspace.asks_of(id)
+            && !workspace.overwriting(id)
+    }
+
+    /// How each write of takes sent ended, each answered once.
+    pub fn take_written(&mut self) -> Vec<Written> {
+        std::mem::take(&mut self.written)
+    }
+
+    /// Keep why the take written over the file of `id` was not, where its answer says so
+    /// and it is one a write waits on, and return whether it is.
+    fn note_retake(
+        &mut self,
+        id: u64,
+        result: &Result<Found, Failure>,
+        workspace: &Workspace,
+    ) -> bool {
+        let Some(retaking) = (self.retaking.iter_mut()).find(|each| each.sent.contains(&id)) else {
+            return false;
+        };
+        let why = match result {
+            Ok(_) | Err(Failure::Unheard) => return true,
+            Err(Failure::Moved) => "it changed on disk since drawbar read it".to_string(),
+            Err(Failure::Room(_)) => too_much(),
+            Err(Failure::Io(why)) if why == super::WITH_ANOTHER => return true,
+            Err(Failure::Io(why)) => why.clone(),
+        };
+        retaking
+            .refused
+            .push(refusal(id, Why::Failed(why), workspace));
+        true
+    }
+
+    /// The change that writes the takes of `ticket` was answered: it landed, or not and
+    /// why where the library said.
+    fn retake_answered(
+        &mut self,
+        ticket: u64,
+        landed: bool,
+        why: Option<&str>,
+        workspace: &Workspace,
+        log: &mut Log,
+    ) {
+        let Some(at) = self.retaking.iter().position(|each| each.ticket == ticket) else {
+            return;
+        };
+        let done = self.retaking.remove(at);
+        let outcome = match (landed, done.refused.is_empty(), why) {
+            // A file that did not read back once written was written all the same.
+            (true, ..) => Outcome::Landed(done.sent),
+            (false, false, _) => Outcome::Refused(done.refused),
+            (false, true, Some(why)) => Outcome::Refused(
+                (done.sent.iter())
+                    .map(|id| refusal(*id, Why::Failed(why.to_string()), workspace))
+                    .collect(),
+            ),
+            // Every take was one its file held already, so nothing was written.
+            (false, true, None) => Outcome::Landed(done.sent),
+        };
+        self.end_retake(ticket, outcome, log);
+    }
+
+    /// Answer the write of takes `ticket` as not known to have landed, and return its
+    /// WAVs.
+    fn retake_unknown(&mut self, ticket: u64, log: &mut Log) -> Vec<u64> {
+        let Some(at) = self.retaking.iter().position(|each| each.ticket == ticket) else {
+            return Vec::new();
+        };
+        let sent = self.retaking.remove(at).sent;
+        self.end_retake(ticket, Outcome::Unknown(sent.clone()), log);
+        sent
+    }
+
+    /// Follow the file of a WAV a write of takes wrote or may have written: one held is
+    /// read again, and taken where it holds nothing unsaved or asked about where it does;
+    /// one unread forgets what it remembered of its file.
+    fn follow_retake(&mut self, id: u64, workspace: &mut Workspace) {
+        let held = workspace.get(id).is_some_and(LocalEntity::holds_body);
+        let Some(record) = self.records.get_mut(&id) else {
+            return;
+        };
+        let (Some(path), Some(print), true) = (record.path.clone(), record.fingerprint, held)
+        else {
+            record.holds = Holds::Unread;
+            return workspace.stale(id);
+        };
+        record.holds = Holds::Whole;
+        if self.recheck(id, path, print.stat(), workspace) {
+            self.quietly.insert(id);
+            self.following.insert(id);
+        }
+    }
+
+    /// Answer every write of takes still waiting as not known to have landed, as the
+    /// library stops answering or is let go.
+    fn retakes_unknown(&mut self, log: &mut Log) {
+        for ticket in self
+            .retaking
+            .iter()
+            .map(|each| each.ticket)
+            .collect::<Vec<_>>()
+        {
+            self.retake_unknown(ticket, log);
+        }
+    }
+
+    /// Answer the write of takes `ticket` with `outcome`, said in one line where not
+    /// every take is known to be written.
+    fn end_retake(&mut self, ticket: u64, outcome: Outcome, log: &mut Log) {
+        match &outcome {
+            Outcome::Landed(_) => {}
+            Outcome::Refused(refused) if refused.is_empty() => {}
+            Outcome::Refused(refused) => {
+                let named: Vec<String> = (refused.iter())
+                    .map(|refusal| format!("“{}”: {}", refusal.name, refusal.why))
+                    .collect();
+                log.trouble(format!("Not written: {}.", named.join("; ")));
+            }
+            Outcome::Unknown(sent) => {
+                let wavs = crate::strings::counted(sent.len(), "WAV", "WAVs");
+                log.trouble(format!("{wavs} may not have been written."));
+            }
+        }
+        self.written.push(Written { ticket, outcome });
     }
 
     /// Answer each save asked of an edit as not landed, where the library is opened and
@@ -4495,6 +4906,9 @@ impl Store {
             workspace.skip_save(id);
             return true;
         };
+        if self.waits_for_wavs(id, workspace, held) {
+            return false;
+        }
         let stamp = entity.saved.stamp();
         let bytes = || entity.saved.bytes().to_vec();
         let Some(record) = self.records.get_mut(&id) else {
@@ -4508,15 +4922,17 @@ impl Store {
             );
             self.part(Intent::Save {
                 id,
-                path,
+                path: path.clone(),
                 bytes: bytes(),
                 expect: toshokan::Expect::Absent,
                 came: Came::of(&entity.origin),
             });
             workspace.send_save(id, false);
+            self.built_from(id, Key::File(path), workspace);
             return true;
         };
-        if record.saving {
+        // A file read again after a write of takes is followed before it is saved over.
+        if record.saving || self.following.contains(&id) {
             return false;
         }
         let at = record.path.clone().unwrap_or(path);
@@ -4551,12 +4967,13 @@ impl Store {
             .cloned();
         self.part(Intent::Save {
             id,
-            path: at,
+            path: at.clone(),
             bytes: bytes(),
             expect,
             came: None,
         });
         let edited = workspace.send_save(id, over);
+        self.built_from(id, Key::File(at), workspace);
         if let (toshokan::Expect::Holds(identity), Some(baseline), true, false) =
             (expect, filed, edited, indexed)
         {
@@ -4565,6 +4982,103 @@ impl Store {
         }
         self.delete_with(id, workspace);
         true
+    }
+
+    /// Whether the save of the piano library `id` waits for a WAV it names that has no
+    /// entity to name it by: one still copied in, or one whose rename or folder's rename
+    /// has not answered. Each does once it is answered either way.
+    fn waits_for_wavs(&self, id: u64, workspace: &Workspace, held: &[(LibPath, LibPath)]) -> bool {
+        let asked = workspace.built_from_asked(id).unwrap_or_default();
+        let moving = || self.moving.iter().chain(held);
+        let waits = |wav: u64| {
+            let at = workspace.get(wav).and_then(|asset| asset.path.as_ref());
+            let was = self
+                .records
+                .get(&wav)
+                .and_then(|record| record.path.as_ref());
+            let moves = at.into_iter().chain(was).any(|at| unsettled(moving(), at));
+            workspace.arriving(wav).is_some() || moves
+        };
+        let unnamed = |wav: u64| !matches!(self.ids.key(wav), Some(Key::Entity(_)));
+        asked.iter().any(|(wav, _)| unnamed(*wav) && waits(*wav))
+    }
+
+    /// Name, in the change that saves the piano library `id` to `library`, the WAVs the
+    /// workspace says it was built from, each by the key of its file, or its path where
+    /// it has none yet. One with neither is no file of the library, and is left out and
+    /// said.
+    fn built_from(&mut self, id: u64, library: Key, workspace: &mut Workspace) {
+        let Some(asked) = workspace.built_from_asked(id) else {
+            return;
+        };
+        let key = |wav: u64| {
+            let path = || Some(Key::File(workspace.get(wav)?.path.clone()?));
+            self.ids.key(wav).cloned().or_else(path)
+        };
+        let (mut named, mut unkeyed) = (Vec::new(), Vec::new());
+        for (wav, _) in &asked {
+            match key(*wav) {
+                Some(key) => named.push((*wav, key)),
+                None => unkeyed.push(*wav),
+            }
+        }
+        let dropped = workspace.drop_built_from_wavs(id, &unkeyed);
+        self.unlisted
+            .extend(dropped.into_iter().map(|name| (id, name)));
+        if named.is_empty() {
+            return;
+        }
+        let wavs = named.iter().map(|(_, key)| key.clone()).collect();
+        self.naming.insert(id, named);
+        self.part(Intent::BuiltFrom { id, library, wavs });
+    }
+
+    /// Say which WAVs were left out of what a piano library is to name.
+    fn tell_unlisted(&mut self, workspace: &Workspace, log: &mut Log) {
+        for (library, wav) in std::mem::take(&mut self.unlisted) {
+            let name = workspace
+                .get(library)
+                .map_or("A piano library", |asset| asset.name.as_str());
+            log.trouble(format!(
+                "“{name}” does not list “{wav}”, which is not in the library."
+            ));
+        }
+    }
+
+    /// What an [`Intent::BuiltFrom`] did for the piano library `id`: where it could not
+    /// name some of the WAVs, they are left out, so the save made again names the rest.
+    fn built(
+        &mut self,
+        id: u64,
+        result: Result<(), super::Unnamed>,
+        workspace: &mut Workspace,
+        log: &mut Log,
+    ) {
+        let sent = self.naming.remove(&id).unwrap_or_default();
+        let Err(unnamed) = result else {
+            workspace.drop_built_from(id);
+            return;
+        };
+        let name = workspace
+            .get(id)
+            .map_or("a piano library".to_string(), |asset| {
+                format!("“{}”", asset.name)
+            });
+        log.error(format!(
+            "naming the WAVs {name} was built from: {}",
+            unnamed.why
+        ));
+        self.unnamed.insert(id);
+        if unnamed.wavs.is_empty() {
+            workspace.drop_built_from(id);
+            log.trouble(format!("{name} does not list its WAVs: {}.", unnamed.why));
+            return;
+        }
+        let missed = sent.iter().filter(|(_, key)| unnamed.wavs.contains(key));
+        let missed: Vec<u64> = missed.map(|(wav, _)| *wav).collect();
+        let dropped = workspace.drop_built_from_wavs(id, &missed);
+        self.unlisted
+            .extend(dropped.into_iter().map(|wav| (id, wav)));
     }
 
     /// Delete, in the change that saves or copies over the file of `id`, the file of
@@ -4750,6 +5264,8 @@ struct Sent {
     doing: String,
     /// The documents a change that does nothing else saves from their bodies.
     saving: Vec<Saving>,
+    /// The write of takes the change is, which its answer answers.
+    ticket: Option<u64>,
 }
 
 /// A document a save writes from its body over a file that existed: its id, what the file
@@ -4762,6 +5278,7 @@ impl Sent {
             step,
             doing,
             saving: Vec::new(),
+            ticket: None,
         }
     }
 
@@ -4789,6 +5306,22 @@ impl Sent {
             }
             step => step,
         }
+    }
+}
+
+/// What a write of takes was refused for of the asset `id`, by name.
+fn refusal(id: u64, why: Why, workspace: &Workspace) -> Refusal {
+    let name = workspace
+        .get(id)
+        .map_or_else(String::new, |entity| entity.name.clone());
+    Refusal { id, name, why }
+}
+
+/// The asset a part of a write of takes writes.
+fn retaken_id(part: &Intent) -> Option<u64> {
+    match part {
+        Intent::Retake { id, .. } => Some(*id),
+        _ => None,
     }
 }
 
@@ -4827,13 +5360,19 @@ impl Record {
     /// stamped `saved`, with no save or rename over it: what it holds can be read again
     /// from the file.
     fn rereadable(&self, saved: u64, moving: &[(LibPath, LibPath)]) -> bool {
+        self.holds == Holds::Whole && self.at_rest(saved, moving)
+    }
+
+    /// Whether its file holds the baseline stamped `saved`, as drawbar last read or
+    /// wrote it, with no save or rename over it.
+    fn at_rest(&self, saved: u64, moving: &[(LibPath, LibPath)]) -> bool {
         let still = self.saved == saved && self.fingerprint.is_some();
         let settled = self
             .path
             .as_ref()
             .is_some_and(|path| !unsettled(moving, path));
         let idle = !self.saving && !self.missing;
-        self.holds == Holds::Whole && still && settled && idle
+        still && settled && idle
     }
 
     /// Recorded from what a listing found.

@@ -50,8 +50,9 @@ drawbar-cli piano split grand.npno --at C4 -o halves/
 
 Use `drawbar-cli piano edit` to rename, retune or remap. For example,
 `drawbar-cli piano edit grand.npno --name "My Grand" --tune C4=-2c -o tuned.npno`
-lowers middle C by about two cents. For a remap such as `--map C8=C7`, choose
-a destination root that the library actually contains. These edits, trimming
+lowers middle C by about two cents. For a remap such as `--map C7=C8`, choose
+a root the library contains. A key may play a root above it, or one at most a
+semitone below it. These edits, trimming
 and splitting preserve the retained audio. Use `drawbar-cli piano verify` with
 the resulting filename to check the file.
 
@@ -99,8 +100,10 @@ drawbar-cli piano verify wurli.npno
 `prep` writes a WAV with marks for attacks, loops, fades and releases. Read
 its listing for misidentified pitches, skipped strikes and poor loop matches.
 You can open that WAV in drawbar to [hear and adjust the cuts](../drawbar/recording.md#check-a-hit-by-ear)
-before building. PCM takes from 8 to 32 bits and floating-point takes are
-accepted. A take at another rate is resampled to 35,002 Hz.
+before building. Each WAV `prep` writes says what kind of set it was prepared
+in. PCM takes from
+8 to 32 bits and floating-point takes are accepted. A take at another rate is
+resampled to 35,002 Hz.
 
 | If the listing shows… | Try |
 |---|---|
@@ -119,7 +122,22 @@ drawbar-cli piano build regions/loud.wav regions/medium.wav regions/soft.wav --k
 
 **A folder of one-note recordings.** Run `drawbar-cli piano prep "Upright Piano/" -o regions/`.
 It searches subfolders, groups hits by pitch and level, and prints the build
-command for the files it prepared. Check the listing for files it left out.
+command for the files it prepared. Where the files are numbered as one series, such
+as `Piano_000.wav` to `Piano_044.wav`, and most pitches rise evenly with the number,
+a pitch that breaks the series takes the note the series puts there: a top note's
+hammer knock or a low note's missing fundamental is otherwise read as another note.
+Two files of one note close in level are both
+kept as layers where they are named as one series, such as `Grand-C5v00.wav` and
+`Grand-C5v01.wav` or a set's `_rr1` and `_rr2`: their tone can still differ.
+Otherwise the quieter is left out. Check the listing for files it left out.
+
+**One take per range.** Record each range of the keyboard as its own take, every
+note of it at every level, and add `--ranges`. Each take is prepped as a single take
+is. A note found in two takes is refused, naming both.
+
+```sh
+drawbar-cli piano prep low.wav middle.wav high.wav --ranges -o regions/
+```
 
 **Playback and cleaning.** A take saved with **Clean audio** off in drawbar
 keeps its recorded noise. Otherwise the build reduces hum and hiss where it

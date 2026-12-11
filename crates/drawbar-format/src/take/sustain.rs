@@ -166,6 +166,37 @@ pub fn find(
     held.looped(note).unwrap_or_else(|| held.dying())
 }
 
+/// Where a fade added by hand to `attack` starts, in frames from its start: where
+/// [`find`] fades the note, or, where it loops it, where it would fade a hit too short
+/// for a loop.
+pub fn find_fade(
+    attack: &[f64],
+    rate: u32,
+    note: u8,
+    floor_db: f64,
+    options: &SustainOptions,
+) -> usize {
+    match find(attack, rate, note, floor_db, options) {
+        Sustain::Dies { fade, .. } => fade,
+        Sustain::Loop { .. } => match Held::of(attack, rate, floor_db, options).dying() {
+            Sustain::Dies { fade, .. } => fade,
+            Sustain::Loop { start, .. } => start,
+        },
+    }
+}
+
+/// The loop [`find`] would give `attack` were it held, whether or not the note dies;
+/// none where the attack is too short to hold one clear of the damper.
+pub fn find_loop(
+    attack: &[f64],
+    rate: u32,
+    note: u8,
+    floor_db: f64,
+    options: &SustainOptions,
+) -> Option<Sustain> {
+    Held::of(attack, rate, floor_db, options).looped(note)
+}
+
 /// An attack's envelope, and the bounds of where it may sustain.
 struct Held<'a> {
     x: &'a [f64],
@@ -894,6 +925,24 @@ mod tests {
         let fade_s = fade as f64 / f64::from(rate);
         assert!((fade_s - 1.2).abs() < 0.1, "fades from {fade_s:.2} s");
         assert!(end > fade && end < x.len(), "{end}");
+    }
+
+    /// A note that dies still has a loop to place by hand: at least half a second,
+    /// ending before it sinks to 20 dB over the floor.
+    #[test]
+    fn a_dying_note_has_a_loop_before_it_sinks_into_the_floor() {
+        let rate = 35_002;
+        let x = tone(rate, 84, 6.0, -12.0, 40.0, -80.0);
+        let found = find_loop(&x, rate, 84, -80.0, &SustainOptions::default());
+        let Some(Sustain::Loop { start, len, .. }) = found else {
+            panic!("loops: {found:?}");
+        };
+        let (end_s, len_s) = (
+            (start + len) as f64 / f64::from(rate),
+            len as f64 / f64::from(rate),
+        );
+        assert!(end_s <= 1.21, "ends at {end_s:.2} s");
+        assert!(len_s >= 0.5, "{len_s:.2} s long");
     }
 
     /// A hit too short to hold a loop clear of its damper fades instead, to silence before

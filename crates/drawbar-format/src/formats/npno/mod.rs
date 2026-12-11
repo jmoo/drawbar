@@ -82,6 +82,9 @@ pub const NOTES: usize = 128;
 /// A key map entry for a note the library does not cover.
 pub const UNCOVERED: u8 = 0xff;
 
+/// The most semitones a key may sit above the root it plays; see [`Library::set_key_root`].
+pub const MOST_ABOVE_ROOT: u8 = 1;
+
 /// The stream versions the prefix offsets are validated against. A body with another
 /// version still reads and writes unchanged, but its fields are refused, since the
 /// offsets may not hold them.
@@ -368,6 +371,54 @@ pub struct Change {
 /// The character the `Name#Variant` field splits on. Neither half may hold it.
 pub const NAME_SEPARATOR: char = '#';
 
+/// The longest name, in bytes, a library with no variant holds: the `Name#Variant` field
+/// less its separator.
+const MOST_NAME_BYTES: usize = TextField::COMBINED.capacity() - NAME_SEPARATOR.len_utf8();
+
+/// Why [`check_name`] refuses a name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameRefusal {
+    /// More bytes than the field holds beside the separator.
+    TooLong { bytes: usize, most: usize },
+    /// A character the field refuses: anything outside printable ASCII, or
+    /// [`NAME_SEPARATOR`].
+    Refuses(char),
+}
+
+/// Check `name` as the name of a library with no variant, by the rules
+/// [`Library::set_name`] applies: printable ASCII without [`NAME_SEPARATOR`], in at most
+/// the field's length less the separator.
+pub fn check_name(name: &str) -> Result<(), NameRefusal> {
+    if let Some(refused) = name.chars().find(|&c| !named_by(c)) {
+        return Err(NameRefusal::Refuses(refused));
+    }
+    match name.len() {
+        bytes if bytes > MOST_NAME_BYTES => Err(NameRefusal::TooLong {
+            bytes,
+            most: MOST_NAME_BYTES,
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// `text` as a name [`check_name`] accepts: each character it refuses dropped, then cut
+/// to fit.
+pub fn fitted_name(text: &str) -> String {
+    let mut name: String = text.chars().filter(|&c| named_by(c)).collect();
+    name.truncate(MOST_NAME_BYTES);
+    name
+}
+
+/// Whether a library's name may hold `c`.
+fn named_by(c: char) -> bool {
+    printable(c) && c != NAME_SEPARATOR
+}
+
+/// Whether a text field reads `c` back as written.
+fn printable(c: char) -> bool {
+    c.is_ascii_graphic() || c == ' '
+}
+
 /// A fixed-width, NUL-padded text field in the prefix.
 #[derive(Clone, Copy)]
 struct TextField {
@@ -407,7 +458,7 @@ impl TextField {
     /// NUL-terminated and read lossily, so a NUL, a control character or anything
     /// outside printable ASCII is refused.
     fn check_text(text: &str) -> Result<(), Error> {
-        match text.chars().find(|&c| !c.is_ascii_graphic() && c != ' ') {
+        match text.chars().find(|&c| !printable(c)) {
             None => Ok(()),
             Some(bad) => Err(ParseError::AssertFail(format!(
                 "{text:?} holds {bad:?}, which the field would not read back as written; the \
@@ -1185,10 +1236,17 @@ impl<'a> Library<'a> {
     /// Route `key` to `root`, or to nothing when `root` is `None`.
     ///
     /// A root the directory does not record is refused: the instrument would have
-    /// no stroke to play.
+    /// no stroke to play. So is a key more than [`MOST_ABOVE_ROOT`] semitones above
+    /// its root. A map that already holds one still reads and writes unchanged.
     ///
-    /// That the instrument follows a rewritten map, with a key routed to another root
-    /// or to nothing: Inferred from specimens; not confirmed on hardware.
+    /// That the instrument follows a rewritten map: Confirmed on hardware. An Electro 5
+    /// played keys routed one semitone above their root, and 6 and 12 below it. A key
+    /// routed two above was silent, and the instrument stopped answering USB until it
+    /// was power cycled. A key 15 below sounded once and was silent once, with no hang.
+    /// No other model, and no distance past two above, was tried.
+    ///
+    /// That a key routed to nothing is silent: Inferred from specimens; not confirmed
+    /// on hardware.
     pub fn set_key_root(&mut self, key: u8, root: Option<u8>) -> Result<(), Error> {
         let key = midi_key("key", key)?;
         if let Some(root) = root {
@@ -1197,6 +1255,13 @@ impl<'a> Library<'a> {
                 return Err(ParseError::OutOfBounds {
                     value: format!("root {root}"),
                     bound: "a root the directory records".into(),
+                }
+                .into());
+            }
+            if key > usize::from(root) + usize::from(MOST_ABOVE_ROOT) {
+                return Err(ParseError::OutOfBounds {
+                    value: format!("key {key}"),
+                    bound: format!("the keys at most {MOST_ABOVE_ROOT} semitone above root {root}"),
                 }
                 .into());
             }
@@ -1371,6 +1436,20 @@ impl<'a> Library<'a> {
             Ok(())
         })?;
         Ok(out)
+    }
+
+    /// Write the library as a file to `w`, each stroke's audio as the library holds it:
+    /// the bytes [`Library::to_piano`] writes, without a copy of the library held beside
+    /// them.
+    pub fn write_to(&self, w: &mut (impl Write + Seek)) -> Result<(), Error> {
+        let (first, _) = self.extent(|stroke| stroke.audio.len() as u64)?;
+        cbin::write_with(&self.header, w, |body| {
+            self.write_body(body, first, |stroke, body| {
+                body.write_all(&stroke.audio)?;
+                Ok(())
+            })
+        })?;
+        Ok(())
     }
 
     /// Write the library as a file to `w`, reading each stroke's audio from `source`,
@@ -1969,6 +2048,60 @@ mod tests {
         library.set_key_root(64, None).unwrap();
         assert_eq!(library.keys_for(72), [72]);
         assert_eq!(library.key_root(64).unwrap(), None);
+    }
+
+    #[test]
+    fn a_key_more_than_a_semitone_above_its_root_is_refused() {
+        let piano = Build::new().piano();
+        let mut library = piano.library().unwrap();
+        library.set_key_root(60, Some(60)).unwrap();
+        library.set_key_root(61, Some(60)).unwrap();
+        library.set_key_root(40, Some(72)).unwrap();
+        assert_eq!(library.keys_for(60), [60, 61]);
+        assert_eq!(library.keys_for(72), [40, 72]);
+
+        let before = library.to_body().unwrap();
+        let refused = library.set_key_root(62, Some(60)).unwrap_err().to_string();
+        assert!(refused.contains("key 62"), "{refused}");
+        assert!(library.set_key_root(127, Some(72)).is_err());
+        assert_eq!(
+            library.to_body().unwrap(),
+            before,
+            "a refused route changes nothing"
+        );
+
+        library.set_key_root(61, None).unwrap();
+        assert_eq!(library.key_root(61).unwrap(), None);
+
+        let mut highest = Build::new();
+        highest.takes.push(take(127, Bank::Attack, 0, 1));
+        let piano = highest.piano();
+        let mut library = piano.library().unwrap();
+        library.set_key_root(127, Some(127)).unwrap();
+        library.set_key_root(126, Some(127)).unwrap();
+        assert_eq!(library.keys_for(127), [126, 127]);
+    }
+
+    #[test]
+    fn a_map_already_routing_a_key_two_above_its_root_reads_writes_and_edits() {
+        let mut build = Build::new();
+        build.map.push((62, 60));
+        let bytes = build.bytes().unwrap();
+        let entity = crate::from_stream(&mut std::io::Cursor::new(&bytes)).unwrap();
+        assert_eq!(crate::to_bytes(&entity).unwrap(), bytes);
+
+        let piano = build.piano();
+        let mut library = piano.library().unwrap();
+        assert_eq!(library.key_root(62).unwrap(), Some(60));
+        let before = library.to_body().unwrap();
+        library.set_fine_tune(62, 3).unwrap();
+        library.set_key_root(72, None).unwrap();
+        assert_eq!(
+            changed(&before, &library.to_body().unwrap()),
+            [KEY_MAP_AT + 72, FINE_TUNE_AT + 62],
+            "edits beside the route write only their own bytes"
+        );
+        assert_eq!(library.key_root(62).unwrap(), Some(60));
     }
 
     #[test]

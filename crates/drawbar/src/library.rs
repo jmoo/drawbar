@@ -200,6 +200,7 @@ pub fn rows(
     for entity in workspace.listed() {
         let worn = tags.worn(entity.id);
         let row = local(
+            workspace,
             entity,
             device,
             worn.len(),
@@ -297,7 +298,7 @@ fn row_with(
         Item::Local(id) => {
             let entity = workspace.get(id)?;
             let worn = tags.worn(id).len();
-            Some(local(entity, device, worn, list, sync))
+            Some(local(workspace, entity, device, worn, list, sync))
         }
         Item::Slot { class, at } => {
             Some(slot(class, at, device.slot(class, at).flatten()?, device))
@@ -307,6 +308,7 @@ fn row_with(
 }
 
 fn local(
+    workspace: &Workspace,
     entity: &LocalEntity,
     device: &DeviceState,
     tags: usize,
@@ -319,7 +321,7 @@ fn local(
     Row {
         item: Item::Local(entity.id),
         kind: Kind::of(entity),
-        qualifier: qualifier(entity, kept, instrument),
+        qualifier: qualifier(workspace, entity, kept, instrument),
         name: entity.name.clone(),
         tags,
         unsaved: entity.is_unsaved(),

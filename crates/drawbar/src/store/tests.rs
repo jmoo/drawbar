@@ -460,6 +460,308 @@ fn a_new_asset_is_a_file_that_comes_back_with_its_tags() {
     assert_eq!(worn, ["Sunday"]);
 }
 
+/// A piano library built from a WAV in the library is saved naming it, in one step of
+/// Undo: the library lists the WAV, the WAV lists the library, and an undo takes both.
+#[test]
+fn a_piano_library_built_from_a_wav_here_lists_it_and_undo_takes_both() {
+    let root = Temp::new();
+    fs::write(root.at("Take.wav"), crate::testing::wav_bytes()).unwrap();
+    let mut session = Session::open(&root);
+    let take = session.named("Take.wav");
+    let Bench { workspace, log, .. } = &mut session.bench;
+    let piano = crate::testing::piano(1);
+    let grand = workspace.ingest("Grand.npno".into(), Origin::Fresh, piano, log);
+    workspace.note_built_from(grand, vec![take]);
+    session.decided();
+    let workspace = &session.bench.workspace;
+    let named = crate::workspace::BuiltFrom {
+        name: "Take.wav".into(),
+        wav: Some(take),
+    };
+    assert_eq!(workspace.built_from(grand), [named]);
+    assert_eq!(workspace.built_into(take), [grand]);
+
+    session.undo();
+    assert_eq!(session.bench.workspace.built_into(take), Vec::<u64>::new());
+    assert!(!root.at("Grand.npno").exists(), "the library is gone");
+}
+
+/// A file took the name of a piano library built here before its save landed: the save
+/// that lands after, under another name, still names the WAV it was built from.
+#[test]
+fn a_piano_library_whose_first_save_is_refused_names_its_wav_when_saved_again() {
+    let root = Temp::new();
+    fs::write(root.at("Take.wav"), crate::testing::wav_bytes()).unwrap();
+    let mut session = Session::open(&root);
+    let take = session.named("Take.wav");
+    let Bench { workspace, log, .. } = &mut session.bench;
+    let piano = crate::testing::piano(1);
+    let grand = workspace.ingest("Grand.npno".into(), Origin::Fresh, piano, log);
+    workspace.note_built_from(grand, vec![take]);
+    let theirs = crate::testing::piano(2);
+    fs::write(root.at("Grand.npno"), &theirs).unwrap();
+    session.decided();
+    assert_eq!(session.path(grand), None, "the save was refused");
+    session.settle();
+    session.sync();
+    session.decided();
+    assert_eq!(root.read("Grand.npno"), theirs);
+    assert_eq!(session.path(grand).as_deref(), Some("Grand 2.npno"));
+    let named = crate::workspace::BuiltFrom {
+        name: "Take.wav".into(),
+        wav: Some(take),
+    };
+    assert_eq!(session.bench.workspace.built_from(grand), [named]);
+}
+
+/// A WAV is renamed outside drawbar between a build and the save of the piano library
+/// built from it. One the library knows by an entity, as a tagged one, is followed and
+/// named. One it knows only by its path is not followed: the save is refused once, as
+/// the WAV is not where it was, and made again with the WAV left out and said. An undo
+/// takes the library back either way.
+#[test]
+fn a_piano_library_saved_after_its_wav_was_renamed_outside_names_it_where_it_is_known() {
+    for tagged in [true, false] {
+        let root = Temp::new();
+        fs::write(root.at("Take.wav"), crate::testing::wav_bytes()).unwrap();
+        let mut session = Session::open(&root);
+        let take = session.named("Take.wav");
+        if tagged {
+            session.tag(&[take], "Kept");
+        }
+        let Bench { workspace, log, .. } = &mut session.bench;
+        let piano = crate::testing::piano(1);
+        let grand = workspace.ingest("Grand.npno".into(), Origin::Fresh, piano, log);
+        workspace.note_built_from(grand, vec![take]);
+        fs::rename(root.at("Take.wav"), root.at("Low.wav")).unwrap();
+        session.decided();
+        session.settle();
+        session.sync();
+        session.decided();
+        assert!(root.at("Grand.npno").exists(), "{tagged}: saved");
+        let named = crate::workspace::BuiltFrom {
+            name: "Take.wav".into(),
+            wav: Some(take),
+        };
+        let (listed, said) = match tagged {
+            true => (vec![named], 0),
+            false => (vec![], 1),
+        };
+        assert_eq!(
+            session.bench.workspace.built_from(grand),
+            listed,
+            "{tagged}"
+        );
+        assert_eq!(session.said("does not list “Take.wav”"), said, "{tagged}");
+        session.undo();
+        assert!(!root.at("Grand.npno").exists(), "{tagged}: undone");
+    }
+}
+
+/// An untagged WAV held here with an unsaved edit is deleted outside drawbar before the
+/// piano library built from it is saved. The save is refused once, the WAV is left out
+/// and said once, and the save made again lands; later syncs say nothing more.
+#[test]
+fn a_piano_library_whose_held_wav_went_outside_is_refused_once_and_then_saved() {
+    let root = Temp::new();
+    let bytes = crate::testing::wav_bytes();
+    fs::write(root.at("Take.wav"), &bytes).unwrap();
+    let mut session = Session::open(&root);
+    let take = session.named("Take.wav");
+    let Bench { workspace, log, .. } = &mut session.bench;
+    let mut edited = bytes.clone();
+    *edited.last_mut().unwrap() ^= 1;
+    workspace.replace_bytes(take, edited, Cause::User, log);
+    let piano = crate::testing::piano(1);
+    let grand = workspace.ingest("Grand.npno".into(), Origin::Fresh, piano, log);
+    workspace.note_built_from(grand, vec![take]);
+    fs::remove_file(root.at("Take.wav")).unwrap();
+    session.decided();
+    session.settle();
+    session.sync();
+    session.decided();
+    assert!(root.at("Grand.npno").exists(), "saved");
+    assert_eq!(session.bench.workspace.built_from(grand), []);
+    assert_eq!(session.said("does not list “Take.wav”"), 1);
+    session.sync();
+    session.decided();
+    assert_eq!(session.said("does not list “Take.wav”"), 1);
+    assert_eq!(session.said("was not saved"), 0);
+    session.undo();
+    assert!(!root.at("Grand.npno").exists(), "undone");
+}
+
+/// A WAV is copied in from outside into a folder whose rename has not answered, so its
+/// copy waits, as a piano library is built from it. The library's save waits for the
+/// copy to land, and names it.
+#[test]
+fn a_piano_library_built_from_a_wav_whose_copy_waits_names_it_once_it_lands() {
+    let (root, mut session, folder, _) = gig();
+    let outside = Temp::new();
+    fs::write(outside.at("Take.wav"), crate::testing::wav_bytes()).unwrap();
+    session.rename_folder(folder, "Set");
+    session.bench.act(vec![crate::browser::Act::Take {
+        from: outside.at("Take.wav"),
+        dir: LibPath::parse("Set").unwrap(),
+        name: "Take.wav".into(),
+    }]);
+    let take = session.named("Take.wav");
+    let Bench {
+        workspace,
+        browser,
+        log,
+        ..
+    } = &mut session.bench;
+    assert!(workspace.arriving(take).is_some(), "arriving");
+    let piano = crate::testing::piano(1);
+    let grand = workspace.ingest("Grand.npno".into(), Origin::Fresh, piano, log);
+    assert_eq!(workspace.note_built_from(grand, vec![take]), 0);
+    crate::folders::place_new(workspace, &browser.folders);
+    assert!(
+        !session.store.sync(workspace, browser, Pass::Files),
+        "the copy waits"
+    );
+    session.settle();
+    session.decided();
+    session.sync();
+    assert!(root.at("Set/Take.wav").exists(), "copied");
+    assert!(root.at("Grand.npno").exists(), "saved");
+    let named = crate::workspace::BuiltFrom {
+        name: "Take.wav".into(),
+        wav: Some(take),
+    };
+    assert_eq!(session.bench.workspace.built_from(grand), [named]);
+    assert_eq!(session.said("does not list"), 0);
+}
+
+/// A WAV, or its folder, is renamed in the same pass as the save of a piano library
+/// built from it: the save waits for the rename, names the WAV where it went, and an
+/// undo takes the library back.
+#[test]
+fn a_piano_library_saved_as_its_wav_is_renamed_waits_for_the_rename_and_names_it() {
+    for folder in [false, true] {
+        let root = Temp::new();
+        fs::create_dir(root.at("Takes")).unwrap();
+        fs::write(root.at("Takes/Take.wav"), crate::testing::wav_bytes()).unwrap();
+        let mut session = Session::open(&root);
+        let take = session.named("Take.wav");
+        let takes = LibPath::parse("Takes").unwrap();
+        let (to, name) = match folder {
+            true => {
+                let id = session.bench.browser.folders.id_of(&takes).unwrap();
+                session.rename_folder(id, "Studio");
+                ("Studio/Take.wav", "Take.wav")
+            }
+            false => {
+                let low = LibPath::parse("Takes/Low.wav").unwrap();
+                session.bench.workspace.place(take, low);
+                ("Takes/Low.wav", "Low.wav")
+            }
+        };
+        let Bench { workspace, log, .. } = &mut session.bench;
+        let piano = crate::testing::piano(1);
+        let grand = workspace.ingest("Grand.npno".into(), Origin::Fresh, piano, log);
+        workspace.note_built_from(grand, vec![take]);
+        session.decided();
+        session.sync();
+        assert!(root.at(to).exists(), "{folder}: renamed");
+        assert!(root.at("Grand.npno").exists(), "{folder}: saved");
+        let named = crate::workspace::BuiltFrom {
+            name: name.into(),
+            wav: Some(take),
+        };
+        assert_eq!(
+            session.bench.workspace.built_from(grand),
+            [named],
+            "{folder}"
+        );
+        assert_eq!(session.said("does not list"), 0, "{folder}");
+        session.undo();
+        assert!(!root.at("Grand.npno").exists(), "{folder}: undone");
+    }
+}
+
+/// A WAV a piano library names is deleted outside drawbar before a save of the library,
+/// over its file or as its first in a project's folder. The save leaves the WAV out,
+/// says so once, and is made again where the library is.
+#[test]
+fn a_piano_library_save_that_cannot_name_a_wav_is_made_again_where_it_is() {
+    for over in [false, true] {
+        let root = Temp::new();
+        fs::create_dir(root.at("Project")).unwrap();
+        fs::write(root.at("Project/Take.wav"), crate::testing::wav_bytes()).unwrap();
+        let mut session = Session::open(&root);
+        let take = session.named("Take.wav");
+        let at = LibPath::parse("Project/Grand.npno").unwrap();
+        let Bench { workspace, log, .. } = &mut session.bench;
+        let grand = workspace.ingest(
+            "Grand.npno".into(),
+            Origin::Fresh,
+            crate::testing::piano(1),
+            log,
+        );
+        workspace.place(grand, at.clone());
+        if over {
+            session.sync();
+        }
+        let Bench { workspace, log, .. } = &mut session.bench;
+        let piano = crate::testing::piano(2);
+        if over {
+            workspace.replace_bytes(grand, piano.clone(), Cause::User, log);
+            workspace.mark_saved(grand);
+        }
+        workspace.note_built_from(grand, vec![take]);
+        fs::remove_file(root.at("Project/Take.wav")).unwrap();
+        session.decided();
+        session.sync();
+        session.decided();
+        assert_eq!(
+            session.path(grand).as_deref(),
+            Some("Project/Grand.npno"),
+            "{over}"
+        );
+        if over {
+            assert_eq!(root.read("Project/Grand.npno"), piano, "{over}: saved over");
+        }
+        assert!(root.at("Project/Grand.npno").exists(), "{over}: saved");
+        assert_eq!(session.said("does not list “Take.wav”"), 1, "{over}");
+        assert_eq!(session.said("changed on disk"), 0, "{over}");
+        assert_eq!(session.said("was not saved"), 0, "{over}");
+    }
+}
+
+/// A WAV a piano library was built from is let go of before the library is saved: the
+/// library is saved naming none, the log says once which WAV it does not list, and an
+/// undo takes the library back. A WAV only viewed here is not asked for at all.
+#[test]
+fn a_piano_library_whose_wav_went_before_its_save_is_saved_and_says_which() {
+    let root = Temp::new();
+    fs::write(root.at("Take.wav"), crate::testing::wav_bytes()).unwrap();
+    let mut session = Session::open(&root);
+    let take = session.named("Take.wav");
+    let Bench { workspace, log, .. } = &mut session.bench;
+    let origin = Origin::File("Outside.wav".into());
+    let outside = workspace.view(
+        "Outside.wav".into(),
+        origin,
+        crate::testing::wav_bytes(),
+        log,
+    );
+    let piano = crate::testing::piano(1);
+    let grand = workspace.ingest("Grand.npno".into(), Origin::Fresh, piano, log);
+    assert_eq!(workspace.note_built_from(grand, vec![take, outside]), 1);
+    workspace.forget(take);
+    session.decided();
+    session.sync();
+    session.decided();
+    assert!(root.at("Grand.npno").exists(), "saved");
+    assert_eq!(session.bench.workspace.built_from(grand), []);
+    assert_eq!(session.said("does not list “Take.wav”"), 1);
+    assert_eq!(session.said("does not list “Outside.wav”"), 0);
+    session.undo();
+    assert!(!root.at("Grand.npno").exists(), "undone");
+}
+
 /// Reading loses nothing: a library listed, rescanned or read lazily, with no edit, never
 /// has a tab ask to stay open, and an edit then does.
 #[test]
@@ -5687,6 +5989,41 @@ fn a_library_that_stops_answering_is_asked_about_and_let_go() {
 }
 
 #[test]
+fn a_library_whose_thread_panics_leaves_a_report_naming_where_that_is_offered() {
+    let reports = Temp::new();
+    crate::crash::keep_here(Some(reports.0.clone()));
+    let root = Temp::new();
+    let mut session = Session::open(&root);
+    session.store.fault(Fault::Trap);
+    session.store.rescan();
+    for _ in 0..1000 {
+        if session.store.stopped().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    crate::crash::keep_here(None);
+    assert!(session.store.stopped().is_some(), "the thread stopped");
+    let offered = crate::crash::Watch::at(Some(reports.0.clone())).due();
+    let offered = offered.expect("a report is offered");
+    let native = std::path::Path::new(file!()).with_file_name("native.rs");
+    let at = format!("location: {}:", native.display());
+    assert!(offered.report.contains(&at), "{at} in {}", offered.report);
+    assert!(
+        offered.report.contains("thread: library\n"),
+        "{}",
+        offered.report
+    );
+    assert!(
+        offered
+            .report
+            .contains("the library's thread was made to fault"),
+        "{}",
+        offered.report
+    );
+}
+
+#[test]
 fn a_library_whose_thread_stops_says_so_and_is_let_go() {
     let root = Temp::new();
     let mut session = Session::open(&root);
@@ -6158,6 +6495,692 @@ fn an_edit_of_a_resting_sample_comes_back_as_an_edit() {
     let workspace = &second.bench.workspace;
     assert!(workspace.get(id).unwrap().rests().is_some());
     assert_eq!(workspace.kept_edit(id).map(|(held, _)| held), Some(&edit));
+}
+
+/// An unsaved edit of a take's marks comes back as the take, over the file read again,
+/// which still holds what it held.
+#[test]
+fn an_edit_of_a_takes_marks_comes_back_as_the_take() {
+    use crate::document::wav::Take;
+    use drawbar_format::wav;
+    let root = Temp::new();
+    let marks = wav::Marks {
+        regions: vec![wav::Region {
+            start: 1_000,
+            frames: 8_000,
+            label: "060-b0-v22".into(),
+        }],
+        loops: Vec::new(),
+    };
+    let file = wav::with_marks(&crate::testing::wav_bytes(), &marks).unwrap();
+    fs::write(root.at("take.wav"), &file).unwrap();
+    let mut first = Session::open(&root);
+    let id = first.named("take.wav");
+    let mut take = Take::of(&file).unwrap();
+    take.marks.regions[0].label = "060-b0-v90".into();
+    first
+        .bench
+        .workspace
+        .hold_take(id, take.clone(), Cause::User);
+    first.close();
+
+    let second = Session::open(&root);
+    let id = second.named("take.wav");
+    let workspace = &second.bench.workspace;
+    assert!(workspace.get(id).unwrap().is_unsaved());
+    assert_eq!(workspace.take(id).map(|(held, _)| held), Some(&take));
+    assert!(second.bytes(id) == file, "the file, the take apart from it");
+    assert!(root.read("take.wav") == file, "the file is not written");
+}
+
+/// A take of one hit, `region` frames long, and a kind and marks a Detect might write
+/// over it, as the format's own writers write them.
+fn takes_written(region: u32) -> (Vec<u8>, crate::document::wav::Take, Vec<u8>) {
+    use drawbar_format::wav;
+    let one = |label: &str| wav::Marks {
+        regions: vec![wav::Region {
+            start: 1_000,
+            frames: region,
+            label: label.into(),
+        }],
+        loops: Vec::new(),
+    };
+    let file = wav::with_marks(&crate::testing::wav_bytes(), &one("060-b0-v22")).unwrap();
+    let settings = wav::Settings {
+        kind: Some("wurlitzer".into()),
+        ..wav::Settings::default()
+    };
+    let marks = one("060-b0-v90");
+    let written = wav::with_marks(&wav::with_settings(&file, &settings).unwrap(), &marks);
+    let take = crate::document::wav::Take::new(marks, settings);
+    (file, take, written.unwrap())
+}
+
+impl Session {
+    /// Write `takes` over their WAVs as the project does, wait for the change, and
+    /// return how the write ended.
+    fn write_takes(&mut self, takes: Vec<(u64, crate::document::wav::Take)>) -> super::Outcome {
+        let Bench { workspace, log, .. } = &mut self.bench;
+        let ticket = self.store.write_takes(takes, workspace, log);
+        self.settle();
+        let mut written = self.store.take_written();
+        assert_eq!(written.len(), 1, "one answer for the write");
+        let written = written.remove(0);
+        assert_eq!(written.ticket, ticket);
+        written.outcome
+    }
+}
+
+/// The reasons a write of takes was refused, by WAV.
+fn refused(outcome: super::Outcome) -> Vec<(u64, super::Why)> {
+    let super::Outcome::Refused(refused) = outcome else {
+        panic!("{outcome:?} was not refused");
+    };
+    refused
+        .into_iter()
+        .map(|refusal| (refusal.id, refusal.why))
+        .collect()
+}
+
+/// Takes written over many WAVs land in their files as one change, their audio read by
+/// range and not held, and one Undo puts every file back.
+#[test]
+fn takes_written_over_wavs_are_one_change_one_undo_takes_back() {
+    let root = Temp::new();
+    let (a, take_a, written_a) = takes_written(8_000);
+    let (b, take_b, written_b) = takes_written(9_000);
+    fs::write(root.at("a.wav"), &a).unwrap();
+    fs::write(root.at("b.wav"), &b).unwrap();
+    let mut session = Session::listed(&root);
+    let ids = ["a.wav", "b.wav"].map(|name| session.named(name));
+    let outcome = session.write_takes(vec![(ids[0], take_a), (ids[1], take_b)]);
+    assert_eq!(outcome, super::Outcome::Landed(ids.to_vec()));
+    assert!(root.read("a.wav") == written_a && root.read("b.wav") == written_b);
+    assert_eq!(session.bench.workspace.held_whole(), 0, "no audio is held");
+    assert_eq!(session.undo_label().as_deref(), Some("Undo Save 2 files"));
+
+    session.undo();
+    session.settle();
+    assert!(
+        root.read("a.wav") == a && root.read("b.wav") == b,
+        "both put back"
+    );
+}
+
+/// Takes written over WAVs one of which was replaced on disk, at another length, since
+/// drawbar last looked write nothing: every file keeps what it held, the one changed is
+/// named, and there is nothing to undo.
+#[test]
+fn takes_written_over_a_wav_changed_on_disk_write_nothing() {
+    let root = Temp::new();
+    let (file, take, _) = takes_written(8_000);
+    fs::write(root.at("a.wav"), &file).unwrap();
+    fs::write(root.at("b.wav"), &file).unwrap();
+    let mut session = Session::listed(&root);
+    let [a, b] = ["a.wav", "b.wav"].map(|name| session.named(name));
+    let (theirs, ..) = takes_written(20_000);
+    let mut grown = [theirs, b"JUNK\x02\0\0\0ab".to_vec()].concat();
+    let riff = (grown.len() - 8) as u32;
+    grown[4..8].copy_from_slice(&riff.to_le_bytes());
+    fs::write(root.at("a.wav"), &grown).unwrap();
+    let outcome = session.write_takes(vec![(a, take.clone()), (b, take)]);
+    let refused = refused(outcome);
+    assert!(
+        matches!(&refused[..], [(id, super::Why::Failed(why))] if *id == a && why.contains("changed on disk")),
+        "{refused:?}"
+    );
+    assert!(root.read("a.wav") == grown, "theirs stays");
+    assert!(root.read("b.wav") == file, "nothing else is written");
+    assert_eq!(session.undo_label(), None, "nothing to undo");
+    assert_eq!(session.said("Not written: “a.wav”"), 1);
+}
+
+/// Takes that include a WAV holding an unsaved edit, and one drawbar holds no asset
+/// for, write nothing, and those are named with why.
+#[test]
+fn takes_with_one_over_a_wav_with_an_unsaved_edit_write_nothing() {
+    let root = Temp::new();
+    let (file, take, _) = takes_written(8_000);
+    fs::write(root.at("a.wav"), &file).unwrap();
+    fs::write(root.at("b.wav"), &file).unwrap();
+    let mut session = Session::open(&root);
+    let [a, b] = ["a.wav", "b.wav"].map(|name| session.named(name));
+    let mut mine = take.clone();
+    mine.settings.kind = Some("grand".into());
+    session.bench.workspace.hold_take(a, mine, Cause::User);
+    let gone = a + b + 1;
+    let outcome = session.write_takes(vec![(a, take.clone()), (b, take.clone()), (gone, take)]);
+    assert_eq!(
+        refused(outcome),
+        [(a, super::Why::Unsaved), (gone, super::Why::Gone)]
+    );
+    assert!(root.read("a.wav") == file && root.read("b.wav") == file);
+    assert_eq!(session.undo_label(), None);
+    assert_eq!(
+        session.said("Not written: “a.wav”: it has unsaved edits"),
+        1
+    );
+}
+
+/// Takes over a WAV whose save is asked and not yet written are refused, and the save
+/// lands whole: no take goes over the file under it.
+#[test]
+fn takes_over_a_wav_whose_save_is_on_its_way_are_refused() {
+    let root = Temp::new();
+    let (file, take, _) = takes_written(8_000);
+    fs::write(root.at("a.wav"), &file).unwrap();
+    let mut session = Session::open(&root);
+    let a = session.named("a.wav");
+    let mut mine = take.clone();
+    mine.settings.kind = Some("grand".into());
+    session
+        .bench
+        .workspace
+        .hold_take(a, mine.clone(), Cause::User);
+    session.bench.workspace.mark_saved(a);
+    assert_eq!(
+        refused(session.write_takes(vec![(a, take)])),
+        [(a, super::Why::Saving)]
+    );
+    session.sync();
+    assert!(
+        root.read("a.wav") == mine.lay(&file).unwrap(),
+        "the save, whole"
+    );
+}
+
+/// A WAV edited while its take is written is read again as a file changed outside,
+/// and the edit stays, unsaved over what was written.
+#[test]
+fn a_wav_edited_while_its_take_is_written_follows_its_file_as_changed_outside() {
+    let root = Temp::new();
+    let (file, take, written) = takes_written(8_000);
+    fs::write(root.at("a.wav"), &file).unwrap();
+    let mut session = Session::open(&root);
+    let a = session.named("a.wav");
+    let Bench { workspace, log, .. } = &mut session.bench;
+    session.store.write_takes(vec![(a, take)], workspace, log);
+    let mut mine = crate::document::wav::Take::of(&file).unwrap();
+    mine.settings.clean = Some(false);
+    session.bench.workspace.hold_take(a, mine, Cause::User);
+    session.settle();
+    while session.store.rechecking() {
+        assert!(session.next(), "the read again answered");
+    }
+    let written_once = session.store.take_written();
+    assert_eq!(written_once[0].outcome, super::Outcome::Landed(vec![a]));
+    assert!(root.read("a.wav") == written);
+    let entity = session.bench.workspace.get(a).unwrap();
+    assert!(entity.is_unsaved(), "the edit stays");
+    assert!(
+        *entity.saved.bytes() == written,
+        "saved as what was written"
+    );
+}
+
+/// Takes whose change's answer is lost are answered once, as not known to be written,
+/// and their files are read again.
+#[test]
+fn takes_whose_answer_is_lost_are_answered_once_as_not_known() {
+    let root = Temp::new();
+    let (file, take, _) = takes_written(8_000);
+    fs::write(root.at("a.wav"), &file).unwrap();
+    fs::write(root.at("b.wav"), &file).unwrap();
+    let mut session = Session::listed(&root);
+    let [a, b] = ["a.wav", "b.wav"].map(|name| session.named(name));
+    session.store.fault(Fault::Unread);
+    let outcome = session.write_takes(vec![(a, take.clone()), (b, take)]);
+    assert_eq!(outcome, super::Outcome::Unknown(vec![a, b]));
+    session.settle();
+    assert_eq!(session.store.take_written(), [], "answered once");
+    assert_eq!(session.said("2 WAVs may not have been written."), 1);
+}
+
+/// Takes waiting on a library whose thread stops are answered as not known to be
+/// written.
+#[test]
+fn takes_waiting_on_a_library_that_stops_are_answered_as_not_known() {
+    let root = Temp::new();
+    let (file, take, _) = takes_written(8_000);
+    fs::write(root.at("a.wav"), &file).unwrap();
+    let mut session = Session::listed(&root);
+    let a = session.named("a.wav");
+    session.store.fault(Fault::Trap);
+    let Bench { workspace, log, .. } = &mut session.bench;
+    let ticket = session.store.write_takes(vec![(a, take)], workspace, log);
+    for _ in 0..1000 {
+        if session.store.stopped().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(session.store.stopped().is_some(), "the thread stopped");
+    session.poll();
+    let written = session.store.take_written();
+    let unknown = super::Outcome::Unknown(vec![a]);
+    assert!(
+        matches!(&written[..], [one] if one.ticket == ticket && one.outcome == unknown),
+        "{written:?}"
+    );
+    session.poll();
+    assert_eq!(session.store.take_written(), [], "answered once");
+}
+
+/// Takes whose change fails partway, its files put in place only in part, are answered
+/// as not known to be written, and the next write finishes the change.
+#[test]
+fn takes_whose_change_stops_partway_are_answered_as_not_known() {
+    let root = Temp::new();
+    let (file, take, written) = takes_written(8_000);
+    fs::write(root.at("a.wav"), &file).unwrap();
+    fs::write(root.at("b.wav"), &file).unwrap();
+    let mut session = Session::listed(&root);
+    let [a, b] = ["a.wav", "b.wav"].map(|name| session.named(name));
+    session.store.fault(Fault::Refuse(|io| puts(io, "b.wav")));
+    let outcome = session.write_takes(vec![(a, take.clone()), (b, take)]);
+    assert_eq!(outcome, super::Outcome::Unknown(vec![a, b]));
+    session.make_tag("Sunday");
+    session.settle();
+    assert!(root.read("a.wav") == written && root.read("b.wav") == written);
+}
+
+/// Writes of takes in two libraries one after the other are told apart by their
+/// tickets, and an answer given as a library is let go is handed over.
+#[test]
+fn a_write_of_takes_answered_as_its_library_goes_is_handed_over() {
+    let root = Temp::new();
+    let (file, take, _) = takes_written(8_000);
+    fs::write(root.at("a.wav"), &file).unwrap();
+    let mut first = Session::listed(&root);
+    let a = first.named("a.wav");
+    first.store.fault(Fault::Stall);
+    let Bench { workspace, log, .. } = &mut first.bench;
+    let ticket = first
+        .store
+        .write_takes(vec![(a, take.clone())], workspace, log);
+    first.store.patience(std::time::Duration::ZERO);
+    let Session {
+        store,
+        mut timeline,
+        mut bench,
+    } = first;
+    let Bench {
+        workspace,
+        browser,
+        queue,
+        log,
+        ..
+    } = &mut bench;
+    let handed = store.hand_over(workspace, browser, queue, &mut timeline, log);
+    let unknown = super::Outcome::Unknown(vec![a]);
+    assert!(
+        matches!(&handed[..], [one] if one.ticket == ticket && one.outcome == unknown),
+        "{handed:?}"
+    );
+
+    let mut second = Session::listed(&root);
+    let a = second.named("a.wav");
+    let Bench { workspace, log, .. } = &mut second.bench;
+    let next = second.store.write_takes(vec![(a, take)], workspace, log);
+    assert_ne!(next, ticket, "a new library's ticket is another");
+}
+
+/// A WAV edited and saved while its take is written, that save waiting behind the
+/// write, is read again when the write lands, before its save goes: the file keeps the
+/// take, and the edit stays, unsaved over it, to be kept or let go.
+#[test]
+fn a_wav_saved_while_its_take_is_written_keeps_the_take_and_the_edit() {
+    let root = Temp::new();
+    let (file, take, written) = takes_written(8_000);
+    fs::write(root.at("a.wav"), &file).unwrap();
+    let mut session = Session::open(&root);
+    let a = session.named("a.wav");
+    let Bench { workspace, log, .. } = &mut session.bench;
+    session.store.write_takes(vec![(a, take)], workspace, log);
+    let mut mine = crate::document::wav::Take::of(&file).unwrap();
+    mine.settings.clean = Some(false);
+    session.bench.workspace.hold_take(a, mine, Cause::User);
+    session.bench.workspace.mark_saved(a);
+    let Bench {
+        workspace, browser, ..
+    } = &mut session.bench;
+    session.store.sync(workspace, browser, Pass::Files);
+    while !session.store.rechecking() {
+        assert!(session.next(), "the write answered");
+    }
+    let Bench {
+        workspace, browser, ..
+    } = &mut session.bench;
+    session.store.sync(workspace, browser, Pass::Files);
+    while session.store.rechecking() {
+        assert!(session.next(), "the read again answered");
+    }
+    session.sync();
+    assert!(root.read("a.wav") == written, "the take is kept");
+    let entity = session.bench.workspace.get(a).unwrap();
+    assert!(entity.is_unsaved(), "the edit stays");
+    assert!(*entity.saved.bytes() == written);
+}
+
+/// A save held behind the read again that follows a write of takes is not lost at a
+/// quit: the quit waits for the read, and the edit survives it.
+#[test]
+fn a_save_held_behind_a_read_again_survives_a_quit() {
+    let root = Temp::new();
+    let (file, take, written) = takes_written(8_000);
+    fs::write(root.at("a.wav"), &file).unwrap();
+    let mut session = Session::open(&root);
+    let a = session.named("a.wav");
+    let Bench { workspace, log, .. } = &mut session.bench;
+    session.store.write_takes(vec![(a, take)], workspace, log);
+    let mut mine = crate::document::wav::Take::of(&file).unwrap();
+    mine.settings.clean = Some(false);
+    session
+        .bench
+        .workspace
+        .hold_take(a, mine.clone(), Cause::User);
+    session.bench.workspace.mark_saved(a);
+    while !session.store.rechecking() {
+        assert!(session.next(), "the write answered");
+    }
+    session.close();
+
+    let again = Session::open(&root);
+    let a = again.named("a.wav");
+    let entity = again.bench.workspace.get(a).unwrap();
+    let held = (again.bench.workspace.take(a)).map(|(take, _)| take.clone());
+    let saved = root.read("a.wav") == mine.lay(&written).unwrap();
+    let ours = crate::document::wav::Take::of(&entity.bytes).ok();
+    let ours = held
+        .or(ours)
+        .is_some_and(|ours| ours.settings == mine.settings);
+    let kept = entity.is_unsaved() && ours;
+    assert!(saved || kept, "the edit is saved or kept");
+}
+
+/// A WAV a take was written over is let go of for room again, once read.
+#[test]
+fn a_wav_a_take_was_written_over_is_let_go_of_for_room() {
+    let root = Temp::new();
+    let (file, take, written) = takes_written(8_000);
+    fs::write(root.at("a.wav"), &file).unwrap();
+    fs::write(root.at("b.wav"), &file).unwrap();
+    let len = written.len() as u64;
+    let mut session = Session::within(&root, len + len / 2);
+    let [a, b] = ["a.wav", "b.wav"].map(|name| session.named(name));
+    assert_eq!(
+        session.write_takes(vec![(a, take)]),
+        super::Outcome::Landed(vec![a])
+    );
+    session.bench.workspace.hurry(a);
+    session.answer_reads();
+    assert!(session.bench.workspace.get(a).unwrap().bytes == written);
+    for _ in 0..2 {
+        session.bench.workspace.poll(&mut session.bench.log);
+    }
+    session.bench.workspace.hurry(b);
+    session.answer_reads();
+    let workspace = &session.bench.workspace;
+    assert!(!workspace.get(b).unwrap().unread(), "b is read");
+    assert!(workspace.get(a).unwrap().unread(), "a is let go of for it");
+}
+
+/// A clean WAV held open whose write of takes is not known to have landed is read
+/// again and takes what its file holds, with nothing unsaved.
+#[test]
+fn a_clean_wav_whose_take_may_have_been_written_takes_its_file() {
+    let root = Temp::new();
+    let (file, take, written) = takes_written(8_000);
+    fs::write(root.at("a.wav"), &file).unwrap();
+    let mut session = Session::open(&root);
+    let a = session.named("a.wav");
+    session.store.fault(Fault::Unread);
+    let outcome = session.write_takes(vec![(a, take)]);
+    assert_eq!(outcome, super::Outcome::Unknown(vec![a]));
+    session.settle();
+    while session.store.rechecking() {
+        assert!(session.next(), "the read again answered");
+    }
+    let entity = session.bench.workspace.get(a).unwrap();
+    assert!(!entity.is_unsaved(), "nothing unsaved");
+    assert!(
+        entity.unread() || entity.bytes == written,
+        "the file as written"
+    );
+}
+
+/// A library that may not be written writes no take, and says so, whatever is asked.
+#[test]
+fn a_read_only_library_writes_no_take() {
+    let (root, _) = newer_drawbar_wrote();
+    let (file, take, _) = takes_written(8_000);
+    fs::write(root.at("a.wav"), &file).unwrap();
+    let mut session = Session::open(&root);
+    assert!(session.store.read_only().is_some());
+    let a = session.named("a.wav");
+    assert_eq!(
+        refused(session.write_takes(vec![(a, take)])),
+        [(a, super::Why::ReadOnly)]
+    );
+    assert!(root.read("a.wav") == file);
+    assert_eq!(refused(session.write_takes(Vec::new())), []);
+    assert_eq!(
+        session.said("Not written: ."),
+        0,
+        "nothing named, nothing said"
+    );
+}
+
+/// A WAV whose unsaved edit is kept from before, and not yet put back, and one whose
+/// move is asked, are refused.
+#[test]
+fn takes_over_a_wav_with_a_kept_edit_or_a_move_asked_are_refused() {
+    let root = Temp::new();
+    let (file, take, _) = takes_written(8_000);
+    fs::write(root.at("a.wav"), &file).unwrap();
+    fs::write(root.at("b.wav"), &file).unwrap();
+    let mut first = Session::open(&root);
+    let a = first.named("a.wav");
+    let mut mine = take.clone();
+    mine.settings.kind = Some("grand".into());
+    first.bench.workspace.hold_take(a, mine, Cause::User);
+    first.close();
+
+    let mut second = Session::listed(&root);
+    let [a, b] = ["a.wav", "b.wav"].map(|name| second.named(name));
+    let path = LibPath::parse("c.wav").unwrap();
+    second.bench.workspace.place(b, path);
+    let outcome = second.write_takes(vec![(a, take.clone()), (b, take)]);
+    assert_eq!(
+        refused(outcome),
+        [(a, super::Why::Unsaved), (b, super::Why::Saving)]
+    );
+    assert!(root.read("a.wav") == file);
+}
+
+/// A WAV whose take changes nothing, in a write refused for another, is told it was not
+/// written, and stays as it is held.
+#[test]
+fn an_unchanged_wav_in_a_refused_write_is_not_told_it_was_written() {
+    let root = Temp::new();
+    let (file, take, _) = takes_written(8_000);
+    fs::write(root.at("a.wav"), &file).unwrap();
+    fs::write(root.at("b.wav"), &file).unwrap();
+    let mut session = Session::open(&root);
+    let [a, b] = ["a.wav", "b.wav"].map(|name| session.named(name));
+    let (theirs, ..) = takes_written(20_000);
+    let mut grown = [theirs, b"JUNK\x02\0\0\0ab".to_vec()].concat();
+    let riff = (grown.len() - 8) as u32;
+    grown[4..8].copy_from_slice(&riff.to_le_bytes());
+    fs::write(root.at("b.wav"), &grown).unwrap();
+    let same = crate::document::wav::Take::of(&file).unwrap();
+    let outcome = session.write_takes(vec![(a, same), (b, take)]);
+    assert_eq!(refused(outcome).len(), 1);
+    assert!(!session.store.rechecking(), "nothing is read again");
+    let entity = session.bench.workspace.get(a).unwrap();
+    assert!(!entity.unread() && entity.bytes == file);
+}
+
+/// A WAV only listed, never read, is known to hold what it was listed as, so a take may
+/// be written over it.
+#[test]
+fn a_wav_only_listed_may_have_a_take_written_over_it() {
+    let root = Temp::new();
+    let (file, ..) = takes_written(8_000);
+    fs::write(root.at("a.wav"), &file).unwrap();
+    let session = Session::listed(&root);
+    let a = session.named("a.wav");
+    let workspace = &session.bench.workspace;
+    assert!(workspace.get(a).unwrap().unread());
+    let saved = workspace.get(a).unwrap().saved.stamp();
+    assert_eq!(session.store.writable_at(a, workspace), (Some(saved), true));
+}
+
+impl Session {
+    /// Write `take` over `id` where something else is under way over its file, and check
+    /// that nothing is written: the write is refused and the file holds what it held.
+    fn refuses_take(&mut self, root: &Temp, name: &str, take: crate::document::wav::Take) {
+        let id = self.named(name);
+        let held = fs::read(root.at(name)).ok();
+        let Bench { workspace, log, .. } = &mut self.bench;
+        let ticket = self.store.write_takes(vec![(id, take)], workspace, log);
+        let written = self.store.take_written();
+        let refused = matches!(
+            &written[..],
+            [one] if one.ticket == ticket && matches!(one.outcome, super::Outcome::Refused(_))
+        );
+        assert!(refused, "{written:?}");
+        assert!(fs::read(root.at(name)).ok() == held, "{name} is as it was");
+    }
+}
+
+#[test]
+fn a_take_is_not_written_over_a_wav_a_copy_arrives_over() {
+    let root = Temp::new();
+    let (file, take, _) = takes_written(8_000);
+    fs::write(root.at("a.wav"), &file).unwrap();
+    fs::write(root.at("b.wav"), &file).unwrap();
+    let mut session = Session::listed(&root);
+    let [a, b] = ["a.wav", "b.wav"].map(|name| session.named(name));
+    let len = file.len() as u64;
+    session
+        .bench
+        .workspace
+        .arrive_over(a, super::CopyOf::Asset(b), len);
+    session.refuses_take(&root, "a.wav", take);
+}
+
+#[test]
+fn a_take_is_not_written_over_a_wav_another_is_moved_over() {
+    let root = Temp::new();
+    let (file, take, _) = takes_written(8_000);
+    fs::write(root.at("a.wav"), &file).unwrap();
+    let sample = crate::testing::zoned_sample(drawbar_format::formats::nsmp::codec::Layout::V2, 92);
+    fs::write(root.at("Zoned.nsmp"), &sample).unwrap();
+    let mut session = Session::listed(&root);
+    session.ask_all();
+    let [a, zoned] = ["a.wav", "Zoned.nsmp"].map(|name| session.named(name));
+    assert!(session.bench.workspace.move_over(a, zoned));
+    session.refuses_take(&root, "a.wav", take);
+}
+
+#[test]
+fn a_take_is_not_written_over_a_wav_saved_over_another() {
+    let root = Temp::new();
+    let (file, take, _) = takes_written(8_000);
+    fs::write(root.at("a.wav"), &file).unwrap();
+    fs::write(root.at("b.wav"), &file).unwrap();
+    let mut session = Session::open(&root);
+    let [a, b] = ["a.wav", "b.wav"].map(|name| session.named(name));
+    let mut over = file.clone();
+    over.extend_from_slice(b"junk");
+    let riff = (over.len() - 8) as u32;
+    over[4..8].copy_from_slice(&riff.to_le_bytes());
+    let Bench { workspace, log, .. } = &mut session.bench;
+    workspace.save_over(b, over, Some(a), log);
+    session.refuses_take(&root, "a.wav", take);
+}
+
+#[test]
+fn a_take_is_not_written_over_a_wav_whose_save_waits_to_finish() {
+    let root = Temp::new();
+    let (file, take, _) = takes_written(8_000);
+    fs::write(root.at("a.wav"), &file).unwrap();
+    let mut session = Session::open(&root);
+    let a = session.named("a.wav");
+    session.store.fault(Fault::Refuse(|io| puts(io, "a.wav")));
+    let mut mine = take.clone();
+    mine.settings.kind = Some("grand".into());
+    session.bench.workspace.hold_take(a, mine, Cause::User);
+    session.bench.workspace.mark_saved(a);
+    session.sync();
+    session.refuses_take(&root, "a.wav", take);
+}
+
+#[test]
+fn a_take_is_not_written_over_a_wav_being_read_again() {
+    let root = Temp::new();
+    let (file, take, _) = takes_written(8_000);
+    fs::write(root.at("a.wav"), &file).unwrap();
+    let mut session = Session::open(&root);
+    let (theirs, ..) = takes_written(9_000);
+    write_later(&root, "a.wav", &theirs);
+    session.store.rescan();
+    while !session.store.rechecking() {
+        assert!(session.next(), "the rescan answered");
+    }
+    session.refuses_take(&root, "a.wav", take);
+}
+
+#[test]
+fn a_take_is_not_written_over_a_wav_whose_saves_undo_waits() {
+    let root = Temp::new();
+    let (file, take, _) = takes_written(8_000);
+    fs::write(root.at("a.wav"), &file).unwrap();
+    let mut session = Session::open(&root);
+    let a = session.named("a.wav");
+    let mut mine = take.clone();
+    mine.settings.kind = Some("grand".into());
+    session.bench.workspace.hold_take(a, mine, Cause::User);
+    session.bench.workspace.mark_saved(a);
+    session.sync();
+    assert_eq!(session.undo_label().as_deref(), Some("Undo Save “a.wav”"));
+    session.press(false);
+    session.refuses_take(&root, "a.wav", take);
+}
+
+/// A write that names a WAV twice is refused, and nothing is written.
+#[test]
+fn takes_naming_a_wav_twice_write_nothing() {
+    let root = Temp::new();
+    let (file, take, _) = takes_written(8_000);
+    fs::write(root.at("a.wav"), &file).unwrap();
+    let mut session = Session::listed(&root);
+    let a = session.named("a.wav");
+    let outcome = session.write_takes(vec![(a, take.clone()), (a, take)]);
+    assert_eq!(refused(outcome), [(a, super::Why::Twice)]);
+    assert!(root.read("a.wav") == file);
+}
+
+/// A take a WAV already marks and states is not written: nothing is staged or kept for
+/// Undo, and the write lands.
+#[test]
+fn a_take_a_wav_already_holds_is_not_written() {
+    let root = Temp::new();
+    let (file, ..) = takes_written(8_000);
+    fs::write(root.at("a.wav"), &file).unwrap();
+    let mut session = Session::listed(&root);
+    let a = session.named("a.wav");
+    let before = fs::metadata(root.at("a.wav")).unwrap().modified().unwrap();
+    let same = crate::document::wav::Take::of(&file).unwrap();
+    assert_eq!(
+        session.write_takes(vec![(a, same)]),
+        super::Outcome::Landed(vec![a])
+    );
+    let after = fs::metadata(root.at("a.wav")).unwrap().modified().unwrap();
+    assert_eq!(after, before, "the file is not written");
+    assert!(root.read("a.wav") == file);
+    assert_eq!(session.undo_label(), None, "nothing to undo");
 }
 
 /// The library `resting_sample` made, opened again.

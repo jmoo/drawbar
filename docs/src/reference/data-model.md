@@ -21,7 +21,7 @@ the bytes.
 | What | Desktop | Browser |
 |---|---|---|
 | Library files | The library folder | The private file system's root, or a picked folder |
-| Tags, origins, links, each drawbar's log, staging and trash | `.drawbar/library/` in the library | `.drawbar/library/` in the library |
+| Tags, origins, links, Built from, each drawbar's log, staging and trash | `.drawbar/library/` in the library | `.drawbar/library/` in the library |
 | Unsaved edits, identities, rescued slot contents | `libraries/<hash>/` beside `app.ron` | `.drawbar/local/private/` or `.drawbar/local/picked-<id>/` of the private file system |
 | Theme, panels and other preferences | eframe's store: `app.ron` in drawbar's data folder | eframe's store, in local storage |
 | Recent libraries | eframe's store | |
@@ -48,7 +48,7 @@ a file, and a move is a rename. Any folder can be opened as a library.
 
 What a file cannot say lives in `.drawbar/library/`: an asset's tags, where it
 came from (New, a slot, or a rescue), the slot it is linked to on each keyboard,
-and the library's list of tags. toshokan keeps these as facts about entities. An
+the WAVs a piano library was built from, and the library's list of tags. toshokan keeps these as facts about entities. An
 entity exists only for a file with something to say, so a library of untouched
 files keeps nothing about them.
 
@@ -58,6 +58,14 @@ under `links`, and what it holds since its file and slot agreed again under
 `links agreed`. A file has one link per keyboard.
 Where two drawbars each left one, every drawbar shows the same one, and the next
 change to the file's link on that keyboard leaves at most one.
+
+A piano library keeps the WAVs it was built from under `built from`, each by its
+entity and its file name at the build. The entity follows the WAV through renames
+and moves; the name is shown only once the WAV is gone. Building again keeps one
+member for each WAV still used, adds new ones and drops the rest. A save that cannot
+name every WAV it was built from is refused; the WAVs it could not name are left out,
+the log says which, and the save is made again. WAVs from outside the library are
+not listed.
 
 toshokan binds each entity to its file by path. Where the file moved, it finds
 the file by its identity: a BLAKE3 hash of its length and bytes. A Nord file's
@@ -75,8 +83,8 @@ Every name drawbar makes follows the strictest rules of macOS, Windows and
 Linux, so a library can move between them. Two names in one folder collide when
 they differ only in case or Unicode normalization (`store/names.rs`).
 
-Losing `.drawbar/` loses the tags, the origins, the links and the trash that undo
-needs.
+Losing `.drawbar/` loses the tags, the origins, the links, Built from and the trash
+that undo needs.
 Every other file stays as it was.
 
 ## What this install keeps
@@ -195,10 +203,14 @@ Two drawbars can each make an entity of one file before either sees the other's,
 as when both tag it while a sync is paused.
 [Binding](https://github.com/jmoo/drawbar/blob/master/crates/toshokan/spec/protocol.md#binding)
 says which keeps the file. A drawbar that can write joins each such pair: the
-entity that keeps the file gains the tags, the links and the origin it lacks, and
-the other is deleted. It first commits what both hold under `links agreed` onto the
-one that stays, then the join, and neither is a step of Undo. A read-only drawbar
-writes nothing and shows the tags of both on the file.
+entity that keeps the file gains the tags, the links, Built from and the origin it
+lacks, and the other is deleted. It first commits what both hold under `links agreed`
+onto the one that stays, then the join, and neither is a step of Undo. A read-only drawbar
+writes nothing and shows the tags of both on the file. Taking a tag off the file
+takes it off both. A drawbar that writes to the deleted entity before it reads the
+join shows that entity again, with no file; the next scan joins it again into the
+entity its join named, where that one has the lower id. Until then, and on a drawbar
+that only reads, what it holds shows on that entity.
 
 A change another drawbar left unfinished is settled
 ([File effects and pending records](https://github.com/jmoo/drawbar/blob/master/crates/toshokan/spec/protocol.md#file-effects-and-pending-records)).
@@ -324,7 +336,7 @@ them.
 A WAV is known from its name alone: its row needs nothing from its contents,
 and it never matches a slot. So drawbar reads one only when it is opened, acted
 on or built from, never for its row, a selection or the background. toshokan
-reads a WAV whole for its identity when it is first tagged. When a tagged file
+reads a WAV whole for its identity when it is first tagged or built from. When a tagged file
 has gone missing, toshokan reads every file of the same length whose identity
 it does not know yet, to find where it moved.
 
