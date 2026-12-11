@@ -503,15 +503,33 @@ fn typing(ctx: &egui::Context) -> bool {
     focused.is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some())
 }
 
+/// The commands that act on nothing the too-small notice or a modal covers, so both leave
+/// them working.
+pub(crate) fn zooms_or_quits(command: Command) -> bool {
+    matches!(command, Command::Zoom(_) | Command::Quit)
+}
+
 impl DrawbarApp {
     /// What a key or the Mac's menu bar may do with `command` now: its [`Self::offer`],
-    /// disabled behind a modal unless it quits or zooms, which act on no part of the
-    /// window the modal covers.
+    /// disabled behind a modal unless [`zooms_or_quits`] admits it.
     pub(crate) fn offer_now(&self, ctx: &egui::Context, command: Command) -> Option<Offer> {
         let mut offer = self.offer(command)?;
-        let over = matches!(command, Command::Quit | Command::Zoom(_));
-        offer.enabled &= over || !covered(ctx);
+        offer.enabled &= zooms_or_quits(command) || !covered(ctx);
         offer.enabled &= !(undoes(command) && typing(ctx));
+        Some(offer)
+    }
+
+    /// What the Mac's menu bar offers for `command` now: its [`Self::offer_now`],
+    /// disabled where `admit` would drop its pick.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn offer_admitted(
+        &self,
+        ctx: &egui::Context,
+        command: Command,
+        admit: fn(Command) -> bool,
+    ) -> Option<Offer> {
+        let mut offer = self.offer_now(ctx, command)?;
+        offer.enabled &= admit(command);
         Some(offer)
     }
 
@@ -792,7 +810,7 @@ impl DrawbarApp {
             Command::Revert => acts.extend(active.map(Act::Revert)),
             Command::Export => acts.extend(self.exports()),
             Command::CloseTab => acts.push(Act::CloseTab),
-            Command::Quit => acts.push(Act::Quit),
+            Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Command::Keyboard => acts.push(Act::ShowTab(Spot::Keyboard)),
             Command::Document => acts.extend(
                 self.tabs
@@ -1329,6 +1347,51 @@ mod tests {
 
         app.browser.check(Item::Local(checked));
         assert_eq!(exports(&mut app), (Some(true), vec![Act::Export(checked)]));
+    }
+
+    fn shown(offer: Option<Offer>) -> Option<(String, bool, Option<bool>)> {
+        offer.map(|offer| (offer.label, offer.enabled, offer.checked))
+    }
+
+    #[test]
+    fn the_too_small_filter_keeps_zoom_and_quit_offered_and_disables_the_rest() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = DrawbarApp::with_library(&cc, None);
+        app.zoom = crate::zoom::Zoom::read("150");
+        app.room = crate::zoom::Room {
+            native: 2.0,
+            screen: egui::vec2(800.0, 500.0),
+        };
+        let gated = |command| shown(app.offer_admitted(&ctx, command, zooms_or_quits));
+        let now = |command| shown(app.offer_now(&ctx, command));
+        let enabled = |offer: Option<(String, bool, Option<bool>)>| offer.map(|(_, on, _)| on);
+
+        let offered = [Command::Zoom(Step::Out), Command::Zoom(Step::Reset)];
+        for command in offered.into_iter().chain([Command::Quit]) {
+            assert_eq!(enabled(now(command)), Some(true), "{command:?} with room");
+        }
+        let rest: Vec<Command> = menus(Platform::Mac)
+            .iter()
+            .filter_map(|menu| {
+                let mut all = Vec::new();
+                commands(&menu.entries, &mut all);
+                all.into_iter().find(|command| {
+                    !zooms_or_quits(*command) && enabled(now(*command)) == Some(true)
+                })
+            })
+            .collect();
+        assert!(rest.contains(&Command::Guide), "{rest:?}");
+        for command in rest {
+            assert_eq!(enabled(gated(command)), Some(false), "{command:?}");
+        }
+        for command in [Step::In, Step::Out, Step::Reset]
+            .map(Command::Zoom)
+            .into_iter()
+            .chain([Command::Quit])
+        {
+            assert_eq!(gated(command), now(command), "{command:?}");
+        }
     }
 
     #[test]

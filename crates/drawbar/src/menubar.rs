@@ -40,7 +40,7 @@ pub struct MenuBar {
 struct Recent {
     submenu: Option<Submenu>,
     lines: Vec<(CheckMenuItem, Command)>,
-    shown: Vec<(String, Option<bool>)>,
+    shown: Vec<(String, bool, Option<bool>)>,
 }
 
 impl MenuBar {
@@ -162,9 +162,9 @@ impl Recent {
             .map(Command::Recent)
             .map_while(|command| Some((command, offer(command)?)))
             .collect();
-        let shown: Vec<(String, Option<bool>)> = now
+        let shown: Vec<(String, bool, Option<bool>)> = now
             .iter()
-            .map(|(_, offer)| (offer.label.clone(), offer.checked))
+            .map(|(_, offer)| (offer.label.clone(), offer.enabled, offer.checked))
             .collect();
         if shown == self.shown {
             return;
