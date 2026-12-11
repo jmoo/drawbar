@@ -3792,6 +3792,12 @@ impl Workspace {
         }
     }
 
+    /// How many times [`Workspace::poll`] has run.
+    #[cfg(test)]
+    pub(crate) fn polls(&self) -> u64 {
+        self.frame
+    }
+
     /// Drain whatever the pickers finished with, fold in the checks, reads and decodes
     /// that have answered and start the next, and return the files picked to open, by
     /// name. Call once per frame.

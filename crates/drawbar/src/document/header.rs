@@ -111,6 +111,11 @@ pub enum Stage {
     Narrow,
 }
 
+/// The passes one frame may take, so that a header settles in the frame its left group
+/// changes: the first pass, one to start again from [`Stage::Full`], and one for each
+/// stage it then steps down.
+pub(crate) const PASSES: std::num::NonZeroUsize = std::num::NonZeroUsize::new(5).unwrap();
+
 /// The least widths of [`Stage::Full`], [`Stage::Quiet`] and [`Stage::Faces`].
 const BREAKPOINTS: [f32; 3] = [1000.0, 860.0, 720.0];
 
@@ -336,6 +341,8 @@ pub(super) fn ui(
     let visuals = ui.visuals().clone();
     let mut act = Clicked::default();
 
+    let mut restage = false;
+    let mut held = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()));
     let drawn = egui::Frame::new()
         .fill(visuals.window_fill)
         .inner_margin(egui::Margin {
@@ -347,7 +354,7 @@ pub(super) fn ui(
                 false => 8,
             },
         })
-        .show(ui, |ui| {
+        .show(&mut held, |ui| {
             ui.spacing_mut().item_spacing.x = GAP;
             ui.spacing_mut().interact_size.y = CONTROL;
             let mut shows = 0;
@@ -357,10 +364,14 @@ pub(super) fn ui(
                 |rhs, act| right(rhs, entity, facts, stage, act),
                 |lhs, act| shows = left(lhs, entity, facts, boxes, sets, act),
             );
-            let restage = learned.frame(shows, stage, width, wrapped);
+            restage = learned.frame(shows, stage, width, wrapped);
             ui.data_mut(|data| data.insert_temp(key, learned));
             if restage {
                 ui.ctx().request_discard("header restaged");
+            }
+            // A frame out of passes shows this one, and the next goes on from it.
+            if restage && !ui.ctx().will_discard() {
+                ui.ctx().request_repaint();
             }
             // A take's Detect and its limit: a row of their own at the left, so the
             // top row keeps its name, size and state on one line.
@@ -383,8 +394,19 @@ pub(super) fn ui(
             }
         });
 
+    // ⚠️ A pass about to be drawn again takes the height the header last settled at. A
+    // taller one would move the page under a held pointer, and a control that reads the
+    // pointer's place would write a value nobody dragged to.
+    let mut rect = drawn.response.rect;
+    let settled = ui.id().with(("settled height", entity.id));
+    match (restage, ui.data(|data| data.get_temp::<f32>(settled))) {
+        (true, Some(height)) => rect.set_height(height),
+        (true, None) => {}
+        (false, _) => ui.data_mut(|data| data.insert_temp(settled, rect.height())),
+    }
+    ui.advance_cursor_after_rect(rect);
+
     let hairline = egui::Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color);
-    let rect = drawn.response.rect;
     ui.painter()
         .hline(ui.max_rect().x_range(), rect.bottom() - 0.5, hairline);
     act
