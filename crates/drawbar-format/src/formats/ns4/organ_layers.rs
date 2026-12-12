@@ -5,11 +5,11 @@
 //! other layers' (a bit apart and 31 bits apart), so they stay on the owning body. This
 //! block is the part that repeats at a whole-byte stride.
 
-use crate::components::{Drawbar, DrawbarMorph, KbZone4, OctaveShiftNibble, Selector};
+use crate::components::{Drawbar, DrawbarMorph, KbZoneStage4, OctaveShiftNibble, Selector};
 #[drawbar_bits_derive::bitbody(29)]
 pub struct OrganLayer {
     #[bits(0..=3)]
-    pub kb_zones: KbZone4,
+    pub kb_zones: KbZoneStage4,
     #[bits(4..=7)]
     pub octave_shift: OctaveShiftNibble,
     #[bits(8..=8)]

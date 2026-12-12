@@ -5,11 +5,11 @@
 //! other layers' (a bit apart and 31 bits apart), so they stay on the owning body. This
 //! block is the part that repeats at a whole-byte stride.
 
-use crate::components::{KbZone4, OctaveShiftNibble, PianoRef, Selector};
+use crate::components::{KbZoneStage4, OctaveShiftNibble, PianoRef, Selector};
 #[drawbar_bits_derive::bitbody(9)]
 pub struct PianoLayer {
     #[bits(0..=3)]
-    pub kb_zones: KbZone4,
+    pub kb_zones: KbZoneStage4,
     #[bits(4..=7)]
     pub octave_shift: OctaveShiftNibble,
     #[bits(8..=8)]

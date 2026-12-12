@@ -21,7 +21,7 @@
 //! Three exceptions rest on specimen evidence, and each says so at its definition: the
 //! octave shift reads as two's complement
 //! ([`OctaveShiftNibble`](crate::components::OctaveShiftNibble)), the keyboard zone holds
-//! the Stage 3's table ([`KbZone4`](crate::components::KbZone4)), and the arpeggiator's
+//! the Stage 3's pictures ([`KbZoneStage4`](crate::components::KbZoneStage4)), and the arpeggiator's
 //! three `u32` rows read as sixteen two-bit steps
 //! ([`ArpPattern`](crate::components::ArpPattern)).
 //!

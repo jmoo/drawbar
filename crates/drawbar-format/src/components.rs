@@ -1344,17 +1344,14 @@ switch!(
 );
 
 sparse_enum!(
-    /// Which of the four keyboard zones a section occupies, as the Stage 3 and 4 store it.
+    /// Which of the four keyboard zones a section occupies, as the Stage 3 stores it.
     ///
     /// The Stage 3 byte-map docs give the table as an occupancy picture: `o---` is the
     /// leftmost zone alone, `oooo` the whole keyboard. The Stage 3's piano and synth
     /// zone slots hold only values inside this table, with `oooo` dominating, so all
     /// three sections share it. Inferred from specimens; not confirmed on hardware.
     ///
-    /// ⚠️ On a Stage 4 the table is not settled. A Stage 4 also stores 10, which its panel
-    /// shows as the last zone alone, the picture this table gives 3. Which of the two a
-    /// Stage 4 means by 3 is not known, so 10 stays unnamed: it decodes as `Unknown(10)`
-    /// and is preserved.
+    /// ⚠️ The Stage 4 stores the last zone alone differently: see [`KbZoneStage4`].
     KbZone4, 4, {
         0 => V0, "o---";
         1 => V1, "-o--";
@@ -1366,6 +1363,30 @@ sparse_enum!(
         7 => V7, "ooo-";
         8 => V8, "-ooo";
         9 => V9, "oooo";
+    }
+);
+
+sparse_enum!(
+    /// Which of the four keyboard zones a layer occupies, as the Stage 4 stores it.
+    ///
+    /// The pictures are [`KbZone4`]'s, but the last zone alone is 10, not 3. On a Stage 4's
+    /// panel 0 is the first zone alone, 10 the last alone, and 6 plays right of a single
+    /// middle split; the other pictures are inferred from specimens.
+    ///
+    /// ⚠️ 3 is stored by a Stage 4 too and no panel reading names it. It decodes as
+    /// `Unknown(3)` and is preserved. A split point that is off merges the zones either
+    /// side of it, so one picture can light different keys in two programs.
+    KbZoneStage4, 4, {
+        0 => V0, "o---";
+        1 => V1, "-o--";
+        2 => V2, "--o-";
+        4 => V4, "oo--";
+        5 => V5, "-oo-";
+        6 => V6, "--oo";
+        7 => V7, "ooo-";
+        8 => V8, "-ooo";
+        9 => V9, "oooo";
+        10 => V10, "---o";
     }
 );
 
@@ -1404,12 +1425,13 @@ sparse_enum!(
 );
 
 sparse_enum!(
-    /// A Stage 4 split point, the note the upper zone starts on.
+    /// A Stage 4 split point, the note the upper zone starts on: one of eleven, C2 to C7.
     ///
-    /// Values 1..=8 are as a Stage 4's panel shows them. The Stage 4 also stores 0 and
-    /// 9, which have not been read off a panel and decode as `Unknown`. ⚠️ This is not
-    /// [`SplitNote`]: the same note is stored one higher here.
+    /// As a Stage 4's panel shows them, but 9, which follows from the notes either side.
+    /// ⚠️ This is not [`SplitNote`]: the Stage 4 has one more position, and stores the same
+    /// note one higher.
     SplitNote4, 4, {
+        0 => C2, "C2";
         1 => F2, "F2";
         2 => C3, "C3";
         3 => F3, "F3";
@@ -1418,6 +1440,8 @@ sparse_enum!(
         6 => C5, "C5";
         7 => F5, "F5";
         8 => C6, "C6";
+        9 => F6, "F6";
+        10 => C7, "C7";
     }
 );
 

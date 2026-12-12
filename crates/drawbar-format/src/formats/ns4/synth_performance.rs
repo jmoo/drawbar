@@ -6,7 +6,7 @@
 //! block is the part that repeats at a whole-byte stride.
 
 use crate::components::{
-    ArpPattern, KbZone4, Level, MorphTarget, OctaveShiftNibble, SampleRef, Selector, Time,
+    ArpPattern, KbZoneStage4, Level, MorphTarget, OctaveShiftNibble, SampleRef, Selector, Time,
 };
 use crate::types::{RangedU16, RangedU8};
 #[drawbar_bits_derive::bitbody(47)]
@@ -18,7 +18,7 @@ pub struct SynthPerformance {
     #[bits(18..=49)]
     pub sample_id: SampleRef,
     #[bits(50..=53)]
-    pub kb_zones: KbZone4,
+    pub kb_zones: KbZoneStage4,
     #[bits(54..=57)]
     pub octave_shift: OctaveShiftNibble,
     #[bits(58..=58)]
