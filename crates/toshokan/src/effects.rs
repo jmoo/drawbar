@@ -1108,7 +1108,10 @@ fn mismatch<'a>(
             .iter()
             .zip(&metas)
             .filter(|(check, meta)| identified(check, meta))
-            .filter_map(|(check, meta)| Some((check.path.clone(), meta.as_ref()?.len)));
+            .filter_map(|(check, meta)| {
+                let path = check.path.clone();
+                Some((path.clone(), path, meta.as_ref()?.len))
+            });
         flow::identities(Root::Folder, files.collect(), &identify).map_ok(move |identities| {
             let mut identities = identities.into_iter();
             checks.into_iter().zip(metas).find_map(|(check, meta)| {
@@ -1316,7 +1319,9 @@ fn account<'a>(
         .map(|end| (end.from.clone(), end.to.clone()))
         .collect();
     let dirs = record.dirs.clone();
-    let paths = items.iter().map(|(item, _)| layout.trash(writer, *item));
+    let paths = items
+        .iter()
+        .map(|(item, from)| (layout.trash(writer, *item), from.clone()));
     flow::observe_all(Root::Folder, paths.collect(), &identify)
         .map_ok(move |seen| {
             let seen = items.into_iter().zip(seen);
@@ -1353,7 +1358,7 @@ fn account<'a>(
         .and_then(move |(displaced, dirs, left)| {
             let paths = ends.iter().map(|end| end.path.clone());
             let paths = paths.chain(unbound.iter().map(|end| end.path.clone()));
-            let paths = paths.flatten();
+            let paths = paths.flatten().map(|path| (path.clone(), path));
             flow::observe_all(Root::Folder, paths.collect(), &identify).map_ok(move |seen| {
                 let mut seen = seen.into_iter();
                 let files = ends.into_iter().filter_map(|end| {
