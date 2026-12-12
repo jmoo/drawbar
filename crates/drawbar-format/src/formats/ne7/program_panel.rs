@@ -147,6 +147,18 @@ pub const PANEL: Panel = Panel {
             groups: &[],
         },
         Group {
+            title: "Split",
+            selected_by: None,
+            when: None,
+            members: &["global.split_enabled"],
+            groups: &[controls!(
+                "Split point",
+                switched_on!("global.split_enabled"),
+                "global.",
+                ["split_point"]
+            )],
+        },
+        Group {
             title: "Organ",
             selected_by: None,
             when: switched_on!("organ.enabled"),

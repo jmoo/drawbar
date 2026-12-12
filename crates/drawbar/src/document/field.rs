@@ -2050,7 +2050,7 @@ mod tests {
         let doc = of(&decoded, &fields);
         assert_eq!(doc.shape, Shape::Authored { exhaustive: false });
         let titles: Vec<&str> = doc.sections.iter().map(|s| s.title.as_str()).collect();
-        assert_eq!(titles, ["Sections", "Effects", "Reverb", "Rotary speaker"]);
+        assert_eq!(titles, ["Sections", "Split", "Effects", "Reverb", "Rotary speaker"]);
 
         let (decoded, fields) = electro7(&[("organ.enabled", "true")]);
         let doc = of(&decoded, &fields);

@@ -1,7 +1,9 @@
 //! The synth section of an Electro 7 program: its header chunk and its data chunk.
 
 use super::{OctaveShift, TwosComplement};
-use crate::components::{Frequency, Level, Rate, SampleRef, Selector, Time};
+use crate::components::{
+    AnalogWaveAElectro7, AnalogWaveBElectro7, Frequency, Level, Rate, SampleRef, Selector, Time,
+};
 use crate::fields::Unit;
 use crate::types::{RangedU16, RangedU8};
 
@@ -78,7 +80,7 @@ pub struct SynthData {
     pub sample_id: SampleRef,
     // Confirmed on hardware for the low bit; the other two are inferred from specimens.
     #[bits(89..=91)]
-    pub analog_a_waveform: Selector<3>,
+    pub analog_a_waveform: AnalogWaveAElectro7,
     // Confirmed on hardware: the control's full scale stores 30.
     #[bits(94..=98)]
     pub analog_b_detune: RangedU8<30>,
@@ -87,7 +89,7 @@ pub struct SynthData {
     pub analog_b_semi: TwosComplement<7, { Unit::Semitones.code() }, -24, 24>,
     // Confirmed on hardware for the middle bit; the other two are inferred from specimens.
     #[bits(109..=111)]
-    pub analog_b_waveform: Selector<3>,
+    pub analog_b_waveform: AnalogWaveBElectro7,
     // Confirmed on hardware.
     #[bits(119..=119)]
     pub filter_enabled: bool,

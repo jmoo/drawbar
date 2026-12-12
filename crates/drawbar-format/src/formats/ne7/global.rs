@@ -1,10 +1,17 @@
 //! The program-wide chunk of an Electro 7 program: 33 bytes, a length byte and 32 of payload.
 
-use crate::components::Level;
+use crate::components::{Level, SplitNoteElectro7};
 use crate::types::RangedU8;
 
 #[drawbar_bits_derive::bitbody(33)]
 pub struct Global {
+    // Confirmed on hardware.
+    #[bits(8..=8)]
+    pub split_enabled: bool,
+    /// Where the keyboard splits. Confirmed on hardware for C3 to C5 and C6; the ends
+    /// are the lowest and highest notes the panel reaches.
+    #[bits(9..=12)]
+    pub split_point: SplitNoteElectro7,
     /// Which section's effects chunk the panel's effect controls edit. Position 0 edits
     /// the organ's. Confirmed on hardware.
     #[bits(24..=25)]

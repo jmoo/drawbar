@@ -1509,6 +1509,78 @@ sparse_enum!(
     }
 );
 
+// Electro 7 value tables.
+
+sparse_enum!(
+    /// Which harmonic an Electro 7's organ percussion sounds.
+    PercussionHarmonicElectro7, 1, {
+        0 => Second, "2nd";
+        1 => Third, "3rd";
+    }
+);
+
+sparse_enum!(
+    /// How fast an Electro 7's organ percussion dies away.
+    PercussionDecayElectro7, 1, {
+        0 => Slow, "Slow";
+        1 => Fast, "Fast";
+    }
+);
+
+sparse_enum!(
+    /// How loud an Electro 7's organ percussion is.
+    PercussionVolumeElectro7, 1, {
+        0 => Normal, "Normal";
+        1 => Soft, "Soft";
+    }
+);
+
+sparse_enum!(
+    /// The waveform of an Electro 7's first analog oscillator.
+    ///
+    /// ⚠️ Only Triangle was read against its stored value. The rest are the knob's
+    /// order on the panel, counted from it.
+    AnalogWaveAElectro7, 3, {
+        0 => Triangle, "Triangle";
+        1 => Saw, "Saw";
+        2 => Square, "Square";
+        3 => Pulse33, "Pulse 33";
+        4 => Pulse10, "Pulse 10";
+        5 => SuperSaw, "Super Saw";
+    }
+);
+
+sparse_enum!(
+    /// The waveform of an Electro 7's second analog oscillator, which can also be off.
+    ///
+    /// ⚠️ Only Off was read against its stored value. The rest are the knob's order on
+    /// the panel, counted from it.
+    AnalogWaveBElectro7, 3, {
+        0 => Off, "Off";
+        1 => Triangle, "Triangle";
+        2 => Saw, "Saw";
+        3 => Square, "Square";
+        4 => Pulse33, "Pulse 33";
+        5 => Pulse10, "Pulse 10";
+        6 => Noise, "Noise";
+    }
+);
+
+sparse_enum!(
+    /// Where an Electro 7 splits its keyboard: nine positions, F2 to F6.
+    SplitNoteElectro7, 4, {
+        0 => F2, "F2";
+        1 => C3, "C3";
+        2 => F3, "F3";
+        3 => C4, "C4";
+        4 => F4, "F4";
+        5 => C5, "C5";
+        6 => F5, "F5";
+        7 => C6, "C6";
+        8 => F6, "F6";
+    }
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;

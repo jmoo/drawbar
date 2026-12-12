@@ -3,7 +3,10 @@
 //! The drawbars are not stored per organ model: every model plays the same two sets.
 
 use super::OctaveShift;
-use crate::components::{Drawbar, Level, Selector};
+use crate::components::{
+    Drawbar, Level, PercussionDecayElectro7, PercussionHarmonicElectro7, PercussionVolumeElectro7,
+    Selector,
+};
 use crate::types::RangedU8;
 
 #[drawbar_bits_derive::bitbody(17)]
@@ -98,16 +101,15 @@ pub struct OrganDrawbars {
     // Confirmed on hardware.
     #[bits(45..=45)]
     pub percussion_enabled: bool,
-    // Confirmed on hardware. Which harmonic each position is has not been established.
+    // Confirmed on hardware.
     #[bits(46..=46)]
-    pub percussion_harmonic: Selector<1>,
-    // Confirmed on hardware. Which decay each position is has not been established.
+    pub percussion_harmonic: PercussionHarmonicElectro7,
+    // Confirmed on hardware.
     #[bits(47..=47)]
-    pub percussion_decay: Selector<1>,
-    // Confirmed on hardware. Which volume each position is has not been established.
-    // The bits after it never vary and may belong to it.
+    pub percussion_decay: PercussionDecayElectro7,
+    // Confirmed on hardware. The bits after it never vary and may belong to it.
     #[bits(48..=48)]
-    pub percussion_volume: Selector<1>,
+    pub percussion_volume: PercussionVolumeElectro7,
 }
 
 #[cfg(test)]
