@@ -6,7 +6,7 @@
 //! bits, where the invariant can break without any decoded field changing.
 
 use drawbar_format::cbin::{Cbin, Header};
-use drawbar_format::components::{KbZone4, ProgramCategory};
+use drawbar_format::components::{KbZoneStage4, ProgramCategory};
 use drawbar_format::fields::{ControlKind, FieldSpec, Unit};
 use drawbar_format::formats::{ns2, ns3, ns4};
 use drawbar_format::layout::{BodyLayout, LayoutField};
@@ -258,24 +258,32 @@ fn stage4_preset_zones_sit_one_stride_apart() {
     raw[42] |= 0b0010_0100;
     raw[93] |= 0b0010_0100;
     let body = ns4::synth::SynthPreset::try_from(raw).unwrap();
-    assert_eq!(body.synth_a_performance.kb_zones, KbZone4::V9, "synth A");
-    assert_eq!(body.synth_b_performance.kb_zones, KbZone4::V9, "synth B");
+    assert_eq!(
+        body.synth_a_performance.kb_zones,
+        KbZoneStage4::V9,
+        "synth A"
+    );
+    assert_eq!(
+        body.synth_b_performance.kb_zones,
+        KbZoneStage4::V9,
+        "synth B"
+    );
     assert_eq!(<[u8; ns4::synth::BODY_LEN]>::from(&body), raw);
 
     let mut raw = [0u8; ns4::organ_preset::BODY_LEN];
     raw[23] |= 0b1001_0000;
     raw[54] |= 0b1001_0000;
     let body = ns4::organ_preset::OrganPreset::try_from(raw).unwrap();
-    assert_eq!(body.organ_a.kb_zones, KbZone4::V9, "organ A");
-    assert_eq!(body.organ_b.kb_zones, KbZone4::V9, "organ B");
+    assert_eq!(body.organ_a.kb_zones, KbZoneStage4::V9, "organ A");
+    assert_eq!(body.organ_b.kb_zones, KbZoneStage4::V9, "organ B");
     assert_eq!(<[u8; ns4::organ_preset::BODY_LEN]>::from(&body), raw);
 
     let mut raw = [0u8; ns4::piano_preset::BODY_LEN];
     raw[18] |= 0b1001_0000;
     raw[30] |= 0b1001_0000;
     let body = ns4::piano_preset::PianoPreset::try_from(raw).unwrap();
-    assert_eq!(body.piano_a.kb_zones, KbZone4::V9, "piano A");
-    assert_eq!(body.piano_b.kb_zones, KbZone4::V9, "piano B");
+    assert_eq!(body.piano_a.kb_zones, KbZoneStage4::V9, "piano A");
+    assert_eq!(body.piano_b.kb_zones, KbZoneStage4::V9, "piano B");
     assert_eq!(<[u8; ns4::piano_preset::BODY_LEN]>::from(&body), raw);
 }
 

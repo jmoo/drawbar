@@ -1,10 +1,13 @@
 //! One synth layer's voice half: oscillator, filter, envelopes and LFO.
 
-use crate::components::{Frequency, Interval, Level, Level6, MorphTarget, Rate, Selector, Time};
+use crate::components::{
+    EnvVelocityStage4, FilterTrackStage4, FilterTypeStage4, Frequency, Interval, Level, Level6,
+    LfoShapeStage4, LfoTargetStage4, MorphTarget, OscTypeStage4, Rate, Selector, Time,
+};
 #[drawbar_bits_derive::bitbody(44)]
 pub struct SynthVoice {
     #[bits(2..=3)]
-    pub analog_type_knob_1: Selector<2>,
+    pub analog_type_knob_1: OscTypeStage4,
     #[bits(7..=9)]
     pub analog_cat_knob_2: Selector<3>,
     #[bits(11..=16)]
@@ -42,9 +45,9 @@ pub struct SynthVoice {
     #[bits(117..=118)]
     pub sample_options: Selector<2>,
     #[bits(119..=120)]
-    pub lfo_target: Selector<2>,
+    pub lfo_target: LfoTargetStage4,
     #[bits(121..=123)]
-    pub lfo_shape: Selector<3>,
+    pub lfo_shape: LfoShapeStage4,
     #[bits(124..=124)]
     pub lfo_master_clock_enabled: bool,
     #[bits(125..=131)]
@@ -70,9 +73,9 @@ pub struct SynthVoice {
     #[bits(201..=207)]
     pub amp_env_release: Time,
     #[bits(208..=209)]
-    pub amp_env_velocity: Selector<2>,
+    pub amp_env_velocity: EnvVelocityStage4,
     #[bits(210..=212)]
-    pub filter_type: Selector<3>,
+    pub filter_type: FilterTypeStage4,
     #[bits(213..=219)]
     pub filter_freq: Frequency,
     #[bits(220..=227)]
@@ -95,7 +98,7 @@ pub struct SynthVoice {
     #[morphs(filter_resonance_freq_hp)]
     pub filter_resonance_ctrl_pedal: MorphTarget,
     #[bits(275..=276)]
-    pub filter_track: Selector<2>,
+    pub filter_track: FilterTrackStage4,
     #[bits(277..=278)]
     pub filter_drive: Selector<2>,
     #[bits(279..=285)]

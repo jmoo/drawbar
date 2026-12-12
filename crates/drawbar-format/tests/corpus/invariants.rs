@@ -277,7 +277,7 @@ fn stage4_program(
 fn version_echo(_: &[u8], entity: &Entity) -> Result<(), String> {
     let p = stage4_program(entity)?;
     ensure!(
-        u32::from(p.version_echo) == p.header.version & 0xff,
+        p.version_echo == p.header.version,
         "echo {} of header version {}",
         p.version_echo,
         p.header.version
@@ -300,49 +300,61 @@ type Octaves = (&'static str, i8);
 /// A field, the value it holds, and the highest stored value the panel reaches.
 type Selector = (&'static str, u16, u16);
 
-/// Each selector holds a value the panel can select, and octave shifts stay within
-/// two octaves.
+/// Each selector holds a value the panel can select, and octave shifts stay within the
+/// six octaves either way that a Stage 4 stores when driven over MIDI.
 fn stage4_selectors(_: &[u8], entity: &Entity) -> Result<(), String> {
     let (octaves, selectors): (Vec<Octaves>, Vec<Selector>) = match entity {
         Entity::Program(Program::Stage4(p)) | Entity::Live(Live::Stage4(p)) => (
             vec![("organ_a.octave_shift", p.organ_a.octave_shift.octaves())],
             vec![
-                ("organ_a.model", p.organ_a.model.raw(), 5),
-                ("organ_b.model", p.organ_b.model.raw(), 5),
-                ("piano_a.piano_type", p.piano_a.piano_type.raw(), 5),
-                ("piano_b.piano_type", p.piano_b.piano_type.raw(), 5),
+                ("organ_a.model", p.organ_a.model.raw().into(), 5),
+                ("organ_b.model", p.organ_b.model.raw().into(), 5),
+                ("piano_a.piano_type", p.piano_a.piano_type.raw().into(), 5),
+                ("piano_b.piano_type", p.piano_b.piano_type.raw().into(), 5),
                 (
                     "synth_a_voice.filter_type",
-                    p.synth_a_voice.filter_type.raw(),
+                    p.synth_a_voice.filter_type.raw().into(),
                     5,
                 ),
                 (
                     "synth_a_voice.lfo_shape",
-                    p.synth_a_voice.lfo_shape.raw(),
+                    p.synth_a_voice.lfo_shape.raw().into(),
                     4,
                 ),
                 (
                     "synth_a_performance.voice_priority",
-                    p.synth_a_performance.voice_priority.raw(),
+                    p.synth_a_performance.voice_priority.raw().into(),
                     2,
                 ),
-                ("organ_fx.reverb_type", p.organ_fx.reverb_type.raw(), 11),
+                (
+                    "organ_fx.reverb_type",
+                    p.organ_fx.reverb_type.raw().into(),
+                    11,
+                ),
             ],
         ),
         Entity::OrganPreset(OrganPreset::Stage4(p)) => (
             vec![("organ_a.octave_shift", p.organ_a.octave_shift.octaves())],
             vec![
-                ("organ_a.model", p.organ_a.model.raw(), 5),
-                ("organ_b.model", p.organ_b.model.raw(), 5),
-                ("organ_fx.reverb_type", p.organ_fx.reverb_type.raw(), 11),
+                ("organ_a.model", p.organ_a.model.raw().into(), 5),
+                ("organ_b.model", p.organ_b.model.raw().into(), 5),
+                (
+                    "organ_fx.reverb_type",
+                    p.organ_fx.reverb_type.raw().into(),
+                    11,
+                ),
             ],
         ),
         Entity::PianoPreset(PianoPreset::Stage4(p)) => (
             vec![("piano_a.octave_shift", p.piano_a.octave_shift.octaves())],
             vec![
-                ("piano_a.piano_type", p.piano_a.piano_type.raw(), 5),
-                ("piano_b.piano_type", p.piano_b.piano_type.raw(), 5),
-                ("piano_a_fx.reverb_type", p.piano_a_fx.reverb_type.raw(), 11),
+                ("piano_a.piano_type", p.piano_a.piano_type.raw().into(), 5),
+                ("piano_b.piano_type", p.piano_b.piano_type.raw().into(), 5),
+                (
+                    "piano_a_fx.reverb_type",
+                    p.piano_a_fx.reverb_type.raw().into(),
+                    11,
+                ),
             ],
         ),
         Entity::Synth(Synth::Stage4(p)) => (
@@ -353,33 +365,37 @@ fn stage4_selectors(_: &[u8], entity: &Entity) -> Result<(), String> {
             vec![
                 (
                     "synth_a_voice.filter_type",
-                    p.synth_a_voice.filter_type.raw(),
+                    p.synth_a_voice.filter_type.raw().into(),
                     5,
                 ),
                 (
                     "synth_b_voice.filter_type",
-                    p.synth_b_voice.filter_type.raw(),
+                    p.synth_b_voice.filter_type.raw().into(),
                     5,
                 ),
                 (
                     "synth_a_voice.lfo_shape",
-                    p.synth_a_voice.lfo_shape.raw(),
+                    p.synth_a_voice.lfo_shape.raw().into(),
                     4,
                 ),
                 (
                     "synth_a_performance.voice_priority",
-                    p.synth_a_performance.voice_priority.raw(),
+                    p.synth_a_performance.voice_priority.raw().into(),
                     2,
                 ),
-                ("synth_a_fx.reverb_type", p.synth_a_fx.reverb_type.raw(), 11),
+                (
+                    "synth_a_fx.reverb_type",
+                    p.synth_a_fx.reverb_type.raw().into(),
+                    11,
+                ),
             ],
         ),
         _ => return Err("not a Stage 4 program or preset".into()),
     };
     let wrong: Vec<String> = octaves
         .into_iter()
-        .filter(|(_, shift)| !(-2..=2).contains(shift))
-        .map(|(field, shift)| format!("{field} = {shift}, outside two octaves"))
+        .filter(|(_, shift)| !(-6..=6).contains(shift))
+        .map(|(field, shift)| format!("{field} = {shift}, outside six octaves"))
         .chain(
             selectors
                 .into_iter()
