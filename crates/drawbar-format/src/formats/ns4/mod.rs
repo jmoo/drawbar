@@ -40,16 +40,22 @@
 //!
 //! # Provenance
 //!
-//! Every placement is derived from the offset tables published by
+//! Most placements are derived from the offset tables published by
 //! [ns4decode](https://ns4decode.netlify.app) (MIT, © 2024 Randy), a Stage 4
-//! file viewer. Reported by public documentation; not confirmed on hardware. Its
-//! notation is 1-based file bytes with bits numbered 1..=8 from the MSB, which matches
-//! this crate's bit numbering after the 44-byte container header.
+//! file viewer. Its notation is 1-based file bytes with bits numbered 1..=8 from the
+//! MSB, which matches this crate's bit numbering after the 44-byte container header.
 //!
-//! The mapping is checked against specimens: the tables place five parameters inside
-//! the header (the tag, version, bank, slot and checksum) and one, `version_echo`, in
-//! the first bytes of the body, and all six agree with the container's own parse on
-//! every Stage 4 specimen. The value tables ns4decode also publishes are not used here.
+//! Every control a Stage 4 answers to over MIDI has been set on an instrument and read
+//! back, on all layers and all six effect chains, and each landed in the field declared
+//! for it. The focus fields, the outputs, the auxiliary keyboard, the Extern menu and
+//! the filter group are not in ns4decode's tables and come from the same readings, as
+//! do the value names.
+//!
+//! ⚠️ Not set on an instrument, and resting on the tables alone: every morph sibling,
+//! the program transpose, the split crossfades and the master-clock switches. Their
+//! placements are reported by public documentation; not confirmed on hardware.
+//!
+//! The value tables ns4decode also publishes are not used here.
 
 use super::raw::raw_format;
 

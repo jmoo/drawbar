@@ -302,9 +302,9 @@ fn bundle_writes_back(bytes: &[u8]) -> Result<(), String> {
 /// rendering so that any new one still fails. Each entry repeats a fact
 /// documented on its component.
 fn known_unexplained(field: &str, value: &str) -> bool {
-    // Stage 4 factory programs store 3 in a zone, which no panel reading names. See
-    // `KbZoneStage4`.
-    field.ends_with(".kb_zones") && value == "unknown (3)"
+    // A Stage 4 stores 1 for a delay effect that the panel shows as off. See
+    // `DelayEffectStage4`.
+    field.ends_with(".delay_effects") && value == "unknown (1)"
 }
 
 /// The trials for one tree, named `<label>/<path under root>`. The mutation

@@ -1369,23 +1369,22 @@ sparse_enum!(
 sparse_enum!(
     /// Which of the four keyboard zones a layer occupies, as the Stage 4 stores it.
     ///
-    /// The pictures are [`KbZone4`]'s, but the last zone alone is 10, not 3. On a Stage 4's
-    /// panel 0 is the first zone alone, 10 the last alone, and 6 plays right of a single
-    /// middle split; the other pictures are inferred from specimens.
+    /// Read off a Stage 4's panel with all three split points on. ⚠️ The numbering is the
+    /// Stage 4's own: only 0 and 1 agree with [`KbZone4`].
     ///
-    /// ⚠️ 3 is stored by a Stage 4 too and no panel reading names it. It decodes as
-    /// `Unknown(3)` and is preserved. A split point that is off merges the zones either
-    /// side of it, so one picture can light different keys in two programs.
+    /// ⚠️ A split point that is off merges the zones either side of it, so one picture
+    /// can light different keys in two programs. With every split point off the value
+    /// stays as it was and the whole keyboard plays. 7 was never seen on the panel.
     KbZoneStage4, 4, {
         0 => V0, "o---";
         1 => V1, "-o--";
-        2 => V2, "--o-";
-        4 => V4, "oo--";
-        5 => V5, "-oo-";
-        6 => V6, "--oo";
-        7 => V7, "ooo-";
-        8 => V8, "-ooo";
-        9 => V9, "oooo";
+        2 => V2, "oo--";
+        3 => V3, "-oo-";
+        4 => V4, "ooo-";
+        5 => V5, "oooo";
+        6 => V6, "-ooo";
+        8 => V8, "--oo";
+        9 => V9, "--o-";
         10 => V10, "---o";
     }
 );
@@ -1551,6 +1550,383 @@ sparse_enum!(
         5 => Hall2, "Hall 2";
     }
 );
+
+// Stage 4 value tables. Stored values are as a Stage 4 stored them for each panel
+// position; names are as its panel or manual gives them.
+
+sparse_enum!(
+    /// The organ model.
+    OrganModelStage4, 3, {
+        0 => B3, "B3";
+        1 => Vox, "Vox";
+        2 => Farf, "Farf";
+        3 => Pipe1, "Pipe 1";
+        4 => Pipe2, "Pipe 2";
+        5 => B3Bass, "B3 Bass";
+    }
+);
+
+sparse_enum!(
+    /// The piano type, the bank a piano layer's model is picked from.
+    PianoTypeStage4, 3, {
+        0 => Grand, "Grand";
+        1 => Upright, "Upright";
+        2 => Electric, "Electric";
+        3 => Clav, "Clav";
+        4 => Digital, "Digital";
+        5 => Misc, "Misc";
+    }
+);
+
+sparse_enum!(
+    /// A piano layer's keyboard touch.
+    KbTouchStage4, 2, {
+        0 => Heavy, "Heavy";
+        1 => Medium, "Medium";
+        2 => Light, "Light";
+    }
+);
+
+sparse_enum!(
+    /// A four-step amount the panel shows as None, 1, 2, 3: a unison or a piano's dynamic compression.
+    NoneTo3, 2, {
+        0 => None, "None";
+        1 => V1, "1";
+        2 => V2, "2";
+        3 => V3, "3";
+    }
+);
+
+sparse_enum!(
+    /// What brings in a synth layer's vibrato.
+    VibratoModeStage4, 3, {
+        0 => None, "None";
+        1 => On, "On";
+        2 => Delay, "Delay";
+        3 => Wheel, "Wheel";
+        4 => Aftertouch, "Aftertouch";
+        5 => Pedal, "Pedal";
+    }
+);
+
+sparse_enum!(
+    /// Which note a mono or legato synth layer plays when several are held.
+    VoicePriorityStage4, 2, {
+        0 => None, "None";
+        1 => Lo, "Lo";
+        2 => Hi, "Hi";
+    }
+);
+
+sparse_enum!(
+    /// What a synth layer's arpeggiator section does.
+    ArpModeStage4, 2, {
+        0 => Arp, "Arp";
+        1 => Poly, "Poly";
+        2 => Gate, "Gate";
+    }
+);
+
+sparse_enum!(
+    /// The order an arpeggio plays its notes in.
+    ArpDirectionStage4, 2, {
+        0 => Up, "Up";
+        1 => Down, "Down";
+        2 => UpSlashDown, "Up/Down";
+        3 => Random, "Random";
+    }
+);
+
+sparse_enum!(
+    /// A synth layer's oscillator type. ⚠️ What the category and waveform beside it mean depends on this.
+    OscTypeStage4, 2, {
+        0 => Analog, "Analog";
+        1 => FmHarmonic, "FM Harmonic";
+        2 => FmInharmonic, "FM Inharmonic";
+        3 => Wave, "Wave";
+    }
+);
+
+sparse_enum!(
+    /// What a synth layer's LFO modulates.
+    LfoTargetStage4, 2, {
+        0 => None, "None";
+        1 => OscCtrl, "Osc Ctrl";
+        2 => OscPitch, "Osc Pitch";
+        3 => Filter, "Filter";
+    }
+);
+
+sparse_enum!(
+    /// A synth layer's LFO waveform. Sawtooth 1 ramps down and Sawtooth 2 up.
+    LfoShapeStage4, 3, {
+        0 => Triangle, "Triangle";
+        1 => Sawtooth1, "Sawtooth 1";
+        2 => Sawtooth2, "Sawtooth 2";
+        3 => Square, "Square";
+        4 => SampleAndHold, "Sample & Hold";
+    }
+);
+
+sparse_enum!(
+    /// How velocity acts on a synth layer's amplifier envelope.
+    EnvVelocityStage4, 2, {
+        0 => None, "None";
+        1 => V1, "1";
+        2 => V2, "2";
+        3 => V1And2, "1 & 2";
+    }
+);
+
+sparse_enum!(
+    /// A synth layer's filter type.
+    FilterTypeStage4, 3, {
+        0 => Lp12, "LP12";
+        1 => Lp24, "LP24";
+        2 => LpM, "LP M";
+        3 => LpPlusHp, "LP+HP";
+        4 => Bp, "BP";
+        5 => Hp, "HP";
+    }
+);
+
+sparse_enum!(
+    /// How far a synth layer's filter follows the keyboard.
+    FilterTrackStage4, 2, {
+        0 => Off, "Off";
+        1 => V1Slash3, "1/3";
+        2 => V2Slash3, "2/3";
+        3 => V1, "1";
+    }
+);
+
+sparse_enum!(
+    /// The Mod 1 effect. Wah and Pump have a pedal position where the others have a variation.
+    Mod1Stage4, 4, {
+        0 => APan, "A-Pan";
+        1 => APanPlusVariation, "A-Pan + Variation";
+        2 => Trem, "Trem";
+        3 => TremPlusVariation, "Trem + Variation";
+        4 => Rm, "RM";
+        5 => RmPlusVariation, "RM + Variation";
+        6 => AWah, "A-Wah";
+        7 => AWahPlusVariation, "A-Wah + Variation";
+        8 => Wah, "Wah";
+        9 => WahPed, "Wah Ped";
+        10 => Pump, "Pump";
+        11 => PumpPed, "Pump Ped";
+    }
+);
+
+sparse_enum!(
+    /// The Mod 2 effect.
+    Mod2Stage4, 4, {
+        0 => Phaser, "Phaser";
+        1 => PhaserPlusVariation, "Phaser + Variation";
+        2 => Flanger, "Flanger";
+        3 => FlangerPlusVariation, "Flanger + Variation";
+        4 => Chorus, "Chorus";
+        5 => ChorusPlusVariation, "Chorus + Variation";
+        6 => Vibe, "Vibe";
+        7 => VibePlusVariation, "Vibe + Variation";
+        8 => Ensemble, "Ensemble";
+        9 => EnsemblePlusVariation, "Ensemble + Variation";
+        10 => Spin, "Spin";
+        11 => SpinPlusVariation, "Spin + Variation";
+    }
+);
+
+sparse_enum!(
+    /// The Amp/EQ model. To Rotary sends the section to the organ's rotary speaker and uses no amp of its own.
+    AmpEqStage4, 4, {
+        0 => None, "None";
+        1 => Twin, "Twin";
+        2 => TwinPlusVariation, "Twin + Variation";
+        3 => Jc, "JC";
+        4 => JcPlusVariation, "JC + Variation";
+        5 => Small, "Small";
+        6 => SmallPlusVariation, "Small + Variation";
+        7 => ToRotary, "To Rotary";
+        8 => Lp24Filter, "LP24 Filter";
+        9 => Hp24Filter, "HP24 Filter";
+    }
+);
+
+sparse_enum!(
+    /// The reverb type. The three largest rooms have a chorale where the others have a variation.
+    ReverbTypeStage4, 4, {
+        0 => Spring, "Spring";
+        1 => SpringPlusVariation, "Spring + Variation";
+        2 => Booth, "Booth";
+        3 => BoothPlusVariation, "Booth + Variation";
+        4 => Room, "Room";
+        5 => RoomPlusVariation, "Room + Variation";
+        6 => Stage, "Stage";
+        7 => StageChorale, "Stage Chorale";
+        8 => Hall, "Hall";
+        9 => HallChorale, "Hall Chorale";
+        10 => Cathedral, "Cathedral";
+        11 => CathedralChorale, "Cathedral Chorale";
+    }
+);
+
+sparse_enum!(
+    /// The reverb's Dark and Bright switch.
+    ReverbToneStage4, 2, {
+        0 => None, "None";
+        1 => Dark, "Dark";
+        2 => Bright, "Bright";
+    }
+);
+
+sparse_enum!(
+    /// The filter in a delay's feedback path.
+    DelayFilterStage4, 2, {
+        0 => Off, "Off";
+        1 => Lp, "LP";
+        2 => Hp, "HP";
+        3 => Bp, "BP";
+    }
+);
+
+sparse_enum!(
+    /// The section the effect controls act on.
+    ///
+    /// ⚠️ The section only. Which of its layers is focused is not in this field.
+    FxFocusStage4, 2, {
+        0 => Organ, "Organ";
+        1 => Piano, "Piano";
+        2 => Synth, "Synth";
+    }
+);
+
+sparse_enum!(
+    /// The output a layer A or the organ is routed to.
+    OutputBusStage4, 2, {
+        0 => Main, "Main";
+        1 => SubI, "Sub I";
+        2 => SubIi, "Sub II";
+        3 => SubIii, "Sub III";
+    }
+);
+
+sparse_enum!(
+    /// The velocity curve applied to an auxiliary keyboard.
+    AuxKbCurveStage4, 2, {
+        0 => Soft, "Soft";
+        1 => Medium, "Medium";
+        2 => Hard, "Hard";
+    }
+);
+
+sparse_enum!(
+    /// The delay's built-in effect. Odd values add the variation to the effect below them.
+    ///
+    /// ⚠️ 1 is stored too and the panel shows it the same as Off. It decodes as
+    /// `Unknown(1)` and is preserved.
+    DelayEffectStage4, 4, {
+        0 => Off, "Off";
+        2 => Ensemble, "Ensemble";
+        3 => EnsemblePlusVariation, "Ensemble + Variation";
+        4 => Vibe, "Vibe";
+        5 => VibePlusVariation, "Vibe + Variation";
+        6 => Chorus, "Chorus";
+        7 => ChorusPlusVariation, "Chorus + Variation";
+        8 => Flam, "Flam";
+        9 => FlamPlusVariation, "Flam + Variation";
+        10 => Space, "Space";
+        11 => SpacePlusVariation, "Space + Variation";
+    }
+);
+
+sparse_enum!(
+    /// The output a layer B or C, or the rotary speaker, is routed to.
+    ///
+    /// `Follow` is the arrow the panel shows for a layer that goes where layer A goes.
+    /// `Auto` is the rotary speaker's own setting.
+    OutputBusFollowStage4, 3, {
+        0 => Main, "Main";
+        1 => SubI, "Sub I";
+        2 => SubII, "Sub II";
+        3 => SubIII, "Sub III";
+        4 => Follow, "Follow";
+        5 => Auto, "Auto";
+    }
+);
+
+sparse_enum!(
+    /// Whether a synth layer plays one note at a time, and whether a held note retriggers.
+    VoiceModeStage4, 2, {
+        0 => Poly, "Poly";
+        1 => Mono, "Mono";
+        2 => Legato, "Legato";
+    }
+);
+
+sparse_enum!(
+    /// The velocity curve a layer sends to an external instrument.
+    ///
+    /// ⚠️ `Normal` is named by elimination: it is the value a new program holds, and only
+    /// Soft and Hard were read off the panel.
+    ExternVelocityStage4, 2, {
+        0 => Soft, "Soft";
+        1 => Normal, "Normal";
+        2 => Hard, "Hard";
+    }
+);
+
+/// A Stage 4 equalizer band: seven bits in two's complement, `-60..=60` on the panel's
+/// range with 0 flat.
+///
+/// ⚠️ Not [`EqBand`]: a flat band stores 0 here, not 64, and a cut stores 68..=127.
+#[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EqBandStage4 {
+    /// The signed reading, -64..=63.
+    inner: i8,
+}
+
+impl EqBandStage4 {
+    /// The band's setting in stored steps: negative cuts, positive boosts.
+    pub fn steps(&self) -> i8 {
+        self.inner
+    }
+}
+
+impl Packed for EqBandStage4 {
+    const MAX_BITS: u32 = 7;
+    const DECODE_BITS: u32 = 7;
+    const CONTROL: ControlKind = ControlKind::Shift(Unit::None);
+    type Error = ::core::convert::Infallible;
+
+    fn from_bits(bits: u64) -> Result<Self, Self::Error> {
+        let raw = (bits & 0x7f) as i8;
+        Ok(EqBandStage4 {
+            inner: if raw >= 64 { raw - 127 - 1 } else { raw },
+        })
+    }
+
+    fn to_bits(&self) -> u64 {
+        (self.inner as u8 & 0x7f) as u64
+    }
+}
+
+impl Debug for EqBandStage4 {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.inner)
+    }
+}
+
+impl Display for EqBandStage4 {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{:+}", self.inner)
+    }
+}
+
+impl PartialEq<i8> for EqBandStage4 {
+    fn eq(&self, other: &i8) -> bool {
+        self.inner == *other
+    }
+}
 
 #[cfg(test)]
 mod tests {
