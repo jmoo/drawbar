@@ -7,8 +7,8 @@
 //! confirmed on hardware: no instrument has been sent one.
 //!
 //! ⚠️ Zero is also written to unclaimed bits that no file read holds at zero, among them
-//! the split point and the synth preset number. What the instrument makes of that is
-//! unknown.
+//! the split width and the synth preset number. What the instrument makes of that is
+//! unknown. The split point is left at F2, its lowest position.
 
 use super::program::{self, Program};
 use super::settings::{self, Settings};
