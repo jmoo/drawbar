@@ -8,8 +8,11 @@
 //! Values are raw, as everywhere in [the Stage 4 modules](super).
 
 use crate::components::{
-    CompressorResponse, DelayCharacter, EqBand, Frequency, Level, MorphTarget, Rate, Selector, Time,
+    AmpEqStage4, CompressorResponse, DelayCharacter, DelayEffectStage4, DelayFilterStage4,
+    EqBandStage4, Frequency, Level, Mod1Stage4, Mod2Stage4, MorphTarget, Rate, ReverbToneStage4,
+    ReverbTypeStage4, Time,
 };
+use crate::types::RangedU8;
 #[drawbar_bits_derive::bitbody(52)]
 pub struct FxChain {
     #[bits(0..=0)]
@@ -33,7 +36,7 @@ pub struct FxChain {
     #[bits(56..=63)]
     pub mod_1_amount_ctrl_pedal: MorphTarget,
     #[bits(64..=67)]
-    pub mod_1_mode: Selector<4>,
+    pub mod_1_mode: Mod1Stage4,
     #[bits(68..=68)]
     pub mod_2_enabled: bool,
     #[bits(69..=75)]
@@ -53,15 +56,15 @@ pub struct FxChain {
     #[bits(123..=130)]
     pub mod_2_amount_ctrl_pedal: MorphTarget,
     #[bits(131..=134)]
-    pub mod_2_mode: Selector<4>,
+    pub mod_2_mode: Mod2Stage4,
     #[bits(135..=135)]
     pub amp_sim_eq_enabled: bool,
     #[bits(136..=142)]
-    pub amp_sim_eq_treb: EqBand,
+    pub amp_sim_eq_treb: EqBandStage4,
     #[bits(143..=149)]
-    pub amp_sim_eq_mid: EqBand,
+    pub amp_sim_eq_mid: EqBandStage4,
     #[bits(150..=156)]
-    pub amp_sim_eq_bass: EqBand,
+    pub amp_sim_eq_bass: EqBandStage4,
     #[bits(157..=163)]
     pub amp_sim_eq_freq: Frequency,
     #[bits(164..=171)]
@@ -90,6 +93,11 @@ pub struct FxChain {
     pub delay_tempo_master_clock_enabled: bool,
     #[bits(234..=240)]
     pub delay_tempo: Time,
+    /// The low half of the delay tempo, below `delay_tempo`'s seven bits.
+    ///
+    /// ⚠️ MIDI sets only `delay_tempo` and leaves this 0; the panel knob sets both.
+    #[bits(241..=247)]
+    pub delay_tempo_fine: RangedU8<127>,
     #[bits(248..=255)]
     pub delay_tempo_wheel: MorphTarget,
     #[bits(256..=263)]
@@ -109,7 +117,7 @@ pub struct FxChain {
     #[bits(325..=325)]
     pub delay_ping_pong_enabled: bool,
     #[bits(326..=327)]
-    pub delay_filter_type: Selector<2>,
+    pub delay_filter_type: DelayFilterStage4,
     #[bits(328..=334)]
     pub delay_feedback: Level,
     #[bits(335..=342)]
@@ -119,7 +127,7 @@ pub struct FxChain {
     #[bits(351..=358)]
     pub delay_feedback_ctrl_pedal: MorphTarget,
     #[bits(359..=362)]
-    pub delay_effects: Selector<4>,
+    pub delay_effects: DelayEffectStage4,
     #[bits(363..=363)]
     pub reverb_enabled: bool,
     #[bits(364..=370)]
@@ -131,9 +139,9 @@ pub struct FxChain {
     #[bits(387..=394)]
     pub reverb_amount_ctrl_pedal: MorphTarget,
     #[bits(395..=396)]
-    pub reverb_dark_bright: Selector<2>,
+    pub reverb_dark_bright: ReverbToneStage4,
     #[bits(397..=400)]
-    pub reverb_type: Selector<4>,
+    pub reverb_type: ReverbTypeStage4,
     #[bits(405..=408)]
-    pub amp_sim_eq_mode: Selector<4>,
+    pub amp_sim_eq_mode: AmpEqStage4,
 }

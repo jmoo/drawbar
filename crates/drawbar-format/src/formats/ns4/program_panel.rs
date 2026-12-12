@@ -110,6 +110,7 @@ macro_rules! effects {
                     [
                         "delay_tempo_master_clock_enabled",
                         "delay_tempo",
+                        "delay_tempo_fine",
                         "delay_mix",
                         "delay_normal_analog",
                         "delay_ping_pong_enabled",
@@ -236,7 +237,22 @@ macro_rules! synth_layer {
                     "Extern",
                     switched_on!(concat!("synth_", $layer, "_performance.extern_enabled")),
                     concat!("synth_", $layer, "_performance."),
-                    ["extern_program", "extern_cc_val1", "extern_cc_val2"]
+                    [
+                        "extern_kb_velocity",
+                        "extern_bank_msb",
+                        "extern_bank_lsb",
+                        "extern_program",
+                        "extern_cc_number1",
+                        "extern_cc_val1",
+                        "extern_cc_number2",
+                        "extern_cc_val2",
+                        "extern_volume_enabled",
+                        "extern_wheel_enabled",
+                        "extern_aftertouch_enabled",
+                        "extern_ctrl_pedal_enabled",
+                        "extern_swell_enabled",
+                        "extern_send_on_load"
+                    ]
                 ),
                 controls!(
                     "Keyboard hold",
@@ -293,8 +309,7 @@ macro_rules! synth_layer {
                         concat!("synth_", $layer, "_performance.samples_analog"),
                         concat!("synth_", $layer, "_performance.sample_slot"),
                         concat!("synth_", $layer, "_performance.sample_id"),
-                        concat!("synth_", $layer, "_performance.mono_enabled"),
-                        concat!("synth_", $layer, "_performance.legato_enabled"),
+                        concat!("synth_", $layer, "_performance.voice_mode"),
                         concat!("synth_", $layer, "_performance.unison_level"),
                         concat!("synth_", $layer, "_performance.vibrato_mode"),
                         concat!("synth_", $layer, "_performance.vibrato_delay"),
@@ -314,24 +329,10 @@ macro_rules! synth_layer {
                         controls!(
                             "Mono / legato",
                             Some(Relevance {
-                                any_of: &[
-                                    Match {
-                                        field: concat!(
-                                            "synth_",
-                                            $layer,
-                                            "_performance.mono_enabled"
-                                        ),
-                                        is: &["true"]
-                                    },
-                                    Match {
-                                        field: concat!(
-                                            "synth_",
-                                            $layer,
-                                            "_performance.legato_enabled"
-                                        ),
-                                        is: &["true"]
-                                    },
-                                ]
+                                any_of: &[Match {
+                                    field: concat!("synth_", $layer, "_performance.voice_mode"),
+                                    is: &["Mono", "Legato"]
+                                }]
                             }),
                             concat!("synth_", $layer, "_performance."),
                             ["voice_priority", "glide"]
@@ -465,6 +466,8 @@ pub const PANEL: Panel = Panel {
             members: &[
                 "organ_a_layer_enabled",
                 "organ_b_layer_enabled",
+                "organ_layer_focus",
+                "organ_layer_focus_scene_2",
                 "organ_pitch_stick_enabled",
                 "organ_vib_chorus_type",
                 "organ_rotary_speaker_enabled",
@@ -479,7 +482,12 @@ pub const PANEL: Panel = Panel {
             title: "Piano",
             selected_by: None,
             when: enabled_in_either_scene!("piano_section_enabled"),
-            members: &["piano_a_layer_enabled", "piano_b_layer_enabled"],
+            members: &[
+                "piano_a_layer_enabled",
+                "piano_b_layer_enabled",
+                "piano_layer_focus",
+                "piano_layer_focus_scene_2",
+            ],
             groups: &[piano_layer!("Layer A", "a"), piano_layer!("Layer B", "b")],
         },
         Group {
@@ -490,6 +498,9 @@ pub const PANEL: Panel = Panel {
                 "synth_a_layer_enabled",
                 "synth_b_layer_enabled",
                 "synth_c_layer_enabled",
+                "synth_layer_focus",
+                "synth_layer_focus_scene_2",
+                "synth_filter_group_enabled",
                 "synth_arp_group_enabled",
             ],
             groups: &[
@@ -501,7 +512,7 @@ pub const PANEL: Panel = Panel {
         Group {
             title: "Rotary speaker",
             selected_by: None,
-            // To Rotary also routes piano and synth layers here; its selector encoding is unknown.
+            // A piano or synth layer whose Amp/EQ model is To Rotary plays through here too.
             when: None,
             members: &[
                 "rotary_speaker_drive",
@@ -527,12 +538,46 @@ pub const PANEL: Panel = Panel {
             }],
         },
         Group {
+            title: "Outputs",
+            selected_by: None,
+            when: None,
+            members: &[
+                "organ_output",
+                "rotary_speaker_output",
+                "piano_a_output",
+                "piano_b_output",
+                "synth_a_output",
+                "synth_b_output",
+                "synth_c_output",
+            ],
+            groups: &[],
+        },
+        Group {
+            title: "Aux keyboard",
+            selected_by: None,
+            when: None,
+            members: &["aux_kb_enabled"],
+            groups: &[controls!(
+                "Layers",
+                switched_on!("aux_kb_enabled"),
+                "",
+                [
+                    "aux_kb_curve",
+                    "aux_kb_organ_a",
+                    "aux_kb_organ_b",
+                    "aux_kb_piano_b",
+                    "aux_kb_synth_b"
+                ]
+            )],
+        },
+        Group {
             // Which layer's chain a global effect plays is unknown, so the flags sit here
             // and every layer keeps its own chain.
             title: "Effects, globally",
             selected_by: None,
             when: switched_on!("fx_enabled"),
             members: &[
+                "fx_focus",
                 "fx_comp_global_enabled",
                 "fx_delay_global_enabled",
                 "fx_reverb_global_enabled",
@@ -774,21 +819,18 @@ mod tests {
 
     #[test]
     fn glide_and_note_priority_require_mono_or_legato() {
-        for mono in ["false", "true"] {
-            for legato in ["false", "true"] {
-                let fields = program(&[
-                    ("synth_section_enabled", "true"),
-                    ("synth_a_layer_enabled", "true"),
-                    ("synth_a_performance.mono_enabled", mono),
-                    ("synth_a_performance.legato_enabled", legato),
-                ]);
-                for parameter in ["glide", "voice_priority"] {
-                    assert_eq!(
-                        relevant(&fields, &format!("synth_a_performance.{parameter}")),
-                        mono == "true" || legato == "true",
-                        "{parameter}: mono={mono}, legato={legato}"
-                    );
-                }
+        for mode in ["Poly", "Mono", "Legato"] {
+            let fields = program(&[
+                ("synth_section_enabled", "true"),
+                ("synth_a_layer_enabled", "true"),
+                ("synth_a_performance.voice_mode", mode),
+            ]);
+            for parameter in ["glide", "voice_priority"] {
+                assert_eq!(
+                    relevant(&fields, &format!("synth_a_performance.{parameter}")),
+                    mode != "Poly",
+                    "{parameter}: {mode}"
+                );
             }
         }
     }
