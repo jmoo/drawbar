@@ -395,7 +395,7 @@ impl Library {
         plan: std::result::Result<Plan, Invalid>,
     ) -> Task<'_, Result<Committed>> {
         match plan {
-            Ok(plan) => self.commit_with(move |library| library.resolve(plan)),
+            Ok(plan) => self.commit_with(move |_| Ok(plan)),
             Err(invalid) => Task::ready(
                 self.writable()
                     .and(Err(Error::Refused(Refusal::Invalid(invalid)))),
@@ -408,7 +408,7 @@ impl Library {
         self.commit_with(|library| {
             let writer = library.own_id()?;
             let plan = library.history.plan_undo(writer, &library.view);
-            library.resolve(plan.map_err(Error::Refused)?)
+            plan.map_err(Error::Refused)
         })
     }
 
@@ -417,7 +417,7 @@ impl Library {
         self.commit_with(|library| {
             let writer = library.own_id()?;
             let plan = library.history.plan_redo(writer, &library.view);
-            library.resolve(plan.map_err(Error::Refused)?)
+            plan.map_err(Error::Refused)
         })
     }
 
@@ -442,22 +442,47 @@ impl Library {
         settle_first(self).map_ok(drop).task()
     }
 
-    /// Commits what `resolve` makes of the library once this writer's
+    /// Commits the plan `planned` makes of the library once this writer's
     /// interrupted effects are settled.
     fn commit_with<'a>(
         &'a mut self,
-        resolve: impl FnOnce(&mut Library) -> Result<Resolved> + 'a,
+        planned: impl FnOnce(&mut Library) -> Result<Plan> + 'a,
     ) -> Task<'a, Result<Committed>> {
         if let Err(error) = self.writable() {
             return Task::ready(Err(error));
         }
         settle_first(self)
-            .and_then(move |library| match resolve(library) {
-                Ok(resolved) => commit(library, resolved),
+            .and_then(move |library| match planned(library) {
+                Ok(plan) => {
+                    let trees = library.moved_file_by_file(&plan);
+                    let listed = binding::empty_dirs(&library.layout, trees);
+                    listed.map_ok(move |empty| (library, plan, empty))
+                }
                 Err(error) => Flow::Done(Err(error)),
             })
+            .and_then(
+                |(library, plan, empty)| match library.resolve(plan, &empty) {
+                    Ok(resolved) => commit(library, resolved),
+                    Err(error) => Flow::Done(Err(error)),
+                },
+            )
             .map_ok(|(_, committed)| committed)
             .task()
+    }
+
+    /// The trees `plan` moves that move file by file, as the folder cannot rename
+    /// directories.
+    fn moved_file_by_file(&self, plan: &Plan) -> Vec<RelPath> {
+        let capabilities = self.capabilities;
+        if capabilities.rename_dir && effects::Moves::of(capabilities).renames() {
+            return Vec::new();
+        }
+        let trees = plan.files.iter().filter_map(|change| match change {
+            FileChange::MoveTree { from, .. } | FileChange::MoveBack { from, .. } => Some(from),
+            _ => None,
+        });
+        let held = trees.filter(|from| self.layout.check_library_path(from).is_ok());
+        held.cloned().collect()
     }
 
     /// The files in other writers' directories, pending records among them, that
@@ -816,8 +841,9 @@ impl Library {
 
     /// Checks `plan` against the view and turns its facts into ops and its file
     /// changes into effects. A file change taken from an item is refused unless
-    /// the last scan found that file.
-    fn resolve(&mut self, plan: Plan) -> Result<Resolved> {
+    /// the last scan found that file. `empty` holds the directories that hold
+    /// nothing under each tree the plan moves file by file.
+    fn resolve(&mut self, plan: Plan, empty: &BTreeSet<RelPath>) -> Result<Resolved> {
         let refused = |invalid| Error::Refused(Refusal::Invalid(invalid));
         for (change, take) in &plan.facts {
             let (FactChange::File { entity, file }, Some(_)) = (change, take) else {
@@ -859,6 +885,7 @@ impl Library {
         let effects = effects::resolve(
             &plan.files,
             &self.bindings,
+            empty,
             &self.layout,
             self.capabilities,
             &mut self.env,

@@ -444,6 +444,9 @@ pub struct Reached {
     /// What each item of its trash a step names that is a directory holds: every
     /// directory and file under it, at its path in the folder.
     trashed: BTreeMap<RelPath, Vec<(RelPath, Kind)>>,
+    /// The directories its steps remove that cannot be made again: a file stands
+    /// there, or where a directory holding one would be.
+    obstructed: BTreeSet<RelPath>,
 }
 
 /// How far another writer's record `name`, `theirs`, got, for [`orphan_plan`].
@@ -470,21 +473,41 @@ pub fn progress(
                     trashed
                 })
             })
-            .map_ok(move |trashed| {
-                let progress = effects::reached(&layout, &theirs, &seen, capabilities.fsync);
-                let directories = theirs
-                    .steps
-                    .iter()
-                    .flat_map(EffectStep::library_paths)
-                    .filter(|path| seen.is_directory(path))
-                    .cloned()
-                    .collect();
-                Reached {
-                    present: seen.present_after(&progress),
-                    progress,
-                    directories,
-                    trashed,
-                }
+            .and_then(move |trashed| {
+                let removed = theirs.steps.iter().filter_map(|step| match step {
+                    EffectStep::RemoveDir { path } => Some(path.clone()),
+                    _ => None,
+                });
+                let removed: BTreeSet<RelPath> = removed.collect();
+                fold(
+                    removed.into_iter(),
+                    BTreeSet::new(),
+                    |mut obstructed, dir| {
+                        flow::obstructed(Root::Folder, &dir).map_ok(move |is| {
+                            if is {
+                                obstructed.insert(dir);
+                            }
+                            obstructed
+                        })
+                    },
+                )
+                .map_ok(move |obstructed| {
+                    let progress = effects::reached(&layout, &theirs, &seen, capabilities.fsync);
+                    let directories = theirs
+                        .steps
+                        .iter()
+                        .flat_map(EffectStep::library_paths)
+                        .filter(|path| seen.is_directory(path))
+                        .cloned()
+                        .collect();
+                    Reached {
+                        present: seen.present_after(&progress),
+                        progress,
+                        directories,
+                        trashed,
+                        obstructed,
+                    }
+                })
             })
         })
         .task()
@@ -535,6 +558,7 @@ pub fn orphan_plan(
         present: reached.present.clone(),
         directories: &reached.directories,
         trashed: &reached.trashed,
+        obstructed: &reached.obstructed,
         rename_dir: capabilities.rename_dir && moves.renames(),
         plan: EffectPlan {
             moves,
@@ -553,6 +577,7 @@ struct Orphaned<'a> {
     present: BTreeSet<RelPath>,
     directories: &'a BTreeSet<RelPath>,
     trashed: &'a BTreeMap<RelPath, Vec<(RelPath, Kind)>>,
+    obstructed: &'a BTreeSet<RelPath>,
     rename_dir: bool,
     plan: EffectPlan,
     env: &'a mut Env,
@@ -594,7 +619,14 @@ impl Orphaned<'_> {
                     .collect();
             }
             Settlement::RolledBack => {
-                for step in steps[..progress.done].iter().rev() {
+                // Directory steps do not count toward progress, so a removal after the
+                // last move done may have run: its directory is made again, unless a
+                // file now stands in its way.
+                let obstructed = self.obstructed;
+                let removed = steps[progress.done..].iter().rev().filter(|step| {
+                    matches!(step, EffectStep::RemoveDir { path } if !obstructed.contains(path))
+                });
+                for step in removed.chain(steps[..progress.done].iter().rev()) {
                     self.undo(step)?;
                 }
             }

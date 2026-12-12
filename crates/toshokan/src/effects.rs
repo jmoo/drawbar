@@ -279,16 +279,19 @@ pub struct Applied {
 }
 
 /// Resolves `changes` into checks and steps. `bindings` says where existing
-/// entities' files are. Moves copy where `capabilities` declares no file renames,
-/// and directory renames are used only where it declares them too. Two changes
-/// that touch one path, compared by `env`'s names, are refused, as is a directory
-/// made at or under a path a step puts something at.
+/// entities' files are, and `empty` which directories hold nothing. Moves copy
+/// where `capabilities` declares no file renames, and directory renames are used
+/// only where it declares them too. Two changes that touch one path, compared by
+/// `env`'s names, are refused, as is a directory made at or under a path a step
+/// puts something at.
 ///
-/// A tree moved by per-file renames moves the files `bindings` knows of; a
-/// directory left behind holding anything else stays.
+/// A tree moved by per-file renames moves the files `bindings` knows of and the
+/// directories of `empty` under it; a directory left behind holding anything
+/// else stays.
 pub fn resolve(
     changes: &[FileChange],
     bindings: &Bindings,
+    empty: &BTreeSet<RelPath>,
     layout: &Layout,
     capabilities: Capabilities,
     env: &mut Env,
@@ -303,6 +306,7 @@ pub fn resolve(
         claimed: BTreeSet::new(),
         layout,
         bindings,
+        empty,
     };
     for change in changes {
         resolver.change(change, capabilities, env)?;
@@ -347,15 +351,18 @@ struct Resolver<'r> {
     claimed: BTreeSet<EntityId>,
     layout: &'r Layout,
     bindings: &'r Bindings,
+    empty: &'r BTreeSet<RelPath>,
 }
 
-/// The directories at and under `dir` that hold `files`, and `dir`, deepest first:
-/// those a move of every one of `files` out of `dir` leaves to remove.
-fn emptied(files: &[&RelPath], dir: &RelPath) -> Vec<RelPath> {
+/// The directories at and under `dir` that hold `files`, `dir`, and `empty`,
+/// deepest first: those a move of every one of `files` and `empty` out of `dir`
+/// leaves to remove.
+fn emptied(files: &[&RelPath], empty: &[&RelPath], dir: &RelPath) -> Vec<RelPath> {
     let mut dirs: Vec<RelPath> = files
         .iter()
         .flat_map(|path| std::iter::successors(path.parent(), RelPath::parent))
         .filter(|parent| parent.starts_with(dir))
+        .chain(empty.iter().map(|path| (*path).clone()))
         .chain([dir.clone()])
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -623,14 +630,26 @@ impl Resolver<'_> {
             }
         }
         let rebased = |path: &RelPath| path.rebase(from, to).expect("the file is under the tree");
+        let under = self.empty.range(from.clone()..);
+        let under = under.take_while(|dir| dir.as_str().starts_with(from.as_str()));
+        // A directory now where a listed file was is left to that file's own check.
+        let listed = |dir: &RelPath| {
+            std::iter::successors(Some(dir.clone()), RelPath::parent).any(|at| files.contains(&at))
+        };
+        let empty: Vec<&RelPath> = under
+            .filter(|dir| dir.starts_with(from) && *dir != from && !listed(dir))
+            .collect();
         if rename_dir {
             self.step(EffectStep::Rename {
                 from: from.clone(),
                 to: to.clone(),
             });
         } else if !files.contains(from) {
-            // Renaming its files makes the tree's directory only where it holds a file.
+            // Renaming its files makes the tree's directories only where they hold a file.
             self.step(EffectStep::MakeDir { path: to.clone() });
+            for dir in &empty {
+                self.step(EffectStep::MakeDir { path: rebased(dir) });
+            }
         }
         for path in &files {
             if !rename_dir {
@@ -647,9 +666,8 @@ impl Resolver<'_> {
         }
         if !rename_dir && !files.contains(from) {
             let files: Vec<&RelPath> = files.iter().copied().collect();
-            for path in emptied(&files, from) {
-                self.step(EffectStep::RemoveDir { path: path.clone() });
-                self.end_dir(path, false);
+            for path in emptied(&files, &empty, from) {
+                self.step(EffectStep::RemoveDir { path });
             }
         }
         Ok(())
@@ -1315,7 +1333,17 @@ fn account<'a>(
         .iter()
         .map(|end| (end.from.clone(), end.to.clone()))
         .collect();
-    let dirs = record.dirs.clone();
+    let ended: BTreeSet<&RelPath> = record.dirs.iter().map(|end| &end.path).collect();
+    // A tree move's own removals are not logged, but each one left is reported.
+    let unlogged = record.steps.iter().filter_map(|step| match step {
+        EffectStep::RemoveDir { path } if !ended.contains(path) => Some((path.clone(), None)),
+        _ => None,
+    });
+    let logged = record
+        .dirs
+        .iter()
+        .map(|end| (end.path.clone(), Some(end.made)));
+    let dirs: Vec<(RelPath, Option<bool>)> = logged.chain(unlogged).collect();
     let paths = items.iter().map(|(item, _)| layout.trash(writer, *item));
     flow::observe_all(Root::Folder, paths.collect(), &identify)
         .map_ok(move |seen| {
@@ -1336,13 +1364,13 @@ fn account<'a>(
             fold(
                 dirs.into_iter(),
                 (Vec::new(), Vec::new()),
-                |(mut shown, mut left), end| {
-                    flow::stat(Root::Folder, &end.path).map_ok(move |meta| {
+                |(mut shown, mut left), (path, made)| {
+                    flow::stat(Root::Folder, &path).map_ok(move |meta| {
                         let there = meta.is_some_and(|meta| meta.kind == Kind::Directory);
-                        match (there == end.made, there) {
-                            (true, _) => shown.push((end.path, end.made)),
-                            (false, true) => left.push(end.path),
-                            (false, false) => {}
+                        match (made, there) {
+                            (Some(made), _) if made == there => shown.push((path, made)),
+                            (_, true) => left.push(path),
+                            (_, false) => {}
                         }
                         (shown, left)
                     })

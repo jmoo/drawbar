@@ -426,6 +426,23 @@ fn make_missing<'a>(root: Root, dir: &RelPath) -> Fallible<'a, ()> {
     })
 }
 
+/// Whether a file stands at `dir` or where a directory holding it would be, which
+/// [`ensure_dir`] fails on.
+pub(crate) fn obstructed<'a>(root: Root, dir: &RelPath) -> Fallible<'a, bool> {
+    let mut chain: Vec<RelPath> =
+        std::iter::successors(Some(dir.clone()), RelPath::parent).collect();
+    chain.reverse();
+    fold(chain.into_iter(), None, move |found, path| match found {
+        Some(_) => ok(found),
+        None => stat(root, &path).map_ok(|meta| match meta.map(|meta| meta.kind) {
+            Some(Kind::Directory) => None,
+            Some(Kind::File) => Some(true),
+            None => Some(false),
+        }),
+    })
+    .map_ok(|found| found == Some(true))
+}
+
 /// A removal of something that may already be gone, without syncing.
 pub(crate) fn remove_if_present<'a>(root: Root, path: RelPath) -> Fallible<'a, ()> {
     let io = Io::Remove { root, path };
