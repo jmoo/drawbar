@@ -38,6 +38,11 @@ pub struct PianoLayer {
     pub unison_level: NoneTo3,
     #[bits(59..=60)]
     pub dyn_comp: NoneTo3,
+    /// The timbre setting, as the panel's LEDs show it.
+    ///
+    /// ⚠️ What a value means depends on `piano_type`. On an Electric: 0 none, 1 Soft,
+    /// 2 Mid, 3 Bright, 4 Dyno 1, 5 Dyno 2. On a Clav: 0 none, 1 Soft, 2 Mid, 3 Dyno 2,
+    /// 4 Bright, 5 Bright and Soft, 6 Dyno 1, 7 all three.
     #[bits(62..=64)]
     pub timbre: Selector<3>,
 }
