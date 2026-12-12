@@ -15,9 +15,9 @@ use drawbar_format::fields::{ControlKind, Field, Registry, Unit};
 use drawbar_format::{Entity, Live, Program, Settings, Song};
 use drawbar_usb::ObjectClass;
 
-use crate::editors::{self, Fields, Row, PATH_WIDTH};
+use crate::editors::{self, Accepts, Declared, Fields, Row};
 use crate::slot::Target;
-use crate::ui::Ui;
+use crate::ui::{JsonArg, Ui};
 use crate::EditArgs;
 
 pub fn run(ui: &Ui, args: EditArgs, class: ObjectClass) -> Result<(), String> {
@@ -86,7 +86,13 @@ pub(crate) fn staged_bytes(
     args: &SetArgs,
 ) -> Result<Option<Vec<u8>>, String> {
     // The editor's mutable borrow ends here, before `to_bytes` reads the whole entity.
-    let staged = editors::stage(ui, args.fields, &args.set, editor_for(entity)?.as_mut())?;
+    let staged = editors::stage(
+        ui,
+        args.fields,
+        args.json.json,
+        &args.set,
+        editor_for(entity)?.as_mut(),
+    )?;
     let Some(changed) = staged else {
         return Ok(None);
     };
@@ -108,6 +114,7 @@ pub(crate) fn staged_bytes(
 /// The flags an `edit` takes wherever it is reached from: the nouns, the file verb,
 /// and the accessor-backed editors under both.
 #[derive(clap::Args)]
+#[command(mut_arg("json", |json| json.requires("fields")))]
 pub struct SetArgs {
     /// Set a field, repeatable. `--fields` lists the paths.
     #[arg(long = "set", value_name = "PATH=VALUE")]
@@ -120,6 +127,9 @@ pub struct SetArgs {
     /// List every settable field with its current value, then exit.
     #[arg(long)]
     pub fields: bool,
+
+    #[command(flatten)]
+    pub json: JsonArg,
 
     /// Write the edit here instead of over the input file.
     #[arg(short, long, value_name = "FILE")]
@@ -203,52 +213,33 @@ fn steer(entity: &mut Entity) -> String {
 pub(crate) struct Registered<'a>(pub &'a mut dyn Registry);
 
 impl Registered<'_> {
-    fn row(f: &Field) -> Row {
+    fn row(f: Field) -> Row {
         // A field too wide to enumerate lists no values: it takes its stored bits,
         // and the current bits are already in the value column.
         let accepts = match (f.spec.legal)() {
-            v if v.is_empty() => "stored bits, decimal or 0x…".to_string(),
-            v if v.len() > 12 => format!("{} .. {}", v.first().unwrap(), v.last().unwrap()),
-            v => v.join(", "),
+            v if v.is_empty() => "stored bits, decimal or 0x…".into(),
+            v => Accepts::OneOf(v),
         };
         Row {
-            path: f.path.clone(),
-            value: f.value.clone(),
+            path: f.path,
+            value: f.value,
             accepts,
+            declared: Some(Declared {
+                placement: f.spec.placement,
+                control: control(f.spec.control),
+                display: f.display,
+            }),
         }
     }
 }
 
 impl Fields for Registered<'_> {
     fn rows(&self) -> Result<Vec<Row>, String> {
-        Ok(self.0.fields().iter().map(Registered::row).collect())
+        Ok(self.0.fields().into_iter().map(Registered::row).collect())
     }
 
     fn set(&mut self, path: &str, value: &str) -> Result<(), String> {
         self.0.set_field(path, value).map_err(|e| e.to_string())
-    }
-
-    fn list(&self, ui: &Ui) -> Result<(), String> {
-        ui.out(format!(
-            "{:<PATH_WIDTH$} {:<12} {:<14} {:<28} {}",
-            "path", "bits", "control", "value", "accepts"
-        ));
-        for f in self.0.fields() {
-            let row = Registered::row(&f);
-            let value = if f.value == f.display {
-                row.value
-            } else {
-                format!("{} {}", f.value, ui.dim(&f.display))
-            };
-            ui.out(format!(
-                "{:<PATH_WIDTH$} {:<12} {:<14} {value:<28} {}",
-                row.path,
-                f.spec.placement,
-                ui.dim(control(f.spec.control)),
-                row.accepts,
-            ));
-        }
-        Ok(())
     }
 }
 
@@ -458,6 +449,7 @@ fn control(kind: ControlKind) -> String {
 pub(crate) mod tests {
     use super::*;
     use drawbar_format::formats::ne5;
+    use drawbar_format::formats::nsmp::codec::Layout;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// A wrong-format target points to the noun whose `edit` reads it, or to the file
@@ -678,6 +670,7 @@ pub(crate) mod tests {
                 set: vec!["center_panel.gain=64".into()],
                 dry_run: false,
                 fields: false,
+                json: JsonArg::default(),
                 out: Some(spelled),
                 yes: false,
             },
@@ -699,12 +692,96 @@ pub(crate) mod tests {
                 set: vec!["center_panel.gain=64".into()],
                 dry_run: false,
                 fields: false,
+                json: JsonArg::default(),
                 out: None,
                 yes: false,
             },
         };
         let err = run(&Ui::piped(), args, ObjectClass::Program).unwrap_err();
         assert!(err.contains("junk.ne5p"), "{err}");
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Listed {
+        path: String,
+        value: String,
+        accepts: Vec<String>,
+    }
+
+    fn decode(bytes: &[u8]) -> Entity {
+        drawbar_format::from_stream(&mut std::io::Cursor::new(bytes)).unwrap()
+    }
+
+    /// `--fields --json` for `bytes`, parsed back.
+    fn listed(bytes: &[u8]) -> Vec<Listed> {
+        let rows = editor(&mut decode(bytes)).unwrap().rows().unwrap();
+        let json: Vec<editors::JsonRow> = rows.iter().map(editors::JsonRow::from).collect();
+        serde_json::from_str(&serde_json::to_string(&json).unwrap()).unwrap()
+    }
+
+    /// A file of each shape `--fields` lists: registry bodies, the set list, and the
+    /// accessor-backed bodies whose values are free text.
+    fn listable() -> Vec<(String, Vec<u8>)> {
+        let mut files: Vec<(String, Vec<u8>)> = [
+            ObjectClass::Program,
+            ObjectClass::Live,
+            ObjectClass::Settings,
+            ObjectClass::SetList,
+        ]
+        .into_iter()
+        .map(|class| (class.label(), fresh(class).unwrap()))
+        .collect();
+        for layout in [Layout::V2, Layout::V3, Layout::V4] {
+            let sample = Entity::Sample(editors::tests::encoded(layout, None));
+            let bytes = drawbar_format::to_bytes(&sample).unwrap();
+            files.push((format!("{layout:?} sample"), bytes));
+        }
+        let project = editors::tests::project().render().into_bytes();
+        files.push(("project".into(), project));
+        files
+    }
+
+    #[test]
+    fn every_value_fields_json_lists_sets_back_without_changing_a_byte() {
+        for (what, original) in listable() {
+            let listed = listed(&original);
+            assert!(!listed.is_empty(), "{what} lists no fields");
+            for Listed { path, value, .. } in listed {
+                let set = format!("{path}={value}");
+                let mut entity = decode(&original);
+                let changed = editors::stage(
+                    &Ui::piped(),
+                    false,
+                    false,
+                    std::slice::from_ref(&set),
+                    editor(&mut entity).unwrap().as_mut(),
+                )
+                .unwrap_or_else(|e| panic!("{what}: --set {set}: {e}"));
+                assert_eq!(changed, Some(0), "{what}: --set {set}");
+                assert!(
+                    drawbar_format::to_bytes(&entity).unwrap() == original,
+                    "{what}: --set {set} changed the file"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fields_json_lists_a_programs_transpose_with_every_value_it_takes() {
+        let listed = listed(&fresh(ObjectClass::Program).unwrap());
+        let transpose = listed
+            .iter()
+            .find(|row| row.path == "center_panel.transpose")
+            .expect("center_panel.transpose is listed");
+        let semitones: Vec<String> = (-6..=6).map(|n: i32| n.to_string()).collect();
+        assert_eq!(transpose.accepts, semitones);
+        assert!(
+            transpose.accepts.contains(&transpose.value),
+            "{:?} is not among {:?}",
+            transpose.value,
+            transpose.accepts
+        );
     }
 
     /// The smallest container-verified stub: enough bytes to decode, nothing to edit.

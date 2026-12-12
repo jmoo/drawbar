@@ -130,7 +130,7 @@ pub fn status(ui: &Ui, source: Source, json: bool) -> Result<(), String> {
     }
 
     if json {
-        print_json(ui, &report, &classes);
+        ui.json(&status_json(&report, &classes))?;
     } else {
         print_table(ui, &report);
     }
@@ -300,23 +300,35 @@ fn print_table(ui: &Ui, report: &[Status]) {
     }
 }
 
-fn print_json(ui: &Ui, report: &[Status], classes: &drawbar_usb::Classes) {
-    ui.out("[");
-    for (i, s) in report.iter().enumerate() {
-        let comma = if i + 1 == report.len() { "" } else { "," };
-        ui.out(format!(
-            "  {{\"class\": \"{}\", \"code\": {}, \"items\": {}, \"used\": {}, \"free\": {}, \"dirty\": {}, \"available\": {}, \"capacity\": {}}}{comma}",
-            s.class.label(),
-            classes.index(s.class).expect("an inventoried class has a partition"),
-            s.count,
-            s.used,
-            s.free,
-            s.dirty,
-            s.available(),
-            s.total(),
-        ));
-    }
-    ui.out("]");
+/// One class's counters, as `device status --json` prints them.
+#[derive(serde::Serialize)]
+struct ClassJson {
+    class: String,
+    code: u32,
+    items: u32,
+    used: u32,
+    free: u32,
+    dirty: u32,
+    available: u64,
+    capacity: u64,
+}
+
+fn status_json(report: &[Status], classes: &drawbar_usb::Classes) -> Vec<ClassJson> {
+    report
+        .iter()
+        .map(|s| ClassJson {
+            class: s.class.label(),
+            code: classes
+                .index(s.class)
+                .expect("an inventoried class has a partition"),
+            items: s.count,
+            used: s.used,
+            free: s.free,
+            dirty: s.dirty,
+            available: s.available(),
+            capacity: s.total(),
+        })
+        .collect()
 }
 
 /// Turn the instrument's bare status code into something actionable.
@@ -2342,6 +2354,48 @@ fn put_intent(class: ObjectClass, what: &str, at: Location, name: &str, stamp: u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_json_keeps_its_keys_and_derives_available_and_capacity() {
+        let report = [Status {
+            class: ObjectClass::Unknown(4),
+            count: 3,
+            free: 100,
+            used: 20,
+            dirty: 7,
+            spare: 1,
+        }];
+        let text = serde_json::to_string(&status_json(&report, &Default::default())).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let [class] = parsed.as_array().unwrap().as_slice() else {
+            panic!("one class in, not one object out: {parsed}");
+        };
+        let class = class.as_object().unwrap();
+        let mut keys: Vec<&str> = class.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        let mut want = [
+            "class",
+            "code",
+            "items",
+            "used",
+            "free",
+            "dirty",
+            "available",
+            "capacity",
+        ];
+        want.sort_unstable();
+        assert_eq!(keys, want);
+        let n = |key: &str| {
+            class[key]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{key}: {class:?}"))
+        };
+        assert!(class["class"].is_string(), "{class:?}");
+        assert_eq!(n("code"), 4);
+        assert_eq!(n("items"), 3);
+        assert_eq!(n("available"), 100 + 7);
+        assert_eq!(n("capacity"), 100 + 20 + 7 + 1);
+    }
 
     /// The reply a stale session gives `device status` after an interrupted write.
     #[test]

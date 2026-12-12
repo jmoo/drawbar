@@ -11,11 +11,70 @@ use drawbar_format::Sample;
 
 use crate::ui::Ui;
 
-/// One settable field: its path, its current value, and what it takes.
+/// One settable field: its path, its current value, and what it takes. `--fields`
+/// prints these as a table or as JSON.
 pub struct Row {
     pub path: String,
     pub value: String,
-    pub accepts: String,
+    pub accepts: Accepts,
+    /// Present for a field the generated registry declares.
+    pub declared: Option<Declared>,
+}
+
+/// What `--set` takes for one field.
+pub enum Accepts {
+    /// Every value, spelled as `--set` takes it.
+    OneOf(Vec<String>),
+    /// A description, where the values cannot be listed.
+    Described(String),
+}
+
+impl From<&str> for Accepts {
+    fn from(description: &str) -> Accepts {
+        Accepts::Described(description.into())
+    }
+}
+
+impl std::fmt::Display for Accepts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Accepts::OneOf(values) => match values.as_slice() {
+                [first, .., last] if values.len() > 12 => write!(f, "{first} .. {last}"),
+                _ => f.write_str(&values.join(", ")),
+            },
+            Accepts::Described(description) => f.write_str(description),
+        }
+    }
+}
+
+/// The table columns only a registry field has.
+pub struct Declared {
+    pub placement: &'static str,
+    pub control: String,
+    /// The value as `drawbar-cli inspect` renders it.
+    pub display: String,
+}
+
+/// One row of `--fields --json`.
+#[derive(serde::Serialize)]
+pub struct JsonRow<'a> {
+    path: &'a str,
+    value: &'a str,
+    /// Empty where [`Accepts::Described`] stands in for a list.
+    accepts: &'a [String],
+}
+
+impl<'a> From<&'a Row> for JsonRow<'a> {
+    fn from(row: &'a Row) -> JsonRow<'a> {
+        JsonRow {
+            path: &row.path,
+            value: &row.value,
+            accepts: match &row.accepts {
+                Accepts::OneOf(values) => values,
+                Accepts::Described(_) => &[],
+            },
+        }
+    }
 }
 
 /// Column the values line up in, wide enough for the longest registry path.
@@ -25,22 +84,42 @@ pub const PATH_WIDTH: usize = 40;
 pub trait Fields {
     fn rows(&self) -> Result<Vec<Row>, String>;
     fn set(&mut self, path: &str, value: &str) -> Result<(), String>;
+}
 
-    /// What `--fields` prints. A body whose registry knows a field's placement
-    /// and control prints those columns too.
-    fn list(&self, ui: &Ui) -> Result<(), String> {
-        ui.out(format!(
-            "{:<PATH_WIDTH$} {:<40} {}",
-            "path", "value", "accepts"
-        ));
-        for row in self.rows()? {
-            ui.out(format!(
-                "{:<PATH_WIDTH$} {:<40} {}",
-                row.path, row.value, row.accepts
-            ));
+/// The `--fields` table, header first. Registry fields add their placement and
+/// control columns.
+pub fn table(ui: &Ui, rows: &[Row]) -> Vec<String> {
+    let header = if rows.iter().any(|row| row.declared.is_some()) {
+        format!(
+            "{:<PATH_WIDTH$} {:<12} {:<14} {:<28} {}",
+            "path", "bits", "control", "value", "accepts"
+        )
+    } else {
+        format!("{:<PATH_WIDTH$} {:<40} {}", "path", "value", "accepts")
+    };
+    let line = |row: &Row| match &row.declared {
+        Some(declared) => {
+            let value = if row.value == declared.display {
+                row.value.clone()
+            } else {
+                format!("{} {}", row.value, ui.dim(&declared.display))
+            };
+            format!(
+                "{:<PATH_WIDTH$} {:<12} {:<14} {value:<28} {}",
+                row.path,
+                declared.placement,
+                ui.dim(&declared.control),
+                row.accepts,
+            )
         }
-        Ok(())
-    }
+        None => format!(
+            "{:<PATH_WIDTH$} {:<40} {}",
+            row.path, row.value, row.accepts
+        ),
+    };
+    std::iter::once(header)
+        .chain(rows.iter().map(line))
+        .collect()
 }
 
 /// List the fields (`--fields`, returning `None`) or apply every `--set`,
@@ -51,6 +130,7 @@ pub trait Fields {
 pub fn stage(
     ui: &Ui,
     fields: bool,
+    json: bool,
     sets: &[String],
     editor: &mut dyn Fields,
 ) -> Result<Option<usize>, String> {
@@ -58,7 +138,12 @@ pub fn stage(
         if !sets.is_empty() {
             return Err("--fields lists and writes nothing; drop it to apply --set".into());
         }
-        editor.list(ui)?;
+        let rows = editor.rows()?;
+        if json {
+            ui.json(&rows.iter().map(JsonRow::from).collect::<Vec<_>>())?;
+        } else {
+            table(ui, &rows).into_iter().for_each(|line| ui.out(line));
+        }
         return Ok(None);
     }
     if sets.is_empty() {
@@ -133,7 +218,8 @@ impl Fields for SampleEditor<'_> {
             out.push(Row {
                 path: "name".into(),
                 value: sample.name().map_err(|e| e.to_string())?,
-                accepts: format!("up to {} bytes", sample.max_name_len()),
+                accepts: Accepts::Described(format!("up to {} bytes", sample.max_name_len())),
+                declared: None,
             });
         }
         if !sample.zones_are_editable() {
@@ -150,17 +236,20 @@ impl Fields for SampleEditor<'_> {
                 path: format!("zone{n}.root_key"),
                 value: note::name(zone.root_key),
                 accepts: NOTE_ACCEPTS.into(),
+                declared: None,
             });
             out.push(Row {
                 path: format!("zone{n}.top_note"),
                 value: note::name(zone.top_note),
                 accepts: NOTE_ACCEPTS.into(),
+                declared: None,
             });
             if let Some(low) = zone.low_note {
                 out.push(Row {
                     path: format!("zone{n}.low_note"),
                     value: note::name(low),
                     accepts: NOTE_ACCEPTS.into(),
+                    declared: None,
                 });
             }
         }
@@ -217,11 +306,12 @@ impl Fields for SongEditor<'_> {
                 Row {
                     path: format!("slot{}", n + 1),
                     value: format!("{}:{}", bank + 1, at + 1),
-                    accepts: format!(
+                    accepts: Accepts::Described(format!(
                         "a program slot, BANK:SLOT (1:1 .. {}:{})",
                         program::BANK_COUNT,
                         program::SLOT_COUNT
-                    ),
+                    )),
+                    declared: None,
                 }
             })
             .collect())
@@ -271,6 +361,7 @@ impl Fields for ProjectEditor<'_> {
             path: "name".into(),
             value: project.name().map_err(|e| e.to_string())?,
             accepts: "the instrument's name".into(),
+            declared: None,
         }];
         for zone in project.zones().map_err(|e| e.to_string())? {
             let id = zone.zone_id;
@@ -283,6 +374,7 @@ impl Fields for ProjectEditor<'_> {
                     path: format!("zone{id}.{field}"),
                     value: note::name(value),
                     accepts: NOTE_ACCEPTS.into(),
+                    declared: None,
                 });
             }
         }
@@ -291,6 +383,7 @@ impl Fields for ProjectEditor<'_> {
                 path: format!("file{}.path", file.id),
                 value: file.path,
                 accepts: "a path the editor resolves from the project's directory".into(),
+                declared: None,
             });
         }
 
@@ -352,6 +445,7 @@ impl Fields for ProjectEditor<'_> {
                     path: format!("stroke{id}.{field}"),
                     value,
                     accepts: accepts.into(),
+                    declared: None,
                 });
             }
         }
@@ -366,6 +460,7 @@ impl Fields for ProjectEditor<'_> {
                 path: format!("velocity.{field}"),
                 value: value.to_string(),
                 accepts: STORED.into(),
+                declared: None,
             });
         }
         Ok(out)
@@ -383,7 +478,7 @@ impl Fields for ProjectEditor<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use drawbar_format::cbin::Header;
     use drawbar_format::formats::ne5;
@@ -391,7 +486,7 @@ mod tests {
     use drawbar_format::formats::nsmp::{self, encode, section, SampleV3};
     use drawbar_format::formats::nsmpproj::NewZone;
 
-    fn project() -> Project {
+    pub(crate) fn project() -> Project {
         Project::new(
             "Marimba",
             &[
@@ -468,6 +563,44 @@ mod tests {
         })
     }
 
+    #[test]
+    fn a_registry_row_prints_bits_control_its_display_and_a_long_list_as_a_range() {
+        let row = Row {
+            path: "center_panel.gain".into(),
+            value: "0x40".into(),
+            accepts: Accepts::OneOf((0..=127).map(|n: u8| n.to_string()).collect()),
+            declared: Some(Declared {
+                placement: "8..=14",
+                control: "knob 0-10".into(),
+                display: "64".into(),
+            }),
+        };
+        assert_eq!(
+            table(&Ui::piped(), &[row]),
+            [
+                "path                                     bits         control        value                        accepts",
+                "center_panel.gain                        8..=14       knob 0-10      0x40 64                      0 .. 127",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_accessor_row_prints_path_value_and_its_description() {
+        let row = Row {
+            path: "slot1".into(),
+            value: "1:1".into(),
+            accepts: "a program slot, BANK:SLOT (1:1 .. 8:50)".into(),
+            declared: None,
+        };
+        assert_eq!(
+            table(&Ui::piped(), &[row]),
+            [
+                "path                                     value                                    accepts",
+                "slot1                                    1:1                                      a program slot, BANK:SLOT (1:1 .. 8:50)",
+            ]
+        );
+    }
+
     /// A wide sample whose `map` is too short to hold a zone table.
     fn sample_with_unreadable_map() -> Sample {
         let Sample::V3(mut body) = sample_with_key_map() else {
@@ -501,7 +634,7 @@ mod tests {
     }
 
     /// An instrument of `layout`, with its `hdr` cut to `hdr_len` bytes when given.
-    fn encoded(layout: Layout, hdr_len: Option<usize>) -> Sample {
+    pub(crate) fn encoded(layout: Layout, hdr_len: Option<usize>) -> Sample {
         let mut sample = encode::instrument(
             &[0i16; encode::MIN_FRAMES],
             &encode::Options::new("Tone").layout(layout),

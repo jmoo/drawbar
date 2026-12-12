@@ -186,9 +186,8 @@ enum DeviceAction {
         #[arg(long, value_name = "SCRIPT")]
         replay: Option<PathBuf>,
 
-        /// Emit JSON instead of a table.
-        #[arg(long)]
-        json: bool,
+        #[command(flatten)]
+        json: ui::JsonArg,
     },
 
     /// Identify the attached instrument from its USB descriptors. Read-only.
@@ -695,7 +694,7 @@ fn main() -> ExitCode {
                     Some(path) => device::Source::Replay(path),
                     None => device::Source::Usb,
                 };
-                device::status(&ui, source, json)
+                device::status(&ui, source, json.json)
             }
             DeviceAction::Info => device::info(&ui),
             DeviceAction::Recover => device::recover(&ui),
@@ -896,6 +895,50 @@ mod tests {
             let has = verbs(noun);
             let missing: Vec<_> = slot.iter().filter(|verb| !has.contains(verb)).collect();
             assert!(missing.is_empty(), "drawbar-cli {noun} lacks {missing:?}");
+        }
+    }
+
+    fn parses(args: &[&str]) -> Result<(), clap::error::ErrorKind> {
+        let argv = std::iter::once("drawbar-cli").chain(args.iter().copied());
+        Cli::try_parse_from(argv).map(drop).map_err(|e| e.kind())
+    }
+
+    #[test]
+    fn json_is_taken_by_field_listings_and_device_status() {
+        for args in [
+            &["program", "edit", "--fields", "--json"][..],
+            &["settings", "edit", "--fields", "--json"],
+            &["setlist", "edit", "--fields", "--json"],
+            &["live", "edit", "--fields", "--json"],
+            &["sample", "edit", "x.nsmp", "--fields", "--json"],
+            &["edit", "x.ne5p", "--fields", "--json"],
+            &["device", "status", "--json"],
+        ] {
+            assert_eq!(parses(args), Ok(()), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn json_is_refused_where_it_would_change_nothing() {
+        use clap::error::ErrorKind;
+
+        assert_eq!(
+            parses(&["inspect", "x.ne5p", "--json"]),
+            Err(ErrorKind::UnknownArgument)
+        );
+        assert_eq!(
+            parses(&["piano", "edit", "x.npno", "--json"]),
+            Err(ErrorKind::UnknownArgument)
+        );
+        for args in [
+            &["program", "edit", "x.ne5p", "--json"][..],
+            &["edit", "x.ne5p", "--set", "name=X", "--json"],
+        ] {
+            assert_eq!(
+                parses(args),
+                Err(ErrorKind::MissingRequiredArgument),
+                "{args:?}"
+            );
         }
     }
 
