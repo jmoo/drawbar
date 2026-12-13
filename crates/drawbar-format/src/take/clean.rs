@@ -77,6 +77,12 @@ impl Noise {
         Noise { rate, hum, hiss }
     }
 
+    /// Whether any hum or hiss was found. Where none was, a stroke is cleaned of
+    /// nothing: it comes through as recorded, not high-passed under its note.
+    pub fn found(&self) -> bool {
+        self.hum.is_some() || self.hiss.is_some()
+    }
+
     /// `frames` frames of `take`, `channels` interleaved, from frame `start`, cleaned as
     /// a stroke of fundamental `f0` Hz.
     pub fn stroke(
@@ -123,6 +129,10 @@ impl Noise {
         skip: usize,
         f0: f64,
     ) -> Vec<Vec<f64>> {
+        // Nothing found: the stroke is as recorded, with nothing filtered from under it.
+        if !self.found() {
+            return (channels.into_iter()).map(|x| x[skip..].to_vec()).collect();
+        }
         let at = from as f64 / f64::from(self.rate);
         let highpass = crate::take::filter::highpass(4, 0.7 * f0, self.rate);
         let channels: Vec<Vec<f64>> = channels
@@ -353,7 +363,8 @@ mod tests {
     }
 
     /// A one-note file held to its end has no rest to read its noise on: none is found,
-    /// and cleaning leaves each partial of its note as it was.
+    /// and cleaning leaves it exactly as it was, its fundamental and what lies under it
+    /// too.
     #[test]
     fn a_one_note_file_with_no_rest_comes_through_cleaning_unchanged() {
         let rate = 35_002;
@@ -383,10 +394,15 @@ mod tests {
             }
             20.0 * (re.hypot(im) / (to - from) as f64).log10()
         };
-        for k in 2..=6 {
+        for k in 1..=6 {
             let lost = level(&x, k) - level(&cleaned, k);
             assert!(lost.abs() < 0.5, "partial {k} lost {lost:.1} dB");
         }
+        assert_eq!(cleaned, x, "nothing filtered");
+        assert_eq!(
+            noise.stroke_mono(&x, rate as usize, 100, f0),
+            x[rate as usize..][..100]
+        );
     }
 
     /// Where the note stands over the hiss nothing changes; once it has died, the hiss
