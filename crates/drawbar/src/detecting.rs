@@ -43,8 +43,14 @@ const QUIETEST: u8 = 100;
 enum Step {
     /// On its own as one note, for the hit it strikes, before the set places it.
     OneNote,
-    /// As the `layer`th of the `of` layers of `note`, where the set placed it.
-    Layer { note: u8, layer: usize, of: usize },
+    /// As the `layer`th of the `of` layers of `note`, where the set placed it, at the
+    /// layer `value` its name states, if it states one.
+    Layer {
+        note: u8,
+        layer: usize,
+        of: usize,
+        value: Option<u8>,
+    },
     /// On its own, for its level, before a set of layers places it.
     Measure,
     /// As the `layer`th of the `of` takes of a set of layers, each playing every note.
@@ -61,7 +67,9 @@ impl Step {
     fn options(self, base: &PlanOptions) -> PlanOptions {
         match self {
             Step::OneNote => set::one_note(base),
-            Step::Layer { note, layer, of } => {
+            Step::Layer {
+                note, layer, of, ..
+            } => {
                 let placed = Placed::Layer { note, layer, of };
                 set::as_layer(base, Some(&placed)).unwrap_or_else(|| set::one_note(base))
             }
@@ -323,7 +331,11 @@ impl Work for DetectEach {
                 options.min_snr_db = 0.0;
             }
             let plan = plan::plan(&plan::mono(&audio), audio.rate, &options);
-            Ok(Each::of(&plan, *step))
+            let value = match step {
+                Step::Layer { value, .. } => *value,
+                _ => None,
+            };
+            Ok(Each::of(&set::valued(plan, value), *step))
         })
     }
 }
@@ -543,7 +555,8 @@ impl Detecting {
     }
 
     /// Of one note per WAV: place each WAV by the hit it strikes, its pitch alone, and a
-    /// marked WAV as the note it marks.
+    /// marked WAV as the note it marks; or, where every WAV's name states its stroke, by
+    /// the names.
     fn place_notes(&mut self) -> Result<(), String> {
         let struck = (0..self.wavs.len())
             .map(|wav| match self.steps[wav] {
@@ -559,7 +572,13 @@ impl Detecting {
             })
             .collect();
         let base = base(self.shape, self.min_snr_db);
-        self.placed = set::place_notes(struck, &[], &pinned, &base);
+        // Only stroke names place the set here: Detect reads no other name.
+        let mut names: Vec<&str> = self.wavs.iter().map(|wav| wav.name.as_str()).collect();
+        if set::named_strokes(&names).is_none() {
+            names.clear();
+        }
+        self.placed = set::place_notes(struck, &names, &pinned, &base);
+        let values = set::named_values(&names);
         self.places = (self.placed.iter())
             .map(|placed| match placed {
                 Some(Placed::Layer { layer, .. }) => Some(*layer),
@@ -567,11 +586,13 @@ impl Detecting {
             })
             .collect();
         self.steps = (self.placed.iter().zip(&self.wavs))
-            .map(|(placed, wav)| match placed {
+            .zip(values.into_iter().chain(std::iter::repeat(None)))
+            .map(|((placed, wav), value)| match placed {
                 Some(Placed::Layer { note, layer, of }) if !wav.marked => Some(Step::Layer {
                     note: *note,
                     layer: *layer,
                     of: *of,
+                    value,
                 }),
                 _ => None,
             })
@@ -681,6 +702,9 @@ impl Detecting {
         // Each note's layers, by place where they have one: the marked ones' tags, and
         // the new ones' WAVs.
         let mut by_note: BTreeMap<u8, Vec<Slot>> = BTreeMap::new();
+        // A new layer whose name states its value keeps it, as a marked one does.
+        let names: Vec<&str> = self.wavs.iter().map(|wav| wav.name.as_str()).collect();
+        let stated = set::named_values(&names);
         for (wav, each) in self.wavs.iter().enumerate() {
             let place = self.places[wav];
             match (&marks[wav], each.marked, place) {
@@ -694,8 +718,9 @@ impl Detecting {
                 }
                 (Some(found), false, Some(_)) => {
                     let notes: BTreeSet<u8> = strokes(found).map(|(root, _, _)| root).collect();
+                    let tag = stated[wav].map(LayerTag::Value);
                     for note in notes {
-                        by_note.entry(note).or_default().push((place, wav, None));
+                        by_note.entry(note).or_default().push((place, wav, tag));
                     }
                 }
                 _ => {}
@@ -805,8 +830,14 @@ mod tests {
             ("Low.wav", take(&[(48, -6.0), (48, -24.0)])),
             ("High.wav", take(&[(60, -6.0), (60, -24.0)])),
         ]);
+        let strokes = named(&[
+            ("048-b0-v00.wav", take(&[(48, -20.0)])),
+            ("048-b0-v40.wav", take(&[(48, -6.0)])),
+            ("050-b0-l00.wav", take(&[(50, -8.0)])),
+        ]);
         for (files, shape) in [
             (&per_note, Shape::PerNote),
+            (&strokes, Shape::PerNote),
             (&per_layer, Shape::PerLayer),
             (&per_range, Shape::PerRange),
         ] {
@@ -831,6 +862,45 @@ mod tests {
             .into_iter()
             .map(|region| region.label)
             .collect()
+    }
+
+    /// WAVs named as strokes are placed by their names, not their levels, and a value a
+    /// name states is the value its marks carry, beside a marked layer too.
+    #[test]
+    fn wavs_named_as_strokes_are_detected_as_their_names_say() {
+        let files = named(&[
+            ("J-048-b0-v85.wav", take(&[(48, -6.0)])),
+            ("J-048-b0-v00.wav", take(&[(48, -24.0)])),
+            ("J-048-b0-v30.wav", take(&[(48, -12.0)])),
+        ]);
+        let (found, _) = run(
+            Detecting::start(wavs(&files), Shape::PerNote, plan::MIN_SNR_DB),
+            &files,
+        );
+        let marks = found.unwrap().set.marks;
+        let attack = |at: usize| labels(marks[at].as_deref())[0].clone();
+        assert_eq!(
+            [attack(0), attack(1), attack(2)],
+            ["048-b0-v85", "048-b0-v00", "048-b0-v30"]
+        );
+
+        let mut wavs = wavs(&files);
+        wavs[1].marked = true;
+        wavs[1].held = vec![(48, LayerTag::Value(0))];
+        let (found, _) = run(
+            Detecting::start(wavs, Shape::PerNote, plan::MIN_SNR_DB),
+            &files,
+        );
+        let found = found.unwrap();
+        let marks = found.set.marks;
+        assert!(marks[1].is_none(), "the marked is left be");
+        assert!(
+            found.relabels.iter().all(Vec::is_empty),
+            "{:?}",
+            found.relabels
+        );
+        assert_eq!(labels(marks[0].as_deref())[0], "048-b0-v85");
+        assert_eq!(labels(marks[2].as_deref())[0], "048-b0-v30");
     }
 
     /// A marked WAV is left as it is and stands as its note's layer: a WAV of that note
