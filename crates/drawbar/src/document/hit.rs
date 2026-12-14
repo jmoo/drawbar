@@ -126,7 +126,15 @@ impl Cuts {
                     cuts.label = mark.label.clone();
                     cuts.attack = span;
                 }
-                Part::Release if cuts.release.is_none() => cuts.release = span,
+                Part::Release if cuts.release.is_none() => {
+                    // A key-off with no attack beside it, in a WAV of its own, is named
+                    // by itself: its cuts and Delete name it so.
+                    if cuts.attack.is_none() {
+                        cuts.name = mark.text.clone();
+                        cuts.label = mark.label.clone();
+                    }
+                    cuts.release = span;
+                }
                 Part::Fade if cuts.fade.is_none() => cuts.fade = span,
                 _ => {}
             }

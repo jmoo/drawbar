@@ -1036,4 +1036,34 @@ fn a_wav_marking_nothing_is_added_whole_as_a_key_off() {
         sets,
         [(format!("{ADDED}077-b2-v00"), span_value(&(0..frames)))]
     );
+    assert_eq!(
+        (view.picked, view.place),
+        (Some((77, Value(0))), None),
+        "picked, so its lane shows it at once"
+    );
+
+    // Added, it is picked by itself, deleted, and its cuts drag.
+    let blank = wav::with_marks(&bytes, &wav::Marks::default()).unwrap();
+    let (added, _) = apply(&blank, &blank, &sets).unwrap();
+    let marks = wav::read_marks(&added).unwrap();
+    let marked = take::Marked::from_marks(&marks);
+    let cuts = hit::Cuts::of(&marked, (77, Value(0)));
+    assert_eq!(cuts.label, "077-b2-v00");
+    assert_eq!(cuts.release, Some(0..frames));
+    let mut sets = Sets::new();
+    pieces(
+        hit::Wanted::Delete(hit::Piece::Release),
+        &audio,
+        &marked,
+        None,
+        false,
+        None,
+        &mut view,
+        &mut sets,
+    );
+    let (deleted, _) = apply(&added, &added, &sets).unwrap();
+    assert!(wav::read_marks(&deleted).unwrap().regions.is_empty());
+    assert_eq!(view.picked, None);
+    let dragged = hit::moved(&marks, (77, Value(0)), hit::Cut::ReleaseStart, 500, frames);
+    assert_eq!(dragged.unwrap().regions[0].start, 500, "{sets:?}");
 }

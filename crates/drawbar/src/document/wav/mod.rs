@@ -1319,6 +1319,8 @@ fn pieces(
             format!("{ADDED}{}", adding::release_label(keyoff)),
             span_value(&(0..frames)),
         ));
+        // Picked, as an added hit is, so its lane shows it at once.
+        (view.picked, view.place) = (Some(keyoff), None);
         return;
     }
     if let (Wanted::Add(Piece::Hit), Some(place)) = (wanted, view.place) {
@@ -1337,8 +1339,15 @@ fn pieces(
         return;
     };
     let cuts = hit::Cuts::of(marked, hit);
-    let Some(attack) = cuts.attack.clone() else {
-        return;
+    // A key-off alone in its WAV has no attack, and is only deleted.
+    let attack = match (cuts.attack.clone(), wanted) {
+        (Some(attack), _) => attack,
+        (None, Wanted::Delete(Piece::Release)) if cuts.release.is_some() => {
+            sets.push((format!("{DELETED}{}/release", cuts.label), String::new()));
+            view.picked = None;
+            return;
+        }
+        (None, _) => return,
     };
     match wanted {
         Wanted::Add(Piece::Release) => {
