@@ -974,3 +974,66 @@ fn a_hit_takes_its_notes_nearest_release() {
         Some(((60, Value(20)), 2))
     );
 }
+
+/// Where none is picked, Add ▸ Release marks a WAV that marks nothing as a key-off over
+/// the whole of it: of the note and layer its name states as one, or the note it names
+/// at the loudest layer, named as the session's hits are. A WAV marking a stroke, or
+/// naming no note, says why it cannot.
+#[test]
+fn a_wav_marking_nothing_is_added_whole_as_a_key_off() {
+    use encode::LayerTag::{Index, Value};
+    let empty: Result<take::Marked, String> = Ok(take::Marked {
+        regions: Vec::new(),
+        loops: Vec::new(),
+    });
+    let taken_l = [((60, Index(1)), "a.wav".to_string())];
+    assert_eq!(
+        whole_keyoff("Toy-077-b2-v00.wav", &empty, &[]),
+        Ok((77, Value(0)))
+    );
+    assert_eq!(
+        whole_keyoff("Toy-077-b2-l01.wav", &empty, &[]),
+        Ok((77, Index(1)))
+    );
+    assert_eq!(
+        whole_keyoff("Toy-077-b0-v00.wav", &empty, &[]),
+        Ok((77, Value(0)))
+    );
+    assert_eq!(
+        whole_keyoff("keyoff-G4.wav", &empty, &taken_l),
+        Ok((67, Index(0)))
+    );
+    assert_eq!(
+        whole_keyoff("keyoff.wav", &empty, &[]),
+        Err(hit::KEYOFF_UNNAMED)
+    );
+    let bytes = marked_take(&[0.9]);
+    let marked = Ok(take::Marked::from_marks(&wav::read_marks(&bytes).unwrap()));
+    assert_eq!(
+        whole_keyoff("077-b2-v00.wav", &marked, &[]),
+        Err(hit::KEYOFF_MARKED)
+    );
+
+    let audio = wav::read(&bytes).unwrap();
+    let frames = (audio.samples.len() / usize::from(audio.channels)) as u32;
+    let mut view = take::View::default();
+    view.place = Some(100);
+    let mut sets = Sets::new();
+    pieces(
+        hit::Wanted::Add(hit::Piece::Release),
+        &audio,
+        &take::Marked {
+            regions: Vec::new(),
+            loops: Vec::new(),
+        },
+        None,
+        false,
+        Some((77, Value(0))),
+        &mut view,
+        &mut sets,
+    );
+    assert_eq!(
+        sets,
+        [(format!("{ADDED}077-b2-v00"), span_value(&(0..frames)))]
+    );
+}

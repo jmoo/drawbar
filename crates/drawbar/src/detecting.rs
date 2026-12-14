@@ -426,6 +426,10 @@ impl Detecting {
         let count = wavs.len();
         let steps = (wavs.iter())
             .map(|wav| match (shape, wav.marked) {
+                // A WAV named as a key-off is that key-off, the whole file.
+                (Shape::PerNote, false) if set::named_release(&wav.name).is_some() => {
+                    Some(Step::Named)
+                }
                 (Shape::PerNote, false) => Some(Step::OneNote),
                 (Shape::PerNote, true) => (!wav.held.is_empty()).then_some(Step::OneNote),
                 (Shape::PerLayer, false) => Some(Step::Measure),
@@ -901,6 +905,25 @@ mod tests {
         );
         assert_eq!(labels(marks[0].as_deref())[0], "048-b0-v85");
         assert_eq!(labels(marks[2].as_deref())[0], "048-b0-v30");
+    }
+
+    /// Detect over one note per WAV takes a WAV named as a key-off as that key-off over
+    /// the whole file, as the dialog does, and places the rest by their names.
+    #[test]
+    fn a_wav_named_as_a_key_off_is_detected_as_that_key_off() {
+        let files = named(&[
+            ("Toy-055-b0-v00.wav", take(&[(55, -24.0)])),
+            ("Toy-055-b0-v40.wav", take(&[(55, -6.0)])),
+            ("Toy-055-b2-v00.wav", take(&[(55, -12.0)])),
+        ]);
+        let (found, _) = run(
+            Detecting::start(wavs(&files), Shape::PerNote, plan::MIN_SNR_DB),
+            &files,
+        );
+        let marks = found.unwrap().set.marks;
+        assert_eq!(labels(marks[2].as_deref()), ["055-b2-v00"]);
+        assert_eq!(labels(marks[0].as_deref())[0], "055-b0-v00");
+        assert_eq!(labels(marks[1].as_deref())[0], "055-b0-v40");
     }
 
     /// A marked WAV is left as it is and stands as its note's layer: a WAV of that note

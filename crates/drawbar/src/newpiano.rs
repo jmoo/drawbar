@@ -1338,8 +1338,15 @@ fn one_each(
             &set::one_note(&options),
         )))
     });
+    // A WAV named as a key-off is that key-off, the whole file: no layer of its note.
+    let keyoff: Vec<bool> = (files.iter())
+        .map(|(path, _)| set::named_release(path).is_some())
+        .collect();
     let struck: Vec<Option<Hit>> = (known.iter().enumerate())
-        .map(|(at, known)| known.as_ref().ok()?.struck(pin(at).is_some()))
+        .map(|(at, known)| match keyoff[at] {
+            true => None,
+            false => known.as_ref().ok()?.struck(pin(at).is_some()),
+        })
         .collect();
     let notes: Vec<Option<u8>> = (proposed(files).into_iter().enumerate())
         .map(|(at, named)| pin(at).or(named))
@@ -1376,9 +1383,16 @@ fn one_each(
             (Err(_), _) => {}
         }
     }
-    let rows = (known.iter().zip(&placed).zip(&struck))
-        .map(|((known, placed), struck)| match (known, placed) {
+    let rows = (known
+        .iter()
+        .zip(&placed)
+        .zip(&struck)
+        .zip(files)
+        .zip(&keyoff))
+    .map(
+        |((((known, placed), struck), (path, bytes)), keyoff)| match (known, placed) {
             (Err(why), _) => unread(why),
+            (Ok(_), _) if *keyoff => Row::good(stroke_row(path, bytes)),
             (Ok(_), Some(placed)) => placed_row(placed, struck.as_ref(), files),
             (Ok(known), None) => match known.quiet {
                 Some(over_db) => Row {
@@ -1387,10 +1401,14 @@ fn one_each(
                 },
                 None => Row::good(format!("no note found: {UNMARKED}")),
             },
+        },
+    )
+    .collect();
+    let marks: Vec<Option<String>> = (known.iter().zip(files).zip(&keyoff))
+        .map(|((known, (path, bytes)), keyoff)| match keyoff {
+            true => named_whole(path, bytes),
+            false => known.as_ref().ok()?.layer.as_ref()?.marks.clone(),
         })
-        .collect();
-    let marks: Vec<Option<String>> = (known.iter())
-        .map(|known| known.as_ref().ok()?.layer.as_ref()?.marks.clone())
         .collect();
     let notes = (known.iter().zip(&marks).zip(files))
         .map(|((known, marks), (path, _))| match marks {
@@ -1932,6 +1950,45 @@ pub(crate) mod tests {
         let softer = drawbar_format::take::layers::v6_values(2)[1];
         assert_eq!(labels[3], format!("055-b0-v{softer:02}"));
         assert_eq!(labels[4], "055-b0-v00");
+    }
+
+    /// A WAV named as a key-off, chosen as one note per WAV, is that key-off over the
+    /// whole file: never searched for a hit, nor a layer of its note, and the WAVs named
+    /// as attacks are still placed by their names.
+    #[test]
+    fn a_wav_named_as_a_key_off_is_that_key_off_as_one_note_each() {
+        let files = picked(&[
+            ("Toy-055-b0-v00.wav", take(&[(55, -24.0)])),
+            ("Toy-055-b0-v40.wav", take(&[(55, -6.0)])),
+            ("Toy-055-b2-v00.wav", take(&[(55, -12.0)])),
+        ]);
+        let found = super::found(
+            &files,
+            Some(Have::PerNote),
+            &[],
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        );
+        assert_eq!(
+            said(&found),
+            [
+                "G3, layer 1 of 2",
+                "G3, layer 2 of 2",
+                "G3 release, layer value 0"
+            ]
+        );
+        let regions = |at: usize| {
+            let value = found.marks[at].as_deref().unwrap();
+            crate::document::wav::detected_marks(value).unwrap().regions
+        };
+        let keyoff = regions(2);
+        assert_eq!(keyoff.len(), 1);
+        assert_eq!(keyoff[0].label, "055-b2-v00");
+        assert_eq!(keyoff[0].start, 0);
+        let frames = wav::layout(&files[2].1).unwrap().frames();
+        assert_eq!(u64::from(keyoff[0].frames), frames as u64, "the whole file");
+        assert!(regions(0).iter().any(|r| r.label == "055-b0-v00"));
+        assert!(regions(1).iter().any(|r| r.label == "055-b0-v40"));
     }
 
     /// A WAV set to another note in the dialog is placed as that note, and its row says

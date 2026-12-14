@@ -493,6 +493,8 @@ pub struct State {
     /// session's recordings each by the note found in it or its name states, which
     /// a hit added there is named after when its own pitch is not read.
     pub(crate) found_notes: Vec<(std::ops::Range<u32>, u8)>,
+    /// The WAV's file name, which gives the note of a key-off that is the whole WAV.
+    name: String,
 }
 
 /// The notes of the original, each by its quietest and loudest integer sample, so the
@@ -758,6 +760,7 @@ impl State {
             audition: audition::Audition::default(),
             detect: Detect::default(),
             found_notes: Vec::new(),
+            name: entity.name.clone(),
         }
     }
 
@@ -1181,6 +1184,7 @@ pub fn ui(
                 take::ui(ui, &heard, &mut read.drawn, marked, &mut state.view, &[]);
                 ui.add_space(10.0);
             }
+            let keyoff = whole_keyoff(&state.name, marked, &state.taken);
             let (dropped, wanted) = hit::ui(
                 ui,
                 audio,
@@ -1191,6 +1195,7 @@ pub fn ui(
                 place,
                 &mut state.close,
                 &state.taken,
+                keyoff,
             );
             if wanted.is_some() {
                 state.before_edit = Some((state.view.clone(), state.close.clone()));
@@ -1212,7 +1217,17 @@ pub fn ui(
                     })
                     .map(|(_, note)| *note);
                 let one_note = state.detect.one_note;
-                pieces(wanted, audio, held, note, one_note, &mut state.view, sets);
+                let keyoff = whole_keyoff(&state.name, &read.marked, &state.taken).ok();
+                pieces(
+                    wanted,
+                    audio,
+                    held,
+                    note,
+                    one_note,
+                    keyoff,
+                    &mut state.view,
+                    sets,
+                );
             }
             if let (Some((cut, frame)), Some(hit), Ok(held)) = (dropped, picked, &read.marked) {
                 let cuts = hit::Cuts::of(held, hit);
@@ -1256,19 +1271,56 @@ pub fn ui(
     (audition, asked)
 }
 
+/// The key-off a WAV named `name`, marking `marked`, is as a whole: the note and layer
+/// its name states as a key-off (`077-b2-v00`), or the note it names at the loudest
+/// layer, by value or index as the session's other hits, `taken`, are named. Why it can
+/// be none where the take marks any stroke, or the name states no note.
+fn whole_keyoff(
+    name: &str,
+    marked: &Result<take::Marked, String>,
+    taken: &[(take::Hit, String)],
+) -> Result<take::Hit, &'static str> {
+    if marked
+        .as_ref()
+        .map_or(true, |marked| !marked.regions.is_empty())
+    {
+        return Err(hit::KEYOFF_MARKED);
+    }
+    if let Some(named) = drawbar_format::take::set::named_release(name) {
+        return Ok(named);
+    }
+    let note = drawbar_format::take::folder::named_note(name).ok_or(hit::KEYOFF_UNNAMED)?;
+    let layer = match taken.first() {
+        Some(((_, encode::LayerTag::Index(_)), _)) => encode::LayerTag::Index(0),
+        _ => encode::LayerTag::Value(0),
+    };
+    Ok((note, layer))
+}
+
 /// The sets that do what the close lane's menus asked of the picked hit, or of the
 /// place clicked: a hit added there is picked, and a hit deleted leaves its place. A hit
-/// added in a recording of `one_note` finds its key-up as Detect does in one.
+/// added in a recording of `one_note` finds its key-up as Detect does in one. Where none
+/// is picked, Add ▸ Release marks the whole take as `keyoff`.
+#[allow(clippy::too_many_arguments)]
 fn pieces(
     wanted: hit::Wanted,
     audio: &Audio,
     marked: &take::Marked,
     note: Option<u8>,
     one_note: bool,
+    keyoff: Option<take::Hit>,
     view: &mut take::View,
     sets: &mut Sets,
 ) {
     use hit::{Piece, Wanted};
+    if let (Wanted::Add(Piece::Release), None, Some(keyoff)) = (wanted, view.picked, keyoff) {
+        let frames = (audio.samples.len() / usize::from(audio.channels.max(1))) as u32;
+        sets.push((
+            format!("{ADDED}{}", adding::release_label(keyoff)),
+            span_value(&(0..frames)),
+        ));
+        return;
+    }
     if let (Wanted::Add(Piece::Hit), Some(place)) = (wanted, view.place) {
         let added = adding::hit_named(audio, marked, place, note, one_note);
         sets.push((format!("{ADDED}{}", added.label), span_value(&added.attack)));
