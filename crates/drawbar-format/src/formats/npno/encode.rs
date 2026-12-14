@@ -1078,7 +1078,11 @@ fn layer_trim(bank: Bank, layer: u8) -> i16 {
 
 /// How far under their roots' loudest attack strokes the median of the [`Version::V6`]
 /// releases whose balance with their attack is not known is trimmed, in decibels. Chosen
-/// by ear on an Electro 7; not confirmed on other instruments. On an Electro 5, two such
+/// by ear on an Electro 7 with a toy piano's key-offs: at 10.5 they were hard to hear, at
+/// 0.5 too loud on short notes, at 5.5 right [user, 2026-12-14]. The keyboard plays a
+/// key-off at its trim only on a short note: its level follows the note's at key-up, so a
+/// long-held note's key-off is hardly heard (heard on an Electro 7, not measured). Not
+/// confirmed on other instruments. On an Electro 5, two such
 /// releases recorded 10 and 20 dB under their attacks, so trimmed to sit 5.5 and 15.5 dB
 /// under, played 9.0 and 18.8 dB under the attack at key-up: about 3.4 dB further under
 /// than their trims set. Confirmed on hardware (Electro 5). On an Electro 5 a release
@@ -1086,18 +1090,21 @@ fn layer_trim(bank: Bank, layer: u8) -> i16 {
 /// hardware. Vendor 6.x libraries, whose release audio is as loud as their attacks',
 /// trim their releases about 9 dB over their attacks instead. Inferred from specimens;
 /// not confirmed on hardware.
-pub const RELEASE_UNDER_ATTACK: f64 = 10.5;
+pub const RELEASE_UNDER_ATTACK: f64 = 5.5;
 
 /// The most a release stroke's [`release_under`] lifts it over its recorded level, in
 /// decibels. Leveled all to one peak, quiet key-offs were lifted 25 to 40 dB and their
-/// noise came up with them. Confirmed on hardware.
-const RELEASE_LIFT: f64 = 12.0;
+/// noise came up with them. Confirmed on hardware. At 12, a Wurlitzer's key-offs recorded
+/// a median 41 dB under their notes played 29 dB under and were hardly heard, since the
+/// keyboard plays them under the note's level at key-up as well; 24 lifts that median to
+/// 17 dB under. Under test by ear [user, 2026-12-14].
+const RELEASE_LIFT: f64 = 24.0;
 
 /// How near its attack [`release_under`] lifts a release stroke, in decibels under it.
 const RELEASE_NEAREST: f64 = 14.0;
 
 /// How far under its own attack a release recorded `recorded` decibels under it plays:
-/// lifted toward 14 dB under it by at most 12 dB. One recorded nearer than 14 dB keeps
+/// lifted toward 14 dB under it by at most 24 dB. One recorded nearer than 14 dB keeps
 /// its level. Scaled with their attack alone, key-offs sat 35 to 57 dB
 /// down and could not be heard; up to about 49 dB under played fine. Confirmed on
 /// hardware.
@@ -2375,7 +2382,7 @@ mod tests {
                 (60, 0, 30, 0),
                 (60, 50, 24, 25),
                 (60, 100, 18, 75),
-                (60, 0, 135, 0),
+                (60, 0, 85, 0),
                 (72, 50, 30, 25),
             ]
         );
@@ -2418,15 +2425,15 @@ mod tests {
 
     /// A 6.x library from rules trims each stroke against its root's loudest layer, so a
     /// layer recorded 12 dB softer is boosted by 12 dB and plays at the loudest's level,
-    /// and a release is trimmed 10.5 dB under it. A harpsichord lifts no layer above that.
+    /// and a release is trimmed 5.5 dB under it. A harpsichord lifts no layer above that.
     /// A 5.x library keeps trimming by layer value.
     #[test]
     fn a_6_x_rule_build_levels_each_stroke_against_its_roots_loudest_layer() {
         let recordings = twelve_decibels_apart();
         assert_eq!(
             trims_at(Version::V6, Kind::Harpsichord, 0, &recordings),
-            [30, -90, 15],
-            "3 dB on the loudest, 3 − 12 on the soft layer, 3 + 10.5 − 12 on the release"
+            [30, -90, -35],
+            "3 dB on the loudest, 3 − 12 on the soft layer, 3 + 5.5 − 12 on the release"
         );
         assert_eq!(
             trims_at(Version::V5, Kind::Harpsichord, 0, &recordings),
@@ -2446,7 +2453,7 @@ mod tests {
                 DEFAULT_GAIN,
                 &twelve_decibels_apart()
             ),
-            [62, -58, 47]
+            [62, -58, -3]
         );
     }
 
@@ -2506,24 +2513,25 @@ mod tests {
     }
 
     /// One release far from the others does not move their trim. Four 20 dB under their
-    /// attacks and one 60 dB under share 3 + 10.5 − 20 = −6.5 dB, the median's; nine 18 dB
-    /// under and one at its attack's level share 3 + 10.5 − 18 = −4.5 dB.
+    /// attacks and one 60 dB under share the median's, 3 + 5.5 − 20 = −11.5 dB, at the
+    /// most boost there is, −10.8 dB; nine 18 dB under and one at its attack's level share
+    /// 3 + 5.5 − 18 = −9.5 dB.
     #[test]
     fn an_outlying_release_does_not_move_the_shared_trim() {
         let quiet: Vec<Recording> = [(60, 20.0), (62, 20.0), (64, 20.0), (65, 20.0), (67, 60.0)]
             .into_iter()
             .flat_map(|(root, under)| under_its_attack(root, under))
             .collect();
-        assert_eq!(release_trims(&quiet), [-65; 5], "a near-silent one");
+        assert_eq!(release_trims(&quiet), [-108; 5], "a near-silent one");
         let loud: Vec<Recording> = (60..70)
             .flat_map(|root| under_its_attack(root, if root == 69 { 0.0 } else { 18.0 }))
             .collect();
-        assert_eq!(release_trims(&loud), [-45; 10], "one as loud as its attack");
+        assert_eq!(release_trims(&loud), [-95; 10], "one as loud as its attack");
     }
 
     /// A release pitched to a root beyond the take counts once, as its recording: 30, 10
     /// and 10 dB under their attacks, with the 30 dB one pitched an octave down too, set
-    /// the trim at 3 + 10.5 − 10 = 3.5 dB.
+    /// the trim at 3 + 5.5 − 10 = −1.5 dB.
     #[test]
     fn a_pitched_release_counts_once_toward_the_shared_trim() {
         let mut recordings: Vec<Recording> = [(60, 30.0), (62, 10.0), (64, 10.0)]
@@ -2534,23 +2542,25 @@ mod tests {
             shift: -12,
             ..recording
         }));
-        assert_eq!(release_trims(&recordings), [35; 4]);
+        assert_eq!(release_trims(&recordings), [-15; 4]);
     }
 
     /// A library whose only such release is pitched still sets the trim from it: 20 dB
-    /// under its attack, it is trimmed 3 + 10.5 − 20 = −6.5 dB.
+    /// under its attack, it is trimmed 3 + 5.5 − 20 = −11.5 dB, at the most boost there
+    /// is, −10.8 dB.
     #[test]
     fn a_pitched_release_alone_sets_the_shared_trim() {
         let recordings = under_its_attack(60, 20.0).map(|recording| Recording {
             shift: -1,
             ..recording
         });
-        assert_eq!(release_trims(&recordings), [-65]);
+        assert_eq!(release_trims(&recordings), [-108]);
     }
 
     /// Releases in files of their own keep the levels they were recorded at against each
     /// other: recorded 10 and 30 dB under equal attacks trimmed 3 dB, they share one trim,
-    /// −6.5 dB, so they play 0.5 and 20.5 dB under their attacks, 10.5 dB on average.
+    /// 3 + 5.5 − 20 = −11.5 dB, held at the most boost there is, −10.8 dB, so they play
+    /// 2.2 and 22.2 dB under their attacks.
     #[test]
     fn directory_releases_share_one_trim_over_their_recorded_levels() {
         let recordings = [
@@ -2561,8 +2571,8 @@ mod tests {
         ];
         assert_eq!(
             trims_at(Version::V6, Kind::Harpsichord, 0, &recordings),
-            [30, -65, 30, -65],
-            "3 dB on each attack, 3 + 10.5 − 20 on both releases"
+            [30, -108, 30, -108],
+            "3 dB on each attack, 3 + 5.5 − 20 on both releases, held at the most boost"
         );
     }
 
@@ -2588,13 +2598,14 @@ mod tests {
     }
 
     /// A release that states how far under its attack it was recorded plays at that
-    /// balance with its attack, lifted toward 14 dB under it by at most 12 dB: recorded
-    /// 10 dB under, it stays there; 20 dB under, it plays 14 under; 32 under, 20 under.
+    /// balance with its attack, lifted toward 14 dB under it by at most 24 dB: recorded
+    /// 10 dB under, it stays there; 20 dB under, it plays 14 under; 32 under, 14 under;
+    /// 44 under, 20 under.
     /// Its trim is its attack's, plus that, less what its audio stands under its
     /// attack's: here 12 dB.
     #[test]
     fn a_6_x_rule_build_keeps_a_releases_recorded_balance_with_its_attack() {
-        for (recorded, plays) in [(10.0, 100), (20.0, 140), (32.0, 200)] {
+        for (recorded, plays) in [(10.0, 100), (20.0, 140), (32.0, 140), (44.0, 200)] {
             let mut recordings = twelve_decibels_apart();
             recordings[2].under_attack = Some(recorded);
             let trims = trims_at(Version::V6, Kind::Harpsichord, 0, &recordings);
