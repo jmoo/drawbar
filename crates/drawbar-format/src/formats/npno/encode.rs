@@ -1452,14 +1452,20 @@ fn refuse(what: impl Into<String>) -> Error {
     ParseError::AssertFail(what.into()).into()
 }
 
-/// The root each key plays: the lowest root the key sits no more than a semitone
-/// above. A key more than a semitone above the highest root is left uncovered.
+/// The root each key plays: its own where it has one, and otherwise the lowest root the
+/// key sits no more than a semitone above. A key more than a semitone above the highest
+/// root is left uncovered.
+///
+/// ⚠️ A key with a root of its own plays it even where the root a semitone under it
+/// could reach it, so roots a semitone apart each play their own key.
 ///
 /// Inferred from specimens; not confirmed on hardware.
 fn key_map(roots: &BTreeSet<u8>) -> [u8; NOTES] {
     let mut map = [UNCOVERED; NOTES];
     for (key, slot) in map.iter_mut().enumerate() {
-        if let Some(&root) = roots.range((key as u8).saturating_sub(1)..).next() {
+        let key = key as u8;
+        let own = roots.contains(&key).then_some(key);
+        if let Some(root) = own.or_else(|| roots.range(key.saturating_sub(1)..).next().copied()) {
             *slot = root;
         }
     }
@@ -3023,6 +3029,24 @@ mod tests {
         assert_eq!(map[61], 60, "the highest root reaches one semitone up");
         assert_eq!(map[62], UNCOVERED);
         assert_eq!(map[NOTES - 1], UNCOVERED);
+    }
+
+    #[test]
+    fn a_key_with_a_root_of_its_own_plays_it() {
+        let roots: BTreeSet<u8> = (60..=77).collect();
+        let map = key_map(&roots);
+        for (key, &root) in (60u8..=77).zip(&map[60..=77]) {
+            assert_eq!(
+                root, key,
+                "key {key} plays its own root, not the one under it"
+            );
+        }
+        assert_eq!(map[59], 60, "under the lowest root, the lowest root");
+        assert_eq!(
+            map[78], 77,
+            "a semitone over the highest root, the highest root"
+        );
+        assert_eq!(map[79], UNCOVERED);
     }
 
     #[test]
