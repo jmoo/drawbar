@@ -1892,8 +1892,8 @@ mod tests {
 
     /// A soft layer and a release, 32 dB under their root's loudest layer, are raised
     /// to its peak before rounding. The soft layer still plays as loud against it as
-    /// unraised, and the release, which the WAVs' build plays 10.5 dB under the loudest
-    /// attack, plays at its recorded balance lifted by 12 dB: 20 dB under its attack.
+    /// unraised, and the release, which the WAVs' build plays under the loudest attack,
+    /// plays at its recorded balance lifted by `release_under`: 14 dB under its attack.
     #[test]
     fn a_takes_soft_regions_are_raised_without_changing_how_loud_they_play() {
         let dir = crate::edit::tests::scratch("piano-take-raise");
@@ -1952,7 +1952,7 @@ mod tests {
         );
         let recorded = 20.0 * 40f64.log10();
         assert!(
-            (against(&raised, 2) + recorded - 12.0).abs() < 0.15,
+            (against(&raised, 2) + encode::release_under(recorded)).abs() < 0.15,
             "the release plays {:.2} dB against its attack",
             against(&raised, 2)
         );
