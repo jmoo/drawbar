@@ -640,19 +640,30 @@ fn region_stroke<'a>(
 /// of their own are, share one gain instead: the one that brings the loudest of them to
 /// the peak, so their audio keeps its recorded balance. Not compared by ear.
 fn gains(strokes: &[Measured], leveled: bool, balances: &[Option<f64>]) -> Vec<f32> {
+    let peaks: Vec<(Bank, f32)> = (strokes.iter())
+        .map(|stroke| (stroke.bank, stroke.peak))
+        .collect();
+    peak_gains(&peaks, leveled, balances)
+}
+
+/// [`gains`] for strokes given by their bank and loudest sample, `peaks`, as a folder of
+/// one WAV per stroke gives them.
+pub fn peak_gains(peaks: &[(Bank, f32)], leveled: bool, balances: &[Option<f64>]) -> Vec<f32> {
     let target = 10f32.powf(TAKE_PEAK_DB as f32 / 20.0);
-    let peaks: Vec<f32> = strokes.iter().map(|stroke| stroke.peak).collect();
     let raise = |peak: f32| match leveled && peak > 0.0 {
         true => target / peak,
         false => 1.0,
     };
-    let shares =
-        |at: usize| strokes[at].bank == Bank::Release && balances[at].is_none() && peaks[at] > 0.0;
-    let loudest = (0..strokes.len())
+    let shares = |at: usize| {
+        let (bank, peak) = peaks[at];
+        bank == Bank::Release && balances.get(at).is_none_or(Option::is_none) && peak > 0.0
+    };
+    let peaks: Vec<f32> = peaks.iter().map(|&(_, peak)| peak).collect();
+    let loudest = (0..peaks.len())
         .filter(|&at| shares(at))
         .map(|at| peaks[at])
         .reduce(f32::max);
-    (0..strokes.len())
+    (0..peaks.len())
         .map(|at| match (shares(at), loudest) {
             (true, Some(loudest)) => raise(loudest),
             _ => raise(peaks[at]),

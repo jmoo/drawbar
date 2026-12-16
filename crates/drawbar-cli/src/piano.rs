@@ -828,11 +828,31 @@ impl StrokeFile<'_> {
         }
     }
 
-    /// The stroke's audio, a region's raised by `gain` before it is dithered to 16 bits.
+    /// The stroke's audio raised by `gain`, then dithered to 16 bits where that changes it.
     fn pcm(&self, gain: f32) -> Result<wav::Pcm16, String> {
         match self {
-            StrokeFile::File { path, .. } => crate::wav::pcm16(path),
+            StrokeFile::File { path, .. } => {
+                let mut pcm = crate::wav::pcm16(path)?;
+                if gain != 1.0 {
+                    let raised: Vec<f32> = (pcm.samples.iter())
+                        .map(|&x| f32::from(x) / 32_768.0 * gain)
+                        .collect();
+                    let seed = build::dither_seed(self.root(), self.bank(), self.layer());
+                    pcm.samples = wav::dithered(&raised, seed);
+                }
+                Ok(pcm)
+            }
             StrokeFile::Region(stroke) => Ok(stroke.pcm(gain)),
+        }
+    }
+
+    /// The stroke's loudest sample, at full scale 1.
+    fn peak(&self) -> Result<f32, String> {
+        match self {
+            StrokeFile::File { path, .. } => Ok((crate::wav::pcm16(path)?.samples.iter())
+                .map(|&x| f32::from(x).abs() / 32_768.0)
+                .fold(0.0, f32::max)),
+            StrokeFile::Region(stroke) => Ok(stroke.peak()),
         }
     }
 }
@@ -870,6 +890,16 @@ fn stroke_files(dir: &Path) -> Result<Vec<StrokeFile<'static>>, String> {
     }
     out.sort_by_key(|s| (s.root(), s.bank().code(), s.layer(), s.name()));
     Ok(out)
+}
+
+/// The gain each of a folder's `files` is raised or lowered by before it is coded: as a
+/// take's regions are, where the library is `leveled`, so a folder of WAVs plays as loud
+/// as a take, however loud its WAVs were normalized.
+fn folder_gains(files: &[StrokeFile], leveled: bool) -> Result<Vec<f32>, String> {
+    let peaks = (files.iter())
+        .map(|file| Ok((file.bank(), file.peak()?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(build::peak_gains(&peaks, leveled, &vec![None; files.len()]))
 }
 
 /// The layer value each file's stroke states in a `version` library, in the order the
@@ -1082,8 +1112,9 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
         true => {
             let files = stroke_files(&args.input[0])?;
             let values = layer_values(&files, version)?;
-            let count = files.len();
-            (files, values, vec![1.0; count], vec![None; count])
+            let gains = folder_gains(&files, leveled)?;
+            let balances = vec![None; files.len()];
+            (files, values, gains, balances)
         }
         false => {
             let prepared = take_strokes(ui, &names, &takes, version, leveled)?;
@@ -1150,7 +1181,7 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
     }
     if raised > 0 {
         ui.note(format!(
-            "{raised} region(s) were brought to a {TAKE_PEAK_DB} dBFS peak, by {:+.1} to \
+            "{raised} stroke(s) were brought to a {TAKE_PEAK_DB} dBFS peak, by {:+.1} to \
              {:+.1} dB, before rounding to 16 bits, so every root plays as loud as the others",
             20.0 * least.log10(),
             20.0 * most.log10()
@@ -1427,8 +1458,8 @@ mod tests {
         wav::read(&deep).unwrap()
     }
 
-    /// The regions of `take` written into `dir` as 16-bit WAVs of their own, unraised,
-    /// cleaned and their loops shaped as a take's build does it.
+    /// The regions of `take` written into `dir` as 16-bit WAVs of their own, at their
+    /// take's level, cleaned and their loops shaped as a take's build does it.
     fn write_cuts(dir: &Path, take: &wav::Audio, marks: &wav::Marks) {
         std::fs::create_dir(dir).unwrap();
         let noise = drawbar_format::take::clean::Noise::of(
@@ -1810,16 +1841,11 @@ mod tests {
     fn file_recordings(dir: &Path, version: Version) -> Vec<encode::Recording> {
         let files = stroke_files(dir).unwrap();
         let values = layer_values(&files, version).unwrap();
+        let gains = folder_gains(&files, version == Version::V6).unwrap();
         let count = files.len();
-        recordings(
-            &Ui::piped(),
-            &files,
-            values,
-            vec![1.0; count],
-            vec![None; count],
-        )
-        .unwrap()
-        .0
+        recordings(&Ui::piped(), &files, values, gains, vec![None; count])
+            .unwrap()
+            .0
     }
 
     /// The recording `stroke` was encoded from.
@@ -1852,9 +1878,64 @@ mod tests {
             .collect()
     }
 
+    /// A folder of WAVs normalized near full scale is brought to the peak a take's regions
+    /// are, as a take would be; releases in files of their own share one gain, so they keep
+    /// their balance with each other.
+    #[test]
+    fn a_folder_of_wavs_is_leveled_as_a_take_is() {
+        let dir = crate::edit::tests::scratch("piano-folder-levels");
+        let scaled =
+            |frames: Vec<f32>, by: f32| -> Vec<f32> { frames.iter().map(|x| x * by).collect() };
+        let write = |name: &str, samples: Vec<f32>| {
+            let audio = wav::Audio {
+                rate: codec::RATE,
+                channels: 2,
+                samples,
+            };
+            std::fs::write(
+                dir.join(name),
+                wav::write(&audio, wav::Encoding::Int { bits: 16 }).unwrap(),
+            )
+            .unwrap();
+        };
+        write("060-b0-l00.wav", scaled(tone(261.6, 9_000), 2.2));
+        write("064-b0-l00.wav", scaled(tone(329.6, 9_000), 0.5));
+        write("060-b2-l00.wav", scaled(tone(261.6, 2_000), 0.4));
+        write("064-b2-l00.wav", scaled(tone(329.6, 2_000), 0.2));
+        let files = stroke_files(&dir).unwrap();
+        let gains = folder_gains(&files, true).unwrap();
+        let peaks: Vec<f64> = (files.iter().zip(&gains))
+            .map(|(file, &gain)| {
+                let pcm = file.pcm(gain).unwrap();
+                let peak = pcm.samples.iter().map(|x| x.unsigned_abs()).max().unwrap();
+                20.0 * (f64::from(peak) / 32_768.0).log10()
+            })
+            .collect();
+        let at = |name: &str| files.iter().position(|f| f.name() == name).unwrap();
+        for attack in ["060-b0-l00.wav", "064-b0-l00.wav"] {
+            assert!(
+                (peaks[at(attack)] - TAKE_PEAK_DB).abs() < 0.05,
+                "{attack} peaks at {:.2} dBFS",
+                peaks[at(attack)]
+            );
+        }
+        assert!((peaks[at("060-b2-l00.wav")] - TAKE_PEAK_DB).abs() < 0.05);
+        let apart = peaks[at("060-b2-l00.wav")] - peaks[at("064-b2-l00.wav")];
+        assert!(
+            (apart - 20.0 * 2f64.log10()).abs() < 0.1,
+            "the releases play {apart:.2} dB apart"
+        );
+        assert_eq!(
+            folder_gains(&files, false).unwrap(),
+            vec![1.0; files.len()],
+            "a format 5 library plays each WAV at its own level"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A soft layer and a release, 32 dB under their root's loudest layer, are raised
-    /// to its peak before rounding. The soft layer still plays as loud against it as
-    /// unraised, and the release, which the WAVs' build plays 10.5 dB under the loudest
+    /// to its peak before rounding. The soft layer plays as loud against it as built from
+    /// WAVs of the take's regions, and the release, which the WAVs' build plays 10.5 dB under the loudest
     /// attack, plays at its recorded balance lifted by 12 dB: 20 dB under its attack.
     #[test]
     fn a_takes_soft_regions_are_raised_without_changing_how_loud_they_play() {
@@ -1894,7 +1975,7 @@ mod tests {
             &dir.join("take.npno"),
             &take_recordings(&path, Version::V6, true),
         );
-        let unraised = stroke_levels(
+        let from_wavs = stroke_levels(
             &dir.join("cuts.npno"),
             &file_recordings(&dir.join("cuts"), Version::V6),
         );
@@ -1907,10 +1988,10 @@ mod tests {
         }
         let against = |levels: &[(i16, f64)], stroke: usize| levels[stroke].1 - levels[0].1;
         assert!(
-            (against(&raised, 1) - against(&unraised, 1)).abs() < 0.15,
-            "the soft layer plays {:.2} dB against its root raised, {:.2} unraised",
+            (against(&raised, 1) - against(&from_wavs, 1)).abs() < 0.15,
+            "the soft layer plays {:.2} dB against its root from the take, {:.2} from WAVs",
             against(&raised, 1),
-            against(&unraised, 1)
+            against(&from_wavs, 1)
         );
         let recorded = 20.0 * 40f64.log10();
         assert!(

@@ -106,7 +106,9 @@ audio. So before rounding, `build` brings each region of a take to a peak of
 a note recorded quieter plays as loud as the others. Releases with no attack of their
 root and layer in the same WAV, such as releases in WAVs of their own, are the
 exception: one gain brings the loudest of them to -13 dBFS and keeps the others at
-their recorded balance with it. The library grows, because
+their recorded balance with it. A folder of one WAV per stroke is brought to the same
+peak, each WAV as a region is, so WAVs normalized near full scale play no louder than
+a take. The library grows, because
 louder audio takes more bits to code.
 
 Such a library also reaches all 88 keys where it can. The lowest root's strokes are
