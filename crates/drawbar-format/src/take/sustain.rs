@@ -72,6 +72,9 @@ pub enum Sustain {
     },
     /// The note dies before its key-up: from `fade` it fades to silence at `end`.
     Dies { fade: usize, end: usize },
+    /// The note dies away within its recording, which plays as recorded: no loop and no
+    /// fade. See [`plays_whole`].
+    Whole,
 }
 
 impl Sustain {
@@ -82,10 +85,41 @@ impl Sustain {
                 (at + start) as u32,
                 (at + start + len - 1) as u32,
             )),
-            Sustain::Dies { .. } => None,
+            Sustain::Dies { .. } | Sustain::Whole => None,
         }
     }
 }
+
+/// The longest recording of one note that plays whole, in seconds from its strike: a
+/// loop or fade over any shorter saves little room. Set by hand, with no recorded
+/// measurement; not confirmed on hardware.
+pub const WHOLE_SECONDS: f64 = 4.0;
+
+/// How far under its loudest a note recorded alone must end to play whole, in dB.
+/// Vendor dying notes loop on silence 48 to 63 dB under their peak. Inferred from
+/// specimens; not confirmed on hardware.
+pub const WHOLE_UNDER_DB: f64 = 50.0;
+
+/// Whether a note recorded alone, struck at envelope frame `strike` of `db` whose frames
+/// are `frame_seconds` long, dies away within its recording: it ends at least
+/// [`WHOLE_UNDER_DB`] under its loudest, at most [`WHOLE_SECONDS`] after its strike.
+/// Such a note plays whole, as a steel drum, marimba or bell does: a loop would hold a
+/// stretch whose tone is still changing, and its fast early fall is no key-up.
+pub fn plays_whole(db: &[f64], strike: usize, frame_seconds: f64) -> bool {
+    let Some(after) = db.get(strike..).filter(|after| !after.is_empty()) else {
+        return false;
+    };
+    let loudest = after.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let last = after.len().saturating_sub(END_FRAMES);
+    let end = after[last..]
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    after.len() as f64 * frame_seconds <= WHOLE_SECONDS && loudest - end >= WHOLE_UNDER_DB
+}
+
+/// Envelope frames at a recording's end whose loudest is the level it ends at.
+const END_FRAMES: usize = 5;
 
 /// The frame with the most of `db`, the first of several.
 fn peak(db: &[f64]) -> usize {
@@ -178,10 +212,13 @@ pub fn find_fade(
 ) -> usize {
     match find(attack, rate, note, floor_db, options) {
         Sustain::Dies { fade, .. } => fade,
-        Sustain::Loop { .. } => match Held::of(attack, rate, floor_db, options).dying() {
-            Sustain::Dies { fade, .. } => fade,
-            Sustain::Loop { start, .. } => start,
-        },
+        Sustain::Loop { .. } | Sustain::Whole => {
+            match Held::of(attack, rate, floor_db, options).dying() {
+                Sustain::Dies { fade, .. } => fade,
+                Sustain::Loop { start, .. } => start,
+                Sustain::Whole => attack.len(),
+            }
+        }
     }
 }
 
@@ -642,6 +679,30 @@ pub fn fade_out(
 
 #[cfg(test)]
 mod tests {
+
+    /// A note recorded alone plays whole where it ends 50 dB under its loudest within
+    /// 4 s of its strike.
+    #[test]
+    fn a_note_plays_whole_only_where_it_dies_soon_after_its_strike() {
+        let falling = |seconds: f64, db_per_s: f64| -> Vec<f64> {
+            (0..(seconds * 100.0) as usize)
+                .map(|i| -10.0 - db_per_s * i as f64 / 100.0)
+                .collect()
+        };
+        assert!(
+            plays_whole(&falling(1.8, 40.0), 0, 0.01),
+            "72 dB down in 1.8 s"
+        );
+        assert!(!plays_whole(&falling(1.8, 20.0), 0, 0.01), "36 dB down");
+        assert!(
+            !plays_whole(&falling(6.0, 20.0), 0, 0.01),
+            "longer than 4 s"
+        );
+        assert!(
+            !plays_whole(&falling(1.8, 40.0), 180, 0.01),
+            "struck at its end"
+        );
+    }
     use super::*;
     use std::f64::consts::TAU;
 

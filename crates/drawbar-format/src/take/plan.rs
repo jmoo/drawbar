@@ -202,6 +202,7 @@ pub fn plan(mono: &[f64], rate: u32, options: &PlanOptions) -> Plan {
         env: &env,
         quiet: &quiet,
         one_note: options.one_note,
+        whole: false,
     };
     let mut missing = Vec::new();
     let mut seen = Vec::new();
@@ -248,6 +249,10 @@ pub fn plan(mono: &[f64], rate: u32, options: &PlanOptions) -> Plan {
         for (&i, choice) in members.iter().zip(choices) {
             planned[i].fate = match choice {
                 Choice::Layer(layer) => {
+                    let frame_seconds = quiet.width as f64 / f64::from(rate);
+                    let whole = options.one_note
+                        && sustain::plays_whole(&quiet.db, planned[i].hit.onset, frame_seconds);
+                    let take = Take { whole, ..take };
                     let cuts = cut::cut(&take, &planned[i].hit, &options.cut);
                     let attack = noise.stroke_mono(
                         mono,
@@ -255,7 +260,10 @@ pub fn plan(mono: &[f64], rate: u32, options: &PlanOptions) -> Plan {
                         cuts.attack.len(),
                         clean::f0(note),
                     );
-                    let sustain = sustain::find(&attack, rate, note, floor, &options.sustain);
+                    let sustain = match whole {
+                        true => Sustain::Whole,
+                        false => sustain::find(&attack, rate, note, floor, &options.sustain),
+                    };
                     Fate::Kept {
                         layer,
                         value: values[layer],
@@ -550,6 +558,36 @@ mod tests {
                 "{db_per_s} dB/s: {fates:?}"
             );
         }
+    }
+
+    /// A short one-note file that dies away within it plays whole: no loop, no fade and
+    /// no release, though it falls steeply early on as a steel drum's strike does. A
+    /// longer one, or a short one still sounding at its end, is cut as before.
+    #[test]
+    fn a_short_note_that_dies_within_its_file_plays_whole() {
+        let rate = 35_002;
+        let kept = |x: &[f64]| match plan(x, rate, &one_note()).hits.as_slice() {
+            [planned] => match &planned.fate {
+                Fate::Kept { cuts, sustain, .. } => (cuts.clone(), *sustain),
+                other => panic!("{other:?}"),
+            },
+            hits => panic!("{hits:?}"),
+        };
+        let short = take(rate, 1.8, &[(0.0, 60.0, -12.0, 0.4)], -110.0);
+        let (cuts, sustain) = kept(&short);
+        assert_eq!(sustain, Sustain::Whole);
+        assert_eq!(cuts.release, None);
+        assert!(
+            cuts.attack.end + rate as usize / 100 >= short.len(),
+            "the attack runs to the file's end: {:?} of {}",
+            cuts.attack,
+            short.len()
+        );
+
+        let long = take(rate, 6.0, &[(0.0, 60.0, -12.0, 4.0)], -110.0);
+        assert_ne!(kept(&long).1, Sustain::Whole, "longer than 4 s");
+        let sounding = crate::take::detect::tests::dying(rate, 60.0, 2.0, 10.0, 0.0);
+        assert_ne!(kept(&sounding).1, Sustain::Whole, "20 dB down at its end");
     }
 
     /// Only a one-note file starts with a hit: a take that starts mid-note does not.
