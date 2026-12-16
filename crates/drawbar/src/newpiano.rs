@@ -1138,13 +1138,8 @@ pub(crate) fn named_whole(path: &str, bytes: &[u8]) -> Option<String> {
 /// The note each of `files` proposes by its name, where every one's name states a note:
 /// a series of note names, which pitch misreads at the ends.
 fn proposed(files: &[(String, Vec<u8>)]) -> Vec<Option<u8>> {
-    let named: Vec<Option<u8>> = (files.iter())
-        .map(|(path, _)| folder::trailing_note(path))
-        .collect();
-    match named.iter().all(Option::is_some) {
-        true => named,
-        false => vec![None; files.len()],
-    }
+    let names: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
+    folder::proposed_notes(&names)
 }
 
 /// The row of a WAV that did not read.

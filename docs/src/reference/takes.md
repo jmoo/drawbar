@@ -152,9 +152,9 @@ WAVs are the ones that state it. **New ▸ Piano library…**, **Add** and
 per WAV, the one-note floor. As a library opens, drawbar reads each WAV's
 headers and settings, not its audio, to find the sessions.
 
-File names are read only by **New**, to propose each WAV's note: where every
-name ends in a note name, that note, the row flagged where the pitch reads
-another; where the names number the notes in order, a pitch that strays from the
+File names are read only by **New** and `drawbar-cli piano prep`, to propose each
+WAV's note: where every name ends in a note name, before any take number such as
+`_4`, `_v2` or `_rr1`, that note, the row flagged where the pitch reads another; where the names number the notes in order, a pitch that strays from the
 series is put back on it; and finished strokes are named as their stroke. After that, notes come
 from the hits. The overview orders WAVs by the lowest note they mark, then its
 loudest layer; WAVs marking none come last, in folder order.
