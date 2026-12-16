@@ -103,7 +103,8 @@ pub const WHOLE_UNDER_DB: f64 = 50.0;
 /// Whether a note recorded alone, struck at envelope frame `strike` of `db` whose frames
 /// are `frame_seconds` long, dies away within its recording: it ends at least
 /// [`WHOLE_UNDER_DB`] under its loudest, at most [`WHOLE_SECONDS`] after its strike.
-/// Such a note plays whole, as a steel drum, marimba or bell does: a loop would hold a
+/// Where it also has no rest after it, such a note plays whole, as a steel drum, marimba
+/// or bell does: a loop would hold a
 /// stretch whose tone is still changing, and its fast early fall is no key-up.
 pub fn plays_whole(db: &[f64], strike: usize, frame_seconds: f64) -> bool {
     let Some(after) = db.get(strike..).filter(|after| !after.is_empty()) else {
