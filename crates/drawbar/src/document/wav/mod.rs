@@ -768,11 +768,12 @@ impl State {
         }
     }
 
-    /// Read the bytes again where they, or the take `held` over them, are no longer the
-    /// ones read. Bytes this document made keep the original and show their gain. Any
-    /// others, and a saved baseline that moved, which every gain is measured against, open
-    /// the document again.
+    /// Take the WAV's name as it is now, and read the bytes again where they, or the take
+    /// `held` over them, are no longer the ones read. Bytes this document made keep the
+    /// original and show their gain. Any others, and a saved baseline that moved, which
+    /// every gain is measured against, open the document again.
     pub fn follow(&mut self, entity: &LocalEntity, held: Option<(&Take, u64)>) {
+        self.name.clone_from(&entity.name);
         let saved = entity.saved.stamp() != self.saved_at;
         let take = held.map_or(0, |(_, stamp)| stamp);
         if self.read.stamp == entity.stamp && self.read.take == take && !saved {

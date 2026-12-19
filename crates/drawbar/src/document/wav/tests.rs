@@ -1087,3 +1087,20 @@ fn a_wav_marking_nothing_is_added_whole_as_a_key_off() {
     let dragged = hit::moved(&marks, (77, Value(0)), hit::Cut::ReleaseStart, 500, frames);
     assert_eq!(dragged.unwrap().regions[0].start, 500, "{sets:?}");
 }
+
+/// Add ▸ Release on an unmarked WAV takes its note from the name the WAV has now, as it
+/// is renamed while open.
+#[test]
+fn a_whole_take_key_off_follows_the_wav_s_name() {
+    let (mut workspace, id) = library(&take(&[0.9]));
+    workspace.rename(id, "Ivy-C4.wav".into());
+    let mut state = State::new(workspace.get(id).unwrap(), None);
+    let keyoff = |state: &State| whole_keyoff(&state.name, &state.read.marked, &state.taken);
+    assert_eq!(keyoff(&state), Ok((60, encode::LayerTag::Value(0))));
+    workspace.rename(id, "Ivy-D4.wav".into());
+    state.follow(workspace.get(id).unwrap(), None);
+    assert_eq!(keyoff(&state), Ok((62, encode::LayerTag::Value(0))));
+    workspace.rename(id, "recording.wav".into());
+    state.follow(workspace.get(id).unwrap(), None);
+    assert_eq!(keyoff(&state), Err(hit::KEYOFF_UNNAMED));
+}
