@@ -14,7 +14,9 @@ use super::program::{
     SynthVibrato, SynthVoice,
 };
 use crate::cbin::Cbin;
-use crate::components::{Frequency, Interval, Level, MorphTarget, Rate, SampleRef, Selector, Time};
+use crate::components::{
+    Frequency, Interval, Level, MorphTarget, Rate, SampleRef3, Selector, Time,
+};
 use crate::error::Error;
 use std::io::{Read, Seek};
 
@@ -143,11 +145,41 @@ pub struct SynthPreset {
     #[bits(363..=364)]
     pub synth_amp_env_velocity: SynthAmpEnvVelocity,
     #[bits(365..=396)]
-    pub synth_sample_id: SampleRef,
+    pub synth_sample_id: SampleRef3,
     #[bits(397..=397)]
     pub synth_fast_attack: bool,
 }
 
 pub fn read_from(reader: &mut (impl Read + Seek)) -> Result<Cbin<SynthPreset>, Error> {
     crate::formats::read_known(reader, FORMAT, KNOWN_VERSIONS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bits::{extract, Packed};
+    use crate::components::library_id;
+
+    /// Setting the sample writes its id plus 0x7FFF_FFFF to bits 365..=396 and nothing
+    /// else.
+    #[test]
+    fn a_sample_reference_writes_only_its_own_bits() {
+        let before = [0xa5; BODY_LEN];
+        let mut synth = SynthPreset::try_from(before).expect("every field decodes totally");
+        synth.synth_sample_id = SampleRef3::from_bits(0x598a_9e11).unwrap();
+        assert_eq!(
+            synth.synth_sample_id.id(),
+            library_id("Small Chimes_ST 3.0")
+        );
+
+        let after = <[u8; BODY_LEN]>::from(&synth);
+        assert_eq!(extract(&after, 365, 396), 0x598a_9e11);
+        for bit in (0..BODY_LEN as u32 * 8).filter(|bit| !(365..=396).contains(bit)) {
+            assert_eq!(
+                extract(&after, bit, bit),
+                extract(&before, bit, bit),
+                "bit {bit}"
+            );
+        }
+    }
 }
