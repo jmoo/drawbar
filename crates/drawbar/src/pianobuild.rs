@@ -942,6 +942,10 @@ fn commit(
             let name = name.to_string();
             if !workspace.save_rebuilt(*id, built.bytes, log) {
                 log.say(format!("“{name}” is unchanged."));
+                if names_others(workspace, *id, &sheet.wavs) {
+                    workspace.note_built_from(*id, sheet.wavs.clone());
+                    workspace.save_again(*id);
+                }
                 return Ok(*id);
             }
             (*id, workspace.note_built_from(*id, sheet.wavs.clone()))
@@ -977,6 +981,17 @@ fn commit(
         n => log.say(format!("{n} WAVs outside the library aren't listed.")),
     }
     Ok(id)
+}
+
+/// Whether the piano library `id` names other WAVs than those of `wavs` in the library.
+fn names_others(workspace: &Workspace, id: u64, wavs: &[u64]) -> bool {
+    let named: BTreeSet<Option<u64>> = (workspace.built_from(id).iter())
+        .map(|wav| wav.wav)
+        .collect();
+    let kept = wavs
+        .iter()
+        .filter(|wav| workspace.get(**wav).is_some_and(|wav| wav.kept));
+    named != kept.map(|wav| Some(*wav)).collect()
 }
 
 /// What the dock asks a build sheet for: over a WAV, or again over a piano library.
@@ -1654,7 +1669,7 @@ mod tests {
         workspace.take_file_asks();
         workspace.send_save(id, true);
         workspace.save_landed(id);
-        workspace.drop_built_from(id);
+        follow_noted(&mut workspace, id);
         let rebuild = Sheet::rebuild(id, &workspace, &Sessions::default())
             .unwrap()
             .unwrap();
@@ -1665,6 +1680,7 @@ mod tests {
             None,
             "nothing waits on a save"
         );
+        assert!(!workspace.saves_asked(id), "nor is one asked");
         let unchanged = log
             .iter()
             .filter(|entry| entry.text == "“Ivy.npno” is unchanged.");
@@ -1766,6 +1782,40 @@ mod tests {
             .unwrap();
         assert_eq!(rebuild.wavs, ids);
         assert!(rebuild.left_out.is_empty(), "{:?}", rebuild.left_out);
+    }
+
+    /// A rebuild that makes the same library from other WAVs names the WAVs it was rebuilt
+    /// from, with a save that writes nothing over it.
+    #[test]
+    fn a_rebuild_of_the_same_bytes_from_other_wavs_names_them() {
+        let moved = marked(64, "064-b0-v00", &per_note());
+        let files = vec![
+            ("Ivy_C4.wav", marked(60, "060-b0-v00", &per_note())),
+            ("Ivy_E4.wav", moved.clone()),
+        ];
+        let (mut workspace, id, ids) = built_over_first(files);
+        let mut log = Log::default();
+        let before = workspace.whole(id).unwrap().into_owned();
+        let bare = wav::with_settings(&take(&[(64, -6.0)]), &per_note()).unwrap();
+        workspace.replace_bytes(ids[1], bare, Cause::User, &mut log);
+        let copy = workspace.ingest("Ivy_E4 copy.wav".into(), Origin::Fresh, moved, &mut log);
+        workspace.place(copy, LibPath::parse("Ivy").unwrap().join("Ivy_E4 copy.wav"));
+        workspace.take_file_asks();
+
+        let rebuild = Sheet::rebuild(id, &workspace, &Sessions::default())
+            .unwrap()
+            .unwrap();
+        let again = built(&rebuild, &workspace).unwrap();
+        assert!(again.bytes == before, "the same library");
+        assert_eq!(commit(&rebuild, again, 0, &mut workspace, &mut log), Ok(id));
+        assert_eq!(
+            workspace.built_from_asked(id),
+            Some(vec![
+                (ids[0], "Ivy_C4.wav".into()),
+                (copy, "Ivy_E4 copy.wav".into())
+            ])
+        );
+        assert!(workspace.saves_asked(id), "a save names them");
     }
 
     /// Rebuild of a library built from a WAV in no session takes only the WAVs it was

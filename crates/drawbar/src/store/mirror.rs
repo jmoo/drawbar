@@ -4983,14 +4983,12 @@ impl Store {
         if unsettled(self.moving.iter().chain(held), &at) {
             return false;
         }
-        // A baseline resting in its file is what the file holds, and needs no write.
-        if entity.saved.file().is_some() {
+        // A baseline resting in its file, or last written to it, is what the file holds,
+        // and needs no write. The WAVs it is to name are named over the file as it is.
+        if entity.saved.file().is_some() || (record.saved == stamp && !record.missing) {
             record.saved = stamp;
             workspace.skip_save(id);
-            return true;
-        }
-        if record.saved == stamp && !record.missing {
-            workspace.skip_save(id);
+            self.built_from(id, Key::File(at), workspace);
             return true;
         }
         let expect = match (record.missing, record.fingerprint) {
