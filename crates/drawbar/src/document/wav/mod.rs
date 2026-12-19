@@ -19,7 +19,7 @@ use crate::app;
 use crate::browser::Kind;
 use crate::icon::Glyph;
 use crate::workspace::{Bytes, LocalEntity, Workspace};
-use drawbar_format::formats::npno::{encode, Bank};
+use drawbar_format::formats::npno::{self, encode, Bank};
 
 mod detected;
 mod edits;
@@ -425,22 +425,45 @@ pub(crate) fn borrow(workspace: &Workspace, id: u64, hit: take::Hit) -> Option<B
     })
 }
 
-/// Of `releases` marked in other WAVs, each with the WAV by id, the one for `hit`: its
-/// note's, at its layer or else the nearest, the louder of two as near.
+/// Of `releases` marked in other WAVs, each with the WAV by id, the one for `hit`, of the
+/// session's attacks `attacks`: its note's at the layer value the hit plays at, or else
+/// the nearest, the louder of two as near. A note's attacks and its releases are each
+/// valued as a format 6 library values them, an `l` layer by its rank among the note's.
 pub(crate) fn release_for(
     hit: take::Hit,
+    attacks: &[take::Hit],
     releases: &[(take::Hit, u64)],
 ) -> Option<(take::Hit, u64)> {
-    use drawbar_format::formats::npno::encode::LayerTag;
-    let step = |tag: LayerTag| match tag {
-        LayerTag::Index(at) | LayerTag::Value(at) => i32::from(at),
-    };
+    let struck = layers_of(hit.0, attacks.iter().copied().chain([hit]));
+    let lent = layers_of(hit.0, releases.iter().map(|(hit, _)| *hit));
+    let at = layer_value(&struck, hit.1);
     (releases.iter().copied())
         .filter(|((root, _), _)| *root == hit.0)
         .min_by_key(|((_, layer), _)| {
-            let same_kind = std::mem::discriminant(layer) == std::mem::discriminant(&hit.1);
-            (!same_kind, (step(*layer) - step(hit.1)).abs(), step(*layer))
+            let value = layer_value(&lent, *layer);
+            ((value - at).abs(), value)
         })
+}
+
+/// The layers of the note `root` that `hits` name, each once, in order.
+fn layers_of(root: u8, hits: impl Iterator<Item = take::Hit>) -> Vec<encode::LayerTag> {
+    let layers = hits.filter(|(at, _)| *at == root).map(|(_, layer)| layer);
+    let layers: std::collections::BTreeSet<_> = layers.collect();
+    layers.into_iter().collect()
+}
+
+/// The value `layer` plays at among a note's `layers` in a format 6 library, or its number
+/// where they mix `l` and `v` layers, which no library values.
+fn layer_value(layers: &[encode::LayerTag], layer: encode::LayerTag) -> i32 {
+    let strokes: Vec<_> = (layers.iter()).map(|tag| (0, Bank::Attack, *tag)).collect();
+    let values = encode::layer_values(&strokes, npno::Version::V6).ok();
+    let at = layers.iter().position(|tag| *tag == layer);
+    match (values, at) {
+        (Some(values), Some(at)) => i32::from(values[at]),
+        _ => match layer {
+            encode::LayerTag::Index(n) | encode::LayerTag::Value(n) => i32::from(n),
+        },
+    }
 }
 
 /// What a WAV's document keeps between frames: the gain asked for, the bytes every gain
@@ -878,6 +901,16 @@ impl State {
     pub(crate) fn wants_release(&self) -> Option<take::Hit> {
         let cuts = self.cuts()?;
         (cuts.attack.is_some() && cuts.release.is_none()).then_some(self.view.picked?)
+    }
+
+    /// The hits whose attacks its take marks, where its marks read.
+    pub(crate) fn attacks(&self) -> Vec<take::Hit> {
+        let Ok(marked) = self.read.marked.as_ref() else {
+            return Vec::new();
+        };
+        let mut hits = marked.order();
+        hits.retain(|hit| marked.attacks(*hit));
+        hits
     }
 
     /// The picked hit's cuts, where one is picked in marks that read.
