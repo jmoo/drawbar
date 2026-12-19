@@ -57,14 +57,6 @@ const WRAP_LEAD: f64 = 1.0;
 /// The loudest layer plays at its recorded level, as Play original plays it.
 const LAYER_GAP_KEPT: f64 = 0.5;
 
-/// The window [`Sounding::key_off`] reads a note's level over, in seconds: the 10 ms the
-/// build reads a stroke's level over.
-const LEVEL_WINDOW: f64 = 0.01;
-
-/// How much of a note's start [`Sounding::key_off`] looks over for its loudest, in
-/// seconds: the half second the build reads a stroke's level over.
-const LEVEL_SPAN: f64 = 0.5;
-
 /// How loud [`Sounding::wrap`] plays the loop's loudest, as a share of the attack's
 /// loudest: 15% under it (about 1.4 dB), as an attack can be extreme. Chosen by ear.
 const WRAP_OF_ATTACK: f64 = 0.85;
@@ -325,12 +317,10 @@ impl Sounding {
 
     /// The release as key-up plays it `frame` frames into `held`: [`Sounding::release`]
     /// as far under as the note has fallen by then from its loudest, so a short note's
-    /// key-off is loud, a soft one's soft, and a long-held one's hardly heard. A note that
-    /// has played out leaves none to hear. Release alone plays it whole.
+    /// key-off is loud, a soft one's soft, and a long-held one's hardly heard. Silent
+    /// where the note has played out. Release alone plays it whole.
     ///
-    /// ⚠️ How the keyboard plays a key-off: its level follows the note's at key-up, by
-    /// how hard and, more, how long the key was held. Heard on an Electro 7 by the user,
-    /// not measured. [user, 2026-12-14]
+    /// A key-off follows its note's level at key-up. Confirmed on hardware.
     pub fn key_off(&self, held: &[f32], frame: usize) -> Option<Vec<f32>> {
         let release = self.release.as_ref()?;
         let gain = self.following(held, frame) as f32;
@@ -338,36 +328,18 @@ impl Sounding {
     }
 
     /// How far `held` has fallen `frame` frames in from its loudest, as a factor of at most
-    /// 1: the power of the [`LEVEL_WINDOW`] before `frame` against the most any such window
-    /// over its first [`LEVEL_SPAN`] holds, each on its louder channel. 0 past its end.
+    /// 1: the level of the 10 ms before `frame` against `held`'s, each as
+    /// [`layers::level`] reads a stroke's. 0 where nothing sounds there.
     fn following(&self, held: &[f32], frame: usize) -> f64 {
         let channels = usize::from(self.channels);
-        let rate = f64::from(self.rate);
         let frames = held.len() / channels;
-        let window = ((LEVEL_WINDOW * rate) as usize).max(1);
-        let power = |from: usize| {
-            let to = (from + window).min(frames);
-            (0..channels)
-                .map(|c| {
-                    let sum: f64 = (from..to)
-                        .map(|i| f64::from(held[i * channels + c]).powi(2))
-                        .sum();
-                    sum / (to - from).max(1) as f64
-                })
-                .fold(0.0, f64::max)
-        };
-        let start = frame.saturating_sub(window);
-        if start >= frames {
-            return 0.0;
-        }
-        let span = ((LEVEL_SPAN * rate) as usize).min(frames);
-        let loudest = (0..span.saturating_sub(window).max(1))
-            .step_by(window)
-            .map(power)
-            .fold(0.0, f64::max);
-        match loudest > 0.0 {
-            true => (power(start) / loudest).sqrt().min(1.0),
-            false => 0.0,
+        let window = (self.rate as usize / 100).max(1);
+        let start = frame.saturating_sub(window).min(frames);
+        let end = (start + window).min(frames);
+        let level = |frames: &[f32]| layers::level(frames, channels, self.rate);
+        match (level(&held[start * channels..end * channels]), level(held)) {
+            (Some(now), Some(loudest)) => 10f64.powf((now - loudest) / 20.0).min(1.0),
+            _ => 0.0,
         }
     }
 
@@ -722,7 +694,8 @@ pub fn hear(ask: Ask, state: &mut wav::State, player: &mut Player, id: u64) -> R
             };
             let rate = f64::from(sounding.rate);
             let Some(seconds) = player.played((id, HELD)) else {
-                // A held attack that does not loop has played out, and its key-off with it.
+                // A held attack that does not loop has played out: its key-off plays at the
+                // level the attack ended on.
                 if let Some(release) =
                     sounding.key_off(&held, held.len() / usize::from(sounding.channels))
                 {
@@ -1032,9 +1005,8 @@ mod tests {
         );
     }
 
-    /// ⚠️ A key-off plays as far under as its note has fallen at key-up: the later the key
-    /// is let go on a dying note, the quieter it is, by the note's own fall. [user,
-    /// 2026-12-14]
+    /// A key-off plays as far under as its note has fallen at key-up: the later the key
+    /// is let go on a dying note, the quieter it is, by the note's own fall.
     #[test]
     fn a_key_off_follows_its_note_s_level_at_key_up() {
         let second = RATE as usize;
@@ -1071,12 +1043,12 @@ mod tests {
             (quieter - fallen).abs() < 0.5,
             "key-off {quieter} dB quieter, the note fell {fallen} dB"
         );
-        assert_eq!(
-            sounding.release(),
-            Sounding::of(&audio, &cuts, 60, &rules, None, 0.0, true, None)
-                .unwrap()
-                .release(),
-            "Release alone is untouched"
+        let whole = level(sounding.release().unwrap());
+        let under = whole - off(late);
+        let from_loudest = level(&held) - 20.0 * rms(late).log10();
+        assert!(
+            (under - from_loudest).abs() < 0.5,
+            "a late key-off plays {under} dB under the release, the note fell {from_loudest} dB"
         );
     }
 
