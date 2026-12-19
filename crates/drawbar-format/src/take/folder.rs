@@ -120,16 +120,41 @@ pub fn named_note(path: &str) -> Option<u8> {
         .or_else(|| trailing_note(path))
 }
 
-/// The note a name ending a WAV's stem states, as `Grand-C3.wav` and `hit-Bb2.wav` do.
+/// The note a name ending a WAV's stem states, as `Grand-C3.wav` and `hit-Bb2.wav` do,
+/// or ending it before take numbers, as `Steel_083_B5_4.wav` and `Grand-C3_v2.wav` do.
 /// The name must start with a letter, so a trailing `1` is a take number, not MIDI note 1.
 pub fn trailing_note(path: &str) -> Option<u8> {
-    let token = stem(path).rsplit(['-', '_', ' ']).next()?;
+    let token = (stem(path).rsplit(['-', '_', ' ']))
+        .filter(|token| !token.is_empty())
+        .find(|token| !take_number(token))?;
     token
         .chars()
         .next()
         .filter(char::is_ascii_alphabetic)
         .and_then(|_| note::parse(token).ok())
         .filter(|note| (LOWEST_NOTE..=HIGHEST_NOTE).contains(note))
+}
+
+/// The note each of `names` proposes, where every one ends in a note name as
+/// [`trailing_note`] reads it: a set named note by note, which pitch can misread by an
+/// octave or more. None for every one where any name states no note.
+pub fn proposed_notes(names: &[&str]) -> Vec<Option<u8>> {
+    let named: Vec<Option<u8>> = names.iter().map(|name| trailing_note(name)).collect();
+    match named.iter().all(Option::is_some) {
+        true => named,
+        false => vec![None; names.len()],
+    }
+}
+
+/// Whether a part of a WAV's name numbers its take rather than naming anything: digits
+/// alone, or a velocity or round-robin count such as `v2`, `vel3` or `rr1`.
+fn take_number(token: &str) -> bool {
+    let lower = token.to_ascii_lowercase();
+    let count = ["vel", "rr", "v"]
+        .iter()
+        .find_map(|prefix| lower.strip_prefix(prefix))
+        .unwrap_or(&lower);
+    !count.is_empty() && count.chars().all(|c| c.is_ascii_digit())
 }
 
 #[cfg(test)]
@@ -183,5 +208,20 @@ mod tests {
         assert_eq!(named_note("Grand-C3.wav"), note::parse("C3").ok());
         assert_eq!(named_note("Grand-07.wav"), None);
         assert_eq!(named_note("Grand.wav"), None);
+    }
+
+    #[test]
+    fn a_note_name_is_read_past_the_take_numbers_after_it() {
+        let b5 = note::parse("B5").ok();
+        assert_eq!(trailing_note("SteelDrum_083__B5_4.wav"), b5);
+        assert_eq!(trailing_note("Grand-B5_v2.wav"), b5);
+        assert_eq!(trailing_note("Grand B5 rr1.wav"), b5);
+        assert_eq!(trailing_note("Grand-B5-vel10_3.wav"), b5);
+        assert_eq!(
+            trailing_note("Grand-B5_soft_2.wav"),
+            None,
+            "a word after the note is not a take number"
+        );
+        assert_eq!(trailing_note("Grand_083_4.wav"), None, "numbers only");
     }
 }

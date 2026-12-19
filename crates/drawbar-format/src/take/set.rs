@@ -75,7 +75,9 @@ where
 
 /// As [`plan()`], with each take's name in `names`: of one note per take, a take near the
 /// level of a louder one of its note is kept as a layer where the two are named as one
-/// series ([`one_series`]), not left out as a duplicate. No names, no series.
+/// series ([`one_series`]), not left out as a duplicate, and where every name ends in a
+/// note name ([`crate::take::folder::proposed_notes`]), each take is placed as that note.
+/// No names, no series.
 pub fn plan_named<R>(
     count: usize,
     shape: Shape,
@@ -230,7 +232,8 @@ fn in_series(struck: &mut [Option<crate::take::detect::Hit>], names: &[&str]) {
 }
 
 /// Each take of one note, planned on its own for its loudest hit, then placed among the
-/// others, as [`place_notes`] places them, and planned again as its note's layer, at the
+/// others, as [`place_notes`] places them, each pinned to the note its name proposes
+/// ([`folder::proposed_notes`]), and planned again as its note's layer, at the
 /// value its name gives it ([`named_values`]). A take named as a key-off is placed
 /// nowhere, its plan the take on its own. Refused where the names give a note's layers
 /// no values.
@@ -250,7 +253,8 @@ where
     let struck: Vec<_> = (found.iter())
         .map(|plan| struck(plan.as_ref().ok()?))
         .collect();
-    let placed = place_notes(struck.clone(), names, &[], options);
+    let proposed = folder::proposed_notes(names);
+    let placed = place_notes(struck.clone(), names, &proposed, options);
     let values = named_values(names, &placed)?;
     let layered: Vec<Option<Result<Plan, String>>> = (0..count)
         .map(|i| {
@@ -863,6 +867,39 @@ mod tests {
             (vec![60], Some(SetLayer { layer: 1, of: 2 }))
         );
         assert_eq!(layer_options(&options, None, true), None);
+    }
+
+    /// A set whose every name ends in a note name, before its take number, is placed by
+    /// the names: a note whose pitch reads an octave up stays the note its name says.
+    /// Where one name states no note, every take is placed by its pitch.
+    #[test]
+    fn a_set_named_note_by_note_is_placed_by_its_names() {
+        let takes: Vec<Vec<f64>> = [(60, 0.8), (76, 0.8)]
+            .iter()
+            .map(|&note| take(&[note]))
+            .collect();
+        let options = PlanOptions::new(Vec::new(), None);
+        let notes = |names: &[&str]| -> Vec<Option<u8>> {
+            let set = plan_named(2, Shape::PerNote, &options, &[], names, |i| {
+                Ok((takes[i].clone(), RATE))
+            })
+            .expect("no clash");
+            (set.iter())
+                .map(|p| match p.as_ref().expect("read").placed {
+                    Some(Placed::Layer { note, .. }) => Some(note),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            notes(&["Steel_060_C4_4.wav", "Steel_064_E4_4.wav"]),
+            [Some(60), Some(64)]
+        );
+        assert_eq!(
+            notes(&["Steel_060_C4_4.wav", "Steel_064_4.wav"]),
+            [Some(60), Some(76)],
+            "one name states no note"
+        );
     }
 
     #[test]

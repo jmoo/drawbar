@@ -122,7 +122,9 @@ drawbar-cli piano build regions/loud.wav regions/medium.wav regions/soft.wav --k
 
 **A folder of one-note recordings.** Run `drawbar-cli piano prep "Upright Piano/" -o regions/`.
 It searches subfolders, groups hits by pitch and level, and prints the build
-command for the files it prepared. Where the files are numbered as one series, such
+command for the files it prepared. Where every file's name ends in a note name,
+before any take number such as `_4`, `_v2` or `_rr1`, as `Steel_083_B5_4.wav`
+does, each file is that note whatever its pitch reads. Where the files are numbered as one series, such
 as `Piano_000.wav` to `Piano_044.wav`, and most pitches rise evenly with the number,
 a pitch that breaks the series takes the note the series puts there: a top note's
 hammer knock or a low note's missing fundamental is otherwise read as another note.
