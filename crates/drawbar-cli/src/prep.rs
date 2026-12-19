@@ -1300,6 +1300,8 @@ mod tests {
             [vec!["060-b0-v30"], vec![]],
             "the key-off is not written"
         );
+        assert!(dir.join("out/Toy-060-b0-v30.wav").exists());
+        assert!(!dir.join("out/Toy-060-b2-v00.wav").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
