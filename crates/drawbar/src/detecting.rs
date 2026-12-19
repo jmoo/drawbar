@@ -44,7 +44,7 @@ enum Step {
     /// On its own as one note, for the hit it strikes, before the set places it.
     OneNote,
     /// As the `layer`th of the `of` layers of `note`, where the set placed it, at the
-    /// layer `value` its name states, if it states one.
+    /// layer `value` its name gives it, where the names place the set.
     Layer {
         note: u8,
         layer: usize,
@@ -579,15 +579,14 @@ impl Detecting {
             names.clear();
         }
         self.placed = set::place_notes(struck, &names, &pinned, &base);
-        let values = set::named_values(&names);
+        let values = set::named_values(&names, &self.placed).map_err(|why| why.to_string())?;
         self.places = (self.placed.iter())
             .map(|placed| match placed {
                 Some(Placed::Layer { layer, .. }) => Some(*layer),
                 _ => None,
             })
             .collect();
-        self.steps = (self.placed.iter().zip(&self.wavs))
-            .zip(values.into_iter().chain(std::iter::repeat(None)))
+        self.steps = (self.placed.iter().zip(&self.wavs).zip(values))
             .map(|((placed, wav), value)| match placed {
                 Some(Placed::Layer { note, layer, of }) if !wav.marked => Some(Step::Layer {
                     note: *note,
@@ -703,9 +702,6 @@ impl Detecting {
         // Each note's layers, by place where they have one: the marked ones' tags, and
         // the new ones' WAVs.
         let mut by_note: BTreeMap<u8, Vec<Slot>> = BTreeMap::new();
-        // A new layer whose name states its value keeps it, as a marked one does.
-        let names: Vec<&str> = self.wavs.iter().map(|wav| wav.name.as_str()).collect();
-        let stated = set::named_values(&names);
         for (wav, each) in self.wavs.iter().enumerate() {
             let place = self.places[wav];
             match (&marks[wav], each.marked, place) {
@@ -719,7 +715,11 @@ impl Detecting {
                 }
                 (Some(found), false, Some(_)) => {
                     let notes: BTreeSet<u8> = strokes(found).map(|(root, _, _)| root).collect();
-                    let tag = stated[wav].map(LayerTag::Value);
+                    // A new layer valued by its name keeps that value, as a marked one does.
+                    let tag = match self.steps[wav] {
+                        Some(Step::Layer { value, .. }) => value.map(LayerTag::Value),
+                        _ => None,
+                    };
                     for note in notes {
                         by_note.entry(note).or_default().push((place, wav, tag));
                     }
@@ -835,6 +835,8 @@ mod tests {
             ("048-b0-v00.wav", take(&[(48, -20.0)])),
             ("048-b0-v40.wav", take(&[(48, -6.0)])),
             ("050-b0-l00.wav", take(&[(50, -8.0)])),
+            ("050-b0-l01.wav", take(&[(50, -6.0)])),
+            ("048-b2-v00.wav", take(&[(48, -12.0)])),
         ]);
         for (files, shape) in [
             (&per_note, Shape::PerNote),
@@ -902,6 +904,22 @@ mod tests {
         );
         assert_eq!(labels(marks[0].as_deref())[0], "048-b0-v85");
         assert_eq!(labels(marks[2].as_deref())[0], "048-b0-v30");
+    }
+
+    /// Names `piano build` would refuse, one note's layers named both by index and by
+    /// value, refuse Detect over one note per WAV.
+    #[test]
+    fn wavs_named_with_layers_a_build_refuses_are_not_detected() {
+        let files = named(&[
+            ("048-b0-l00.wav", take(&[(48, -6.0)])),
+            ("048-b0-v30.wav", take(&[(48, -12.0)])),
+        ]);
+        let (found, _) = run(
+            Detecting::start(wavs(&files), Shape::PerNote, plan::MIN_SNR_DB),
+            &files,
+        );
+        let why = found.unwrap_err();
+        assert!(why.contains("root C3 attack"), "{why}");
     }
 
     /// Detect over one note per WAV takes a WAV named as a key-off as that key-off over
