@@ -695,8 +695,9 @@ impl Detecting {
     }
 
     /// Set again the layer values of every note where new layers, in `marks`, join
-    /// marked ones, as [`layer_tags`] sets them: the new marks are named so in place, and
-    /// what each marked WAV's layers become is answered.
+    /// marked ones, or its layers are named both by index and by value, as
+    /// [`layer_tags`] sets them: the new marks are named so in place, and what each marked
+    /// WAV's layers become is answered.
     fn retag(&self, marks: &mut [Option<Marks>]) -> Vec<Vec<Relabel>> {
         let mut relabels = vec![Vec::new(); self.wavs.len()];
         // Each note's layers, by place where they have one: the marked ones' tags, and
@@ -728,16 +729,23 @@ impl Detecting {
             }
         }
         for (note, slots) in by_note {
+            let tagged = |kind: fn(&LayerTag) -> bool| {
+                slots
+                    .iter()
+                    .any(|(_, _, tag)| tag.as_ref().is_some_and(kind))
+            };
             let joined = slots.iter().any(|(_, _, tag)| tag.is_none());
-            let held = slots.iter().any(|(_, _, tag)| tag.is_some());
-            if !(joined && held) {
+            let indexed = tagged(|tag| matches!(tag, LayerTag::Index(_)));
+            let valued = tagged(|tag| matches!(tag, LayerTag::Value(_)));
+            let held = indexed || valued;
+            if !(joined && held || indexed && valued) {
                 continue;
             }
             let slots = in_loudness_order(slots);
             let tags: Vec<Option<LayerTag>> = slots.iter().map(|(_, tag)| *tag).collect();
             for ((wav, was), to) in slots.into_iter().zip(layer_tags(&tags)) {
-                match (was, &mut marks[wav]) {
-                    (Some(was), _) if was != to => {
+                match (self.wavs[wav].marked, was, &mut marks[wav]) {
+                    (true, Some(was), _) if was != to => {
                         // Every stroke of that layer in its WAV moves with it, and a
                         // release of it marked in a WAV of its own.
                         let marking = self.wavs.iter().enumerate().filter(|(other, each)| {
@@ -749,15 +757,14 @@ impl Detecting {
                             relabels[other].push((note, was, to));
                         }
                     }
-                    (Some(_), _) => {}
-                    (None, Some(found)) => {
+                    (false, _, Some(found)) => {
                         let own: Vec<Relabel> = strokes(found)
                             .filter(|(root, _, _)| *root == note)
                             .map(|(_, _, from)| (note, from, to))
                             .collect();
                         relabel_all(found, &own);
                     }
-                    (None, None) => {}
+                    _ => {}
                 }
             }
         }
@@ -920,6 +927,50 @@ mod tests {
         );
         let why = found.unwrap_err();
         assert!(why.contains("root C3 attack"), "{why}");
+    }
+
+    /// A WAV named as a layer by index beside one already marked so, detected, leaves its
+    /// note's layers as a build accepts them, at the values they build to where neither
+    /// was marked.
+    #[test]
+    fn a_wav_named_by_index_beside_a_marked_one_builds_as_both_detected() {
+        use drawbar_format::formats::npno::{encode::layer_values, Bank, Version};
+        let files = named(&[
+            ("060-b0-l00.wav", take(&[(60, -6.0)])),
+            ("060-b0-l01.wav", take(&[(60, -24.0)])),
+        ]);
+        let attack = |marks: &Option<String>| -> LayerTag {
+            let marks = crate::document::wav::detected_marks(marks.as_deref().unwrap()).unwrap();
+            let (_, _, tag) = strokes(&marks).find(|s| s.1 == Bank::Attack).unwrap();
+            tag
+        };
+        let built = |tags: [LayerTag; 2]| {
+            layer_values(&tags.map(|tag| (60, Bank::Attack, tag)), Version::V6)
+        };
+        let (both, _) = run(
+            Detecting::start(wavs(&files), Shape::PerNote, plan::MIN_SNR_DB),
+            &files,
+        );
+        let both = both.unwrap().set.marks;
+        let unmarked = built([attack(&both[0]), attack(&both[1])]).unwrap();
+
+        let mut wavs = wavs(&files);
+        wavs[0].marked = true;
+        wavs[0].held = vec![(60, LayerTag::Index(0))];
+        wavs[0].labeled = vec![(60, LayerTag::Index(0))];
+        let (found, _) = run(
+            Detecting::start(wavs, Shape::PerNote, plan::MIN_SNR_DB),
+            &files,
+        );
+        let found = found.unwrap();
+        let held = (found.relabels[0].iter()).fold(LayerTag::Index(0), |tag, &(_, from, to)| {
+            match tag == from {
+                true => to,
+                false => tag,
+            }
+        });
+        let tags = [held, attack(&found.set.marks[1])];
+        assert_eq!(built(tags), Ok(unmarked), "{tags:?}");
     }
 
     /// Detect over one note per WAV takes a WAV named as a key-off as that key-off over

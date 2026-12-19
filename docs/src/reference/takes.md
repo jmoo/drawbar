@@ -189,9 +189,10 @@ notes, placed by its level, or by its name as above. With one note per WAV a
 marked WAV counts as the note it marks; with one WAV per layer each WAV's level is
 measured first. A new layer takes a value between its louder and softer neighbors; where none
 is free, every layer of that note takes a new value in loudness order, which
-changes only the marked WAVs' labels. Finished strokes are marked as their names
-say. **Detect again** runs on the selected WAV alone, and clears its hits where
-it finds none.
+changes only the marked WAVs' labels. Where a note's marked layers are named by
+index, its new layers are too, in loudness order. Finished strokes are marked as
+their names say. **Detect again** runs on the selected WAV alone, and clears its
+hits where it finds none.
 
 **Detect** and **Add** write each changed WAV's marks and settings into its file
 at once, rewriting the chunks around its audio, as one change that one **Undo**
