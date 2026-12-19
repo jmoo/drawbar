@@ -483,9 +483,7 @@ impl Audition {
         match &self.noise {
             Some((at, found)) if *at == (print(audio), floor) => match found {
                 Search::Running(_) => None,
-                Search::Done(noise) => {
-                    (!noise.found()).then(|| NO_QUIET.to_string())
-                }
+                Search::Done(noise) => (!noise.found()).then(|| NO_QUIET.to_string()),
                 Search::Lost(why) => Some(why.clone()),
             },
             _ => None,
