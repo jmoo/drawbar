@@ -523,6 +523,43 @@ fn a_piano_library_rebuilt_over_itself_names_its_wavs_and_undo_takes_both_back()
     assert_eq!(session.bench.workspace.built_from(grand), both);
 }
 
+/// A piano library built again over itself into the same bytes, from one of its two WAVs,
+/// writes nothing and names only that WAV, in one step of Undo, which puts back both.
+#[test]
+fn a_piano_library_rebuilt_into_the_same_bytes_names_its_wavs() {
+    let root = Temp::new();
+    fs::write(root.at("Low.wav"), crate::testing::wav_bytes()).unwrap();
+    fs::write(root.at("High.wav"), crate::testing::wav_bytes()).unwrap();
+    let mut session = Session::open(&root);
+    let (low, high) = (session.named("Low.wav"), session.named("High.wav"));
+    let Bench { workspace, log, .. } = &mut session.bench;
+    let first = crate::testing::piano(1);
+    let grand = workspace.ingest("Grand.npno".into(), Origin::Fresh, first.clone(), log);
+    workspace.note_built_from(grand, vec![low, high]);
+    session.decided();
+    let named = |name: &str, wav| crate::workspace::BuiltFrom {
+        name: name.into(),
+        wav: Some(wav),
+    };
+    let both = [named("High.wav", high), named("Low.wav", low)];
+    assert_eq!(session.bench.workspace.built_from(grand), both);
+
+    let Bench { workspace, log, .. } = &mut session.bench;
+    assert!(!workspace.save_rebuilt(grand, first.clone(), log));
+    workspace.note_built_from(grand, vec![low]);
+    workspace.save_again(grand);
+    session.decided();
+    assert_eq!(root.read("Grand.npno"), first);
+    assert_eq!(
+        session.bench.workspace.built_from(grand),
+        [named("Low.wav", low)]
+    );
+    assert_eq!(session.bench.workspace.built_from_asked(grand), None);
+
+    session.undo();
+    assert_eq!(session.bench.workspace.built_from(grand), both);
+}
+
 /// A file took the name of a piano library built here before its save landed: the save
 /// that lands after, under another name, still names the WAV it was built from.
 #[test]

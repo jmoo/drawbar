@@ -951,6 +951,20 @@ mod tests {
         }
     }
 
+    /// Don't decay long notes changes how Play hit holds a note, and not what Loop wrap
+    /// plays.
+    #[test]
+    fn decay_is_heard_in_the_held_note_and_not_in_the_wrap() {
+        let (audio, cuts) = decaying(3 * RATE / 2..2 * RATE);
+        let sounding = |decays: bool| {
+            let rules = Sounding::rules(encode::Kind::Grand).decaying(decays);
+            Sounding::of(&audio, &cuts, 60, &rules, None, 0.0, true, None).unwrap()
+        };
+        let (decaying, held) = (sounding(true), sounding(false));
+        assert!(decaying.held() != held.held(), "Play hit differs");
+        assert_eq!(decaying.wrap(), held.wrap(), "Loop wrap does not");
+    }
+
     /// A silent loop, whose lift would be 0/0, is played as silence, not as NaN.
     #[test]
     fn loop_wrap_over_silence_plays_silence() {

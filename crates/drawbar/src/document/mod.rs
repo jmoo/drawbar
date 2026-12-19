@@ -509,14 +509,17 @@ impl Document {
             held.session_decays = self.decays.filter(|_| self.in_session);
             // A hit whose release another WAV of the session marks plays with it, as the
             // build plays them: the release is read again only where it changed.
+            let attacks = (held.attacks().into_iter())
+                .chain(self.taken.iter().map(|(hit, _)| *hit))
+                .collect::<Vec<_>>();
             let lender = (held.wants_release().filter(|_| self.in_session))
-                .and_then(|hit| wav::release_for(hit, &self.releases))
+                .and_then(|hit| wav::release_for(hit, &attacks, &self.releases))
                 .and_then(|(hit, id)| Some((workspace.get(id)?, hit)));
             match lender {
                 Some((entity, hit)) => {
-                    let from = (entity.id, entity.stamp, hit);
-                    if held.borrowed.as_ref().map(|borrowed| borrowed.from) != Some(from) {
-                        held.borrowed = wav::borrow(entity, hit);
+                    let from = (workspace.kept_stamp(entity.id)).map(|at| (entity.id, at, hit));
+                    if held.borrowed.as_ref().map(|borrowed| borrowed.from) != from {
+                        held.borrowed = wav::borrow(workspace, entity.id, hit);
                     }
                     let under = (self.release_unders.iter())
                         .find(|(at, _)| *at == (hit, entity.id))

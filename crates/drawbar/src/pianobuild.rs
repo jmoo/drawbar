@@ -52,6 +52,11 @@ pub struct Sheet {
     /// The library a rebuild saves over, by id, with the names of the WAVs it was built
     /// from that are gone.
     rebuilds: Option<(u64, Vec<String>)>,
+    /// The [`LocalEntity::bytes_stamp`] of the library a rebuild saves over when the sheet
+    /// read its format, category and gain from it.
+    ///
+    /// [`LocalEntity::bytes_stamp`]: crate::workspace::LocalEntity::bytes_stamp
+    read_over: Option<u64>,
     pub name: String,
     kind: Kind,
     version: Version,
@@ -151,6 +156,7 @@ impl Sheet {
             kind: kind.unwrap_or(fresh.kind),
             gain: library_says(entity, |library| library.gain()).unwrap_or(fresh.gain),
             rebuilds: Some((library, gone)),
+            read_over: Some(entity.bytes_stamp),
             ..fresh
         }))
     }
@@ -183,6 +189,7 @@ impl Sheet {
             wavs,
             left_out,
             rebuilds: None,
+            read_over: None,
             name,
             kind: kind.unwrap_or(Kind::Grand),
             version: Version::default(),
@@ -205,7 +212,9 @@ impl Sheet {
             };
             return Some(why.to_string());
         }
-        if let Some(why) = (self.rebuilds.as_ref()).and_then(|(id, _)| blocked(workspace, *id)) {
+        if let Some(why) =
+            (self.rebuilds.as_ref()).and_then(|(id, _)| blocked(workspace, *id, self.read_over))
+        {
             return Some(why);
         }
         let name = self.library_name();
@@ -276,17 +285,25 @@ fn session_in(
 }
 
 /// Why the library `id` cannot be built over now: it is gone; it holds unsaved edits,
-/// which a save over it would leave held over the new library; or a save of it is yet
-/// to land, whose answer would let go of what a rebuild asks it to name.
-fn blocked(workspace: &Workspace, id: u64) -> Option<String> {
+/// which a save over it would leave held over the new library; a save of it is yet to
+/// land, whose answer would let go of what a rebuild asks it to name; or it holds other
+/// bytes than those of `stamp` the sheet read its settings from.
+fn blocked(workspace: &Workspace, id: u64, stamp: Option<u64>) -> Option<String> {
     let Some(library) = workspace.get(id) else {
         return Some("The library is gone".to_string());
     };
     if library.is_unsaved() {
         return Some(format!("Save or revert {} first", library.name));
     }
-    let saving = workspace.unfiled(id) || workspace.saves_asked(id);
-    saving.then(|| format!("{} is still saving", library.name))
+    if workspace.unfiled(id) || workspace.saves_asked(id) {
+        return Some(format!("{} is still saving", library.name));
+    }
+    (stamp != Some(library.bytes_stamp)).then(|| {
+        format!(
+            "{} changed since the sheet opened: rebuild it again",
+            library.name
+        )
+    })
 }
 
 /// Of the WAVs `ids`, those a build reads, the names of those it leaves out as they mark
@@ -918,13 +935,17 @@ fn commit(
 ) -> Result<u64, String> {
     let (id, outside) = match &sheet.rebuilds {
         Some((id, _)) => {
-            if let Some(why) = blocked(workspace, *id) {
+            if let Some(why) = blocked(workspace, *id, sheet.read_over) {
                 return Err(why);
             }
             let name = workspace.get(*id).map_or("", |library| &library.name);
             let name = name.to_string();
             if !workspace.save_rebuilt(*id, built.bytes, log) {
                 log.say(format!("“{name}” is unchanged."));
+                if names_others(workspace, *id, &sheet.wavs) {
+                    workspace.note_built_from(*id, sheet.wavs.clone());
+                    workspace.save_again(*id);
+                }
                 return Ok(*id);
             }
             (*id, workspace.note_built_from(*id, sheet.wavs.clone()))
@@ -960,6 +981,17 @@ fn commit(
         n => log.say(format!("{n} WAVs outside the library aren't listed.")),
     }
     Ok(id)
+}
+
+/// Whether the piano library `id` names other WAVs than those of `wavs` in the library.
+fn names_others(workspace: &Workspace, id: u64, wavs: &[u64]) -> bool {
+    let named: BTreeSet<Option<u64>> = (workspace.built_from(id).iter())
+        .map(|wav| wav.wav)
+        .collect();
+    let kept = wavs
+        .iter()
+        .filter(|wav| workspace.get(**wav).is_some_and(|wav| wav.kept));
+    named != kept.map(|wav| Some(*wav)).collect()
 }
 
 /// What the dock asks a build sheet for: over a WAV, or again over a piano library.
@@ -1637,7 +1669,10 @@ mod tests {
         workspace.take_file_asks();
         workspace.send_save(id, true);
         workspace.save_landed(id);
-        workspace.drop_built_from(id);
+        follow_noted(&mut workspace, id);
+        let rebuild = Sheet::rebuild(id, &workspace, &Sessions::default())
+            .unwrap()
+            .unwrap();
         let same = built(&rebuild, &workspace).unwrap();
         assert_eq!(commit(&rebuild, same, 0, &mut workspace, &mut log), Ok(id));
         assert_eq!(
@@ -1645,6 +1680,7 @@ mod tests {
             None,
             "nothing waits on a save"
         );
+        assert!(!workspace.saves_asked(id), "nor is one asked");
         let unchanged = log
             .iter()
             .filter(|entry| entry.text == "“Ivy.npno” is unchanged.");
@@ -1748,6 +1784,40 @@ mod tests {
         assert!(rebuild.left_out.is_empty(), "{:?}", rebuild.left_out);
     }
 
+    /// A rebuild that makes the same library from other WAVs names the WAVs it was rebuilt
+    /// from, with a save that writes nothing over it.
+    #[test]
+    fn a_rebuild_of_the_same_bytes_from_other_wavs_names_them() {
+        let moved = marked(64, "064-b0-v00", &per_note());
+        let files = vec![
+            ("Ivy_C4.wav", marked(60, "060-b0-v00", &per_note())),
+            ("Ivy_E4.wav", moved.clone()),
+        ];
+        let (mut workspace, id, ids) = built_over_first(files);
+        let mut log = Log::default();
+        let before = workspace.whole(id).unwrap().into_owned();
+        let bare = wav::with_settings(&take(&[(64, -6.0)]), &per_note()).unwrap();
+        workspace.replace_bytes(ids[1], bare, Cause::User, &mut log);
+        let copy = workspace.ingest("Ivy_E4 copy.wav".into(), Origin::Fresh, moved, &mut log);
+        workspace.place(copy, LibPath::parse("Ivy").unwrap().join("Ivy_E4 copy.wav"));
+        workspace.take_file_asks();
+
+        let rebuild = Sheet::rebuild(id, &workspace, &Sessions::default())
+            .unwrap()
+            .unwrap();
+        let again = built(&rebuild, &workspace).unwrap();
+        assert!(again.bytes == before, "the same library");
+        assert_eq!(commit(&rebuild, again, 0, &mut workspace, &mut log), Ok(id));
+        assert_eq!(
+            workspace.built_from_asked(id),
+            Some(vec![
+                (ids[0], "Ivy_C4.wav".into()),
+                (copy, "Ivy_E4 copy.wav".into())
+            ])
+        );
+        assert!(workspace.saves_asked(id), "a save names them");
+    }
+
     /// Rebuild of a library built from a WAV in no session takes only the WAVs it was
     /// built from, though another WAV beside them marks a hit.
     #[test]
@@ -1794,6 +1864,43 @@ mod tests {
         assert_eq!(
             (Kind::from_code(library.kind_code()), library.gain()),
             (Some(Kind::Upright), -25)
+        );
+    }
+
+    /// A rebuild whose library a newer saved revision replaced while its sheet was open
+    /// is refused, as it would save the old revision's category and gain over the new.
+    #[test]
+    fn a_rebuild_over_a_library_changed_since_its_sheet_opened_is_refused() {
+        let files = vec![("a.wav", marked(60, "060-b0-v00", &wav::Settings::default()))];
+        let (mut workspace, ids, dir) = library(files);
+        let mut log = Log::default();
+        let mut sheet = Sheet::of(dir, "Ivy", ids, Vec::new(), stated(&workspace));
+        (sheet.kind, sheet.gain) = (Kind::Upright, -25);
+        let first = built(&sheet, &workspace).unwrap();
+        let id = commit(&sheet, first, 0, &mut workspace, &mut log).unwrap();
+        follow_noted(&mut workspace, id);
+        workspace.read_now([id], &mut log);
+        workspace.take_file_asks();
+        workspace.send_save(id, true);
+        workspace.save_landed(id);
+
+        let rebuild = Sheet::rebuild(id, &workspace, &Sessions::default())
+            .unwrap()
+            .unwrap();
+        (sheet.kind, sheet.gain) = (Kind::Wurlitzer, 0);
+        let newer = built(&sheet, &workspace).unwrap().bytes;
+        workspace.adopt(id, newer.clone(), &mut log);
+        assert!(!workspace.get(id).unwrap().is_unsaved(), "a clean revision");
+        let why = "Ivy.npno changed since the sheet opened: rebuild it again";
+        assert_eq!(rebuild.refusal(&workspace).as_deref(), Some(why));
+        let stale = built(&rebuild, &workspace).unwrap();
+        assert_eq!(
+            commit(&rebuild, stale, 0, &mut workspace, &mut log),
+            Err(why.to_string())
+        );
+        assert!(
+            workspace.whole(id).unwrap() == newer,
+            "the newer revision stays"
         );
     }
 

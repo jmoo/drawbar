@@ -970,29 +970,69 @@ fn a_detect_result_for_audio_since_changed_is_let_go() {
 #[test]
 fn a_hit_takes_its_notes_nearest_release() {
     use drawbar_format::formats::npno::encode::LayerTag::{Index, Value};
+    let attacks: Vec<_> = (0..4).map(|at| (60, Index(at))).collect();
     let releases = [
         ((60, Index(0)), 1),
         ((60, Index(2)), 2),
         ((62, Index(1)), 3),
     ];
-    assert_eq!(
-        super::release_for((60, Index(0)), &releases),
-        Some(((60, Index(0)), 1))
-    );
-    assert_eq!(
-        super::release_for((60, Index(1)), &releases),
-        Some(((60, Index(0)), 1))
-    );
-    assert_eq!(
-        super::release_for((60, Index(3)), &releases),
-        Some(((60, Index(2)), 2))
-    );
-    assert_eq!(super::release_for((61, Index(0)), &releases), None);
+    let lent = |hit| super::release_for(hit, &attacks, &releases);
+    assert_eq!(lent((60, Index(0))), Some(((60, Index(0)), 1)));
+    assert_eq!(lent((60, Index(1))), Some(((60, Index(0)), 1)));
+    assert_eq!(lent((60, Index(3))), Some(((60, Index(2)), 2)));
+    assert_eq!(lent((61, Index(0))), None);
     let valued = [((60, Index(1)), 1), ((60, Value(20)), 2)];
     assert_eq!(
-        super::release_for((60, Value(22)), &valued),
+        super::release_for((60, Value(22)), &[], &valued),
         Some(((60, Value(20)), 2))
     );
+}
+
+/// A hit takes the key-off whose layer value is its own as a format 6 library values
+/// each: of two attacks `l00` and `l01`, the soft one takes `v50`, not `v00`.
+#[test]
+fn a_hit_takes_the_release_at_the_layer_value_it_plays_at() {
+    use drawbar_format::formats::npno::encode::LayerTag::{Index, Value};
+    let attacks = [(60, Index(0)), (60, Index(1))];
+    let releases = [((60, Value(0)), 1), ((60, Value(50)), 2)];
+    assert_eq!(
+        super::release_for((60, Index(1)), &attacks, &releases),
+        Some(((60, Value(50)), 2))
+    );
+    assert_eq!(
+        super::release_for((60, Index(0)), &attacks, &releases),
+        Some(((60, Value(0)), 1))
+    );
+}
+
+/// A release lent from another WAV is cut where its working marks put it, an unsaved move
+/// included, and is lent again once they move.
+#[test]
+fn a_lent_release_is_cut_where_its_working_marks_put_it() {
+    let hit = (
+        60,
+        drawbar_format::formats::npno::encode::LayerTag::Value(0),
+    );
+    let marks = |start: u32| wav::Marks {
+        regions: vec![wav::Region {
+            start,
+            frames: 1000 - start,
+            label: "060-b2-v00".into(),
+        }],
+        loops: Vec::new(),
+    };
+    let bytes = wav::with_marks(&mono(&[1_000; 1000]), &marks(0)).unwrap();
+    let (mut workspace, id) = library(&bytes);
+    let saved = super::borrow(&workspace, id, hit).unwrap();
+    assert_eq!(saved.audio.samples.len(), 1000);
+
+    let mut take = super::Take::of(&bytes).unwrap();
+    take.marks = marks(200);
+    workspace.hold_take(id, take, crate::workspace::Cause::User);
+    assert!(workspace.get(id).unwrap().is_unsaved());
+    let moved = super::borrow(&workspace, id, hit).unwrap();
+    assert_eq!(moved.audio.samples.len(), 800, "cut where it was moved to");
+    assert_ne!(moved.from, saved.from, "lent again");
 }
 
 /// Where none is picked, Add ▸ Release marks a WAV that marks nothing as a key-off over

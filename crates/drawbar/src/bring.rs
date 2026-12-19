@@ -2192,6 +2192,41 @@ mod tests {
     }
 
     #[test]
+    fn a_piano_let_go_for_room_is_brought_along_to_its_kinds_bank() {
+        use drawbar_format::formats::npno::{encode::Kind, Piano};
+        let tone = crate::testing::piano(1);
+        let piano = Piano::read_from(&mut std::io::Cursor::new(&tone[..])).unwrap();
+        let mut library = piano.library().unwrap();
+        library.set_kind(Kind::ElectricPiano);
+        let mut electric = std::io::Cursor::new(Vec::new());
+        library.to_piano().unwrap().write_to(&mut electric).unwrap();
+        let mut bench = Bench::new();
+        walked(&mut bench, &[Some(crc(&body()))]);
+        let class = ObjectClass::Piano;
+        bench
+            .device
+            .pretend_geometry(class, &[("Grand", 2), ("Electric", 2)]);
+        for bank in 1..=2 {
+            bench.device.pretend_lengths(class, bank, &[None, None]);
+        }
+        let log = &mut bench.log;
+        let tine = (bench.workspace).ingest(
+            "Tine.npno".into(),
+            Origin::Fresh,
+            electric.into_inner(),
+            log,
+        );
+        bench.workspace.settle_files(log);
+        let id = crate::plays::slot_key(class, "Tine").1.to_string();
+        let plays = crate::fields::apply(&body(), &[("piano_panel.id".into(), id)]);
+        linked(&mut bench, "A.ne5p", plays.unwrap().1, 1, &body());
+        assert!(bench.workspace.evict(tine).is_some(), "let go for room");
+        let rows = rows(&bench.device.state, &bench.workspace, &bench.queue);
+        let row = rows.iter().find(|row| row.id == tine).expect("a row");
+        assert_eq!(row.at, Some(Location::from_user(2, 1)), "the Electric bank");
+    }
+
+    #[test]
     fn the_sheet_opens_on_attach_once_and_only_for_what_changed_on_the_keyboard() {
         let mut bench = Bench::new();
         walked(&mut bench, &[Some(crc(&body())), Some(crc(&body()))]);
