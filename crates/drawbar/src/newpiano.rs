@@ -482,24 +482,18 @@ impl Setup {
     }
 }
 
-/// A session's starting name: the first WAV's stem, a stroke suffix, a trailing note or a
-/// trailing number dropped, so `Grand-060-b0-l00.wav`, `Grand-C3.wav` and `Grand-01.wav`
-/// start as `Grand`.
+/// A session's starting name: the first WAV's stem, a stroke suffix, a trailing note and
+/// the take numbers after it, or trailing numbers dropped, so `Grand-060-b0-l00.wav`,
+/// `Grand-C3.wav`, `Grand_060_C4_2.wav` and `Grand-01.wav` start as `Grand`.
 pub(crate) fn session_name(path: &str) -> String {
     let leaf = path.rsplit(['/', '\\']).next().unwrap_or(path);
     let stem = leaf.rsplit_once('.').map_or(leaf, |(stem, _)| stem);
-    let stem = match (
-        parse_stroke_name(stem, Stem::Any),
-        folder::trailing_note(stem),
-    ) {
-        (Some(_), _) => stem.rsplitn(4, '-').nth(3).unwrap_or_default(),
-        (None, Some(_)) => stem
-            .rsplit_once(['-', '_', ' '])
-            .map_or("", |(head, _)| head),
-        (None, None) => stem,
+    let stem = match parse_stroke_name(stem, Stem::Any) {
+        Some(_) => stem.rsplitn(4, '-').nth(3).unwrap_or_default(),
+        None => folder::before_trailing_note(leaf).unwrap_or(stem),
     };
-    let stem = stem.trim_end_matches(|c: char| c.is_ascii_digit());
-    let stem = stem.trim_end_matches(['-', '_', ' ']).trim();
+    let stem = stem.trim_end_matches(|c: char| c.is_ascii_digit() || "-_ ".contains(c));
+    let stem = stem.trim();
     match stem {
         "" => "Untitled".to_string(),
         stem => stem.to_string(),
@@ -1848,6 +1842,8 @@ pub(crate) mod tests {
         assert_eq!(session_name("Grand-01.wav"), "Grand");
         assert_eq!(session_name("Ivy-C3.wav"), "Ivy");
         assert_eq!(session_name("Ivy_Bb2.wav"), "Ivy");
+        assert_eq!(session_name("SteelDrum_083__B5_4.wav"), "SteelDrum");
+        assert_eq!(session_name("Ivy C3 v2.wav"), "Ivy");
         assert_eq!(session_name("C3.wav"), "Untitled");
         assert_eq!(session_name("dir/Wurli take.wav"), "Wurli take");
         assert_eq!(session_name("060-b0-l00.wav"), "Untitled");
