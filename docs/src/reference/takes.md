@@ -65,8 +65,9 @@ A file holding one note that dies away to its end, with no rest after it and no
 key-up, and ends at least 50 dB under its loudest within 4 seconds of its strike,
 plays whole, as recorded: no loop, no fade and no release. A steel drum, marimba or
 bell can die away within such a file, where a loop would start early and hold a
-stretch whose tone is still changing. A note damped before its file ends keeps its
-key-up and release, however tightly the file is trimmed.
+stretch whose tone is still changing. A note damped at least 0.3 seconds after its
+strike keeps its key-up and release where its file runs on a tenth of a second past
+the damper, however short the file.
 
 ## Regions
 

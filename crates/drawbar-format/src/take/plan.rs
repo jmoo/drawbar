@@ -619,26 +619,29 @@ mod tests {
     }
 
     /// A damped note trimmed soon after its key-up, with no rest after it, keeps its
-    /// key-up and release though it dies away within its file.
+    /// key-up and release though it dies away within its file: one damped at 1 s and
+    /// trimmed 0.4 s later, and one damped at 0.33 s and trimmed 0.12 s later.
     #[test]
     fn a_damped_note_trimmed_tight_keeps_its_release() {
         let rate = 35_002;
-        let x = take(rate, 1.4, &[(0.0, 60.0, -12.0, 1.0)], -110.0);
-        let plan = plan(&x, rate, &one_note());
-        assert!(!plan.rests);
-        let [planned] = plan.hits.as_slice() else {
-            panic!("{:?}", plan.hits);
-        };
-        let Fate::Kept { cuts, sustain, .. } = &planned.fate else {
-            panic!("{:?}", planned.fate);
-        };
-        assert_ne!(*sustain, Sustain::Whole);
-        let keyup = cuts.keyup.map(|at| at as f64 * detect::FRAME);
-        assert!(
-            keyup.is_some_and(|at| (at - 1.0).abs() < 0.05),
-            "key-up at {keyup:?} s"
-        );
-        assert!(cuts.release.is_some(), "{:?}", cuts.no_release);
+        for (seconds, up) in [(1.4, 1.0), (0.45, 0.33)] {
+            let x = take(rate, seconds, &[(0.0, 60.0, -12.0, up)], -110.0);
+            let plan = plan(&x, rate, &one_note());
+            assert!(!plan.rests, "{seconds} s");
+            let [planned] = plan.hits.as_slice() else {
+                panic!("{seconds} s: {:?}", plan.hits);
+            };
+            let Fate::Kept { cuts, sustain, .. } = &planned.fate else {
+                panic!("{seconds} s: {:?}", planned.fate);
+            };
+            assert_ne!(*sustain, Sustain::Whole, "{seconds} s");
+            let keyup = cuts.keyup.map(|at| at as f64 * detect::FRAME);
+            assert!(
+                keyup.is_some_and(|at| (at - up).abs() < 0.05),
+                "{seconds} s: key-up at {keyup:?} s"
+            );
+            assert!(cuts.release.is_some(), "{seconds} s: {:?}", cuts.no_release);
+        }
     }
 
     /// Only a one-note file starts with a hit: a take that starts mid-note does not.
