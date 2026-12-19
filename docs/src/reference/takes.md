@@ -191,7 +191,9 @@ marked WAV counts as the note it marks; with one WAV per layer each WAV's level 
 measured first. A new layer takes a value between its louder and softer neighbors; where none
 is free, every layer of that note takes a new value in loudness order, which
 changes only the marked WAVs' labels. Where a note's marked layers are named by
-index, its new layers are too, in loudness order. Finished strokes are marked as
+index, its new layers are too, in loudness order. A new layer's key-off is named
+as its attack, unless the note's marked key-offs use the other form; then it takes
+theirs, in loudness order among them. Finished strokes are marked as
 their names say. **Detect again** runs on the selected WAV alone, and clears its
 hits where it finds none.
 

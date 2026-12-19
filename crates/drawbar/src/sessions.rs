@@ -1242,11 +1242,7 @@ impl Open {
                     None => outline.marks_a_hit(),
                 },
                 held: outline.hits(),
-                labeled: outline
-                    .hits()
-                    .into_iter()
-                    .chain(outline.releases())
-                    .collect(),
+                released: outline.releases(),
             })
             .collect();
         self.detecting = Some(Run {
@@ -2199,7 +2195,7 @@ mod tests {
             name: workspace.get(id).unwrap().name.clone(),
             stamp: workspace.get(id).unwrap().bytes_stamp,
             marked: !held.is_empty(),
-            labeled: held.clone(),
+            released: Vec::new(),
             held,
         };
         let wavs = vec![
@@ -2358,7 +2354,7 @@ mod tests {
             stamp: workspace.get(100).unwrap().bytes_stamp,
             marked: false,
             held: Vec::new(),
-            labeled: Vec::new(),
+            released: Vec::new(),
         };
         assert_eq!(read_held(&workspace, &wav).unwrap_err(), "it is too big");
     }
@@ -2531,7 +2527,7 @@ mod tests {
             stamp: workspace.get(1).unwrap().bytes_stamp,
             marked: true,
             held: vec![(48, LayerTag::Value(0))],
-            labeled: vec![(48, LayerTag::Value(0))],
+            released: Vec::new(),
         };
         let found = Found {
             set: crate::newpiano::SetDetected {
@@ -2894,7 +2890,7 @@ mod tests {
             stamp: entity.bytes_stamp,
             marked: false,
             held: Vec::new(),
-            labeled: Vec::new(),
+            released: Vec::new(),
         };
         workspace.evict(1).expect("a clean WAV nothing needs");
         workspace.took(1, Some(bytes.clone()), None);

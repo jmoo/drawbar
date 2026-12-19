@@ -7303,7 +7303,7 @@ fn session_detected(
                 stamp: entity.bytes_stamp,
                 marked: false,
                 held: Vec::new(),
-                labeled: Vec::new(),
+                released: Vec::new(),
             }
         })
         .collect();
