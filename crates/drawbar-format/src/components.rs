@@ -1203,18 +1203,22 @@ impl PartialEq<u32> for ArpPattern {
 ///
 /// The id is only meaningful against the library that holds it, so the type names that
 /// library: `LIBRARY` is a [`Library`] code. Use the [`PianoRef`] and [`SampleRef`]
-/// aliases. The file carries only the id, which [`ControlKind::Reference`] tells a
-/// caller.
+/// aliases, or [`PianoRef3`] and [`SampleRef3`] in a Stage 3 body. The file carries only
+/// the id, which [`ControlKind::Reference`] tells a caller.
+///
+/// The file stores the id plus `OFFSET`, wrapping. Every stored value decodes, and
+/// encodes back to the same bits.
 #[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct LibraryRefOf<const LIBRARY: u8> {
+pub struct LibraryRefOf<const LIBRARY: u8, const OFFSET: u32 = 0> {
     inner: u32,
 }
 
-impl<const LIBRARY: u8> LibraryRefOf<LIBRARY> {
+impl<const LIBRARY: u8, const OFFSET: u32> LibraryRefOf<LIBRARY, OFFSET> {
     /// Which catalog resolves this id.
     pub const LIBRARY: Library = Library::expect_code(LIBRARY);
 
-    /// The stored id. Zero is "nothing referenced" on every model in the corpus.
+    /// The [`library_id`] of the name referenced, with `OFFSET` taken off. Zero is
+    /// "nothing referenced".
     pub fn id(&self) -> u32 {
         self.inner
     }
@@ -1224,29 +1228,31 @@ impl<const LIBRARY: u8> LibraryRefOf<LIBRARY> {
     }
 }
 
-impl<const LIBRARY: u8> Packed for LibraryRefOf<LIBRARY> {
+impl<const LIBRARY: u8, const OFFSET: u32> Packed for LibraryRefOf<LIBRARY, OFFSET> {
     const MAX_BITS: u32 = 32;
     const DECODE_BITS: u32 = u32::BITS;
     const CONTROL: ControlKind = ControlKind::Reference(Library::expect_code(LIBRARY));
     type Error = ::core::convert::Infallible;
 
     fn from_bits(bits: u64) -> Result<Self, Self::Error> {
-        Ok(LibraryRefOf { inner: bits as u32 })
+        Ok(LibraryRefOf {
+            inner: (bits as u32).wrapping_sub(OFFSET),
+        })
     }
 
     fn to_bits(&self) -> u64 {
-        self.inner as u64
+        self.inner.wrapping_add(OFFSET) as u64
     }
 }
 
-impl<const LIBRARY: u8> Debug for LibraryRefOf<LIBRARY> {
-    /// Hex, matching how `drawbar-cli program deps` reports the same id.
+impl<const LIBRARY: u8, const OFFSET: u32> Debug for LibraryRefOf<LIBRARY, OFFSET> {
+    /// The id in hex, matching how `drawbar-cli program deps` reports it.
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "{:#010x}", self.inner)
     }
 }
 
-impl<const LIBRARY: u8> Display for LibraryRefOf<LIBRARY> {
+impl<const LIBRARY: u8, const OFFSET: u32> Display for LibraryRefOf<LIBRARY, OFFSET> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         if self.is_none() {
             f.write_str("none")
@@ -1256,7 +1262,7 @@ impl<const LIBRARY: u8> Display for LibraryRefOf<LIBRARY> {
     }
 }
 
-impl<const LIBRARY: u8> PartialEq<u32> for LibraryRefOf<LIBRARY> {
+impl<const LIBRARY: u8, const OFFSET: u32> PartialEq<u32> for LibraryRefOf<LIBRARY, OFFSET> {
     fn eq(&self, other: &u32) -> bool {
         self.inner == *other
     }
@@ -1267,14 +1273,14 @@ impl<const LIBRARY: u8> PartialEq<u32> for LibraryRefOf<LIBRARY> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LibraryRef {
     pub library: Library,
-    /// The stored id. Zero is "nothing referenced", as [`LibraryRefOf::id`] says.
+    /// The id, as [`LibraryRefOf::id`] gives it. Zero is "nothing referenced".
     pub id: u32,
 }
 
-impl<const LIBRARY: u8> From<LibraryRefOf<LIBRARY>> for LibraryRef {
-    fn from(reference: LibraryRefOf<LIBRARY>) -> LibraryRef {
+impl<const LIBRARY: u8, const OFFSET: u32> From<LibraryRefOf<LIBRARY, OFFSET>> for LibraryRef {
+    fn from(reference: LibraryRefOf<LIBRARY, OFFSET>) -> LibraryRef {
         LibraryRef {
-            library: LibraryRefOf::<LIBRARY>::LIBRARY,
+            library: LibraryRefOf::<LIBRARY, OFFSET>::LIBRARY,
             id: reference.id(),
         }
     }
@@ -1320,6 +1326,16 @@ pub type PianoRef = LibraryRefOf<{ Library::Piano.code() }>;
 
 /// An id into the sample library (`.nsmp`).
 pub type SampleRef = LibraryRefOf<{ Library::Sample.code() }>;
+
+/// The Stage 3 stores a library id plus `0x7FFF_FFFF`, wrapping, so nothing referenced
+/// stores `0x7FFF_FFFF`. Inferred from specimens; not confirmed on hardware.
+const STAGE_3_OFFSET: u32 = 0x7FFF_FFFF;
+
+/// An id into the piano library, as a Stage 3 stores it.
+pub type PianoRef3 = LibraryRefOf<{ Library::Piano.code() }, STAGE_3_OFFSET>;
+
+/// An id into the sample library, as a Stage 3 stores it.
+pub type SampleRef3 = LibraryRefOf<{ Library::Sample.code() }, STAGE_3_OFFSET>;
 
 switch!(
     /// Which of the two delay lines is running.
@@ -1554,6 +1570,58 @@ mod tests {
         ];
         for (name, id) in observed {
             assert_eq!(library_id(name), id, "{name:?}: {:#010x}", library_id(name));
+        }
+    }
+
+    /// A Stage 3 reference stores the name's id plus 0x7FFF_FFFF. The stored values are
+    /// those reported from Stage 3 programs that play each name.
+    #[test]
+    fn a_stage_3_reference_reads_the_id_of_the_name_it_stores() {
+        let piano = PianoRef3::from_bits(0xc814_254e).unwrap();
+        assert_eq!(piano.id(), library_id("White Grand XL 6.3"));
+        assert_eq!(piano.id(), 0x4814_254f);
+        assert_eq!(format!("{piano:?}"), "0x4814254f");
+
+        let sample = SampleRef3::from_bits(0x598a_9e11).unwrap();
+        assert_eq!(sample.id(), library_id("Small Chimes_ST 3.0"));
+        assert_eq!(LibraryRef::from(sample).id, 0xd98a_9e12);
+    }
+
+    #[test]
+    fn a_stage_3_reference_to_nothing_stores_0x7fffffff() {
+        let empty = SampleRef3::from_bits(0x7fff_ffff).unwrap();
+        assert!(empty.is_none());
+        assert_eq!(empty.to_string(), "none");
+        assert_eq!(SampleRef3::default().to_bits(), 0x7fff_ffff);
+
+        let zero = SampleRef3::from_bits(0).unwrap();
+        assert!(!zero.is_none(), "a stored zero is the id 0x80000001");
+        assert_eq!(zero.id(), 0x8000_0001);
+    }
+
+    /// An id no library holds still writes back the bits it was read from.
+    #[test]
+    fn a_stage_3_reference_writes_back_every_stored_value() {
+        for stored in [
+            0,
+            1,
+            0x7fff_fffe,
+            0x7fff_ffff,
+            0x8000_0000,
+            0xdead_beef,
+            u32::MAX,
+        ] {
+            let bits = u64::from(stored);
+            assert_eq!(
+                PianoRef3::from_bits(bits).unwrap().to_bits(),
+                bits,
+                "{stored:#x}"
+            );
+            assert_eq!(
+                SampleRef3::from_bits(bits).unwrap().to_bits(),
+                bits,
+                "{stored:#x}"
+            );
         }
     }
 
