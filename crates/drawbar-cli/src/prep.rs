@@ -35,9 +35,10 @@ pub struct PrepArgs {
     #[arg(long, value_name = "NOTES", value_delimiter = ',')]
     pub notes: Vec<String>,
 
-    /// The most layers each note of a single take gets: unless given, every hit it keeps
-    /// after --min-snr and --min-layer-gap. Takes of one layer each give a note one layer
-    /// per take.
+    /// The most layers each note of a single take or a folder of one-note files gets, the
+    /// loudest kept: unless given, every hit it keeps after --min-snr and --min-layer-gap,
+    /// or every file a folder's stroke names place there. Takes of one layer each give a
+    /// note one layer per take.
     #[arg(long, value_name = "N")]
     pub layers: Option<usize>,
 
@@ -1302,6 +1303,34 @@ mod tests {
         );
         assert!(dir.join("out/Toy-060-b0-v30.wav").exists());
         assert!(!dir.join("out/Toy-060-b2-v00.wav").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `--layers` limits a folder placed by its stroke names as it limits one placed by
+    /// pitch: each note keeps its loudest named layers, and the rest are not written.
+    #[test]
+    fn layers_limits_a_folder_placed_by_its_stroke_names() {
+        let dir = crate::edit::tests::scratch("piano-prep-named-layers");
+        let (set, out) = (dir.join("set"), dir.join("out"));
+        std::fs::create_dir_all(&set).unwrap();
+        for (name, level) in [("060-b0-l00.wav", -12.0), ("060-b0-l01.wav", -24.0)] {
+            let audio = take(44_100, 4.0, &[(0.5, 60.0, level, 3.0)]);
+            let bytes = wav::write(&audio, wav::Encoding::Int { bits: 24 }).unwrap();
+            std::fs::write(set.join(name), bytes).unwrap();
+        }
+        let args = prep_args(&[
+            set.to_str().unwrap(),
+            "--layers",
+            "1",
+            "-o",
+            out.to_str().unwrap(),
+        ]);
+        prep(&Ui::piped(), args).unwrap();
+        assert!(out.join("060-b0-l00.wav").exists());
+        assert!(
+            !out.join("060-b0-l01.wav").exists(),
+            "one layer was asked for"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
