@@ -80,7 +80,8 @@ its root's fundamental, which takes the hum and the action's knock with it. A no
 below F4 also has its strongest hum lines notched where they lie clear of the note's
 own partials. As the note dies, a low-pass follows its top end down, so the hiss
 above it goes too, while the strike keeps all its treble. Nothing is touched where
-the note stands over the hiss.
+the note stands over the hiss. A take where neither hum nor hiss is found is left as
+recorded.
 
 ## Shaping
 

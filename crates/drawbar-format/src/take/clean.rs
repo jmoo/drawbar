@@ -129,7 +129,6 @@ impl Noise {
         skip: usize,
         f0: f64,
     ) -> Vec<Vec<f64>> {
-        // Nothing found: the stroke is as recorded, with nothing filtered from under it.
         if !self.found() {
             return (channels.into_iter()).map(|x| x[skip..].to_vec()).collect();
         }
@@ -379,25 +378,8 @@ mod tests {
             })
             .collect();
         let noise = Noise::of(&x, rate, Floor::OneNote);
-        assert!(
-            noise.hum.is_none() && noise.hiss.is_none(),
-            "no noise found"
-        );
+        assert!(!noise.found(), "no noise found");
         let cleaned = noise.stroke_mono(&x, 0, x.len(), f0);
-        // Each partial's level, by correlation with it over the middle second.
-        let level = |y: &[f64], k: u32| {
-            let (from, to) = (rate as usize, 2 * rate as usize);
-            let (mut re, mut im) = (0.0, 0.0);
-            for (i, v) in y[from..to].iter().enumerate() {
-                let w = 2.0 * PI * f0 * f64::from(k) * (from + i) as f64 / f64::from(rate);
-                (re, im) = (re + v * w.cos(), im + v * w.sin());
-            }
-            20.0 * (re.hypot(im) / (to - from) as f64).log10()
-        };
-        for k in 1..=6 {
-            let lost = level(&x, k) - level(&cleaned, k);
-            assert!(lost.abs() < 0.5, "partial {k} lost {lost:.1} dB");
-        }
         assert_eq!(cleaned, x, "nothing filtered");
         assert_eq!(
             noise.stroke_mono(&x, rate as usize, 100, f0),
