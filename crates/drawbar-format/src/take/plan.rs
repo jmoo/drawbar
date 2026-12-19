@@ -201,6 +201,7 @@ pub fn plan(mono: &[f64], rate: u32, options: &PlanOptions) -> Plan {
         env: &env,
         quiet: &quiet,
         one_note: options.one_note,
+        whole: false,
     };
     let mut missing = Vec::new();
     let mut seen = Vec::new();
@@ -247,6 +248,11 @@ pub fn plan(mono: &[f64], rate: u32, options: &PlanOptions) -> Plan {
         for (&i, choice) in members.iter().zip(choices) {
             planned[i].fate = match choice {
                 Choice::Layer(layer) => {
+                    let frame_seconds = quiet.width as f64 / f64::from(rate);
+                    let whole = options.one_note
+                        && !quiet.rests()
+                        && sustain::plays_whole(&quiet.db, planned[i].hit.onset, frame_seconds);
+                    let take = Take { whole, ..take };
                     let cuts = cut::cut(&take, &planned[i].hit, &options.cut);
                     let attack = noise.stroke_mono(
                         mono,
@@ -254,7 +260,10 @@ pub fn plan(mono: &[f64], rate: u32, options: &PlanOptions) -> Plan {
                         cuts.attack.len(),
                         clean::f0(note),
                     );
-                    let sustain = sustain::find(&attack, rate, note, floor, &options.sustain);
+                    let sustain = match whole && cuts.keyup.is_none() {
+                        true => Sustain::Whole,
+                        false => sustain::find(&attack, rate, note, floor, &options.sustain),
+                    };
                     Fate::Kept {
                         layer,
                         value: values[layer],
@@ -566,6 +575,70 @@ mod tests {
                 "{db_per_s} dB/s: {fates:?}"
             );
         }
+    }
+
+    /// Playing whole means no loop, no fade and no release. A longer note, a short one
+    /// still sounding at its end, or one damped into a rest is cut as before.
+    #[test]
+    fn a_short_note_that_dies_within_its_file_plays_whole() {
+        let rate = 35_002;
+        let kept = |x: &[f64]| match plan(x, rate, &one_note()).hits.as_slice() {
+            [planned] => match &planned.fate {
+                Fate::Kept { cuts, sustain, .. } => (cuts.clone(), *sustain),
+                other => panic!("{other:?}"),
+            },
+            hits => panic!("{hits:?}"),
+        };
+        // 60 dB/s to its end: 66 dB down at 1.1 s, with no rest.
+        let short: Vec<f64> = (0..(1.1 * f64::from(rate)) as usize)
+            .map(|i| {
+                let t = i as f64 / f64::from(rate);
+                let db = -10.0 - 60.0 * t;
+                let w = std::f64::consts::TAU * 261.6 * t;
+                10f64.powf(db / 20.0) * (w.sin() + 0.3 * (2.0 * w).sin())
+            })
+            .collect();
+        let (cuts, sustain) = kept(&short);
+        assert_eq!(sustain, Sustain::Whole);
+        assert_eq!(cuts.release, None);
+        assert!(
+            cuts.attack.end + rate as usize / 100 >= short.len(),
+            "the attack runs to the file's end: {:?} of {}",
+            cuts.attack,
+            short.len()
+        );
+
+        let long = take(rate, 6.0, &[(0.0, 60.0, -12.0, 4.0)], -110.0);
+        assert_ne!(kept(&long).1, Sustain::Whole, "longer than 4 s");
+        let damped = take(rate, 3.0, &[(0.0, 60.0, -12.0, 1.0)], -110.0);
+        let (cuts, sustain) = kept(&damped);
+        assert_ne!(sustain, Sustain::Whole, "damped into a rest");
+        assert!(cuts.release.is_some(), "{:?}", cuts.no_release);
+        let sounding = crate::take::detect::tests::dying(rate, 60.0, 2.0, 10.0, 0.0);
+        assert_ne!(kept(&sounding).1, Sustain::Whole, "20 dB down at its end");
+    }
+
+    /// A damped note trimmed soon after its key-up, with no rest after it, keeps its
+    /// key-up and release though it dies away within its file.
+    #[test]
+    fn a_damped_note_trimmed_tight_keeps_its_release() {
+        let rate = 35_002;
+        let x = take(rate, 1.4, &[(0.0, 60.0, -12.0, 1.0)], -110.0);
+        let plan = plan(&x, rate, &one_note());
+        assert!(!plan.rests);
+        let [planned] = plan.hits.as_slice() else {
+            panic!("{:?}", plan.hits);
+        };
+        let Fate::Kept { cuts, sustain, .. } = &planned.fate else {
+            panic!("{:?}", planned.fate);
+        };
+        assert_ne!(*sustain, Sustain::Whole);
+        let keyup = cuts.keyup.map(|at| at as f64 * detect::FRAME);
+        assert!(
+            keyup.is_some_and(|at| (at - 1.0).abs() < 0.05),
+            "key-up at {keyup:?} s"
+        );
+        assert!(cuts.release.is_some(), "{:?}", cuts.no_release);
     }
 
     /// Only a one-note file starts with a hit: a take that starts mid-note does not.
