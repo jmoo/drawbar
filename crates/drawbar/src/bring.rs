@@ -354,8 +354,8 @@ pub fn rows(state: &DeviceState, workspace: &Workspace, queue: &Queue) -> Vec<Ro
 }
 
 /// The piano and sample files each program that may go up plays that the keyboard does not
-/// hold and that have no row of their own, each as a row to the first free slot of its
-/// class.
+/// hold and that have no row of their own, each as a row to the slot
+/// [`crate::browser::filed_at`] files it in.
 ///
 /// ⚠️ Only for a class whose every bank has been read: a slot missing from a partial
 /// read may still be on the keyboard.
@@ -397,7 +397,7 @@ fn played(state: &DeviceState, workspace: &Workspace, queue: &Queue, rows: &[Row
             found.push(Row {
                 id: file.id,
                 class,
-                at: state.first_free(class, &taken),
+                at: crate::browser::filed_at(file, state, class, &taken),
                 change: Change::Plays {
                     by: vec![program.id],
                 },
@@ -2145,6 +2145,50 @@ mod tests {
                 true => assert!(ids.is_empty(), "{ids:?}"),
             }
         }
+    }
+
+    #[test]
+    fn a_piano_brought_along_goes_to_a_free_slot_of_its_kinds_bank() {
+        use drawbar_format::formats::npno::{encode::Kind, Piano};
+        let electric = || {
+            let tone = crate::testing::piano(1);
+            let piano = Piano::read_from(&mut std::io::Cursor::new(&tone[..])).unwrap();
+            let mut library = piano.library().unwrap();
+            library.set_kind(Kind::ElectricPiano);
+            let mut out = std::io::Cursor::new(Vec::new());
+            library.to_piano().unwrap().write_to(&mut out).unwrap();
+            out.into_inner()
+        };
+        let mut bench = Bench::new();
+        walked(&mut bench, &[Some(crc(&body())), Some(crc(&body()))]);
+        let class = ObjectClass::Piano;
+        let banks = [("Grand", 2), ("Upright", 2), ("Electric", 2)];
+        bench.device.pretend_geometry(class, &banks);
+        for bank in 1..=3 {
+            bench.device.pretend_lengths(class, bank, &[None, None]);
+        }
+        let mut pianos = Vec::new();
+        for (name, program, slot) in [("Tine", "A.ne5p", 1), ("Wurli", "B.ne5p", 2)] {
+            let log = &mut bench.log;
+            let file = format!("{name}.npno");
+            pianos.push(bench.workspace.ingest(file, Origin::Fresh, electric(), log));
+            bench.workspace.settle_files(log);
+            let id = crate::plays::slot_key(class, name).1.to_string();
+            let plays = crate::fields::apply(&body(), &[("piano_panel.id".into(), id)]);
+            linked(&mut bench, program, plays.unwrap().1, slot, &body());
+        }
+        let rows = rows(&bench.device.state, &bench.workspace, &bench.queue);
+        let slots: Vec<Option<Location>> = (pianos.iter())
+            .map(|id| rows.iter().find(|row| row.id == *id).expect("a row").at)
+            .collect();
+        assert_eq!(
+            slots,
+            [
+                Some(Location::from_user(3, 1)),
+                Some(Location::from_user(3, 2))
+            ],
+            "the Electric bank, one slot each"
+        );
     }
 
     #[test]

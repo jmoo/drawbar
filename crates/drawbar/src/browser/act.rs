@@ -1686,9 +1686,8 @@ pub(crate) fn first_pick(entity: &LocalEntity, state: &DeviceState, queue: &Queu
     bound_at(entity, state, queue, named)
 }
 
-/// `wanted` for an asset the attached instrument takes, or else the first free slot of
-/// its folder: for a piano, in the first of its kind's banks the instrument has with a
-/// free slot.
+/// `wanted` for an asset the attached instrument takes, or else where [`filed_at`] files
+/// it.
 fn bound_at(
     entity: &LocalEntity,
     state: &DeviceState,
@@ -1706,17 +1705,31 @@ fn bound_at(
     else {
         return Bound::Nowhere;
     };
-    let taken = queue.waiting_in(class);
-    let filed = piano_kind(entity).and_then(|kind| {
+    match filed_at(entity, state, class, &queue.waiting_in(class)) {
+        Some(at) => Bound::At(class, at),
+        None => Bound::Full(class),
+    }
+}
+
+/// The free slot of `class` an asset no slot is named for is filed in, passing over
+/// `taken`: for a piano, the first in the first of its kind's banks the instrument has
+/// with one; else the first of the folder.
+///
+/// ⚠️ `taken` holds addresses already claimed, for the reason [`DeviceState::first_free`]
+/// gives.
+pub(crate) fn filed_at(
+    entity: &LocalEntity,
+    state: &DeviceState,
+    class: ObjectClass,
+    taken: &[Location],
+) -> Option<Location> {
+    let in_kind = piano_kind(entity).and_then(|kind| {
         banks_of(kind).iter().find_map(|bank| {
             (state.free_slots(class))
                 .find(|at| !taken.contains(at) && in_bank(state, class, *at, &[bank]))
         })
     });
-    match filed.or_else(|| spare_slot(state, class, queue)) {
-        Some(at) => Bound::At(class, at),
-        None => Bound::Full(class),
-    }
+    in_kind.or_else(|| state.first_free(class, taken))
 }
 
 /// Whether `at` lies in a bank the instrument names as one of `banks`.

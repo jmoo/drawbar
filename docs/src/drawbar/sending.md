@@ -33,7 +33,8 @@ linked file with its slot.
    Choose an empty slot to keep the sound already there. **Send to…** starts on
    the slot the file came from, on a slot holding the same sound, or on an empty
    slot. A piano starts in a bank for its kind, such as **Upright**, where the
-   keyboard has one.
+   keyboard has one. So does a piano Sync sends along with a program that plays
+   it.
 2. Click **Sync** in the top bar, or choose **Instrument ▸ Sync…**. The button
    counts the sounds that differ. drawbar reads the keyboard and lists each
    one: `↑` writes a sound to the keyboard, and `↓` brings one to this
