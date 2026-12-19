@@ -1,7 +1,7 @@
 //! Build piano library…: a sheet over the WAVs of a session, or over a WAV in
 //! none, whose choices hold for that build only, and the library built from them in the
 //! background and saved beside them. Rebuild opens the same sheet over the WAVs a library
-//! was built from, and saves over that library.
+//! was built from, or over its session read again, and saves over that library.
 //!
 //! A build reads each WAV three times, one at a time, and never holds a WAV's audio past
 //! its turn: first its marks, which every stroke's name is checked by before anything
@@ -23,6 +23,7 @@ use drawbar_format::wav;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 
+use crate::document::piano::library_says;
 use crate::log::Log;
 use crate::sessions::Sessions;
 use crate::store::{names, wire, LibPath};
@@ -30,7 +31,7 @@ use crate::work::{self, Answer, Job, Progress, Task, Work};
 use crate::workspace::{BuiltFrom, Origin, Workspace};
 
 /// The labels of what opens the sheet that builds a piano library, and of what builds
-/// one again from the WAVs it was built from.
+/// one again over itself.
 pub const BUILD_PIANO: &str = "Build piano library…";
 pub const REBUILD: &str = "Rebuild";
 
@@ -78,19 +79,7 @@ impl Sheet {
     ) -> Result<Sheet, String> {
         let entity = workspace.get(id).ok_or("The WAV is gone")?;
         let dir = (entity.path.as_ref()).map_or_else(LibPath::root, LibPath::parent);
-        // The library's top level is no session, as no folder holds it.
-        let made = match dir == LibPath::root() {
-            true => Some(crate::sessions::Made::Plain),
-            false => crate::sessions::made_in(&dir, workspace, sessions),
-        };
-        let session = match made {
-            Some(crate::sessions::Made::Session(session)) => Some(session),
-            Some(crate::sessions::Made::Plain | crate::sessions::Made::Mixed(_)) => None,
-            None => {
-                crate::sessions::read_unknown(&dir, workspace, sessions);
-                return Err(format!("“{}” is still being read", dir.leaf()));
-            }
-        };
+        let session = session_in(&dir, workspace, sessions)?;
         let (name, wavs, decays) = match session.filter(|session| session.wavs.contains(&id)) {
             Some(session) => {
                 let decays = (held.iter()).find(|(at, _)| *at == dir).map(|(_, on)| *on);
@@ -106,32 +95,64 @@ impl Sheet {
         })
     }
 
-    /// The sheet Rebuild opens on the piano library `library`: over the WAVs it was built
-    /// from that are still here, saved over it, its name and format as it states them.
-    /// None for a library that names no WAV it was built from.
-    pub fn rebuild(library: u64, workspace: &Workspace, sessions: &Sessions) -> Option<Sheet> {
-        let entity = workspace.get(library)?;
+    /// The sheet Rebuild opens on the piano library `library`, saved over it, its name,
+    /// format, category and gain as it states them: over the WAVs it was built from that
+    /// are still here, or, where it sits in a session holding one of them, over the
+    /// session's WAVs as Build piano library… takes them, and any of those WAVs outside
+    /// it. None for a library that names no WAV it was built from; why not, while the
+    /// session is still being read.
+    pub fn rebuild(
+        library: u64,
+        workspace: &Workspace,
+        sessions: &Sessions,
+    ) -> Result<Option<Sheet>, String> {
+        let Some(entity) = workspace.get(library) else {
+            return Ok(None);
+        };
         let from = workspace.built_from(library);
         if from.is_empty() {
-            return None;
+            return Ok(None);
         }
         let here = |wav: &BuiltFrom| wav.wav.filter(|id| workspace.get(*id).is_some());
         let (present, gone): (Vec<&BuiltFrom>, Vec<&BuiltFrom>) =
             from.iter().partition(|wav| here(wav).is_some());
-        let ids: Vec<u64> = present.into_iter().filter_map(here).collect();
-        let (wavs, left_out, stated) = sources(&ids, workspace, sessions);
+        let noted: Vec<u64> = present.into_iter().filter_map(here).collect();
         let dir = (entity.path.as_ref()).map_or_else(LibPath::root, LibPath::parent);
+        let in_dir = |id: &u64| {
+            let at = workspace.get(*id).and_then(|wav| wav.path.as_ref());
+            at.is_some_and(|at| at.parent() == dir)
+        };
+        let session = match noted.iter().any(in_dir) {
+            true => session_in(&dir, workspace, sessions)?,
+            false => None,
+        };
+        let holds_noted =
+            |session: &crate::sessions::Session| noted.iter().any(|id| session.wavs.contains(id));
+        let ids = match session.filter(holds_noted) {
+            Some(mut session) => {
+                let outside = noted.iter().filter(|id| !session.wavs.contains(id));
+                let outside: Vec<u64> = outside.copied().collect();
+                session.wavs.extend(outside);
+                session.wavs
+            }
+            None => noted,
+        };
+        let (wavs, left_out, stated) = sources(&ids, workspace, sessions);
         let named = crate::document::piano::named(entity).and_then(Result::ok);
         let name = named.map_or_else(
             || crate::newpiano::session_name(&entity.name),
             |named| named.name,
         );
         let gone = gone.into_iter().map(|wav| wav.name.clone()).collect();
-        Some(Sheet {
+        let fresh = Sheet::of(dir, &name, wavs, left_out, stated);
+        let kind = library_says(entity, |library| Kind::from_code(library.kind_code())).flatten();
+        Ok(Some(Sheet {
             version: crate::document::piano::version(entity).unwrap_or_default(),
+            kind: kind.unwrap_or(fresh.kind),
+            gain: library_says(entity, |library| library.gain()).unwrap_or(fresh.gain),
             rebuilds: Some((library, gone)),
-            ..Sheet::of(dir, &name, wavs, left_out, stated)
-        })
+            ..fresh
+        }))
     }
 
     /// Open the sheet, asking the library again for each WAV it could not read, to read
@@ -229,6 +250,26 @@ fn agreed<'s>(
 /// where those that say disagree, or none says.
 pub(crate) fn stated_decays<'s>(stated: impl IntoIterator<Item = &'s wav::Settings>) -> bool {
     agreed(stated, |settings| settings.decays).unwrap_or(true)
+}
+
+/// The session `dir` is, none where it is no session, as the library's top level never
+/// is. Why not, while what one of its WAVs states is still being read.
+fn session_in(
+    dir: &LibPath,
+    workspace: &Workspace,
+    sessions: &Sessions,
+) -> Result<Option<crate::sessions::Session>, String> {
+    if *dir == LibPath::root() {
+        return Ok(None);
+    }
+    match crate::sessions::made_in(dir, workspace, sessions) {
+        Some(crate::sessions::Made::Session(session)) => Ok(Some(session)),
+        Some(crate::sessions::Made::Plain | crate::sessions::Made::Mixed(_)) => Ok(None),
+        None => {
+            crate::sessions::read_unknown(dir, workspace, sessions);
+            Err(format!("“{}” is still being read", dir.leaf()))
+        }
+    }
 }
 
 /// Why the library `id` cannot be built over now: it is gone; it holds unsaved edits,
@@ -964,7 +1005,7 @@ fn open_asked(
     }
     let sheet = match ask {
         Ask::Over(id) => Sheet::over(id, workspace, sessions, held).map(Some),
-        Ask::Rebuild(id) => Ok(Sheet::rebuild(id, workspace, sessions)),
+        Ask::Rebuild(id) => Sheet::rebuild(id, workspace, sessions),
     };
     match sheet {
         Ok(Some(sheet)) => sheet.open_in(workspace),
@@ -1134,6 +1175,7 @@ impl Sheet {
 mod tests {
     use super::*;
     use crate::newpiano::tests::take;
+    use crate::workspace::Cause;
     use drawbar_format::formats::npno::encode::{build, Recording};
     use drawbar_format::Entity;
 
@@ -1547,7 +1589,9 @@ mod tests {
         workspace.read_now([id], &mut log);
         workspace.take_file_asks();
 
-        let rebuild = Sheet::rebuild(id, &workspace, &Sessions::default()).unwrap();
+        let rebuild = Sheet::rebuild(id, &workspace, &Sessions::default())
+            .unwrap()
+            .unwrap();
         workspace.mark_pending(id, true);
         assert_eq!(
             rebuild.refusal(&workspace).as_deref(),
@@ -1604,6 +1648,152 @@ mod tests {
         assert_eq!(unchanged.count(), 1);
     }
 
+    /// Show the WAVs the library `id` was last noted as built from as the library's own
+    /// answer, as its save would.
+    fn follow_noted(workspace: &mut Workspace, id: u64) {
+        let noted = workspace
+            .built_from_asked(id)
+            .expect("a build notes its WAVs");
+        let from = (noted.into_iter())
+            .map(|(wav, name)| BuiltFrom {
+                name,
+                wav: Some(wav),
+            })
+            .collect();
+        workspace.follow_built([(id, from)].into());
+        workspace.drop_built_from(id);
+    }
+
+    /// A library holding `files`, a piano library built over the first by Build piano
+    /// library…, read and following the WAVs it was built from: its id, and the WAVs'.
+    fn built_over_first(files: Vec<(&str, Vec<u8>)>) -> (Workspace, u64, Vec<u64>) {
+        let (mut workspace, ids, _) = library(files);
+        let mut log = Log::default();
+        let sheet = Sheet::over(ids[0], &workspace, &Sessions::default(), &[]).unwrap();
+        let first = built(&sheet, &workspace).unwrap();
+        let id = commit(&sheet, first, 0, &mut workspace, &mut log).unwrap();
+        follow_noted(&mut workspace, id);
+        workspace.read_now([id], &mut log);
+        workspace.take_file_asks();
+        (workspace, id, ids)
+    }
+
+    fn per_note() -> wav::Settings {
+        wav::Settings {
+            shape: Some(drawbar_format::take::folder::SetShape::PerNote),
+            ..wav::Settings::default()
+        }
+    }
+
+    /// Rebuild of a library built in a session reads the session again: a WAV that had no
+    /// hit at the build and has one now is built, and none is left out.
+    #[test]
+    fn rebuild_in_a_session_takes_a_wav_given_a_hit_since() {
+        let files = vec![
+            ("Ivy_C4.wav", marked(60, "060-b0-v00", &per_note())),
+            ("Ivy_E4.wav", marked(64, "064-b0-v00", &per_note())),
+            (
+                "Ivy_G4.wav",
+                wav::with_settings(&take(&[(67, -6.0)]), &per_note()).unwrap(),
+            ),
+        ];
+        let (mut workspace, id, ids) = built_over_first(files);
+        assert_eq!(
+            workspace.built_from(id).len(),
+            2,
+            "built from the two marked"
+        );
+        let hit = marked(67, "067-b0-v00", &per_note());
+        workspace.replace_bytes(ids[2], hit, Cause::User, &mut Log::default());
+        let rebuild = Sheet::rebuild(id, &workspace, &Sessions::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(rebuild.wavs, ids);
+        assert!(rebuild.left_out.is_empty(), "{:?}", rebuild.left_out);
+    }
+
+    /// A WAV whose last hit is deleted is left out of a rebuild, and is built again by the
+    /// rebuild after it is given a hit back.
+    #[test]
+    fn a_wav_left_out_of_a_rebuild_comes_back_with_a_hit() {
+        let files = vec![
+            ("Ivy_C4.wav", marked(60, "060-b0-v00", &per_note())),
+            ("Ivy_E4.wav", marked(64, "064-b0-v00", &per_note())),
+        ];
+        let (mut workspace, id, ids) = built_over_first(files);
+        let mut log = Log::default();
+        let bare = wav::with_settings(&take(&[(64, -6.0)]), &per_note()).unwrap();
+        workspace.replace_bytes(ids[1], bare, Cause::User, &mut log);
+        let rebuild = Sheet::rebuild(id, &workspace, &Sessions::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(rebuild.left_out, ["Ivy_E4.wav"]);
+        let without = built(&rebuild, &workspace).unwrap();
+        assert_eq!(
+            commit(&rebuild, without, 0, &mut workspace, &mut log),
+            Ok(id)
+        );
+        follow_noted(&mut workspace, id);
+        assert_eq!(workspace.built_from(id).len(), 1, "noted without it");
+
+        let hit = marked(64, "064-b0-v00", &per_note());
+        workspace.replace_bytes(ids[1], hit, Cause::User, &mut log);
+        let rebuild = Sheet::rebuild(id, &workspace, &Sessions::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(rebuild.wavs, ids);
+        assert!(rebuild.left_out.is_empty(), "{:?}", rebuild.left_out);
+    }
+
+    /// Rebuild of a library built from a WAV in no session takes only the WAVs it was
+    /// built from, though another WAV beside them marks a hit.
+    #[test]
+    fn rebuild_outside_a_session_takes_only_the_wavs_it_was_built_from() {
+        let settings = wav::Settings::default();
+        let files = vec![
+            ("Wurli take.wav", marked(60, "060-b0-v00", &settings)),
+            ("Other take.wav", marked(64, "064-b0-v00", &settings)),
+        ];
+        let (workspace, id, ids) = built_over_first(files);
+        let rebuild = Sheet::rebuild(id, &workspace, &Sessions::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(rebuild.wavs, [ids[0]]);
+        assert!(rebuild.left_out.is_empty());
+    }
+
+    /// Rebuild keeps the category and gain the library states, though its WAVs state
+    /// another category.
+    #[test]
+    fn rebuild_keeps_the_category_and_gain_of_the_library() {
+        let files = vec![("a.wav", marked(60, "060-b0-v00", &wav::Settings::default()))];
+        let (mut workspace, ids, dir) = library(files);
+        let mut log = Log::default();
+        let mut sheet = Sheet::of(dir, "Ivy", ids, Vec::new(), stated(&workspace));
+        assert_eq!(sheet.kind, Kind::Grand, "what the WAV states");
+        (sheet.kind, sheet.gain) = (Kind::Upright, -25);
+        let first = built(&sheet, &workspace).unwrap();
+        let id = commit(&sheet, first, 0, &mut workspace, &mut log).unwrap();
+        follow_noted(&mut workspace, id);
+        workspace.read_now([id], &mut log);
+        workspace.take_file_asks();
+
+        let rebuild = Sheet::rebuild(id, &workspace, &Sessions::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!((rebuild.kind, rebuild.gain), (Kind::Upright, -25));
+        let again = built(&rebuild, &workspace).unwrap();
+        let entity = drawbar_format::from_stream(&mut std::io::Cursor::new(again.bytes));
+        let Ok(Entity::Piano(piano)) = entity else {
+            panic!("the rebuilt bytes are no piano library: {entity:?}");
+        };
+        let library = piano.library().unwrap();
+        assert_eq!(
+            (Kind::from_code(library.kind_code()), library.gain()),
+            (Some(Kind::Upright), -25)
+        );
+    }
+
     /// A sheet over a WAV in a folder whose Detect runs does not open, as it would build
     /// from the marks from before Detect, nor a rebuild of a library built from one,
     /// though the library is elsewhere; a sheet over a folder Detect is not in opens.
@@ -1646,7 +1836,9 @@ mod tests {
             wav: None,
         };
         workspace.follow_built([(id, vec![gone])].into());
-        let rebuild = Sheet::rebuild(id, &workspace, &Sessions::default()).unwrap();
+        let rebuild = Sheet::rebuild(id, &workspace, &Sessions::default())
+            .unwrap()
+            .unwrap();
         assert_eq!(
             rebuild.refusal(&workspace).as_deref(),
             Some("None of its WAVs are here")
@@ -1667,7 +1859,9 @@ mod tests {
             wav: Some(ids[0]),
         };
         workspace.follow_built([(id, vec![here])].into());
-        let rebuild = Sheet::rebuild(id, &workspace, &Sessions::default()).unwrap();
+        let rebuild = Sheet::rebuild(id, &workspace, &Sessions::default())
+            .unwrap()
+            .unwrap();
         workspace.remove(id, &mut log);
         assert_eq!(
             rebuild.refusal(&workspace).as_deref(),

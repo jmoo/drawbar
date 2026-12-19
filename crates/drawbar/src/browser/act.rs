@@ -1741,12 +1741,7 @@ fn in_bank(state: &DeviceState, class: ObjectClass, at: Location, banks: &[&str]
 
 /// The kind a piano library's file states, from its index or its decode.
 fn piano_kind(entity: &LocalEntity) -> Option<PianoKind> {
-    use drawbar_format::Entity;
-    let code = match (entity.indexed(), entity.entity.as_deref()) {
-        (Some(crate::ondisk::Index::Piano(index)), _) => index.library().kind_code(),
-        (_, Some(Entity::Piano(piano))) => piano.library().ok()?.kind_code(),
-        _ => return None,
-    };
+    let code = crate::document::piano::library_says(entity, |library| library.kind_code())?;
     PianoKind::from_code(code)
 }
 

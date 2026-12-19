@@ -66,6 +66,19 @@ pub fn named(entity: &LocalEntity) -> Option<Result<Snapshot, String>> {
     snapshot(entity.entity.as_deref()?)
 }
 
+/// What `read` takes from the piano library `entity`, decoded or resting in its file.
+/// None where it is no piano library this document reads.
+pub fn library_says<T>(
+    entity: &LocalEntity,
+    read: impl FnOnce(&npno::Library<'_>) -> T,
+) -> Option<T> {
+    match (entity.indexed(), entity.entity.as_deref()) {
+        (Some(ondisk::Index::Piano(index)), _) => Some(read(index.library())),
+        (_, Some(Entity::Piano(piano))) => Some(read(&piano.library().ok()?)),
+        _ => None,
+    }
+}
+
 /// The format of the piano library `entity`, where it is read.
 pub fn version(entity: &LocalEntity) -> Option<npno::Version> {
     if let Some(ondisk::Index::Piano(index)) = entity.indexed() {
