@@ -164,7 +164,7 @@ WAV's note: where every name ends in a note name, before any take number such as
 where the names number the notes in order, a pitch that strays from the
 series is put back on it; and finished strokes are named as their stroke.
 
-With one note per WAV, **New** and **Detect** also read stroke names. A WAV named
+With one note per WAV, **New**, **Detect** and `prep` also read stroke names. A WAV named
 as a key-off (`060-b2-v00`) is that key-off over the whole file, never a layer.
 Where every WAV is named as an attack (`060-b0-l01`, `060-b0-v30`) or a key-off,
 the names place the set, not the levels: each WAV is the note and layer its name

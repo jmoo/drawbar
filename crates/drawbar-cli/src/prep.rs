@@ -6,7 +6,7 @@ use clap::{Args, ValueEnum};
 use drawbar_format::formats::npno::codec;
 use drawbar_format::note;
 use drawbar_format::take::detect::{self, Floor};
-use drawbar_format::take::folder::SetShape;
+use drawbar_format::take::folder::{self, SetShape};
 use drawbar_format::take::layers::{Choice, Order, Placed};
 use drawbar_format::take::plan::{self, Fate, PlanOptions};
 use drawbar_format::take::set::{self, Shape};
@@ -23,7 +23,8 @@ pub struct PrepArgs {
     /// holding every note once: a note played again keeps its last hit. Or several ranges
     /// of the keyboard with --ranges, each played as a single take is. Or a folder of
     /// one-note files, a sample set, its subfolders too: each file's note is found from
-    /// its pitch and its layer from its level, and each is written into the -o folder.
+    /// its pitch and its layer from its level, or from its name where every file's name
+    /// states a note or a stroke, and each is written into the -o folder.
     #[arg(value_name = "TAKE", required = true, num_args = 1..)]
     pub takes: Vec<PathBuf>,
 
@@ -300,8 +301,12 @@ fn prep_set(ui: &Ui, dir: &Path, args: &PrepArgs, layers: Option<usize>) -> Resu
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let set = set::plan_named(files.len(), Shape::PerNote, &options, &[], &names, read)
         .map_err(|e| e.to_string())?;
+    if let Some(said) = named_said(&names) {
+        ui.note(said);
+    }
     let mut found = Vec::new();
     let mut placed = Vec::new();
+    let mut struck = Vec::new();
     let mut plans = Vec::new();
     for planned in set {
         match planned {
@@ -313,6 +318,7 @@ fn prep_set(ui: &Ui, dir: &Path, args: &PrepArgs, layers: Option<usize>) -> Resu
                     unread: None,
                 });
                 placed.push(planned.placed);
+                struck.push(planned.struck);
                 plans.push(Some(planned.plan));
             }
             Err(why) => {
@@ -323,6 +329,7 @@ fn prep_set(ui: &Ui, dir: &Path, args: &PrepArgs, layers: Option<usize>) -> Resu
                     unread: Some(why),
                 });
                 placed.push(None);
+                struck.push(None);
                 plans.push(None);
             }
         }
@@ -345,9 +352,14 @@ fn prep_set(ui: &Ui, dir: &Path, args: &PrepArgs, layers: Option<usize>) -> Resu
                 match kept.map(|kept| (kept, marked(file, loaded, &plan, SetShape::PerNote))) {
                     Some(((value, sustain), Ok((bytes, _)))) => {
                         planned.push((out, bytes));
+                        let heard = pitch_reads(*note, struck[i].as_ref())
+                            .map(|heard| format!(", pitch reads {}", note::name(heard)));
                         (
                             Some(*note),
-                            format!("layer {layer} of {of}, value {value}"),
+                            format!(
+                                "layer {layer} of {of}, value {value}{}",
+                                heard.unwrap_or_default()
+                            ),
                             sustain,
                         )
                     }
@@ -372,6 +384,9 @@ fn prep_set(ui: &Ui, dir: &Path, args: &PrepArgs, layers: Option<usize>) -> Resu
                 (Some(*note), "more files than layers".into(), String::new())
             }
             (Some(Placed::NoPitch), _) => (None, "no pitch found".into(), String::new()),
+            (None, Some(_)) if set::named_release(names[i]).is_some() => {
+                (None, "named as a key-off, left out".into(), String::new())
+            }
             (None, Some(hit)) => match hit.fate {
                 Fate::TooQuiet { over_db } => (
                     None,
@@ -439,6 +454,32 @@ fn prep_set(ui: &Ui, dir: &Path, args: &PrepArgs, layers: Option<usize>) -> Resu
         written.join(" ")
     ));
     Ok(())
+}
+
+/// What `prep` says where a folder's file names place its files, not their pitches and
+/// levels, as [`set::place_notes`] places them.
+fn named_said(names: &[&str]) -> Option<&'static str> {
+    if set::named_strokes(names).is_some() {
+        return Some(
+            "every file is named as a stroke, so each is placed as the note and layer its \
+             name states, whatever its level, and a file named as a key-off is left out",
+        );
+    }
+    folder::proposed_notes(names)
+        .iter()
+        .all(Option::is_some)
+        .then_some(
+            "every file's name ends in a note name, so each is placed as that note, \
+             whatever its pitch reads",
+        )
+}
+
+/// The note a file's `struck` hit reads, where its pitch is not `note`, the one it is
+/// placed as.
+fn pitch_reads(note: u8, struck: Option<&detect::Hit>) -> Option<u8> {
+    (struck?.pitch)
+        .map(|pitch| pitch.round().clamp(0.0, 127.0) as u8)
+        .filter(|heard| *heard != note)
 }
 
 /// `path` as a shell reads it back: in single quotes where it holds anything but
@@ -1215,6 +1256,81 @@ mod tests {
             "ends silent"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A folder whose names state notes or strokes is placed by them: a note pitched an
+    /// octave up is still the note its name says, and a file named as a key-off is left
+    /// out.
+    #[test]
+    fn a_folder_named_note_by_note_is_placed_by_its_names() {
+        let dir = crate::edit::tests::scratch("piano-prep-named");
+        let labels = |files: &[(&str, f64)]| -> Vec<Vec<String>> {
+            let set = dir.join("set");
+            let out = dir.join("out");
+            let _ = std::fs::remove_dir_all(&set);
+            let _ = std::fs::remove_dir_all(&out);
+            std::fs::create_dir_all(&set).unwrap();
+            for (name, note) in files {
+                let audio = take(44_100, 4.0, &[(0.5, *note, -12.0, 3.0)]);
+                let bytes = wav::write(&audio, wav::Encoding::Int { bits: 24 }).unwrap();
+                std::fs::write(set.join(name), bytes).unwrap();
+            }
+            let args = prep_args(&[set.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+            prep(&Ui::piped(), args).unwrap();
+            (files.iter())
+                .map(|(name, _)| match std::fs::read(out.join(name)) {
+                    Ok(bytes) => (wav::read_marks(&bytes).unwrap().regions.into_iter())
+                        .map(|r| r.label)
+                        .filter(|l| l.contains("-b0-"))
+                        .collect(),
+                    Err(_) => Vec::new(),
+                })
+                .collect()
+        };
+        assert_eq!(
+            labels(&[("Steel_060_C4_4.wav", 72.0), ("Steel_064_E4_4.wav", 64.0)]),
+            [["060-b0-v00"], ["064-b0-v00"]]
+        );
+        assert_eq!(
+            labels(&[("Toy-060-b0-v30.wav", 60.0), ("Toy-060-b2-v00.wav", 60.0)]),
+            [vec!["060-b0-v30"], vec![]],
+            "the key-off is not written"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_set_placed_by_its_names_says_so() {
+        let said = |names: &[&str]| named_said(names).map(|said| said.split(',').next());
+        assert_eq!(
+            said(&["Steel_083_B5_4.wav", "Steel_084_C6_4.wav"]),
+            Some(Some("every file's name ends in a note name"))
+        );
+        assert_eq!(
+            said(&[
+                "Toy-055-b0-v00.wav",
+                "Toy-055-b0-v30.wav",
+                "Toy-055-b2-v00.wav"
+            ]),
+            Some(Some("every file is named as a stroke"))
+        );
+        assert_eq!(said(&["Steel_083_B5_4.wav", "Steel_084.wav"]), None);
+        assert_eq!(said(&["1.wav", "2.wav"]), None);
+    }
+
+    #[test]
+    fn a_row_says_the_note_its_pitch_reads_where_that_is_another() {
+        let hit = |pitch| detect::Hit {
+            number: 1,
+            onset: 0,
+            next: 1,
+            level_db: -12.0,
+            pitch,
+        };
+        assert_eq!(pitch_reads(71, Some(&hit(Some(83.2)))), Some(83));
+        assert_eq!(pitch_reads(71, Some(&hit(Some(70.6)))), None);
+        assert_eq!(pitch_reads(71, Some(&hit(None))), None);
+        assert_eq!(pitch_reads(71, None), None);
     }
 
     #[test]
