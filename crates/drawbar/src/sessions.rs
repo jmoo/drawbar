@@ -907,7 +907,7 @@ impl Open {
                 }
             }
             if let Some(outline) = outline_of(entity, workspace, &mut self.unreadable) {
-                read.insert(*id, outline);
+                read.insert(*id, outline.in_place_of(shown));
             }
         }
         let kept = |id: &u64| wavs.contains(id) && !self.unreadable.contains_key(id);
@@ -920,11 +920,6 @@ impl Open {
             return false;
         };
         let view = overview.view.clone();
-        for was in overview.outlines() {
-            if let Some(outline) = read.remove(&was.id) {
-                read.insert(was.id, outline.in_place_of(was));
-            }
-        }
         let mut outlines: Vec<Outline> = (overview.into_outlines().into_iter())
             .filter(|outline| kept(&outline.id) && !read.contains_key(&outline.id))
             .map(|outline| match remark.remove(&outline.id) {
@@ -1941,6 +1936,50 @@ mod tests {
         assert!(!workspace.wanted(ids[0]), "its audio is not read");
         assert_eq!(shown(open, ids[0]).2, [(48, LayerTag::Value(20))]);
         assert_eq!(open.overview.as_ref().unwrap().view.depth, 3);
+    }
+
+    /// A WAV in which Detect finds no hit stays where its last hit put it.
+    #[test]
+    fn a_wav_detect_found_no_hit_in_stays_in_its_place() {
+        let (mut workspace, ids, dir) = library(&[("Ivy_C3.wav", 48), ("Ivy_D3.wav", 50)]);
+        for (id, note, label) in [(ids[0], 48, "048-b0-l00"), (ids[1], 50, "050-b0-l00")] {
+            let bytes = wav::with_marks(&take(&[(note, -6.0)]), &marking(label)).unwrap();
+            let cause = crate::workspace::Cause::User;
+            workspace.replace_bytes(id, bytes, cause, &mut Log::default());
+        }
+        let wavs = wavs_in(&dir, &workspace);
+        let mut open = Open::default();
+        while !open.refresh(&wavs, &workspace, &Sessions::default()) {}
+        assert_eq!(open.overview.as_ref().unwrap().ids(), [ids[0], ids[1]]);
+        let (drawn, (rate, frames), _) = shown(&open, ids[0]);
+        open.queued.insert(ids[0], drawn);
+        let mut session_tabs = SessionTabs::default();
+        session_tabs.open.insert(7, open);
+        session_tabs.sent(7, 1, vec![ids[0]]);
+        let len = workspace.get(ids[0]).unwrap().size();
+        workspace.relist(ids[0], len);
+        let landed = crate::store::Written {
+            ticket: 1,
+            outcome: crate::store::Outcome::Landed(vec![ids[0]]),
+        };
+        session_tabs.written(&landed, &workspace);
+        let (folders, _) = ivy(&mut workspace);
+        let mut sessions = Sessions::default();
+        sessions.refresh(&folders, &workspace);
+        let path = |id: u64| (id == ids[0]).then_some(());
+        assert_eq!(sessions.unskimmed(10, &workspace, path), [(ids[0], ())]);
+        let found = crate::store::Skimmed {
+            take: Take::new(wav::Marks::default(), wav::Settings::default()),
+            rate,
+            channels: 1,
+            frames: frames as u64,
+        };
+        sessions.skimmed(vec![(ids[0], Ok(Some(found)))]);
+        let open = session_tabs.open.get_mut(&7).unwrap();
+        assert!(open.refresh(&wavs, &workspace, &sessions));
+        assert!(!workspace.wanted(ids[0]), "marked again, not read");
+        assert_eq!(shown(open, ids[0]).2, []);
+        assert_eq!(open.overview.as_ref().unwrap().ids(), [ids[0], ids[1]]);
     }
 
     /// A WAV whose write was refused, or that changed again after its write landed, is

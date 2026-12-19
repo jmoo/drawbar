@@ -129,10 +129,11 @@ impl Outline {
         }
     }
 
-    /// It read again in place of `was`, staying where `was` sat if it marks no hit.
-    pub fn in_place_of(self, was: &Outline) -> Outline {
+    /// It read again in place of `was`, the outline shown before it if any: where it marks
+    /// no hit, it stays where `was` sat.
+    pub fn in_place_of(self, was: Option<&Outline>) -> Outline {
         Outline {
-            placed: was.place(),
+            placed: was.and_then(Outline::place),
             ..self
         }
     }
@@ -254,8 +255,8 @@ pub struct Overview {
 
 impl Overview {
     pub fn of(outlines: Vec<Outline>) -> Overview {
-        let firsts: Vec<_> = outlines.iter().map(Outline::place).collect();
-        let order = folder::order(&firsts);
+        let places: Vec<_> = outlines.iter().map(Outline::place).collect();
+        let order = folder::order(&places);
         let gap = outlines.first().map_or(0, |o| gap(o.rate) as usize);
         let (mut tiles, mut at) = (Vec::with_capacity(order.len()), 0);
         let mut marked = Marked::default();
