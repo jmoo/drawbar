@@ -1837,15 +1837,42 @@ mod tests {
             .collect()
     }
 
-    /// What the build of the directory of WAVs at `dir` hands the encoder.
-    fn file_recordings(dir: &Path, version: Version) -> Vec<encode::Recording> {
+    /// The directory of WAVs at `dir` built into `out` as a format 6 library with each WAV
+    /// at its own level, unleveled, and what the build handed the encoder.
+    fn unleveled_build(dir: &Path, out: &Path) -> Vec<encode::Recording> {
         let files = stroke_files(dir).unwrap();
-        let values = layer_values(&files, version).unwrap();
-        let gains = folder_gains(&files, version == Version::V6).unwrap();
+        let values = layer_values(&files, Version::V6).unwrap();
         let count = files.len();
-        recordings(&Ui::piped(), &files, values, gains, vec![None; count])
-            .unwrap()
-            .0
+        let (recordings, _) = recordings(
+            &Ui::piped(),
+            &files,
+            values,
+            vec![1.0; count],
+            vec![None; count],
+        )
+        .unwrap();
+        let Ok(crate::PianoAction::Build(args)) = piano(&[
+            "build",
+            "x",
+            "--name",
+            "Take",
+            "--kind",
+            "wurlitzer",
+            "--format",
+            "6",
+            "-o",
+            "x",
+        ]) else {
+            panic!("build did not parse");
+        };
+        let library = encode::build(
+            &build_rules(&args, None).unwrap(),
+            &encode::Options::new("Take").variant(&args.variant),
+            &recordings,
+        )
+        .unwrap();
+        std::fs::write(out, to_bytes(&library, out).unwrap()).unwrap();
+        recordings
     }
 
     /// The recording `stroke` was encoded from.
@@ -1934,8 +1961,8 @@ mod tests {
     }
 
     /// A soft layer and a release, 32 dB under their root's loudest layer, are raised
-    /// to its peak before rounding. The soft layer plays as loud against it as built from
-    /// WAVs of the take's regions, and the release, which the WAVs' build plays 10.5 dB under the loudest
+    /// to its peak before rounding. The soft layer still plays as loud against it as
+    /// unraised, and the release, which the WAVs' build plays 10.5 dB under the loudest
     /// attack, plays at its recorded balance lifted by 12 dB: 20 dB under its attack.
     #[test]
     fn a_takes_soft_regions_are_raised_without_changing_how_loud_they_play() {
@@ -1969,15 +1996,14 @@ mod tests {
         let take = write_take(&path, &audio, &marks);
         write_cuts(&dir.join("cuts"), &take, &marks);
         build_from(&path, &dir.join("take.npno")).unwrap();
-        build_from(&dir.join("cuts"), &dir.join("cuts.npno")).unwrap();
 
         let raised = stroke_levels(
             &dir.join("take.npno"),
             &take_recordings(&path, Version::V6, true),
         );
-        let from_wavs = stroke_levels(
+        let unraised = stroke_levels(
             &dir.join("cuts.npno"),
-            &file_recordings(&dir.join("cuts"), Version::V6),
+            &unleveled_build(&dir.join("cuts"), &dir.join("cuts.npno")),
         );
         for stroke in 1..raised.len() {
             let under = 20.0 * (f64::from(raised[0].0) / f64::from(raised[stroke].0)).log10();
@@ -1988,10 +2014,10 @@ mod tests {
         }
         let against = |levels: &[(i16, f64)], stroke: usize| levels[stroke].1 - levels[0].1;
         assert!(
-            (against(&raised, 1) - against(&from_wavs, 1)).abs() < 0.15,
-            "the soft layer plays {:.2} dB against its root from the take, {:.2} from WAVs",
+            (against(&raised, 1) - against(&unraised, 1)).abs() < 0.15,
+            "the soft layer plays {:.2} dB against its root raised, {:.2} unraised",
             against(&raised, 1),
-            against(&from_wavs, 1)
+            against(&unraised, 1)
         );
         let recorded = 20.0 * 40f64.log10();
         assert!(

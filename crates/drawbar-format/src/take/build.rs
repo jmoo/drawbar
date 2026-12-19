@@ -646,9 +646,9 @@ fn gains(strokes: &[Measured], leveled: bool, balances: &[Option<f64>]) -> Vec<f
     peak_gains(&peaks, leveled, balances)
 }
 
-/// The gain each stroke is raised or lowered by, as a take's regions are, for strokes given by
-/// their bank and loudest sample, `peaks`, as a folder of
-/// one WAV per stroke gives them.
+/// The gain each stroke is raised or lowered by, as a take's regions are, for strokes
+/// given by their bank and loudest sample, `peaks`, as a folder of one WAV per stroke
+/// gives them. `balances` holds one entry per stroke.
 pub fn peak_gains(peaks: &[(Bank, f32)], leveled: bool, balances: &[Option<f64>]) -> Vec<f32> {
     let target = 10f32.powf(TAKE_PEAK_DB as f32 / 20.0);
     let raise = |peak: f32| match leveled && peak > 0.0 {
@@ -657,7 +657,7 @@ pub fn peak_gains(peaks: &[(Bank, f32)], leveled: bool, balances: &[Option<f64>]
     };
     let shares = |at: usize| {
         let (bank, peak) = peaks[at];
-        bank == Bank::Release && balances.get(at).is_none_or(Option::is_none) && peak > 0.0
+        bank == Bank::Release && balances[at].is_none() && peak > 0.0
     };
     let peaks: Vec<f32> = peaks.iter().map(|&(_, peak)| peak).collect();
     let loudest = (0..peaks.len())
