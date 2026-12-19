@@ -445,12 +445,27 @@ impl Setup {
         let mut copies = Vec::with_capacity(self.files.len());
         for ((path, bytes), marks) in self.files.iter().zip(&found.marks) {
             let error = |e: drawbar_format::error::Error| format!("{path}: {e}");
-            let copy = match marks {
-                Some(value) => {
+            let copy = match (marks, shape) {
+                (Some(value), _) => {
                     let marks = crate::document::wav::detected_marks(value)?;
                     wav::with_marks(bytes, &marks).map_err(error)?
                 }
-                None => bytes.clone(),
+                // Left out of the set: a stroke it marked before would still build.
+                (None, Shape::PerNote) => {
+                    let held = wav::read_marks(bytes).map_err(error)?;
+                    match held.regions.is_empty() {
+                        true => bytes.clone(),
+                        false => wav::with_marks(
+                            bytes,
+                            &Marks {
+                                regions: Vec::new(),
+                                loops: held.loops,
+                            },
+                        )
+                        .map_err(error)?,
+                    }
+                }
+                (None, _) => bytes.clone(),
             };
             // The shape line makes the folder a session of its WAVs, and the
             // category and decay are the session's, chosen once.
@@ -627,7 +642,8 @@ pub struct Found {
     pub have: Option<Have>,
     pub shape: Shape,
     pub rows: Vec<Row>,
-    /// Each copy's marks, as a `detect` set's value, or none where it is copied as is.
+    /// Each copy's marks, as a `detect` set's value, or none where it is copied as is: of
+    /// one note per file, with its regions dropped.
     pub marks: Vec<Option<String>>,
     /// Why the set cannot be made, where it cannot.
     pub refused: Option<String>,
@@ -3209,6 +3225,46 @@ pub(crate) mod tests {
             Some(&LibPath::parse("Grand 2").unwrap()),
             "a second session of one name gets a folder of its own"
         );
+    }
+
+    /// A WAV the sheet says is left unmarked is copied with none of the strokes it marked
+    /// before, so a build leaves it out.
+    #[test]
+    fn a_wav_left_unmarked_is_copied_without_its_old_strokes() {
+        let mut workspace = Workspace::new(crate::testing::context());
+        let mut folders = Folders::default();
+        let old = Marks {
+            regions: vec![wav::Region {
+                start: 0,
+                frames: 44_100,
+                label: "050-b0-v00".into(),
+            }],
+            loops: Vec::new(),
+        };
+        let quiet = wav::with_marks(&take(&[(50, -70.0)]), &old).unwrap();
+        let files = picked(&[
+            ("Grand-C3.wav", take(&[(48, -6.0)])),
+            ("Grand-D3.wav", quiet),
+        ]);
+        let mut setup = Setup::over(files);
+        setup.found = Some(super::found(
+            &setup.files,
+            Some(Have::PerNote),
+            &[],
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        ));
+        let row = &setup.found.as_ref().unwrap().rows[1];
+        assert!(row.said.ends_with(UNMARKED), "{row:?}");
+        setup
+            .make(&mut workspace, &mut folders, &mut Log::default())
+            .unwrap();
+        let copy = (workspace.listed())
+            .find(|entity| entity.name == "Grand-D3.wav")
+            .map(|entity| entity.bytes.to_vec())
+            .unwrap();
+        let marks = wav::read_marks(&copy).unwrap();
+        assert!(marks.regions.is_empty(), "{:?}", marks.regions);
     }
 
     /// ⚠️ A quiet take the default limit leaves out is found by Detect run again with a
