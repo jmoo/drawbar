@@ -111,8 +111,9 @@ stays silent.
 A format 6 library plays each stroke at the level of its root's loudest layer,
 whatever the stroke's own level, and each root at the level of its loudest layer's
 audio. So before rounding, `build` brings each region of a take to a peak of
--13 dBFS. The soft layers keep their detail above the 16-bit steps, and
-a note recorded quieter plays as loud as the others. Releases with no attack of their
+-13 dBFS, measured on the audio it plays: up to its loop's end, where it loops. The
+soft layers keep their detail above the 16-bit steps, and a note recorded quieter
+plays as loud as the others. Releases with no attack of their
 root and layer in the same WAV, such as releases in WAVs of their own, are the
 exception: one gain brings the loudest of them to -13 dBFS and keeps the others at
 their recorded balance with it. A folder of one WAV per stroke is brought to the same

@@ -847,12 +847,21 @@ impl StrokeFile<'_> {
         }
     }
 
-    /// The stroke's loudest sample, at full scale 1.
+    /// The stroke's loudest sample a library plays, at full scale 1, as
+    /// [`build::played_peak`] finds it.
     fn peak(&self) -> Result<f32, String> {
         match self {
-            StrokeFile::File { path, .. } => Ok((crate::wav::pcm16(path)?.samples.iter())
-                .map(|&x| f32::from(x).abs() / 32_768.0)
-                .fold(0.0, f32::max)),
+            StrokeFile::File { path, .. } => {
+                let pcm = crate::wav::pcm16(path)?;
+                let samples: Vec<f32> = (pcm.samples.iter())
+                    .map(|&x| f32::from(x) / 32_768.0)
+                    .collect();
+                Ok(build::played_peak(
+                    &samples,
+                    usize::from(pcm.channels),
+                    pcm.sample_loop,
+                ))
+            }
             StrokeFile::Region(stroke) => Ok(stroke.peak()),
         }
     }
@@ -1994,6 +2003,39 @@ mod tests {
             folder_gains(&files, false).unwrap(),
             vec![1.0; files.len()],
             "a format 5 library plays each WAV at its own level"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A WAV's audio after its loop end is never played, so a click there leaves its
+    /// level as it is: two roots peaking alike up to their loop ends get one gain.
+    #[test]
+    fn a_folder_wav_is_leveled_on_the_audio_it_plays() {
+        let dir = crate::edit::tests::scratch("piano-folder-played-peak");
+        let write = |name: &str, samples: Vec<f32>| {
+            let audio = wav::Audio {
+                rate: codec::RATE,
+                channels: 2,
+                samples,
+            };
+            let file = wav::write(&audio, wav::Encoding::Int { bits: 16 }).unwrap();
+            let loops = wav::Marks {
+                regions: vec![],
+                loops: vec![wav::Loop::forward(5_000, 6_999)],
+            };
+            std::fs::write(dir.join(name), wav::with_marks(&file, &loops).unwrap()).unwrap();
+        };
+        let quiet = |hz| tone(hz, 9_000).iter().map(|x| x / 4.0).collect::<Vec<_>>();
+        let mut clicked = quiet(329.6);
+        clicked[2 * 8_500] = 1.0;
+        write("060-b0-l00.wav", quiet(261.6));
+        write("064-b0-l00.wav", clicked);
+        let files = stroke_files(&dir).unwrap();
+        let gains = folder_gains(&files, true).unwrap();
+        let apart = 20.0 * (gains[0] / gains[1]).log10();
+        assert!(
+            apart.abs() < 0.1,
+            "the roots are raised {apart:.2} dB apart"
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }

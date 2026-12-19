@@ -67,11 +67,13 @@ impl Stroke<'_> {
         layers::level(&self.audio, usize::from(self.take.channels), self.take.rate)
     }
 
-    /// Its loudest sample.
+    /// Its loudest sample a library plays, as [`played_peak`] finds it.
     pub fn peak(&self) -> f32 {
-        self.audio
-            .iter()
-            .fold(0.0, |most, x| f32::max(most, x.abs()))
+        played_peak(
+            &self.audio,
+            usize::from(self.take.channels.max(1)),
+            self.sample_loop,
+        )
     }
 
     /// Its audio shaped, raised by `gain` and dithered to 16 bits, as [`cut`] makes it.
@@ -86,6 +88,16 @@ impl Stroke<'_> {
             dither_seed(self.root, self.bank, self.layer),
         )
     }
+}
+
+/// The loudest of `samples`, `channels` interleaved, that a library plays: those up to
+/// the end of `sample_loop`, after which nothing is coded, or all where there is none.
+pub fn played_peak(samples: &[f32], channels: usize, sample_loop: Option<Loop>) -> f32 {
+    let played = match sample_loop {
+        Some(held) => &samples[..((held.end as usize + 1) * channels).min(samples.len())],
+        None => samples,
+    };
+    played.iter().fold(0.0, |most, x| f32::max(most, x.abs()))
 }
 
 /// `frames`, a region of `take` holding a stroke of `bank`, shaped, raised by `gain`
@@ -1007,6 +1019,30 @@ mod tests {
         assert!((raised[1] * 0.05 - target).abs() < 1e-6, "{raised:?}");
         assert_eq!(raised[2], 1.0, "silence is not raised");
         assert_eq!(gains(&refs, false, &[None; 3]), [1.0; 3]);
+    }
+
+    /// The audio after a stroke's loop end is never coded, so a click there does not set
+    /// its peak.
+    #[test]
+    fn a_stroke_peaks_on_the_audio_a_library_plays() {
+        let take = Audio {
+            rate: 35_002,
+            channels: 1,
+            samples: vec![0.0; 100],
+        };
+        let region = Region {
+            start: 0,
+            frames: 100,
+            label: "060-b0-l00".into(),
+        };
+        let clicked = |sample_loop| Stroke {
+            audio: vec![0.0, -0.1, 0.05, 1.0],
+            sample_loop,
+            fade: None,
+            ..region_stroke(&take, &region, 60)
+        };
+        assert_eq!(clicked(Some(Loop::forward(1, 2))).peak(), 0.1);
+        assert_eq!(clicked(None).peak(), 1.0, "unlooped, it plays to its end");
     }
 
     /// Releases whose balance with their attack is not known share the gain that brings
