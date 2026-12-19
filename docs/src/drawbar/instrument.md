@@ -39,7 +39,7 @@ choose them.
 
 | Action | What it does | Changes the instrument |
 |---|---|---|
-| **Open**, or double-click | Opens the slot's own copy for editing | At once, when you save |
+| **Open**, or double-click | Opens the slot's own copy for editing, or to read where drawbar can't edit it | At once, when you save |
 | **Copy to this computer** | [Copies the sound](sending.md#copy-a-sound-to-this-computer) into your library | No |
 | **Load on instrument** | Selects the slot on the panel | No |
 | **Rename**, **Duplicate** | Renames the slot, or copies it to the first empty slot | At once |
