@@ -57,12 +57,13 @@ const WRAP_LEAD: f64 = 1.0;
 /// The loudest layer plays at its recorded level, as Play original plays it.
 const LAYER_GAP_KEPT: f64 = 0.5;
 
-/// How much further under its attack than the build's trims say Play hit's key-up plays
-/// a release in another WAV of the session, in decibels. The keyboard plays such key-offs
-/// quieter than their trims alone say: at the trims' gap a Pianet session's F3 key-off
-/// played louder than on the Electro 7. Set by the user, not measured. Release alone
-/// still plays it at the trims' gap, so it is heard clearly. [user, 2026-12-04]
-const LENT_RELEASE_DROP: f64 = 10.0;
+/// The window [`Sounding::key_off`] reads a note's level over, in seconds: the 10 ms the
+/// build reads a stroke's level over.
+const LEVEL_WINDOW: f64 = 0.01;
+
+/// How much of a note's start [`Sounding::key_off`] looks over for its loudest, in
+/// seconds: the half second the build reads a stroke's level over.
+const LEVEL_SPAN: f64 = 0.5;
 
 /// How loud [`Sounding::wrap`] plays the loop's loudest, as a share of the attack's
 /// loudest: 15% under it (about 1.4 dB), as an attack can be extreme. Chosen by ear.
@@ -97,8 +98,6 @@ pub struct Sounding {
     /// The release as the build writes it, at its balance under the attack and faded as
     /// it plays, or none where the sample has no release.
     release: Option<Vec<f32>>,
-    /// How much further under than `release` key-up plays it, in decibels.
-    key_off_drop: f64,
     /// Whether key-up fades the attack. A key over the kind's damper rings on.
     damped: bool,
     /// Decibels per second key-up fades the attack by, as the build states it.
@@ -144,7 +143,7 @@ impl Sounding {
     /// Where `cuts` marks no release, `borrowed` is one marked in another WAV of the
     /// session, cut to its region, with how many decibels under its attack the build plays
     /// it, as it plays a release in a file of its own: it plays that far under, and at
-    /// key-up [`LENT_RELEASE_DROP`] further, unless its rate or channels differ from
+    /// key-up as [`Sounding::key_off`] says, unless its rate or channels differ from
     /// `audio`'s.
     ///
     /// Its root's loudest layer, whose recorded peak is `loudest`, plays at its recorded
@@ -195,10 +194,7 @@ impl Sounding {
         let lent = (borrowed.filter(|(other, _)| fits(other)))
             .filter(|(other, _)| !other.samples.is_empty())
             .map(|(other, under)| (other.samples.clone(), Some(under)));
-        let (source, key_off_drop) = match own {
-            Some(own) => (Some(own), 0.0),
-            None => (lent, LENT_RELEASE_DROP),
-        };
+        let source = own.or(lent);
         let release = source.map(|(raw_release, fixed)| {
             let (mut release, _) =
                 sustain::shaped(&raw_release, channels, audio.rate, true, None, None);
@@ -226,7 +222,6 @@ impl Sounding {
             held_fade: rules.held_fade(Bank::Attack, root),
             loop_fade: rules.loop_fading(root),
             release,
-            key_off_drop,
             damped: root <= rules.damper_top,
             key_up_fade: rules.key_up_fade(root),
         })
@@ -302,7 +297,7 @@ impl Sounding {
         if self.damped {
             faded(&mut out, channels, |i| -self.key_up_fade * i as f64 / rate);
         }
-        if let Some(release) = self.key_off() {
+        if let Some(release) = self.key_off(held, frame) {
             if out.len() < release.len() {
                 out.resize(release.len(), 0.0);
             }
@@ -328,11 +323,52 @@ impl Sounding {
         self.release.as_deref()
     }
 
-    /// The release as key-up plays it after the attack: [`Sounding::release`], and one
-    /// another WAV lends [`LENT_RELEASE_DROP`] further under.
-    pub fn key_off(&self) -> Option<Vec<f32>> {
-        let gain = 10f64.powf(-self.key_off_drop / 20.0) as f32;
-        (self.release.as_ref()).map(|release| release.iter().map(|v| v * gain).collect())
+    /// The release as key-up plays it `frame` frames into `held`: [`Sounding::release`]
+    /// as far under as the note has fallen by then from its loudest, so a short note's
+    /// key-off is loud, a soft one's soft, and a long-held one's hardly heard. A note that
+    /// has played out leaves none to hear. Release alone plays it whole.
+    ///
+    /// ⚠️ How the keyboard plays a key-off: its level follows the note's at key-up, by
+    /// how hard and, more, how long the key was held. Heard on an Electro 7 by the user,
+    /// not measured. [user, 2026-12-14]
+    pub fn key_off(&self, held: &[f32], frame: usize) -> Option<Vec<f32>> {
+        let release = self.release.as_ref()?;
+        let gain = self.following(held, frame) as f32;
+        Some(release.iter().map(|v| v * gain).collect())
+    }
+
+    /// How far `held` has fallen `frame` frames in from its loudest, as a factor of at most
+    /// 1: the power of the [`LEVEL_WINDOW`] before `frame` against the most any such window
+    /// over its first [`LEVEL_SPAN`] holds, each on its louder channel. 0 past its end.
+    fn following(&self, held: &[f32], frame: usize) -> f64 {
+        let channels = usize::from(self.channels);
+        let rate = f64::from(self.rate);
+        let frames = held.len() / channels;
+        let window = ((LEVEL_WINDOW * rate) as usize).max(1);
+        let power = |from: usize| {
+            let to = (from + window).min(frames);
+            (0..channels)
+                .map(|c| {
+                    let sum: f64 = (from..to)
+                        .map(|i| f64::from(held[i * channels + c]).powi(2))
+                        .sum();
+                    sum / (to - from).max(1) as f64
+                })
+                .fold(0.0, f64::max)
+        };
+        let start = frame.saturating_sub(window);
+        if start >= frames {
+            return 0.0;
+        }
+        let span = ((LEVEL_SPAN * rate) as usize).min(frames);
+        let loudest = (0..span.saturating_sub(window).max(1))
+            .step_by(window)
+            .map(power)
+            .fold(0.0, f64::max);
+        match loudest > 0.0 {
+            true => (power(start) / loudest).sqrt().min(1.0),
+            false => 0.0,
+        }
     }
 
     /// The loop's join over and over: from [`WRAP_LEAD`] before the loop's end, but not
@@ -686,8 +722,10 @@ pub fn hear(ask: Ask, state: &mut wav::State, player: &mut Player, id: u64) -> R
             };
             let rate = f64::from(sounding.rate);
             let Some(seconds) = player.played((id, HELD)) else {
-                // A held attack that does not loop has played out: its release is left.
-                if let Some(release) = sounding.key_off() {
+                // A held attack that does not loop has played out, and its key-off with it.
+                if let Some(release) =
+                    sounding.key_off(&held, held.len() / usize::from(sounding.channels))
+                {
                     player.play((id, HELD), &release, sounding.channels, clock(&sounding))?;
                 }
                 return Ok(());
@@ -848,8 +886,8 @@ mod tests {
     }
 
     /// A hit whose take marks no release plays the one another WAV of its session lends, at
-    /// the gap the build's trims give it and [`LENT_RELEASE_DROP`] further under, as the
-    /// keyboard plays it; one of another rate is not used.
+    /// the gap the build's trims give it, and at key-up as far under as its note has
+    /// fallen; one of another rate is not used.
     #[test]
     fn a_release_from_another_wav_plays_under_its_trims_gap() {
         let (audio, cuts) = take();
@@ -877,20 +915,18 @@ mod tests {
             alone.release(),
             "Release alone plays it at the trims' gap"
         );
-        assert_eq!(
-            alone.key_off().as_deref(),
-            alone.release(),
-            "its own: no drop"
-        );
         let level = |frames: &[f32]| layers::level(frames, 1, RATE).unwrap();
-        let key_off = borrowed.key_off().unwrap();
-        let dropped = level(borrowed.release().unwrap()) - level(&key_off);
+        let held = borrowed.held();
+        let early = borrowed.key_off(&held, RATE as usize / 10).unwrap();
+        let dropped = level(borrowed.release().unwrap()) - level(&early);
         assert!(
-            (dropped - LENT_RELEASE_DROP).abs() < 0.01,
-            "key-up plays it {dropped} dB further under"
+            dropped.abs() < 0.5,
+            "a short note's key-off plays whole: {dropped} dB under"
         );
-        // Let go once the attack has played out, the key plays the dropped one.
-        assert_eq!(borrowed.let_go(&[], 0), key_off);
+        assert!(
+            borrowed.let_go(&[], 0).iter().all(|&v| v == 0.0),
+            "a note that has played out leaves no key-off"
+        );
         let level = |sounding: &Sounding| level(sounding.release().unwrap());
         let other_rate = Audio {
             rate: RATE / 2,
@@ -965,10 +1001,11 @@ mod tests {
         let held = sounding.held();
         let after = sounding.let_go(&held, RATE as usize);
         let release = sounding.release().unwrap();
+        let key_off = sounding.key_off(&held, RATE as usize).unwrap();
         let tail = RATE as usize / 5;
         assert_eq!(
             after[tail..release.len()],
-            release[tail..],
+            key_off[tail..],
             "the attack is gone"
         );
         let (attack_db, release_db) = (
@@ -992,6 +1029,54 @@ mod tests {
             (attack_db - release_db - under).abs() < 0.5,
             "{} under, the build plays it {under} under",
             attack_db - release_db
+        );
+    }
+
+    /// ⚠️ A key-off plays as far under as its note has fallen at key-up: the later the key
+    /// is let go on a dying note, the quieter it is, by the note's own fall. [user,
+    /// 2026-12-14]
+    #[test]
+    fn a_key_off_follows_its_note_s_level_at_key_up() {
+        let second = RATE as usize;
+        let mut samples: Vec<f32> = tone(100.0, 2.0, 0.5)
+            .iter()
+            .enumerate()
+            .map(|(i, v)| v * 10f32.powf(-10.0 * i as f32 / RATE as f32 / 20.0))
+            .collect();
+        samples.extend(tone(100.0, 0.5, 0.01));
+        let audio = Audio {
+            rate: RATE,
+            channels: 1,
+            samples,
+        };
+        let cuts = Cuts {
+            attack: Some(0..2 * RATE),
+            release: Some(2 * RATE..5 * RATE / 2),
+            ..Cuts::default()
+        };
+        let rules = Sounding::rules(encode::Kind::Wurlitzer);
+        let sounding = Sounding::of(&audio, &cuts, 60, &rules, None, 0.0, true, None).unwrap();
+        let held = sounding.held();
+        let level = |frames: &[f32]| layers::level(frames, 1, RATE).unwrap();
+        let rms = |at: usize| {
+            let w = &held[at - second / 100..at];
+            (w.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / w.len() as f64).sqrt()
+        };
+        let (early, late) = (second / 10, 3 * second / 2);
+        let fallen = 20.0 * (rms(early) / rms(late)).log10();
+        assert!(fallen > 10.0, "the note falls {fallen} dB");
+        let off = |at: usize| level(&sounding.key_off(&held, at).unwrap());
+        let quieter = off(early) - off(late);
+        assert!(
+            (quieter - fallen).abs() < 0.5,
+            "key-off {quieter} dB quieter, the note fell {fallen} dB"
+        );
+        assert_eq!(
+            sounding.release(),
+            Sounding::of(&audio, &cuts, 60, &rules, None, 0.0, true, None)
+                .unwrap()
+                .release(),
+            "Release alone is untouched"
         );
     }
 
