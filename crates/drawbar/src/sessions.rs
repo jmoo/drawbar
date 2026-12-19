@@ -604,6 +604,10 @@ struct Open {
     unreadable: BTreeMap<u64, (Said, String)>,
     /// A hit standing this little over the floor is skipped, in dB.
     limit: f64,
+    /// Whether the session's held notes decay, as its row's Don't decay long notes says:
+    /// what its WAVs state as the tab is first drawn, then held here, never written. It
+    /// plays the hit editor's hits and starts the Build sheet.
+    decays: Option<bool>,
     /// The WAV Detect again waits for the user to confirm it may replace the hits of.
     asking: Option<u64>,
     /// Takes Detect or Add made, waiting to be written over their WAVs' files, and which
@@ -643,6 +647,7 @@ impl Default for Open {
             reading: BTreeMap::new(),
             unreadable: BTreeMap::new(),
             limit: drawbar_format::take::plan::MIN_SNR_DB,
+            decays: None,
             asking: None,
             writes: Vec::new(),
             writer: "Detect",
@@ -670,10 +675,10 @@ pub struct SessionTabs {
 }
 
 impl SessionTabs {
-    /// Draw the session in `folder`: its row of Detect and Save all, then its
-    /// overview, the WAV `picked` drawn as it is and the others faded. Any WAV whose
-    /// outline is missing or out of date is read first, one a frame. Say which WAV a
-    /// click picked and what in it, or the first where `picked` is gone.
+    /// Draw the session in `folder`: its row of Detect, Don't decay long notes and Save
+    /// all, then its overview, the WAV `picked` drawn as it is and the others faded. Any
+    /// WAV whose outline is missing or out of date is read first, one a frame. Say which
+    /// WAV a click picked and what in it, or the first where `picked` is gone.
     #[allow(clippy::too_many_arguments)]
     pub fn ui(
         &mut self,
@@ -707,6 +712,7 @@ impl SessionTabs {
             }
         };
         let wavs = session.wavs.clone();
+        open.seed_decays(&session, workspace, sessions);
         open.follow(ui.ctx(), workspace, sessions);
         open.row(ui, &session, picked, workspace, acts);
         if !session.outside.is_empty() {
@@ -729,6 +735,17 @@ impl SessionTabs {
         let gone = !wavs.contains(&picked);
         let first = || overview.ids().first().map(|id| (*id, Pick::Place(0)));
         clicked.or_else(|| gone.then(first).flatten())
+    }
+
+    /// Whether the held notes of the session in `folder` decay, as its row says: none
+    /// until its tab is drawn.
+    pub fn decays(&self, folder: u64) -> Option<bool> {
+        self.open.get(&folder)?.decays
+    }
+
+    /// Whether each session's held notes decay, as its row says, by folder.
+    pub fn held_decays(&self) -> impl Iterator<Item = (u64, bool)> + '_ {
+        (self.open.iter()).filter_map(|(folder, open)| Some((*folder, open.decays?)))
     }
 
     /// The WAV after `picked` in the overview of the session in `folder`, or before it
@@ -864,6 +881,17 @@ impl SessionTabs {
 }
 
 impl Open {
+    /// Start Don't decay long notes from what the WAVs of `session` state, once.
+    fn seed_decays(&mut self, session: &Session, workspace: &Workspace, sessions: &Sessions) {
+        if self.decays.is_some() {
+            return;
+        }
+        let stated: Vec<wav::Settings> = (session.wavs.iter())
+            .filter_map(|id| sessions.settings(workspace, workspace.get(*id)?))
+            .collect();
+        self.decays = Some(crate::pianobuild::stated_decays(&stated));
+    }
+
     /// Bring the overview up to date with `wavs` as they are now, and say whether it is
     /// ready to draw. At first the WAVs are read one a frame. Once drawn, the overview
     /// stays on screen, its zoom kept, while each changed WAV is read again: one whose
@@ -964,8 +992,8 @@ impl Open {
         done
     }
 
-    /// The session's row: "Skip hits [54 dB] or less over noise", Detect and Save all; and
-    /// under it what the last Detect found.
+    /// The session's row: "Skip hits [54 dB] or less over noise", Detect, Don't decay long
+    /// notes and Save all; and under it what the last Detect found.
     fn row(
         &mut self,
         ui: &mut egui::Ui,
@@ -1014,6 +1042,13 @@ impl Open {
             }
             if self.detecting.is_some() && ui.button("Cancel").clicked() {
                 self.detecting = None;
+            }
+            if let Some(decays) = self.decays.as_mut() {
+                ui.add_space(24.0);
+                let mut held = !*decays;
+                ui.checkbox(&mut held, crate::pianobuild::NO_DECAY)
+                    .on_hover_text(crate::pianobuild::NO_DECAY_HINT);
+                *decays = !held;
             }
             ui.add_space(24.0);
             let why = "saves every WAV of the session with an unsaved edit";
@@ -1869,6 +1904,71 @@ mod tests {
             .any(|o| o.id == ids[0] && o.stamp == stamp));
     }
 
+    /// A session's Don't decay long notes starts from what its WAVs state, decaying where
+    /// they disagree, as the Build sheet does. Changed on the row, it starts the Build
+    /// sheet over the session, and no WAV is written.
+    #[test]
+    fn a_sessions_decay_starts_from_its_wavs_and_is_held_unwritten() {
+        let stating = |decays: [Option<bool>; 2]| {
+            let mut workspace = Workspace::new(crate::testing::context());
+            let dir = LibPath::parse("Ivy").unwrap();
+            let wavs = [
+                ("Ivy_C3.wav", 48, "048-b0-v00"),
+                ("Ivy_D3.wav", 50, "050-b0-v00"),
+            ];
+            for ((name, note, label), decays) in wavs.into_iter().zip(decays) {
+                let marked = wav::with_marks(&take(&[(note, -6.0)]), &marking(label)).unwrap();
+                let settings = wav::Settings {
+                    shape: Some(SetShape::PerNote),
+                    decays,
+                    ..wav::Settings::default()
+                };
+                let bytes = wav::with_settings(&marked, &settings).unwrap();
+                let id = workspace.ingest(name.into(), Origin::Fresh, bytes, &mut Log::default());
+                workspace.place(id, dir.join(name));
+            }
+            let (_, folder) = ivy(&mut workspace);
+            let sessions = Sessions::default();
+            let session = session_in(&dir, &workspace, &sessions).unwrap();
+            let mut tabs = SessionTabs::default();
+            let open = tabs.open.entry(folder).or_default();
+            open.seed_decays(&session, &workspace, &sessions);
+            (workspace, sessions, session, tabs, folder)
+        };
+        for (decays, seeded) in [
+            ([Some(false), Some(false)], false),
+            ([Some(false), None], false),
+            ([Some(false), Some(true)], true),
+            ([None, None], true),
+        ] {
+            let (_, _, _, tabs, folder) = stating(decays);
+            assert_eq!(tabs.decays(folder), Some(seeded), "{decays:?}");
+        }
+
+        let (workspace, sessions, session, mut tabs, folder) = stating([Some(false); 2]);
+        let before: Vec<Vec<u8>> = (session.wavs.iter())
+            .map(|id| workspace.get(*id).unwrap().bytes.to_vec())
+            .collect();
+        tabs.open.get_mut(&folder).unwrap().decays = Some(true);
+        let held: Vec<(LibPath, bool)> = (tabs.held_decays())
+            .map(|(_, on)| (session.dir.clone(), on))
+            .collect();
+        let over =
+            |held| crate::pianobuild::Sheet::over(session.wavs[0], &workspace, &sessions, held);
+        assert!(!over(&[]).unwrap().decays, "as the WAVs state");
+        assert!(over(&held).unwrap().decays, "as the row holds");
+        for (id, before) in session.wavs.iter().zip(before) {
+            let entity = workspace.get(*id).unwrap();
+            assert!(!entity.is_unsaved(), "{} holds no edit", entity.name);
+            assert_eq!(
+                entity.bytes.to_vec(),
+                before,
+                "{} is not written",
+                entity.name
+            );
+        }
+    }
+
     /// A session of two WAVs drawn at folder 7 of `session_tabs`, zoomed in, its first
     /// WAV's take sent as Detect sends it, as write 1, and the file then relisted as a
     /// write leaves it. Its WAVs by id and in its folder, and its first WAV's rate and
@@ -2356,7 +2456,7 @@ mod tests {
             ..skimmed
         });
         sessions.skimmed(vec![(100, Ok(marked))]);
-        crate::pianobuild::Sheet::over(100, &workspace, &sessions)
+        crate::pianobuild::Sheet::over(100, &workspace, &sessions, &[])
             .unwrap()
             .open_in(&mut workspace);
         assert!(workspace.wanted(100), "asked again");

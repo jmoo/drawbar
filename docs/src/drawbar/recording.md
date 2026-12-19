@@ -141,9 +141,10 @@ finished strokes.
    put back in order where the names number the notes. Change a wrong one there,
    a WAV too quiet to mark included. **pitch reads …** marks a row whose pitch
    sounds like another note. Lower **Skip hits** to mark quieter WAVs.
-3. Name the session, choose its **Category**, and choose **Create**. drawbar
-   copies the WAVs into a new folder, which is the session. The originals are
-   never changed.
+3. Name the session, choose its **Category**, select **Don't decay long
+   notes** for an organ or other steady sound, and choose **Create**. drawbar
+   copies the WAVs into a new folder, which is the session, and writes both
+   choices into the copies. The originals are never changed.
 4. The session opens in its own tab: every WAV side by side in note order, and
    the selected hit below it. A release in a WAV of its own is named as one,
    such as "C4 l00 release". WAVs with no hits come last. Zoom and scroll as in
@@ -162,9 +163,13 @@ finished strokes.
    work on the selected WAV's hits, loops, fades and releases. Click where no
    hit is to add one there. The left and right arrows step through the hits and
    on to the next WAV.
-7. Choose **Save all** to keep your fixes, then **Build piano library…** in
-   the **Build** card. Its choices start from what the WAVs say and work as
-   for a [single take](#build-and-try-the-piano). The piano is saved in the
+7. **Don't decay long notes** at the top starts as the WAVs say. Change it to
+   hear the hits the other way with **Play hit** and **Loop wrap**. It holds
+   while the tab is open and is never written into the WAVs.
+8. Choose **Save all** to keep your fixes, then **Build piano library…** in
+   the **Build** card. **Don't decay long notes** starts as the session's tab
+   has it, and the other choices from what the WAVs say. They work as for a
+   [single take](#build-and-try-the-piano). The piano is saved in the
    session's folder; the sheet names any WAV left out for having no hits.
    While two WAVs mark the same note and layer, a red line above the overview
    names them, and the build stops on them.

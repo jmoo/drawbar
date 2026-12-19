@@ -55,7 +55,7 @@ pub struct Sheet {
     kind: Kind,
     version: Version,
     clean: bool,
-    decays: bool,
+    pub(crate) decays: bool,
     /// The library's own gain, in tenths of a decibel.
     gain: i8,
     building: Option<Building>,
@@ -67,7 +67,15 @@ impl Sheet {
     /// The sheet Build piano library… opens on the WAV `id`: over the WAVs of its
     /// session, saved in the session's folder, or over the WAV alone where it is in none,
     /// saved beside it. Why not, where it cannot open yet.
-    pub fn over(id: u64, workspace: &Workspace, sessions: &Sessions) -> Result<Sheet, String> {
+    ///
+    /// Over a session that `held` names by folder, Don't decay long notes starts as that
+    /// session's row holds it, in place of what its WAVs state.
+    pub fn over(
+        id: u64,
+        workspace: &Workspace,
+        sessions: &Sessions,
+        held: &[(LibPath, bool)],
+    ) -> Result<Sheet, String> {
         let entity = workspace.get(id).ok_or("The WAV is gone")?;
         let dir = (entity.path.as_ref()).map_or_else(LibPath::root, LibPath::parent);
         // The library's top level is no session, as no folder holds it.
@@ -83,12 +91,19 @@ impl Sheet {
                 return Err(format!("“{}” is still being read", dir.leaf()));
             }
         };
-        let (name, wavs) = match session.filter(|session| session.wavs.contains(&id)) {
-            Some(session) => (dir.leaf().to_string(), session.wavs),
-            None => (crate::newpiano::session_name(&entity.name), vec![id]),
+        let (name, wavs, decays) = match session.filter(|session| session.wavs.contains(&id)) {
+            Some(session) => {
+                let decays = (held.iter()).find(|(at, _)| *at == dir).map(|(_, on)| *on);
+                (dir.leaf().to_string(), session.wavs, decays)
+            }
+            None => (crate::newpiano::session_name(&entity.name), vec![id], None),
         };
         let (wavs, left_out, stated) = sources(&wavs, workspace, sessions);
-        Ok(Sheet::of(dir, &name, wavs, left_out, stated))
+        let sheet = Sheet::of(dir, &name, wavs, left_out, stated);
+        Ok(Sheet {
+            decays: decays.unwrap_or(sheet.decays),
+            ..sheet
+        })
     }
 
     /// The sheet Rebuild opens on the piano library `library`: over the WAVs it was built
@@ -140,13 +155,7 @@ impl Sheet {
     ) -> Sheet {
         let named = (stated.iter()).map(|(name, settings)| (name.as_str(), settings));
         let kind = take_build::stated_kind(named).ok().flatten();
-        let agreed = |of: fn(&wav::Settings) -> Option<bool>| {
-            let said: BTreeSet<bool> = stated.iter().filter_map(|(_, s)| of(s)).collect();
-            match said.len() {
-                1 => said.first().copied(),
-                _ => None,
-            }
-        };
+        let settings = || stated.iter().map(|(_, settings)| settings);
         let name = npno::fitted_name(name.trim()).trim().to_string();
         Sheet {
             dir,
@@ -156,8 +165,8 @@ impl Sheet {
             name,
             kind: kind.unwrap_or(Kind::Grand),
             version: Version::default(),
-            clean: agreed(|settings| settings.clean).unwrap_or(true),
-            decays: agreed(|settings| settings.decays).unwrap_or(true),
+            clean: agreed(settings(), |settings| settings.clean).unwrap_or(true),
+            decays: stated_decays(settings()),
             gain: encode::DEFAULT_GAIN,
             building: None,
             refused: None,
@@ -202,6 +211,24 @@ impl Sheet {
             ..Rules::new(self.version, self.kind).decaying(self.decays)
         }
     }
+}
+
+/// What those of `stated` that say anything of `of` say, where they agree.
+fn agreed<'s>(
+    stated: impl IntoIterator<Item = &'s wav::Settings>,
+    of: fn(&wav::Settings) -> Option<bool>,
+) -> Option<bool> {
+    let said: BTreeSet<bool> = stated.into_iter().filter_map(of).collect();
+    match said.len() {
+        1 => said.first().copied(),
+        _ => None,
+    }
+}
+
+/// Whether held notes decay, as the WAVs' settings `stated` say where they agree: they do
+/// where those that say disagree, or none says.
+pub(crate) fn stated_decays<'s>(stated: impl IntoIterator<Item = &'s wav::Settings>) -> bool {
+    agreed(stated, |settings| settings.decays).unwrap_or(true)
 }
 
 /// Why the library `id` cannot be built over now: it is gone; it holds unsaved edits,
@@ -917,11 +944,13 @@ impl Ask {
 }
 
 /// Open the sheet the dock asked for, from the library as it is now: not while a sheet is
-/// open, nor over a folder whose Detect runs in one of `detecting`.
+/// open, nor over a folder whose Detect runs in one of `detecting`. A session's decay
+/// starts as `held` holds it, as in [`Sheet::over`].
 fn open_asked(
     workspace: &mut Workspace,
     sessions: &Sessions,
     detecting: &[LibPath],
+    held: &[(LibPath, bool)],
     log: &mut Log,
 ) {
     let Some(ask) = workspace.take_piano_ask() else {
@@ -934,7 +963,7 @@ fn open_asked(
         return log.say("Detect is running");
     }
     let sheet = match ask {
-        Ask::Over(id) => Sheet::over(id, workspace, sessions).map(Some),
+        Ask::Over(id) => Sheet::over(id, workspace, sessions, held).map(Some),
         Ask::Rebuild(id) => Ok(Sheet::rebuild(id, workspace, sessions)),
     };
     match sheet {
@@ -946,15 +975,16 @@ fn open_asked(
 
 /// The Build piano library sheet the dock asked for, while one is open, and the library
 /// once it is built and saved, by id. A sheet over a folder whose Detect runs in one of
-/// `detecting` does not open.
+/// `detecting` does not open; one over a session `held` names starts with its decay.
 pub fn dialog(
     ctx: &egui::Context,
     workspace: &mut Workspace,
     sessions: &Sessions,
     detecting: &[LibPath],
+    held: &[(LibPath, bool)],
     log: &mut Log,
 ) -> Option<u64> {
-    open_asked(workspace, sessions, detecting, log);
+    open_asked(workspace, sessions, detecting, held, log);
     let mut sheet = workspace.piano_build.take()?;
     let mut said = None;
     if let Some(mut building) = sheet.building.take() {
@@ -1450,11 +1480,11 @@ mod tests {
         workspace.place(lone, takes.join("Wurli take.wav"));
         let sessions = Sessions::default();
 
-        let session = Sheet::over(ids[1], &workspace, &sessions).unwrap();
+        let session = Sheet::over(ids[1], &workspace, &sessions, &[]).unwrap();
         assert_eq!(session.wavs, ids[..2]);
         assert_eq!(session.left_out, ["Ivy_G4.wav"]);
         assert_eq!((session.name.as_str(), &session.dir), ("Ivy", &dir));
-        let alone = Sheet::over(lone, &workspace, &sessions).unwrap();
+        let alone = Sheet::over(lone, &workspace, &sessions, &[]).unwrap();
         assert_eq!(alone.wavs, [lone]);
         assert_eq!((alone.name.as_str(), &alone.dir), ("Wurli take", &takes));
 
@@ -1466,7 +1496,7 @@ mod tests {
             &mut Log::default(),
         );
         workspace.place(top, LibPath::root().join("Ivy_D4.wav"));
-        let top_level = Sheet::over(top, &workspace, &sessions).unwrap();
+        let top_level = Sheet::over(top, &workspace, &sessions, &[]).unwrap();
         assert_eq!(top_level.wavs, [top], "the top level is no session");
     }
 
@@ -1475,7 +1505,7 @@ mod tests {
     fn a_sheet_over_no_marked_hit_does_not_build() {
         let bytes = wav::with_settings(&take(&[(60, -6.0)]), &wav::Settings::default()).unwrap();
         let (workspace, ids, _) = library(vec![("Raw take.wav", bytes)]);
-        let sheet = Sheet::over(ids[0], &workspace, &Sessions::default()).unwrap();
+        let sheet = Sheet::over(ids[0], &workspace, &Sessions::default(), &[]).unwrap();
         assert_eq!(sheet.left_out, ["Raw take.wav"]);
         assert_eq!(
             sheet.refusal(&workspace).as_deref(),
@@ -1593,10 +1623,10 @@ mod tests {
         workspace.follow_built([(grand, vec![here])].into());
         for ask in [Ask::Over(ids[0]), Ask::Rebuild(grand)] {
             workspace.ask_piano_build(ask);
-            open_asked(&mut workspace, &sessions, &detecting, &mut log);
+            open_asked(&mut workspace, &sessions, &detecting, &[], &mut log);
             assert!(workspace.piano_build.is_none(), "{ask:?}");
             workspace.ask_piano_build(ask);
-            open_asked(&mut workspace, &sessions, &elsewhere, &mut log);
+            open_asked(&mut workspace, &sessions, &elsewhere, &[], &mut log);
             assert!(workspace.piano_build.take().is_some(), "{ask:?}");
         }
         let said = log.iter().filter(|entry| entry.text == "Detect is running");
@@ -1691,7 +1721,13 @@ mod tests {
         let ask = |bench: &mut crate::testing::Bench, act| {
             bench.act(vec![act]);
             let sessions = Sessions::default();
-            open_asked(&mut bench.workspace, &sessions, &[], &mut Log::default());
+            open_asked(
+                &mut bench.workspace,
+                &sessions,
+                &[],
+                &[],
+                &mut Log::default(),
+            );
         };
         ask(&mut bench, crate::browser::Act::BuildPiano(take));
         let sheet = bench.workspace.piano_build.as_ref().expect("a sheet");

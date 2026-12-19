@@ -1320,11 +1320,15 @@ impl eframe::App for DrawbarApp {
         let detecting: Vec<crate::store::LibPath> = (self.session_tabs.detecting())
             .filter_map(|folder| self.browser.folders.path_of(folder).cloned())
             .collect();
+        let held: Vec<(crate::store::LibPath, bool)> = (self.session_tabs.held_decays())
+            .filter_map(|(folder, on)| Some((self.browser.folders.path_of(folder)?.clone(), on)))
+            .collect();
         let built = crate::pianobuild::dialog(
             ctx,
             &mut self.workspace,
             &self.browser.sessions,
             &detecting,
+            &held,
             &mut self.log,
         );
         if let Some(built) = built {
@@ -1572,11 +1576,13 @@ impl DrawbarApp {
             ui.separator();
             self.document.in_session = true;
             self.document.taken = self.session_tabs.taken(folder, picked);
+            self.document.decays = self.session_tabs.decays(folder);
             self.document.releases = self.session_tabs.releases(folder, picked);
             self.document.release_unders = self.session_tabs.release_unders(folder);
             self.open_document(ui, picked, acts);
             self.document.in_session = false;
             self.document.taken.clear();
+            self.document.decays = None;
             self.document.releases.clear();
             self.document.release_unders.clear();
             if let Some(forward) = self.document.take_step() {

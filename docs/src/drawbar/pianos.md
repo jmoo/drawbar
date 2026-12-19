@@ -69,12 +69,13 @@ attack, loudest layer:
 
 1. Choose **New ▸ Piano from recordings…** and drop your WAVs on the window, or
    choose **Choose WAVs…**. drawbar reads them as **Finished strokes**.
-2. Enter a **Name** and **Category**, then choose **Create**. drawbar copies
-   the WAVs into a new folder, the session, each marked as the stroke its name
-   says, and opens it.
+2. Enter a **Name** and **Category**. For a sustained organ or pad, select
+   **Don't decay long notes**; for a piano, leave it clear so the sound fades
+   as you hold the key. Then choose **Create**. drawbar copies the WAVs into a
+   new folder, the session, each marked as the stroke its name says, and opens
+   it.
 3. Choose **Build piano library…** in the inspector's **Build** card. For a
-   sustained organ or pad, choose **Hybrid** and select **Don't decay long
-   notes**. For a piano, leave it clear so the sound fades as you hold the key.
+   sustained organ or pad, choose **Hybrid**.
 4. Choose **Build**. Check the key map and the roots.
 5. [Choose a slot and sync](sending.md#sync).
 

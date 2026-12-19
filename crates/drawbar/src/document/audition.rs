@@ -385,17 +385,18 @@ pub struct Audition {
     noise: Option<((u64, Floor), Search)>,
     /// The picked sample made ready to play, and what it was made from: the stamps of the
     /// bytes and of the take held over them, the sample, the kind and whether it is
-    /// cleaned.
+    /// cleaned and decays.
     pub(super) ready: Option<(Made, Option<Sounding>)>,
 }
 
-/// What a ready [`Sounding`] was made from: the bytes and take, hit, kind and cleaning,
-/// and the release it borrowed from another WAV, if any, with tenths of a decibel it
+/// What a ready [`Sounding`] was made from: the bytes and take, hit, kind, cleaning and
+/// decay, and the release it borrowed from another WAV, if any, with tenths of a decibel it
 /// plays under its attack.
 pub(super) type Made = (
     (u64, u64),
     super::take::Hit,
     Kind,
+    bool,
     bool,
     Option<((u64, u64, super::take::Hit), i64)>,
 );
