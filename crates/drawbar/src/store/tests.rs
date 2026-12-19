@@ -14046,3 +14046,32 @@ fn the_tag_that_made_an_entity_another_drawbar_linked_since_is_not_undone() {
     assert_eq!(here.worn(grand), ["Live"], "not undone");
     assert_eq!(held_on(&here, "B2"), Some(program_at(9)));
 }
+
+/// A plan a document holds of a piano library held whole, over the body it was saved
+/// as, is kept as its draft, and comes back after a quit as the edit of the file the
+/// library rests in then.
+#[test]
+fn a_plan_over_a_piano_held_whole_comes_back_after_a_quit() {
+    let root = Temp::new();
+    let mut first = Session::open(&root);
+    let Bench { workspace, log, .. } = &mut first.bench;
+    let piano = crate::testing::piano(1);
+    let id = workspace.ingest("Grand.npno".into(), Origin::Fresh, piano, log);
+    first.decided();
+    let plan = crate::document::piano::Plan::trimmed("Trimmed", 60, 0);
+    let workspace = &mut first.bench.workspace;
+    let entity = workspace.get(id).unwrap();
+    assert!(entity.holds_body(), "it is held whole");
+    let over = entity.stamp;
+    workspace.hold_plan(id, Some((plan.clone(), over)));
+    workspace.mark_pending(id, true);
+    first.autosave();
+    first.close();
+
+    let second = Session::open(&root);
+    let id = second.only();
+    let workspace = &second.bench.workspace;
+    assert!(workspace.get(id).unwrap().is_unsaved());
+    let plan = crate::rewrite::Edit::Piano(plan);
+    assert_eq!(workspace.edit(id), Some(&plan), "the plan came back");
+}
