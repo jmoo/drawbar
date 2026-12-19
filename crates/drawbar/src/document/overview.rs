@@ -54,7 +54,7 @@ pub struct Outline {
     marked: Marked,
     /// The level of each attack and release it marks, as [`leveled`] reads them: none
     /// where its marks changed since its audio was read.
-    levels: Option<Vec<(Hit, take::Part, f64)>>,
+    levels: Option<Vec<Level>>,
     /// The hit it was last placed by: where it stays once its marks name none.
     placed: Option<Hit>,
 }
@@ -140,7 +140,7 @@ impl Outline {
 
     /// Its levels of the regions `marked` holds at the frames it held them, its tags
     /// taken from `marked`: none where `marked` levels a region it did not.
-    fn carried(&self, marked: &Marked) -> Option<Vec<(Hit, take::Part, f64)>> {
+    fn carried(&self, marked: &Marked) -> Option<Vec<Level>> {
         let old = self.levels.as_ref()?;
         let mut levels = Vec::new();
         for mark in &marked.regions {
@@ -153,9 +153,9 @@ impl Outline {
             let was = was.hit?;
             let level = old
                 .iter()
-                .find(|(at, part, _)| *at == was && *part == mark.part);
-            if let Some((_, _, level)) = level {
-                levels.push((hit, mark.part, *level));
+                .find(|level| level.hit == was && level.part == mark.part);
+            if let Some(level) = level {
+                levels.push(Level { hit, ..*level });
             }
         }
         Some(levels)
@@ -408,11 +408,28 @@ impl Source for Joined<'_> {
     }
 }
 
-/// The level of each attack and release `marked` marks in `audio`, as the build sets
-/// them against each other: an attack's once raised to the build's peak, as every
-/// stroke is, and a release's as recorded, as one in a file of its own keeps it. Each
-/// is read from its first half second, and an attack's peak from the whole of it.
-fn leveled(audio: &Audio, marked: &Marked) -> Vec<(Hit, take::Part, f64)> {
+/// An attack or release a WAV marks, as [`leveled`] reads it.
+#[derive(Clone, Copy, Debug)]
+struct Level {
+    hit: Hit,
+    part: take::Part,
+    /// Its level as recorded, in decibels.
+    recorded: f64,
+    /// How far the build raises it: an attack to the build's peak, as every stroke is,
+    /// and a release none, as one in a file of its own keeps its level.
+    raised: f64,
+}
+
+impl Level {
+    /// Its level as the build sets it against the others.
+    fn built(&self) -> f64 {
+        self.recorded + self.raised
+    }
+}
+
+/// The level of each attack and release `marked` marks in `audio`. Each is read from its
+/// first half second, and an attack's peak from the whole of it.
+fn leveled(audio: &Audio, marked: &Marked) -> Vec<Level> {
     let channels = usize::from(audio.channels.max(1));
     let at = |frame: u32| (frame as usize * channels).min(audio.samples.len());
     (marked.regions.iter())
@@ -432,46 +449,61 @@ fn leveled(audio: &Audio, marked: &Marked) -> Vec<(Hit, take::Part, f64)> {
                 }
                 _ => 0.0,
             };
-            Some((hit, mark.part, level + raised))
+            Some(Level {
+                hit,
+                part: mark.part,
+                recorded: level,
+                raised,
+            })
         })
         .collect()
 }
 
 /// How many decibels under its root's loudest attack the build plays each release of
-/// `outlines` whose WAV does not mark its attack, by hit and WAV id. Such releases
-/// share one trim over their recorded levels: the median of them sits
-/// [`encode::RELEASE_UNDER_ATTACK`] under, each as much further under as it was recorded
-/// further under than that one. A root's loudest attack is its lowest
-/// layer's, and a release of a root with no attack has none.
+/// `outlines`, by hit and WAV id. A release whose WAV marks its attack plays at their
+/// recorded balance, as [`encode::release_under`] lifts it. The others share one trim
+/// over their recorded levels: the median of them sits [`encode::RELEASE_UNDER_ATTACK`]
+/// under, each as much further under as it was recorded further under than that one. A
+/// root's loudest attack is its lowest layer's, and a release of a root with no attack
+/// has none.
 ///
 /// Read from the recordings before they are cleaned, so near what the build sets, not
 /// exactly it.
 pub fn release_unders(outlines: &[Outline]) -> Vec<((Hit, u64), f64)> {
     let mut loudest: BTreeMap<u8, (LayerTag, f64)> = BTreeMap::new();
     for outline in outlines {
-        for &((root, layer), part, level) in outline.levels.iter().flatten() {
-            if part == take::Part::Attack {
-                let held = loudest.entry(root).or_insert((layer, level));
+        for level in outline.levels.iter().flatten() {
+            let (root, layer) = level.hit;
+            if level.part == take::Part::Attack {
+                let held = loudest.entry(root).or_insert((layer, level.built()));
                 if layer < held.0 {
-                    *held = (layer, level);
+                    *held = (layer, level.built());
                 }
             }
         }
     }
-    let gaps: Vec<((Hit, u64), f64)> = (outlines.iter())
-        .flat_map(|outline| {
-            (outline.levels.iter().flatten())
-                .filter(|(hit, part, _)| {
-                    *part == take::Part::Release && !outline.marked.attacks(*hit)
-                })
-                .filter_map(|&(hit, _, level)| {
-                    Some(((hit, outline.id), loudest.get(&hit.0)?.1 - level))
-                })
-        })
-        .collect();
+    let mut balanced = Vec::new();
+    let mut gaps: Vec<((Hit, u64), f64)> = Vec::new();
+    for outline in outlines {
+        let levels = outline.levels.as_deref().unwrap_or_default();
+        for release in levels.iter().filter(|l| l.part == take::Part::Release) {
+            let at = (release.hit, outline.id);
+            let attack =
+                (levels.iter()).find(|l| l.hit == release.hit && l.part == take::Part::Attack);
+            if outline.marked.attacks(release.hit) {
+                if let Some(attack) = attack {
+                    let recorded = attack.recorded - release.recorded;
+                    balanced.push((at, encode::release_under(recorded)));
+                }
+            } else if let Some(&(_, reference)) = loudest.get(&release.hit.0) {
+                gaps.push((at, reference - release.recorded));
+            }
+        }
+    }
     let median = encode::median(gaps.iter().map(|(_, gap)| *gap).collect()).unwrap_or(0.0);
     (gaps.into_iter())
         .map(|(at, gap)| (at, encode::RELEASE_UNDER_ATTACK + gap - median))
+        .chain(balanced)
         .collect()
 }
 
@@ -510,8 +542,8 @@ mod tests {
     /// The median of the releases in WAVs of their own sits 10.5 dB under their roots'
     /// loudest attacks, each as much further under as it was recorded further under: steady
     /// attacks raised to the build's peak, C4's release recorded 13 dB under it and E4's
-    /// 33 dB, so 0.5 and 20.5 dB. A release beside its own attack, and one of a root
-    /// with no attack, are not among them.
+    /// 33 dB, so 0.5 and 20.5 dB. A release beside its own attack keeps its recorded
+    /// balance, here none, and one of a root with no attack plays under none.
     #[test]
     fn releases_in_wavs_of_their_own_sit_under_by_their_recorded_gaps() {
         let peak = 10f32.powf(layers::TAKE_PEAK_DB as f32 / 20.0);
@@ -541,7 +573,7 @@ mod tests {
         let said: Vec<String> = (unders.iter())
             .map(|((hit, id), under)| format!("{} {id} {under:.2}", hit.0))
             .collect();
-        assert_eq!(said, ["60 4 0.50", "64 5 20.50"]);
+        assert_eq!(said, ["60 4 0.50", "64 5 20.50", "67 6 0.00"]);
         assert_eq!(unders[0].0, ((60, l00), 4));
     }
 
@@ -564,6 +596,69 @@ mod tests {
             .map(|((hit, _), under)| format!("{} {under:.1}", hit.0))
             .collect();
         assert_eq!(said, ["60 8.5", "64 10.5", "67 48.5"]);
+    }
+
+    /// A release marked in the WAV that marks its attack sits as far under it as the build
+    /// plays it: at their recorded balance, lifted as a quiet key-off is.
+    #[test]
+    fn a_release_beside_its_attack_sits_under_it_as_the_build_plays_it() {
+        use drawbar_format::formats::npno::{Bank, Version};
+        use drawbar_format::take::build;
+        let rate = 8000u32;
+        let loud = |i: u32| match i / rate {
+            0 => 0.5,
+            1 => 0.01,
+            _ => 0.2,
+        };
+        let audio = Audio {
+            rate,
+            channels: 1,
+            samples: (0..3 * rate)
+                .map(|i| loud(i) * (i as f32 * 0.31).sin())
+                .collect(),
+        };
+        let region = |at: u32, label: &str| Region {
+            start: at * rate,
+            frames: rate,
+            label: label.into(),
+        };
+        let marks = Marks {
+            regions: vec![
+                region(0, "060-b0-l00"),
+                region(1, "060-b2-l00"),
+                region(2, "060-b0-l01"),
+            ],
+            loops: Vec::new(),
+        };
+        let take = build::Take {
+            file: "C4.wav",
+            audio: &audio,
+            marks: &marks,
+            clean: false,
+            floor: Default::default(),
+        };
+        let built = build::prepared(&[take], Version::V6, true).unwrap();
+        let release = (built.iter())
+            .find(|prepared| prepared.stroke.bank == Bank::Release && prepared.stroke.shift == 0)
+            .unwrap();
+        let recorded = release.under_attack.expect("the build balances it");
+        let outlines = [Outline::of(
+            7,
+            "C4.wav".into(),
+            (0, None),
+            &audio,
+            Marked::from_marks(&marks),
+        )];
+        let unders = release_unders(&outlines);
+        let hit = (60, LayerTag::Index(0));
+        let under = (unders.iter())
+            .find(|(at, _)| *at == (hit, 7))
+            .map(|(_, under)| *under);
+        let built = encode::release_under(recorded);
+        assert!(
+            under.is_some_and(|under| (under - built).abs() < 1e-9),
+            "Play hit sits it {under:?} dB under, the build {built} dB"
+        );
     }
 
     #[test]

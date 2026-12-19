@@ -132,9 +132,9 @@ impl Sounding {
     /// build plays a release recorded with its attack, and otherwise
     /// [`encode::RELEASE_UNDER_ATTACK`] under it.
     ///
-    /// Where `cuts` marks no release, `borrowed` is one marked in another WAV of the
-    /// session, cut to its region, with how many decibels under its attack the build plays
-    /// it, as it plays a release in a file of its own: it plays that far under, and at
+    /// Where `cuts` marks no release, `borrowed` is one marked for another hit, in this WAV
+    /// or another of the session, cut to its region, with how many decibels under its
+    /// attack the build plays it: it plays that far under, and at
     /// key-up as [`Sounding::key_off`] says, unless its rate or channels differ from
     /// `audio`'s.
     ///
