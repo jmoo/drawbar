@@ -511,7 +511,7 @@ impl Document {
             // ⚠️ A view's tab looks like a local document; the banner is the only
             // visible sign that its bytes still belong to the instrument.
             if viewing {
-                wants.keep = viewing_banner(ui, entity);
+                wants.keep = viewing_banner(ui, asset);
             }
             if let Some(why) = self.open.as_ref().and_then(|open| open.error.as_ref()) {
                 ui.label(egui::RichText::new(why).color(crate::app::bad(ui.visuals())));
@@ -1630,10 +1630,25 @@ fn refused(played: Result<(), String>, log: &mut Log, what: &str) {
     }
 }
 
+/// Whether anything on this document's pages changes its bytes.
+fn edits(shape: Shape) -> bool {
+    match shape {
+        Shape::Fields
+        | Shape::SetList
+        | Shape::Sample
+        | Shape::Project
+        | Shape::Piano
+        | Shape::Text
+        | Shape::Wav => true,
+        Shape::Verbatim | Shape::Undecoded => false,
+    }
+}
+
 /// The banner over a view of an instrument slot, which is not stored on this computer.
 /// Returns whether the user chose to keep it.
-fn viewing_banner(ui: &mut egui::Ui, entity: &LocalEntity) -> bool {
-    let Some(where_) = entity
+fn viewing_banner(ui: &mut egui::Ui, asset: Asset<'_>) -> bool {
+    let Some(where_) = asset
+        .entity
         .origin
         .slot()
         .map(|(class, at)| strings::place(class, at))
@@ -1648,13 +1663,11 @@ fn viewing_banner(ui: &mut egui::Ui, entity: &LocalEntity) -> bool {
                     .strong()
                     .small(),
             );
-            ui.label(
-                egui::RichText::new(
-                    "Edits and Send back work from here; it is not on this computer.",
-                )
-                .small()
-                .weak(),
-            );
+            let said = match edits(asset.shape) {
+                true => "Edits and Send back work from here; it is not on this computer.",
+                false => "drawbar cannot edit it, and it is not on this computer.",
+            };
+            ui.label(egui::RichText::new(said).small().weak());
             keep = ui
                 .small_button("Keep on this computer")
                 .on_hover_text("put it in the list, where it stays after this tab closes")
@@ -3716,6 +3729,41 @@ mod tests {
             said.iter().any(|word| word.contains("did not decode")),
             "the record is all these bytes have: {said:?}"
         );
+    }
+
+    /// A view of a slot this app cannot edit, whether its bytes did not decode or only
+    /// the container did, offers no edits on its banner.
+    #[test]
+    fn a_view_of_a_slot_this_app_cannot_edit_offers_no_edits() {
+        let held = [
+            ("Preset.ne7r", junk_bytes(), Shape::Undecoded),
+            ("Song.ns3s", fields::blank::stage3_song(), Shape::Verbatim),
+        ];
+        for (name, bytes, expected) in held {
+            let mut open = Open::empty();
+            open.id = open.workspace.view(
+                name.into(),
+                Origin::Device {
+                    class: ObjectClass::SynthPreset,
+                    at: Location { bank: 0, slot: 1 },
+                },
+                bytes,
+                &mut open.log,
+            );
+            assert_eq!(shape(open.entity()), expected, "{name}");
+            let said = open.twice();
+            assert!(
+                said.iter()
+                    .any(|word| word == "Viewing Synth presets 1:2 on the instrument."),
+                "{name} still says whose bytes these are: {said:?}"
+            );
+            assert!(
+                !said
+                    .iter()
+                    .any(|word| word.contains("Edits") || word.contains("Send back")),
+                "{name} offers no edits to send back: {said:?}"
+            );
+        }
     }
 
     /// Bytes that are neither a format this app reads nor a note.
