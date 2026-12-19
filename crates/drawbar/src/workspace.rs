@@ -4049,6 +4049,12 @@ impl Workspace {
         });
     }
 
+    /// Start a draft of `making` from `files` held already, as if picked from disk.
+    #[cfg(test)]
+    pub(crate) fn draft_from(&mut self, making: Making, files: Vec<(String, Vec<u8>)>) {
+        self.draft = Draft::plan(making, files);
+    }
+
     /// The picked WAVs waiting on their root keys, for the dialog to edit.
     pub fn draft_mut(&mut self) -> Option<&mut Draft> {
         self.draft.as_mut()
