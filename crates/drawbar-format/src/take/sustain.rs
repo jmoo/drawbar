@@ -100,12 +100,12 @@ pub const WHOLE_SECONDS: f64 = 4.0;
 /// specimens; not confirmed on hardware.
 pub const WHOLE_UNDER_DB: f64 = 50.0;
 
-/// Whether a note recorded alone, struck at envelope frame `strike` of `db` whose frames
-/// are `frame_seconds` long, dies away within its recording: it ends at least
-/// [`WHOLE_UNDER_DB`] under its loudest, at most [`WHOLE_SECONDS`] after its strike. Its
-/// level at the end is the loudest of its last [`END_FRAMES`]. Where it also has no rest
-/// after it and no key-up, such a note plays whole.
-pub fn plays_whole(db: &[f64], strike: usize, frame_seconds: f64) -> bool {
+/// Whether a note recorded alone, `seconds` long, struck at envelope frame `strike` of
+/// `db` whose frames are `frame_seconds` long, dies away within its recording: it ends
+/// at least [`WHOLE_UNDER_DB`] under its loudest, at most [`WHOLE_SECONDS`] after its
+/// strike. Its level at the end is the loudest of its last [`END_FRAMES`]. Where it also
+/// has no rest after it and no key-up, such a note plays whole.
+pub fn plays_whole(db: &[f64], strike: usize, frame_seconds: f64, seconds: f64) -> bool {
     let Some(after) = db.get(strike..).filter(|after| !after.is_empty()) else {
         return false;
     };
@@ -115,7 +115,7 @@ pub fn plays_whole(db: &[f64], strike: usize, frame_seconds: f64) -> bool {
         .iter()
         .copied()
         .fold(f64::NEG_INFINITY, f64::max);
-    after.len() as f64 * frame_seconds <= WHOLE_SECONDS && loudest - end >= WHOLE_UNDER_DB
+    seconds - strike as f64 * frame_seconds <= WHOLE_SECONDS && loudest - end >= WHOLE_UNDER_DB
 }
 
 /// Envelope frames at a recording's end whose loudest is the level it ends at.
@@ -692,35 +692,28 @@ mod tests {
                 .map(|i| end_db * (i as f64 / fall as f64).min(1.0))
                 .collect()
         };
-        assert!(plays_whole(&note(256, -50.0), 0, frame), "50 dB in 4 s");
+        let whole = |db: &[f64], strike| plays_whole(db, strike, frame, db.len() as f64 * frame);
+        assert!(whole(&note(256, -50.0), 0), "50 dB in 4 s");
+        assert!(!whole(&note(257, -50.0), 0), "one frame over 4 s");
         assert!(
-            !plays_whole(&note(257, -50.0), 0, frame),
-            "one frame over 4 s"
+            !plays_whole(&note(256, -50.0), 0, frame, 4.0 + frame / 2.0),
+            "half a frame over 4 s, past its last whole frame"
         );
-        assert!(!plays_whole(&note(256, -49.9), 0, frame), "49.9 dB down");
+        assert!(!whole(&note(256, -49.9), 0), "49.9 dB down");
 
         let struck_late = [vec![0.0; 44], note(256, -60.0)].concat();
-        assert!(plays_whole(&struck_late, 44, frame), "4 s from its strike");
-        assert!(!plays_whole(&struck_late, 43, frame), "4 s and a frame");
-        assert!(
-            !plays_whole(&struck_late, struck_late.len(), frame),
-            "struck at its end"
-        );
+        assert!(whole(&struck_late, 44), "4 s from its strike");
+        assert!(!whole(&struck_late, 43), "4 s and a frame");
+        assert!(!whole(&struck_late, struck_late.len()), "struck at its end");
 
         let mut flick = note(64, -60.0);
         let at = flick.len() - END_FRAMES;
         flick[at] = -49.0;
-        assert!(
-            !plays_whole(&flick, 0, frame),
-            "49 dB down within its last frames"
-        );
+        assert!(!whole(&flick, 0), "49 dB down within its last frames");
         let last = flick.len() - 1;
         flick[at] = -60.0;
         flick[last] = -49.0;
-        assert!(
-            !plays_whole(&flick, 0, frame),
-            "49 dB down at its last frame"
-        );
+        assert!(!whole(&flick, 0), "49 dB down at its last frame");
     }
 
     /// A tone at MIDI `note`, `seconds` long, falling `db_per_s` from `peak_db`, over

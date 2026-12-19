@@ -158,7 +158,7 @@ pub fn cut(take: &Take<'_>, hit: &Hit, options: &CutOptions) -> Cuts {
     let mut keyup = keyup_of(env, after, hit.next.saturating_sub(frames(0.05)));
     let mut end = match keyup {
         Some(at) => at * w,
-        None if take.whole => stop,
+        None if take.whole => x.len(),
         None => {
             let mut end = stop.saturating_sub(samples(0.05, rate));
             let span = after.min(hit.next)..hit.next.min(quiet.len());

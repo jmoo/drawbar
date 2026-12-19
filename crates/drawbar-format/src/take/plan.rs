@@ -251,7 +251,12 @@ pub fn plan(mono: &[f64], rate: u32, options: &PlanOptions) -> Plan {
                     let frame_seconds = quiet.width as f64 / f64::from(rate);
                     let whole = options.one_note
                         && !quiet.rests()
-                        && sustain::plays_whole(&quiet.db, planned[i].hit.onset, frame_seconds);
+                        && sustain::plays_whole(
+                            &quiet.db,
+                            planned[i].hit.onset,
+                            frame_seconds,
+                            x.len() as f64 / f64::from(rate),
+                        );
                     let take = Take { whole, ..take };
                     let cuts = cut::cut(&take, &planned[i].hit, &options.cut);
                     let attack = noise.stroke_mono(
@@ -601,15 +606,17 @@ mod tests {
         let (cuts, sustain) = kept(&short);
         assert_eq!(sustain, Sustain::Whole);
         assert_eq!(cuts.release, None);
-        assert!(
-            cuts.attack.end + rate as usize / 100 >= short.len(),
-            "the attack runs to the file's end: {:?} of {}",
-            cuts.attack,
-            short.len()
+        assert_eq!(
+            cuts.attack.end,
+            short.len(),
+            "the attack runs to the file's end"
         );
 
         let long = take(rate, 6.0, &[(0.0, 60.0, -12.0, 4.0)], -110.0);
         assert_ne!(kept(&long).1, Sustain::Whole, "longer than 4 s");
+        let dies = |seconds| crate::take::detect::tests::dying(rate, 60.0, seconds, 15.0, 0.0);
+        assert_eq!(kept(&dies(3.99)).1, Sustain::Whole, "60 dB down in 3.99 s");
+        assert_ne!(kept(&dies(4.005)).1, Sustain::Whole, "4.005 s long");
         let damped = take(rate, 3.0, &[(0.0, 60.0, -12.0, 1.0)], -110.0);
         let (cuts, sustain) = kept(&damped);
         assert_ne!(sustain, Sustain::Whole, "damped into a rest");
