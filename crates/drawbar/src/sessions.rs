@@ -2705,7 +2705,7 @@ mod tests {
                 < 1e-9,
             "the session's only such release sits at the average: {unders:?}"
         );
-        let lent = crate::document::wav::borrow(workspace.get(ids[1]).unwrap(), hit).unwrap();
+        let lent = crate::document::wav::borrow(&workspace, ids[1], hit).unwrap();
         assert_eq!(
             lent.from,
             (ids[1], workspace.get(ids[1]).unwrap().stamp, hit)

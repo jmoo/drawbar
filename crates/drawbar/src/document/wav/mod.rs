@@ -18,7 +18,7 @@ use super::{adding, audition, hit, sample, take};
 use crate::app;
 use crate::browser::Kind;
 use crate::icon::Glyph;
-use crate::workspace::{Bytes, LocalEntity};
+use crate::workspace::{Bytes, LocalEntity, Workspace};
 use drawbar_format::formats::npno::{encode, Bank};
 
 mod detected;
@@ -394,7 +394,8 @@ fn facts(layout: &Layout) -> String {
 
 /// A release marked in another WAV of the session, cut to its region.
 pub(crate) struct Borrowed {
-    /// The WAV it is cut from, the stamp of the bytes cut, and the hit it is marked for.
+    /// The WAV it is cut from, the [`Workspace::kept_stamp`] of the working copy cut, and
+    /// the hit it is marked for.
     pub(crate) from: (u64, u64, take::Hit),
     pub(crate) audio: Audio,
     /// How many decibels under its root's loudest attack the build plays it: see
@@ -402,19 +403,19 @@ pub(crate) struct Borrowed {
     pub(crate) under: f64,
 }
 
-/// The release `entity` marks for `hit`, cut to its region, as [`Borrowed`] from it.
-/// None where it does not read or marks none.
+/// The release the WAV `id` marks for `hit` in its working copy, cut to its region, as
+/// [`Borrowed`] from it. None where it does not read or marks none.
 ///
 /// ⚠️ Reads the whole file: run when the pick or the WAV changes, not per frame.
-pub(crate) fn borrow(entity: &LocalEntity, hit: take::Hit) -> Option<Borrowed> {
-    let bytes = entity.whole().ok()?;
+pub(crate) fn borrow(workspace: &Workspace, id: u64, hit: take::Hit) -> Option<Borrowed> {
+    let bytes = workspace.whole(id).ok()?;
     let audio = wav::read(&bytes).ok()?;
     let marked = take::Marked::of(&bytes).ok()?;
     let span = hit::Cuts::of(&marked, hit).release?;
     let channels = usize::from(audio.channels.max(1));
     let at = |frame: u32| (frame as usize * channels).min(audio.samples.len());
     Some(Borrowed {
-        from: (entity.id, entity.stamp, hit),
+        from: (id, workspace.kept_stamp(id)?, hit),
         audio: Audio {
             rate: audio.rate,
             channels: audio.channels,

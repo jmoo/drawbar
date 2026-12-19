@@ -995,6 +995,36 @@ fn a_hit_takes_its_notes_nearest_release() {
     );
 }
 
+/// A release lent from another WAV is cut where its working marks put it, an unsaved move
+/// included, and is lent again once they move.
+#[test]
+fn a_lent_release_is_cut_where_its_working_marks_put_it() {
+    let hit = (
+        60,
+        drawbar_format::formats::npno::encode::LayerTag::Value(0),
+    );
+    let marks = |start: u32| wav::Marks {
+        regions: vec![wav::Region {
+            start,
+            frames: 1000 - start,
+            label: "060-b2-v00".into(),
+        }],
+        loops: Vec::new(),
+    };
+    let bytes = wav::with_marks(&mono(&[1_000; 1000]), &marks(0)).unwrap();
+    let (mut workspace, id) = library(&bytes);
+    let saved = super::borrow(&workspace, id, hit).unwrap();
+    assert_eq!(saved.audio.samples.len(), 1000);
+
+    let mut take = super::Take::of(&bytes).unwrap();
+    take.marks = marks(200);
+    workspace.hold_take(id, take, crate::workspace::Cause::User);
+    assert!(workspace.get(id).unwrap().is_unsaved());
+    let moved = super::borrow(&workspace, id, hit).unwrap();
+    assert_eq!(moved.audio.samples.len(), 800, "cut where it was moved to");
+    assert_ne!(moved.from, saved.from, "lent again");
+}
+
 /// Where none is picked, Add ▸ Release marks a WAV that marks nothing as a key-off over
 /// the whole of it: of the note and layer its name states as one, or the note it names
 /// at the loudest layer, named as the session's hits are. A WAV marking a stroke, or
