@@ -81,7 +81,8 @@ sync** or **Needs attention** to find those sounds.
 
 ## Rename, remove or undo
 
-Select a file and press F2 to rename it. Removing a folder moves its contents up
+Select a file and press F2 to rename it, or double-click the name on its tab.
+Enter renames and Escape cancels. Removing a folder moves its contents up
 one level. If drawbar finds hidden files in it, **Show them** lets you look
 before you decide.
 

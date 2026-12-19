@@ -1540,7 +1540,7 @@ impl DrawbarApp {
             acts.push(browser::Act::Open(item));
         }
         if let Some(name) = wants.rename {
-            acts.push(browser::Act::RenameLocal { id, name });
+            acts.extend(browser::renames(&self.workspace, id, name));
         }
     }
 }
