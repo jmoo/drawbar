@@ -545,6 +545,8 @@ struct Known {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct KnownLayer {
     placed: (u8, usize, usize),
+    /// The value its name gave the layer, as [`set::named_values`] does.
+    value: Option<u8>,
     /// The Skip hits it was planned at.
     limit: f64,
     marks: Option<String>,
@@ -1360,13 +1362,17 @@ fn one_each(
             return None;
         };
         let options = set::layer_options(&options, placed[at].as_ref(), pin(at).is_some())?;
-        let same =
-            |was: &&KnownLayer| was.placed == (note, layer, of) && was.limit == options.min_snr_db;
+        let same = |was: &&KnownLayer| {
+            was.placed == (note, layer, of)
+                && was.value == values[at]
+                && was.limit == options.min_snr_db
+        };
         if let Some(was) = known.layer.as_ref().filter(same) {
             return Some(Ok(was.clone()));
         }
         Some(read_mono(files, at).map(|(mono, rate)| KnownLayer {
             placed: (note, layer, of),
+            value: values[at],
             limit: options.min_snr_db,
             marks: marks_of(&set::valued(plan::plan(&mono, rate, &options), values[at])),
         }))
@@ -2944,6 +2950,30 @@ pub(crate) mod tests {
         );
         assert_eq!(setup.found.as_ref(), Some(&whole));
         assert_eq!(said(&whole)[0], "C3, layer 1 of 1");
+    }
+
+    /// A WAV added that states no stroke stops the others' names placing the set, and their
+    /// marks carry the values their levels give them, as if all were read at once.
+    #[test]
+    fn a_wav_added_without_a_stroke_name_values_the_named_ones_by_level() {
+        let named = picked(&[
+            ("Rhodes-048-b0-v00.wav", take(&[(48, -6.0)])),
+            ("Rhodes-048-b0-v85.wav", take(&[(48, -24.0)])),
+        ]);
+        let other = picked(&[("Other.wav", take(&[(50, -6.0)]))]);
+        let mut setup = Setup::over(named.clone());
+        setup.have = Some(Have::PerNote);
+        read_through(&mut setup);
+        setup.add(other.clone());
+        read_through(&mut setup);
+        let whole = super::found(
+            &[named, other].concat(),
+            setup.have,
+            &[],
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        );
+        assert_eq!(setup.found.as_ref().unwrap().marks, whole.marks);
     }
 
     #[test]
