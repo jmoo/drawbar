@@ -131,7 +131,7 @@ finished strokes.
 ![The New piano library sheet over eighteen one-strike WAVs, Ivy-soft, Ivy-mid and Ivy-loud of C3, D#3, F#3, A3, C4 and A4, the soft D#3 and F#3 struck at -50 dBFS. Name reads Ivy, Category Grand, Skip hits 54 dB and Read as One note per WAV. Each row shows its file, its note and what was found, such as C3, layer 3 of 3; the soft D#3 and F#3 rows read too quiet, left unmarked. The foot says 18 WAVs, 2 too quiet for Skip hits, beside Cancel and Create.](../assets/new-piano-sheet-light.png#gh-light-mode-only)
 ![The New piano library sheet over eighteen one-strike WAVs, Ivy-soft, Ivy-mid and Ivy-loud of C3, D#3, F#3, A3, C4 and A4, the soft D#3 and F#3 struck at -50 dBFS. Name reads Ivy, Category Grand, Skip hits 54 dB and Read as One note per WAV. Each row shows its file, its note and what was found, such as C3, layer 3 of 3; the soft D#3 and F#3 rows read too quiet, left unmarked. The foot says 18 WAVs, 2 too quiet for Skip hits, beside Cancel and Create.](../assets/new-piano-sheet-dark.png#gh-dark-mode-only)
 
-1. Choose **New ▸ Piano library…**, then drop the WAVs on the window or choose
+1. Choose **New ▸ Piano from recordings…**, then drop the WAVs on the window or choose
    **Choose WAVs…**. **Add WAVs…** adds more, from another folder, and the
    cross at the end of a row leaves that WAV out.
 2. Check **Read as**. drawbar guesses from the files; choosing another reads
@@ -141,9 +141,10 @@ finished strokes.
    put back in order where the names number the notes. Change a wrong one there,
    a WAV too quiet to mark included. **pitch reads …** marks a row whose pitch
    sounds like another note. Lower **Skip hits** to mark quieter WAVs.
-3. Name the session, choose its **Category**, and choose **Create**. drawbar
-   copies the WAVs into a new folder, which is the session. The originals are
-   never changed.
+3. Name the session, choose its **Category**, select **Don't decay long
+   notes** for an organ or other steady sound, and choose **Create**. drawbar
+   copies the WAVs into a new folder, which is the session, and writes both
+   choices into the copies. The originals are never changed.
 4. The session opens in its own tab: every WAV side by side in note order, and
    the selected hit below it. A release in a WAV of its own is named as one,
    such as "C4 l00 release". WAVs with no hits come last. Zoom and scroll as in
@@ -162,9 +163,13 @@ finished strokes.
    work on the selected WAV's hits, loops, fades and releases. Click where no
    hit is to add one there. The left and right arrows step through the hits and
    on to the next WAV.
-7. Choose **Save all** to keep your fixes, then **Build piano library…** in
-   the **Build** card. Its choices start from what the WAVs say and work as
-   for a [single take](#build-and-try-the-piano). The piano is saved in the
+7. **Don't decay long notes** at the top starts as the WAVs say. Change it to
+   hear the hits the other way with **Play hit** and **Loop wrap**. It holds
+   while the tab is open and is never written into the WAVs.
+8. Choose **Save all** to keep your fixes, then **Build piano library…** in
+   the **Build** card. **Don't decay long notes** starts as the session's tab
+   has it, and the other choices from what the WAVs say. They work as for a
+   [single take](#build-and-try-the-piano). The piano is saved in the
    session's folder; the sheet names any WAV left out for having no hits.
    While two WAVs mark the same note and layer, a red line above the overview
    names them, and the build stops on them.

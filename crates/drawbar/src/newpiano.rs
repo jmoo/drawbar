@@ -1,6 +1,6 @@
-//! New ▸ Piano library…: a sheet the WAVs are chosen or dropped into, read in the
-//! background, a row saying what was found in each, and Create, which copies them into a
-//! new folder, the session the library is built from.
+//! New ▸ Piano from recordings…: a sheet the WAVs are chosen or dropped into, read in
+//! the background, a row saying what was found in each, and Create, which copies them
+//! into a new folder, the session the library is built from.
 //!
 //! One WAV is one recording of the whole instrument. Several are one of three shapes,
 //! drawbar's guess preselected: a few recordings (layers or ranges, told apart by their
@@ -77,11 +77,11 @@ pub(crate) fn per_note_options(min_snr_db: f64) -> PlanOptions {
     options
 }
 
-pub const MENU_ITEM: &str = "Piano library…";
+pub const MENU_ITEM: &str = "Piano from recordings…";
 pub const MENU_HINT: &str = "copies WAVs into a new folder, a session to build a library from";
 const UNMARKED: &str = "left unmarked";
 
-/// What the recordings are, as **New ▸ Piano library…** asks.
+/// What the recordings are, as **New ▸ Piano from recordings…** asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Shape {
@@ -132,6 +132,9 @@ pub struct Setup {
     /// The category every copy is made as: the first WAV's where it states one, until
     /// another is chosen.
     kind: Kind,
+    /// Whether every copy's held notes decay from note-on as its category's do: as the
+    /// first WAV states, until Don't decay long notes is changed.
+    decays: bool,
     /// Skip hits: a hit this many dB or less over the noise is left out of the read.
     limit: f64,
     /// The Skip hits the read in flight or last answered was given.
@@ -163,6 +166,7 @@ impl Setup {
             token,
             name: String::new(),
             kind: Kind::default(),
+            decays: true,
             limit: plan::MIN_SNR_DB,
             read_limit: plan::MIN_SNR_DB,
             files: Vec::new(),
@@ -191,7 +195,7 @@ impl Setup {
 
     /// Add `files`, from any folder, and read the set again from the next frame. The
     /// first WAVs added name the session, unless the user named it, and give their
-    /// category where they state one.
+    /// category and whether held notes decay where they state them.
     pub fn add(&mut self, files: Vec<(String, Vec<u8>)>) {
         let Some((first, bytes)) = files.first() else {
             return;
@@ -201,10 +205,10 @@ impl Setup {
             if self.name.trim().is_empty() {
                 self.name = session_name(first);
             }
-            let stated = (wav::read_settings(bytes).ok())
-                .and_then(|settings| settings.kind)
-                .and_then(|word| Kind::from_word(&word));
-            self.kind = stated.unwrap_or(self.kind);
+            let stated = wav::read_settings(bytes).unwrap_or_default();
+            let kind = stated.kind.as_deref().and_then(Kind::from_word);
+            self.kind = kind.unwrap_or(self.kind);
+            self.decays = stated.decays.unwrap_or(self.decays);
         }
         self.pins.extend(files.iter().map(|_| None));
         self.known.extend(files.iter().map(|_| None));
@@ -418,9 +422,9 @@ impl Setup {
         self.found.as_ref().map(|found| found.shape)
     }
 
-    /// Copy the WAVs, with what was found marked in each copy and the session's shape and
-    /// category stated in it, into a new folder in the library's root named after the
-    /// session, and give the folder's id: the folder is the session.
+    /// Copy the WAVs, with what was found marked in each copy and the session's shape,
+    /// category and decay stated in it, into a new folder in the library's root named
+    /// after the session, and give the folder's id: the folder is the session.
     fn make(
         &self,
         workspace: &mut Workspace,
@@ -441,10 +445,11 @@ impl Setup {
                 None => bytes.clone(),
             };
             // The shape line makes the folder a session of its WAVs, and the
-            // category is the session's, chosen once.
+            // category and decay are the session's, chosen once.
             let settings = wav::Settings {
                 shape: Some(shape.into()),
                 kind: Some(self.kind.word().to_string()),
+                decays: Some(self.decays),
                 floor: (shape == Shape::PerNote).then_some(Floor::OneNote),
                 ..wav::read_settings(&copy).map_err(error)?
             };
@@ -1112,7 +1117,7 @@ pub(crate) fn first_differing(formats: &[(&str, u32, u16)]) -> Option<String> {
 /// None where its name states no stroke.
 ///
 /// ⚠️ A finished stroke is never searched for hits: it is the stroke its name says, as
-/// New ▸ Piano library builds it.
+/// New ▸ Piano from recordings… builds it.
 pub(crate) fn named_whole(path: &str, bytes: &[u8]) -> Option<String> {
     let (root, bank, layer) = stroke_of(path)?;
     let held = wav::read_marks(bytes).ok()?;
@@ -1474,8 +1479,8 @@ const LEAVE_WIDTH: f32 = 32.0;
 /// The height of the list, and of the empty sheet's drop zone.
 const LIST_HEIGHT: f32 = 280.0;
 
-/// The New ▸ Piano library… sheet, while one is open, and the session's folder's id once
-/// it is made.
+/// The New ▸ Piano from recordings… sheet, while one is open, and the session's folder's
+/// id once it is made.
 pub fn dialog(
     ctx: &egui::Context,
     workspace: &mut Workspace,
@@ -1501,6 +1506,11 @@ pub fn dialog(
                     if let Some(kind) = crate::document::audition::category(ui, setup.kind) {
                         setup.kind = kind;
                     }
+                    ui.add_space(16.0);
+                    let mut held = !setup.decays;
+                    ui.checkbox(&mut held, crate::pianobuild::NO_DECAY)
+                        .on_hover_text(crate::pianobuild::NO_DECAY_HINT);
+                    setup.decays = !held;
                 });
                 ui.add_space(crate::sheet::GAP);
                 ui.horizontal(|ui| {
@@ -2919,6 +2929,7 @@ pub(crate) mod tests {
         let mut setup = Setup::over(files);
         assert_eq!(setup.name, "Grand");
         setup.kind = Kind::Upright;
+        setup.decays = false;
         setup.found = Some(super::found(
             &setup.files,
             None,
@@ -2958,6 +2969,11 @@ pub(crate) mod tests {
                 kind.as_deref(),
                 Some(Kind::Upright.word()),
                 "the session's category"
+            );
+            assert_eq!(
+                wav::read_settings(copy).unwrap().decays,
+                Some(false),
+                "the session's Don't decay long notes"
             );
             assert_eq!(
                 wav::read_settings(copy).unwrap().floor,

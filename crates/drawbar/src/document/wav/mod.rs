@@ -458,6 +458,9 @@ pub struct State {
     /// In a session, the release another WAV marks for the picked hit, where its own take
     /// marks none: see [`State::wants_release`].
     pub(crate) borrowed: Option<Borrowed>,
+    /// In a session, whether its held notes decay, as the session's row says, in place of
+    /// what the take states.
+    pub(crate) session_decays: Option<bool>,
     /// Which way ← or → stepped past the take's first or last hit, in a session: on to
     /// the session's WAV before or after it.
     pub(crate) stepped: Option<bool>,
@@ -743,6 +746,7 @@ impl State {
             in_session: false,
             taken: Vec::new(),
             borrowed: None,
+            session_decays: None,
             stepped: None,
             gain: applied,
             applied,
@@ -900,6 +904,7 @@ impl State {
             hit,
             self.kind(),
             clean,
+            self.decays(),
             lent,
         );
         if self
@@ -918,13 +923,14 @@ impl State {
         self.audition.ready = Some((made, sounding));
     }
 
-    /// The kind of instrument the take states it is, grand where it states none.
-    /// Whether the take's held notes decay from note-on as its kind's do, as they do
-    /// unless it says not.
+    /// Whether the take's held notes decay from note-on as its kind's do: as its session's
+    /// row says, or else as they do unless the take says not.
     pub fn decays(&self) -> bool {
-        self.read.settings.decays != Some(false)
+        self.session_decays
+            .unwrap_or(self.read.settings.decays != Some(false))
     }
 
+    /// The kind of instrument the take states it is, grand where it states none.
     pub fn kind(&self) -> encode::Kind {
         self.read
             .settings

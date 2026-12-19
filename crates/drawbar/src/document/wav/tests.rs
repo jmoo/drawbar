@@ -417,6 +417,26 @@ fn marked_take(peaks: &[f64]) -> Vec<u8> {
     wav::with_marks(&take(peaks), &marks).unwrap()
 }
 
+/// In a session, Play hit and Loop wrap play the picked hit decaying as the session's row
+/// says, in place of what the take states, and make it ready again when the row changes.
+#[test]
+fn a_sessions_decay_plays_in_place_of_what_the_take_states() {
+    let unclean = wav::Settings {
+        clean: Some(false),
+        ..wav::Settings::default()
+    };
+    let bytes = wav::with_settings(&marked_take(&[0.5]), &unclean).unwrap();
+    let mut state = opened(&bytes);
+    state.pick_first();
+    let decays = |state: &mut State| {
+        state.prepare();
+        state.audition.ready.as_ref().map(|(made, _)| made.4)
+    };
+    assert_eq!(decays(&mut state), Some(true), "the take states none");
+    state.session_decays = Some(false);
+    assert_eq!(decays(&mut state), Some(false), "as the session's row says");
+}
+
 fn cut(cut: hit::Cut, frame: u32) -> (String, String) {
     (cut_path("069-b0-v22", cut), frame.to_string())
 }

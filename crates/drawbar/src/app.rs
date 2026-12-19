@@ -456,9 +456,8 @@ impl DrawbarApp {
 
     /// Copy anything dropped on the window into the library, in the folder it was dropped
     /// on, or hand it to the New dialog while one is open and it is a WAV. While the New ▸
-    /// Piano library… sheet is open, only WAVs, and on desktop folders of them, are taken,
-    /// into the sheet. A library that
-    /// cannot take a copy holds it in memory. A file drawbar does not open is refused.
+    /// Piano from recordings… sheet is open, only WAVs, and on desktop folders of them, are
+    /// taken, into the sheet. A library that cannot take a copy holds it in memory. A file drawbar does not open is refused.
     ///
     /// The native backend fills `path` and the web backend fills `bytes`, which in the
     /// browser only a drop the page did not catch carries.
@@ -538,9 +537,9 @@ impl DrawbarApp {
         imports
     }
 
-    /// Hand the WAVs in `dropped` to the open New ▸ Piano library… sheet, and on desktop
-    /// the WAVs directly in a dropped folder, read off the window's thread. Anything else
-    /// is refused.
+    /// Hand the WAVs in `dropped` to the open New ▸ Piano from recordings… sheet, and on
+    /// desktop the WAVs directly in a dropped folder, read off the window's thread. Anything
+    /// else is refused.
     fn drop_piano_wavs(&mut self, dropped: Vec<egui::DroppedFile>) {
         if dropped.is_empty() {
             return;
@@ -1321,11 +1320,15 @@ impl eframe::App for DrawbarApp {
         let detecting: Vec<crate::store::LibPath> = (self.session_tabs.detecting())
             .filter_map(|folder| self.browser.folders.path_of(folder).cloned())
             .collect();
+        let held: Vec<(crate::store::LibPath, bool)> = (self.session_tabs.held_decays())
+            .filter_map(|(folder, on)| Some((self.browser.folders.path_of(folder)?.clone(), on)))
+            .collect();
         let built = crate::pianobuild::dialog(
             ctx,
             &mut self.workspace,
             &self.browser.sessions,
             &detecting,
+            &held,
             &mut self.log,
         );
         if let Some(built) = built {
@@ -1573,11 +1576,13 @@ impl DrawbarApp {
             ui.separator();
             self.document.in_session = true;
             self.document.taken = self.session_tabs.taken(folder, picked);
+            self.document.decays = self.session_tabs.decays(folder);
             self.document.releases = self.session_tabs.releases(folder, picked);
             self.document.release_unders = self.session_tabs.release_unders(folder);
             self.open_document(ui, picked, acts);
             self.document.in_session = false;
             self.document.taken.clear();
+            self.document.decays = None;
             self.document.releases.clear();
             self.document.release_unders.clear();
             if let Some(forward) = self.document.take_step() {

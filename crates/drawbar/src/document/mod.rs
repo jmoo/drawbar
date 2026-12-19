@@ -321,6 +321,8 @@ pub struct Document {
     /// In a session, the hits its other WAVs mark, each with the file name of the WAV that
     /// marks it, so a hit is not named as one of them.
     pub(crate) taken: Vec<(overview::Hit, String)>,
+    /// In a session, whether its held notes decay, as its row says.
+    pub(crate) decays: Option<bool>,
     /// In a session, the releases its other WAVs mark, each with the WAV marking it, by id.
     pub(crate) releases: Vec<(overview::Hit, u64)>,
     /// In a session, how far under its root's loudest attack the build plays each release
@@ -503,6 +505,7 @@ impl Document {
                 true => self.taken.clone(),
                 false => Vec::new(),
             };
+            held.session_decays = self.decays.filter(|_| self.in_session);
             // A hit whose release another WAV of the session marks plays with it, as the
             // build plays them: the release is read again only where it changed.
             let lender = (held.wants_release().filter(|_| self.in_session))

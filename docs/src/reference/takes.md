@@ -147,10 +147,13 @@ the resampled audio.
 
 A folder is a session when at least one WAV directly in it states a shape
 (`shape=` in its settings) and every WAV that states one states the same. Its
-WAVs are the ones that state it. **New ▸ Piano library…**, **Add** and
+WAVs are the ones that state it. **New ▸ Piano from recordings…**, **Add** and
 `drawbar-cli piano prep` write the shape, with the category and, for one note
-per WAV, the one-note floor. As a library opens, drawbar reads each WAV's
-headers and settings, not its audio, to find the sessions.
+per WAV, the one-note floor. **New** also writes whether held notes decay
+(`decays=`). The session's tab and the Build sheet start **Don't decay long
+notes** selected where a WAV states `decays=off` and none states `on`. The tab
+never writes it back. As a library opens, drawbar reads each WAV's headers and
+settings, not its audio, to find the sessions.
 
 File names are read only by **New**, to propose each WAV's note: where every
 name ends in a note name, that note, the row flagged where the pitch reads

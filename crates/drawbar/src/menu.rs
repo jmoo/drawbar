@@ -35,7 +35,7 @@ pub enum Command {
     Redo,
     New(Fresh),
     FromWavs(Making),
-    /// New ▸ Piano library…: WAVs copied into a session.
+    /// New ▸ Piano from recordings…: WAVs copied into a session.
     PianoLibrary,
     NewFolder,
     /// Open another folder as the library.
