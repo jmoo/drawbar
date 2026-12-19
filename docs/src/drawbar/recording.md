@@ -64,7 +64,7 @@ when you strike the note, the **loop** repeats while you hold the key, and the
 | To hear… | Use |
 |---|---|
 | The passage as recorded | **Play original** |
-| The note held and released | Hold **Play hit**, then let go. A quick click plays it once. |
+| The note held and released | Hold **Play hit**, then let go. A quick click plays it once. The release follows the note's level when you let go, so after a long note it is faint. |
 | Whether a loop clicks where it repeats | **Loop wrap**. Click again to stop. |
 | Only the sound of lifting the key | **Release** |
 
