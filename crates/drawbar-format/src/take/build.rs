@@ -480,7 +480,7 @@ pub fn recording(
 
 /// `samples`, `channels` interleaved, with every frame after `held`'s end replaced by the
 /// frame its loop plays there. Unchanged where the loop is not within them.
-fn looping_on(samples: &[i16], channels: usize, held: Loop) -> Vec<i16> {
+fn looping_on<T: Copy>(samples: &[T], channels: usize, held: Loop) -> Vec<T> {
     let mut out = samples.to_vec();
     let (start, end) = (held.start as usize, held.end as usize);
     let frames = samples.len() / channels.max(1);
@@ -730,18 +730,24 @@ fn pitched_roots<'a>(strokes: &[Stroke<'a>]) -> Result<Vec<Stroke<'a>>> {
     pitched(strokes, &pitches(&roots, true))
 }
 
-/// The strokes of each root of `pitches` among `strokes`, pitched to the root it names.
+/// The strokes of each root of `pitches` among `strokes`, pitched to the root it names,
+/// each as it plays: past its loop's end, its loop again from the start.
 fn pitched<'a>(strokes: &[Stroke<'a>], pitches: &[(u8, u8)]) -> Result<Vec<Stroke<'a>>> {
     let mut out = Vec::new();
     for &(from, to) in pitches {
         let shift = i32::from(to) - i32::from(from);
         for stroke in strokes.iter().filter(|stroke| stroke.root == from) {
             let take = stroke.take;
+            let channels = usize::from(take.channels.max(1));
+            let samples = match stroke.sample_loop {
+                Some(held) => looping_on(&stroke.audio, channels, held),
+                None => stroke.audio.clone(),
+            };
             let pitched = match resample::pitched(
                 &Audio {
                     rate: take.rate,
                     channels: take.channels,
-                    samples: stroke.audio.clone(),
+                    samples,
                 },
                 shift,
             ) {
@@ -749,7 +755,7 @@ fn pitched<'a>(strokes: &[Stroke<'a>], pitches: &[(u8, u8)]) -> Result<Vec<Strok
                 Err(e) => return malformed(format!("{}: {e}", stroke.whose())),
             };
             let frames = pitched.frames() as u32;
-            let before = stroke.audio.len() / usize::from(take.channels.max(1));
+            let before = stroke.audio.len() / channels;
             let scale = |at: u32| {
                 ((f64::from(at) * f64::from(frames) / before as f64).round() as u32).min(frames)
             };
@@ -758,11 +764,15 @@ fn pitched<'a>(strokes: &[Stroke<'a>], pitches: &[(u8, u8)]) -> Result<Vec<Strok
                 take,
                 region: stroke.region,
                 audio: pitched.samples,
-                // A loop's end is its last frame, so it stays on one.
-                sample_loop: stroke.sample_loop.map(|found| Loop {
-                    start: scale(found.start).min(frames.saturating_sub(1)),
-                    end: scale(found.end).min(frames.saturating_sub(1)),
-                    ..found
+                sample_loop: stroke.sample_loop.map(|found| {
+                    let start = scale(found.start).min(frames.saturating_sub(1));
+                    // A loop's end is its last frame: the one before the frame after it.
+                    let end = scale(found.end + 1).saturating_sub(1).max(start);
+                    Loop {
+                        start,
+                        end,
+                        ..found
+                    }
                 }),
                 fade: stroke.fade.map(scale),
                 shift,
@@ -1120,6 +1130,54 @@ mod tests {
             "how far each coded sample the click changed moved"
         );
         assert_eq!(clicked.1, 0, "resampled samples counted clipped");
+    }
+
+    /// Pitched either way, a stroke's played audio and peak are the same whatever its take
+    /// holds after its loop end, and its loop ends no later than the source's does.
+    #[test]
+    fn a_click_past_a_stroke_s_loop_end_reaches_nothing_of_its_pitched_root() {
+        let take = Audio {
+            rate: 44_100,
+            channels: 1,
+            samples: (0..9_000)
+                .map(|i| (i as f32 * 0.037).sin() * 0.04)
+                .collect(),
+        };
+        let region = Region {
+            start: 0,
+            frames: 9_000,
+            label: "060-b0-l00".into(),
+        };
+        let held = Loop::forward(5_000, 6_999);
+        for to in [72u8, 48] {
+            let made = |click: bool| {
+                let mut audio = take.samples.clone();
+                if click {
+                    audio[7_000..7_003].fill(1.0);
+                }
+                let stroke = Stroke {
+                    audio,
+                    sample_loop: Some(held),
+                    fade: None,
+                    ..region_stroke(&take, &region, 60)
+                };
+                pitched(&[stroke], &[(60, to)]).unwrap().remove(0)
+            };
+            let (clean, clicked) = (made(false), made(true));
+            let found = clicked.sample_loop.unwrap();
+            let ratio = clicked.audio.len() as f64 / take.samples.len() as f64;
+            assert!(
+                f64::from(found.end + 1) <= f64::from(held.end + 1) * ratio,
+                "pitched to {to}: loop {found:?} ends past the source's at {held:?}"
+            );
+            let played = found.end as usize + 1;
+            assert_eq!(
+                clean.audio[..played],
+                clicked.audio[..played],
+                "pitched to {to}: the click reached its played audio"
+            );
+            assert_eq!(clean.peak(), clicked.peak(), "pitched to {to}: its peak");
+        }
     }
 
     /// Releases whose balance with their attack is not known share the gain that brings
