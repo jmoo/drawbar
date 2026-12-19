@@ -1005,6 +1005,42 @@ fn a_hit_takes_the_release_at_the_layer_value_it_plays_at() {
     );
 }
 
+/// A WAV's own key-offs take their part in valuing its note's key-offs, as the build values
+/// every key-off of the session: of `l00` here and `l01` and `l02` elsewhere, an attack at
+/// `v30` plays with `l01` at 25, and one at `v00` with its own `l00`.
+#[test]
+fn a_hit_takes_its_release_among_every_key_off_of_its_session() {
+    use encode::LayerTag::Index;
+    let region = |start: u32, label: &str| wav::Region {
+        start,
+        frames: 30_000,
+        label: label.into(),
+    };
+    let marked = |attack: &str| {
+        let marks = wav::Marks {
+            regions: vec![region(22_050, attack), region(110_250, "060-b2-l00")],
+            loops: Vec::new(),
+        };
+        let mut state = opened(&wav::with_marks(&take(&[0.5, 0.5]), &marks).unwrap());
+        state.pick_first();
+        state
+    };
+    let elsewhere = [((60, Index(1)), 2), ((60, Index(2)), 3)];
+    assert_eq!(
+        marked("060-b0-v30").lender(1, &[], &elsewhere),
+        Some(((60, Index(1)), 2))
+    );
+    assert_eq!(
+        marked("060-b0-v00").lender(1, &[], &elsewhere),
+        Some(((60, Index(0)), 1))
+    );
+    assert_eq!(
+        marked("060-b0-v00").lender(1, &[], &[]),
+        Some(((60, Index(0)), 1)),
+        "its own key-off, where the session marks no other"
+    );
+}
+
 /// A release lent from another WAV is cut where its working marks put it, an unsaved move
 /// included, and is lent again once they move.
 #[test]

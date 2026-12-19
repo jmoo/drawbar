@@ -392,7 +392,8 @@ fn facts(layout: &Layout) -> String {
     )
 }
 
-/// A release marked in another WAV of the session, cut to its region.
+/// A release marked for another hit, in this WAV or another of the session, cut to its
+/// region.
 pub(crate) struct Borrowed {
     /// The WAV it is cut from, the [`Workspace::kept_stamp`] of the working copy cut, and
     /// the hit it is marked for.
@@ -425,7 +426,7 @@ pub(crate) fn borrow(workspace: &Workspace, id: u64, hit: take::Hit) -> Option<B
     })
 }
 
-/// Of `releases` marked in other WAVs, each with the WAV by id, the one for `hit`, of the
+/// Of `releases` marked in a session, each with the WAV by id, the one for `hit`, of the
 /// session's attacks `attacks`: its note's at the layer value the hit plays at, or else
 /// the nearest, the louder of two as near. A note's attacks and its releases are each
 /// valued as a format 6 library values them, an `l` layer by its rank among the note's.
@@ -479,8 +480,8 @@ pub struct State {
     /// In a session, the hits its other WAVs mark, each with the file name of the WAV that
     /// marks it.
     pub(crate) taken: Vec<(take::Hit, String)>,
-    /// In a session, the release another WAV marks for the picked hit, where its own take
-    /// marks none: see [`State::wants_release`].
+    /// In a session, the key-off of another hit the picked hit plays with, where its take
+    /// marks it none: see [`State::lender`].
     pub(crate) borrowed: Option<Borrowed>,
     /// In a session, whether its held notes decay, as the session's row says, in place of
     /// what the take states.
@@ -896,11 +897,32 @@ impl State {
         })
     }
 
-    /// The picked hit, where its take marks its attack and no release: a session may hold
-    /// its release in another WAV.
+    /// The picked hit, where its take marks its attack and no release: in a session it
+    /// plays with a key-off marked for another hit.
     pub(crate) fn wants_release(&self) -> Option<take::Hit> {
         let cuts = self.cuts()?;
         (cuts.attack.is_some() && cuts.release.is_none()).then_some(self.view.picked?)
+    }
+
+    /// The key-off the picked hit plays with where it [wants one](Self::wants_release), as
+    /// [`release_for`] gives it, with the WAV holding it by id: of its session's attacks,
+    /// its own and the hits `taken` in the session's other WAVs, and of the key-offs its
+    /// session marks, its own, as WAV `id`, and the `releases` of its other WAVs.
+    pub(crate) fn lender(
+        &self,
+        id: u64,
+        taken: &[take::Hit],
+        releases: &[(take::Hit, u64)],
+    ) -> Option<(take::Hit, u64)> {
+        let hit = self.wants_release()?;
+        let attacks: Vec<_> = (self.attacks().into_iter())
+            .chain(taken.iter().copied())
+            .collect();
+        let own = (self.read.marked.as_ref()).map_or_else(|_| Vec::new(), take::Marked::releases);
+        let releases: Vec<_> = (own.into_iter().map(|hit| (hit, id)))
+            .chain(releases.iter().copied())
+            .collect();
+        release_for(hit, &attacks, &releases)
     }
 
     /// The hits whose attacks its take marks, where its marks read.

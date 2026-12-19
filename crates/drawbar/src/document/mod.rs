@@ -507,13 +507,13 @@ impl Document {
                 false => Vec::new(),
             };
             held.session_decays = self.decays.filter(|_| self.in_session);
-            // A hit whose release another WAV of the session marks plays with it, as the
-            // build plays them: the release is read again only where it changed.
-            let attacks = (held.attacks().into_iter())
-                .chain(self.taken.iter().map(|(hit, _)| *hit))
-                .collect::<Vec<_>>();
-            let lender = (held.wants_release().filter(|_| self.in_session))
-                .and_then(|hit| wav::release_for(hit, &attacks, &self.releases))
+            // A hit whose take marks it no release plays with the key-off the build pairs
+            // with it, in this WAV or another: the key-off is read again only where it
+            // changed.
+            let taken: Vec<_> = self.taken.iter().map(|(hit, _)| *hit).collect();
+            let lender = (self.in_session)
+                .then(|| held.lender(id, &taken, &self.releases))
+                .flatten()
                 .and_then(|(hit, id)| Some((workspace.get(id)?, hit)));
             match lender {
                 Some((entity, hit)) => {
