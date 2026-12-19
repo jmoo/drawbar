@@ -260,7 +260,7 @@ pub fn plan(mono: &[f64], rate: u32, options: &PlanOptions) -> Plan {
                         cuts.attack.len(),
                         clean::f0(note),
                     );
-                    let sustain = match whole {
+                    let sustain = match whole && cuts.keyup.is_none() {
                         true => Sustain::Whole,
                         false => sustain::find(&attack, rate, note, floor, &options.sustain),
                     };
@@ -577,10 +577,8 @@ mod tests {
         }
     }
 
-    /// A short one-note file that dies away to its end plays whole: no loop, no fade and
-    /// no release, though it falls steeply part-way as a steel drum's strike does. A
-    /// longer one, a short one still sounding at its end, or one damped into a rest is cut
-    /// as before.
+    /// Playing whole means no loop, no fade and no release. A longer note, a short one
+    /// still sounding at its end, or one damped into a rest is cut as before.
     #[test]
     fn a_short_note_that_dies_within_its_file_plays_whole() {
         let rate = 35_002;
@@ -591,11 +589,11 @@ mod tests {
             },
             hits => panic!("{hits:?}"),
         };
-        // 20 dB/s for 0.6 s, then 100 dB/s to its end: 62 dB down at 1.1 s, with no rest.
+        // 60 dB/s to its end: 66 dB down at 1.1 s, with no rest.
         let short: Vec<f64> = (0..(1.1 * f64::from(rate)) as usize)
             .map(|i| {
                 let t = i as f64 / f64::from(rate);
-                let db = -10.0 - 20.0 * t.min(0.6) - 100.0 * (t - 0.6).max(0.0);
+                let db = -10.0 - 60.0 * t;
                 let w = std::f64::consts::TAU * 261.6 * t;
                 10f64.powf(db / 20.0) * (w.sin() + 0.3 * (2.0 * w).sin())
             })
@@ -618,6 +616,29 @@ mod tests {
         assert!(cuts.release.is_some(), "{:?}", cuts.no_release);
         let sounding = crate::take::detect::tests::dying(rate, 60.0, 2.0, 10.0, 0.0);
         assert_ne!(kept(&sounding).1, Sustain::Whole, "20 dB down at its end");
+    }
+
+    /// A damped note trimmed soon after its key-up, with no rest after it, keeps its
+    /// key-up and release though it dies away within its file.
+    #[test]
+    fn a_damped_note_trimmed_tight_keeps_its_release() {
+        let rate = 35_002;
+        let x = take(rate, 1.4, &[(0.0, 60.0, -12.0, 1.0)], -110.0);
+        let plan = plan(&x, rate, &one_note());
+        assert!(!plan.rests);
+        let [planned] = plan.hits.as_slice() else {
+            panic!("{:?}", plan.hits);
+        };
+        let Fate::Kept { cuts, sustain, .. } = &planned.fate else {
+            panic!("{:?}", planned.fate);
+        };
+        assert_ne!(*sustain, Sustain::Whole);
+        let keyup = cuts.keyup.map(|at| at as f64 * detect::FRAME);
+        assert!(
+            keyup.is_some_and(|at| (at - 1.0).abs() < 0.05),
+            "key-up at {keyup:?} s"
+        );
+        assert!(cuts.release.is_some(), "{:?}", cuts.no_release);
     }
 
     /// Only a one-note file starts with a hit: a take that starts mid-note does not.

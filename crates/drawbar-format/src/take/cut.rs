@@ -64,8 +64,9 @@ pub struct Take<'a> {
     /// Whether it holds one note recorded alone, as a sample set's files do, which may
     /// ring on with no key-up: its key-up is a [`detect::damped_keyup`].
     pub one_note: bool,
-    /// Whether that note plays whole ([`crate::take::sustain::plays_whole`]): it has no
-    /// key-up, and its attack runs to the recording's end.
+    /// Whether that note dies away within its recording
+    /// ([`crate::take::sustain::plays_whole`]): where no key-up is found, its attack runs
+    /// to the recording's end.
     pub whole: bool,
 }
 
@@ -104,10 +105,11 @@ fn rise_out_of(quiet: &[f64]) -> Option<usize> {
 ///
 /// The attack starts at the strike, found on the take before any filtering moves it,
 /// less the end of any key noise loud enough to hear, and the pre-roll. It ends at the
-/// key-up, or where the take rises out of the quiet after the note has died into it,
-/// and is at most [`CutOptions::max_seconds`] long. The release runs from just before
-/// the key-up to where it sinks into the quiet before its hit. A key-off that stands
-/// clear of neither that quiet nor the floor has no release.
+/// key-up, at the take's end in a [`Take::whole`] note with no key-up, or where the
+/// take rises out of the quiet after the note has died into it, and is at most
+/// [`CutOptions::max_seconds`] long. The release runs from just before the key-up to
+/// where it sinks into the quiet before its hit. A key-off that stands clear of neither
+/// that quiet nor the floor has no release.
 pub fn cut(take: &Take<'_>, hit: &Hit, options: &CutOptions) -> Cuts {
     let (rate, x, env) = (take.rate, take.x, take.env);
     let w = env.width;
@@ -153,13 +155,10 @@ pub fn cut(take: &Take<'_>, hit: &Hit, options: &CutOptions) -> Cuts {
         true => detect::damped_keyup,
         false => detect::keyup,
     };
-    let mut keyup = match take.whole {
-        true => None,
-        false => keyup_of(env, after, hit.next.saturating_sub(frames(0.05))),
-    };
+    let mut keyup = keyup_of(env, after, hit.next.saturating_sub(frames(0.05)));
     let mut end = match keyup {
-        _ if take.whole => stop,
         Some(at) => at * w,
+        None if take.whole => stop,
         None => {
             let mut end = stop.saturating_sub(samples(0.05, rate));
             let span = after.min(hit.next)..hit.next.min(quiet.len());

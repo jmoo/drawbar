@@ -61,12 +61,12 @@ loop, too short to hold one or sinking to 20 dB over the floor before one fits, 
 out before its key-up, from where it came within 20 dB of the floor, or from halfway
 along where the note never gets that close.
 
-A file holding one note that dies away to its end, with no rest after it, and ends at
-least 50 dB under its loudest within 4 seconds of its strike, plays whole, as
-recorded: no loop, no fade and no key-up. A steel
-drum, marimba or bell dies away within such a file, and its fast early fall is not a
-key-up; a loop or fade would save little room and hold a stretch whose tone is still
-changing.
+A file holding one note that dies away to its end, with no rest after it and no
+key-up, and ends at least 50 dB under its loudest within 4 seconds of its strike,
+plays whole, as recorded: no loop, no fade and no release. A steel drum, marimba or
+bell can die away within such a file, where a loop would start early and hold a
+stretch whose tone is still changing. A note damped before its file ends keeps its
+key-up and release, however tightly the file is trimmed.
 
 ## Regions
 
