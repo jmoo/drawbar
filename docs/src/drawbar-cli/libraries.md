@@ -136,8 +136,8 @@ kept as layers where they are named as one series, such as `Grand-C5v00.wav` and
 Otherwise the quieter is left out. Where every file is named as an attack
 stroke, such as `060-b0-v30.wav`, the names give each file's note and layer
 instead of its pitch and level; a file named as a key-off (`060-b2-l00.wav`) is
-left out. `prep` says when names place the set, and the listing names each file
-it left out and why.
+left out. `--layers` keeps each note's loudest layers either way. `prep` says
+when names place the set, and the listing names each file it left out and why.
 
 **One take per range.** Record each range of the keyboard as its own take, every
 note of it at every level, and add `--ranges`. Each take is prepped as a single take

@@ -441,6 +441,9 @@ pub struct Detecting {
     /// there; of a set of layers, its rank by level, loudest first.
     places: Vec<Option<usize>>,
     placed: Vec<Option<Placed>>,
+    /// Each WAV's layer value its name gives it among the whole set, where the names place
+    /// the set.
+    named: Vec<Option<u8>>,
     /// The batch running, and the WAVs in it.
     job: Option<(Batch, Vec<usize>)>,
 }
@@ -474,6 +477,7 @@ impl Detecting {
             found: vec![None; count],
             places: vec![None; count],
             placed: vec![None; count],
+            named: vec![None; count],
             job: None,
         }
     }
@@ -613,17 +617,18 @@ impl Detecting {
                 _ => None,
             })
             .collect();
-        self.steps = (self.placed.iter().zip(&self.wavs).zip(values))
+        self.steps = (self.placed.iter().zip(&self.wavs).zip(&values))
             .map(|((placed, wav), value)| match placed {
                 Some(Placed::Layer { note, layer, of }) if !wav.marked => Some(Step::Layer {
                     note: *note,
                     layer: *layer,
                     of: *of,
-                    value,
+                    value: *value,
                 }),
                 _ => None,
             })
             .collect();
+        self.named = values;
         Ok(())
     }
 
@@ -763,7 +768,7 @@ impl Detecting {
         for note in notes {
             let mut bank = |bank| by_note.remove(&(note, bank)).unwrap_or_default();
             let (attacks, releases) = (bank(Bank::Attack), bank(Bank::Release));
-            let attacks = renamed(attacks);
+            let attacks = self.by_names(&attacks).or_else(|| renamed(attacks));
             let indexed = |tag: &LayerTag| matches!(tag, LayerTag::Index(_));
             // Whether a new key-off that follows its attack ends named by index: where the
             // attacks stand, it keeps the value it was detected at.
@@ -805,6 +810,21 @@ impl Detecting {
             }
         }
         relabels
+    }
+
+    /// A note's attack `slots` each set to the value its name gives it among the whole
+    /// set, where new layers join marked ones and every layer's name gives one: a name's
+    /// `l` index is spread over all of the note's layers, the marked ones' too.
+    fn by_names(&self, slots: &[Slot]) -> Option<Vec<(usize, Option<LayerTag>, LayerTag)>> {
+        let marked = (slots.iter())
+            .filter(|(_, wav, _)| self.wavs[*wav].marked)
+            .count();
+        if marked == 0 || marked == slots.len() {
+            return None;
+        }
+        (slots.iter())
+            .map(|(_, wav, was)| Some((*wav, *was, LayerTag::Value(self.named[*wav]?))))
+            .collect()
     }
 }
 
@@ -1039,6 +1059,52 @@ mod tests {
         });
         let tags = [held, attack(&found.set.marks[1])];
         assert_eq!(built(tags), Ok(unmarked), "{tags:?}");
+    }
+
+    /// A WAV named as a layer by index, detected beside two its set's earlier Detect marked
+    /// by value, leaves the note's layers at the values Detect over all three gives.
+    #[test]
+    fn a_third_layer_named_by_index_is_detected_as_the_three_together() {
+        use drawbar_format::formats::npno::{encode::layer_values, Bank, Version};
+        let files = named(&[
+            ("060-b0-l00.wav", take(&[(60, -6.0)])),
+            ("060-b0-l01.wav", take(&[(60, -18.0)])),
+            ("060-b0-l02.wav", take(&[(60, -30.0)])),
+        ]);
+        let attack = |marks: &Option<String>| -> LayerTag {
+            let marks = crate::document::wav::detected_marks(marks.as_deref().unwrap()).unwrap();
+            let (_, _, tag) = strokes(&marks).find(|s| s.1 == Bank::Attack).unwrap();
+            tag
+        };
+        let detected = |files: &[(String, Vec<u8>)], wavs: Vec<Wav>| {
+            run(
+                Detecting::start(wavs, Shape::PerNote, plan::MIN_SNR_DB),
+                files,
+            )
+            .0
+            .unwrap()
+        };
+        let together = detected(&files, wavs(&files)).set.marks;
+        let together: Vec<LayerTag> = together.iter().map(attack).collect();
+
+        let first = detected(&files[..2], wavs(&files[..2])).set.marks;
+        let mut wavs = wavs(&files);
+        for at in 0..2 {
+            wavs[at].marked = true;
+            wavs[at].held = vec![(60, attack(&first[at]))];
+        }
+        let found = detected(&files, wavs.clone());
+        let mut tags: Vec<LayerTag> = (0..2)
+            .map(|at| {
+                let held = wavs[at].held[0].1;
+                let moved = found.relabels[at].iter().find(|(_, from, _)| *from == held);
+                moved.map_or(held, |(_, _, to)| *to)
+            })
+            .collect();
+        tags.push(attack(&found.set.marks[2]));
+        assert_eq!(tags, together, "first two detected as {first:?}");
+        let strokes: Vec<_> = tags.iter().map(|tag| (60, Bank::Attack, *tag)).collect();
+        assert!(layer_values(&strokes, Version::V6).is_ok(), "{tags:?}");
     }
 
     /// A WAV detected beside a marked one whose attack and key-off are named in different

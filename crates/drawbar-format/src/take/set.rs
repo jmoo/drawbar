@@ -328,7 +328,7 @@ pub fn place_notes(
         }
     }
     if let Some(named) = named_strokes(names) {
-        return placed_by_names(&struck, &named, pinned);
+        return placed_by_names(&struck, &named, pinned, options.layers);
     }
     in_series(&mut struck, names);
     for (hit, note) in struck.iter_mut().zip(pinned) {
@@ -400,12 +400,13 @@ pub fn named_values(
 
 /// Each take placed as the attack stroke `named` states, or at the note it is `pinned`
 /// to: a note's takes in the order of their stated layers, loudest first, as
-/// [`layer_values`] orders them. A take with no hit `struck`, or named as a key-off, is
-/// placed nowhere.
+/// [`layer_values`] orders them, past the first `layers` of them an extra. A take with no
+/// hit `struck`, or named as a key-off, is placed nowhere.
 fn placed_by_names(
     struck: &[Option<crate::take::detect::Hit>],
     named: &[Option<(u8, LayerTag)>],
     pinned: &[Option<u8>],
+    layers: Option<usize>,
 ) -> Vec<Option<Placed>> {
     let mut by_note: std::collections::BTreeMap<u8, Vec<(LayerTag, usize)>> = Default::default();
     for (at, named) in named.iter().enumerate() {
@@ -418,9 +419,12 @@ fn placed_by_names(
     let mut placed = vec![None; named.len()];
     for (note, mut takes) in by_note {
         takes.sort();
-        let of = takes.len();
+        let of = layers.map_or(takes.len(), |layers| takes.len().min(layers));
         for (layer, (_, at)) in takes.into_iter().enumerate() {
-            placed[at] = Some(Placed::Layer { note, layer, of });
+            placed[at] = Some(match layer < of {
+                true => Placed::Layer { note, layer, of },
+                false => Placed::Extra { note },
+            });
         }
     }
     placed
