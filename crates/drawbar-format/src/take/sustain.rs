@@ -213,13 +213,7 @@ pub fn find_fade(
 ) -> usize {
     match find(attack, rate, note, floor_db, options) {
         Sustain::Dies { fade, .. } => fade,
-        Sustain::Loop { .. } | Sustain::Whole => {
-            match Held::of(attack, rate, floor_db, options).dying() {
-                Sustain::Dies { fade, .. } => fade,
-                Sustain::Loop { start, .. } => start,
-                Sustain::Whole => attack.len(),
-            }
-        }
+        Sustain::Loop { .. } | Sustain::Whole => Held::of(attack, rate, floor_db, options).fade(),
     }
 }
 
@@ -284,18 +278,22 @@ impl Held<'_> {
     /// where it came within the die margin of the floor, or else from halfway between
     /// its strike settling and the damper.
     fn dying(&self) -> Sustain {
-        let len = self.x.len();
+        let fade = self.fade();
+        Sustain::Dies {
+            fade,
+            end: self.clear.max(fade + 1).min(self.x.len().max(1)),
+        }
+    }
+
+    /// Where [`Held::dying`] starts its fade.
+    fn fade(&self) -> usize {
         let halfway = (self.settled + self.clear) / 2;
-        let fade = (self.first_under(self.options.die_margin_db))
+        (self.first_under(self.options.die_margin_db))
             .map(|at| at * self.env.width)
             .filter(|&at| at < self.clear)
             .unwrap_or(halfway)
             .max(self.settled)
-            .min(len.saturating_sub(1));
-        Sustain::Dies {
-            fade,
-            end: self.clear.max(fade + 1).min(len.max(1)),
-        }
+            .min(self.x.len().saturating_sub(1))
     }
 
     /// The loop [`find`] places in the attack were it held, whether or not the note
