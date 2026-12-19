@@ -661,6 +661,10 @@ fn sustain_of(fate: &Fate, rate: f64) -> String {
             sustain: Sustain::Dies { fade, .. },
             ..
         } => format!("fades from {:.2} s", *fade as f64 / rate),
+        Fate::Kept {
+            sustain: Sustain::Whole,
+            ..
+        } => "plays whole".to_string(),
         _ => String::new(),
     }
 }
@@ -705,7 +709,7 @@ fn list(ui: &Ui, plan: &plan::Plan) {
                     "{:.2} s",
                     match sustain {
                         Sustain::Dies { end, .. } => *end.min(&cuts.attack.len()),
-                        Sustain::Loop { .. } => cuts.attack.len(),
+                        Sustain::Loop { .. } | Sustain::Whole => cuts.attack.len(),
                     } as f64
                         / rate
                 ),

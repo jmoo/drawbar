@@ -64,6 +64,9 @@ pub struct Take<'a> {
     /// Whether it holds one note recorded alone, as a sample set's files do, which may
     /// ring on with no key-up: its key-up is a [`detect::damped_keyup`].
     pub one_note: bool,
+    /// Whether that note plays whole ([`crate::take::sustain::plays_whole`]): it has no
+    /// key-up, and its attack runs to the recording's end.
+    pub whole: bool,
 }
 
 /// One hit's strokes, in samples of the take.
@@ -150,8 +153,12 @@ pub fn cut(take: &Take<'_>, hit: &Hit, options: &CutOptions) -> Cuts {
         true => detect::damped_keyup,
         false => detect::keyup,
     };
-    let mut keyup = keyup_of(env, after, hit.next.saturating_sub(frames(0.05)));
+    let mut keyup = match take.whole {
+        true => None,
+        false => keyup_of(env, after, hit.next.saturating_sub(frames(0.05))),
+    };
     let mut end = match keyup {
+        _ if take.whole => stop,
         Some(at) => at * w,
         None => {
             let mut end = stop.saturating_sub(samples(0.05, rate));
@@ -235,6 +242,7 @@ mod tests {
             env: &env,
             quiet: &quiet,
             one_note: false,
+            whole: false,
         };
         detect::hits(&x, rate, &env)
             .iter()

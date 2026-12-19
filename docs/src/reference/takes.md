@@ -61,6 +61,13 @@ loop, too short to hold one or sinking to 20 dB over the floor before one fits, 
 out before its key-up, from where it came within 20 dB of the floor, or from halfway
 along where the note never gets that close.
 
+A file holding one note that dies away to its end, with no rest after it, and ends at
+least 50 dB under its loudest within 4 seconds of its strike, plays whole, as
+recorded: no loop, no fade and no key-up. A steel
+drum, marimba or bell dies away within such a file, and its fast early fall is not a
+key-up; a loop or fade would save little room and hold a stretch whose tone is still
+changing.
+
 ## Regions
 
 An attack is labeled `060-b0-v00`, a release `060-b2-v00`, and a fade
