@@ -104,10 +104,12 @@ only the edits made since the last keep. An asset's edit is kept with the
 identity of the file it was made over. A view of a slot has no file, so its
 edit is kept by its slot, with the hash of the bytes it was opened over. An edit
 of a piano or sample instrument resting in its file is kept as the edit itself,
-and made again over the file at the next open. Each keep is a new file that
-never changes, and the latest keep of an edit wins, so the windows and tabs of
-one install share edits without locks (`store/unsaved.rs`). A library that
-cannot be written keeps its unsaved edits the same way.
+and made again over the file at the next open. So is the plan of a piano library
+held in memory that its bytes do not hold yet, where the body it edits is the one
+in its file. Each keep is a new file that never changes, and the latest keep of
+an edit wins, so the windows and tabs of one install share edits without locks
+(`store/unsaved.rs`). A library that cannot be written keeps its unsaved edits
+the same way.
 
 Before a write to the instrument replaces a slot's occupant, drawbar reads the
 occupant into `rescued/` and puts it back if the write fails

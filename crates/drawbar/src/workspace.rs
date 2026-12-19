@@ -1836,6 +1836,9 @@ pub struct Workspace {
     /// The edit an editor made of each asset resting in its file, made over the file it
     /// rests in. See [`Workspace::hold_edit`].
     edits: std::collections::BTreeMap<u64, Held>,
+    /// The plan a document holds of each piano library held whole that its bytes do not
+    /// hold yet. See [`Workspace::hold_plan`].
+    plans: std::collections::BTreeMap<u64, Planned>,
     /// What the file of each asset is known to hold while a save of it is unanswered,
     /// where a save moved its saved baseline away from that.
     on_file: std::collections::BTreeMap<u64, Baseline>,
@@ -1885,6 +1888,15 @@ enum Made {
         changes: bool,
         ground: std::sync::Weak<[u8]>,
     },
+}
+
+/// A plan a document holds of a piano library held whole, apart from its bytes.
+struct Planned {
+    edit: Edit,
+    /// The [`LocalEntity::stamp`] of the body the plan is over.
+    over: u64,
+    /// A stamp that moves whenever the plan does.
+    stamp: u64,
 }
 
 impl Held {
@@ -1984,6 +1996,7 @@ impl Workspace {
             decoding: Vec::new(),
             flying: Default::default(),
             edits: Default::default(),
+            plans: Default::default(),
             on_file: Default::default(),
             sent: Default::default(),
             replaced: Default::default(),
@@ -4334,6 +4347,23 @@ impl Workspace {
         true
     }
 
+    /// Hold `plan`, the plan a document holds of the piano library `id` held whole that its
+    /// bytes do not hold yet, made over the body stamped `over`, or let it go with `None`.
+    /// The library's draft keeps it where that body is the one it was saved as.
+    pub fn hold_plan(&mut self, id: u64, plan: Option<(crate::document::piano::Plan, u64)>) {
+        let Some((plan, over)) = plan else {
+            self.plans.remove(&id);
+            return;
+        };
+        let edit = Edit::Piano(plan.unmarked());
+        let held = self.plans.get(&id);
+        if held.is_some_and(|held| held.over == over && held.edit == edit) {
+            return;
+        }
+        let stamp = self.stamp();
+        self.plans.insert(id, Planned { edit, over, stamp });
+    }
+
     /// Hold the edit an editor made of an asset resting in its file, made over that file,
     /// or let it go with `None`. An edit that changes nothing there is let go.
     ///
@@ -4456,12 +4486,24 @@ impl Workspace {
     /// A WAV's take is kept only where it is over the bytes it was saved as; one over
     /// other bytes is kept laid into them.
     pub(crate) fn kept_edit(&self, id: u64) -> Option<(&Edit, u64)> {
-        let held = self.edits.get(&id)?;
+        let Some(held) = self.edits.get(&id) else {
+            return self.kept_plan(id);
+        };
         if let Made::Laid { at, .. } = held.made {
             let saved = self.get(id).map(|entity| entity.saved.stamp);
             self.laid(id).filter(|_| saved == Some(at))?;
         }
         Some((&held.edit, held.stamp))
+    }
+
+    /// The plan held of a piano library held whole, and its stamp, where the library
+    /// holds it apart from its bytes and it is over the body the library was saved as.
+    fn kept_plan(&self, id: u64) -> Option<(&Edit, u64)> {
+        let planned = self.plans.get(&id)?;
+        let entity = self
+            .get(id)
+            .filter(|entity| entity.pending && entity.holds_body())?;
+        (planned.over == entity.saved.stamp).then_some((&planned.edit, planned.stamp))
     }
 
     /// The stamp of what a working copy keeps of an asset, which moves whenever it does:
@@ -4866,6 +4908,7 @@ impl Workspace {
         self.saving_over.remove(&id);
         self.writing.remove(&id);
         self.edits.remove(&id);
+        self.plans.remove(&id);
         self.forget_saves(id);
         let at = self.position(id)?;
         let gone = self.entities.remove(at);
@@ -4898,6 +4941,7 @@ impl Workspace {
         let held = |id: u64| entities.iter().any(|entity| entity.id == id);
         self.checks.retain(|(id, _)| held(*id));
         self.edits.retain(|id, _| held(*id));
+        self.plans.retain(|id, _| held(*id));
         self.on_file.retain(|id, _| held(*id));
         self.sent.retain(|id, _| held(*id));
         self.replaced.retain(|id| held(*id));
