@@ -249,7 +249,11 @@ mod tests {
 
     #[test]
     fn a_stroke_name_states_no_trailing_note() {
-        for name in ["Rhodes-048-b0-v30.wav", "Toy-055-b0-v00.wav", "055-b2-v00.wav"] {
+        for name in [
+            "Rhodes-048-b0-v30.wav",
+            "Toy-055-b0-v00.wav",
+            "055-b2-v00.wav",
+        ] {
             assert_eq!(trailing_note(name), None, "{name}");
         }
         assert_eq!(named_note("Toy-055-b0-v00.wav"), Some(55));
