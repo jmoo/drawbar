@@ -456,9 +456,8 @@ impl DrawbarApp {
 
     /// Copy anything dropped on the window into the library, in the folder it was dropped
     /// on, or hand it to the New dialog while one is open and it is a WAV. While the New ▸
-    /// Piano library… sheet is open, only WAVs, and on desktop folders of them, are taken,
-    /// into the sheet. A library that
-    /// cannot take a copy holds it in memory. A file drawbar does not open is refused.
+    /// Piano from recordings… sheet is open, only WAVs, and on desktop folders of them, are
+    /// taken, into the sheet. A library that cannot take a copy holds it in memory. A file drawbar does not open is refused.
     ///
     /// The native backend fills `path` and the web backend fills `bytes`, which in the
     /// browser only a drop the page did not catch carries.
@@ -538,9 +537,9 @@ impl DrawbarApp {
         imports
     }
 
-    /// Hand the WAVs in `dropped` to the open New ▸ Piano library… sheet, and on desktop
-    /// the WAVs directly in a dropped folder, read off the window's thread. Anything else
-    /// is refused.
+    /// Hand the WAVs in `dropped` to the open New ▸ Piano from recordings… sheet, and on
+    /// desktop the WAVs directly in a dropped folder, read off the window's thread. Anything
+    /// else is refused.
     fn drop_piano_wavs(&mut self, dropped: Vec<egui::DroppedFile>) {
         if dropped.is_empty() {
             return;

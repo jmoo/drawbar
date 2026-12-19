@@ -1,6 +1,6 @@
-//! New ▸ Piano library…: a sheet the WAVs are chosen or dropped into, read in the
-//! background, a row saying what was found in each, and Create, which copies them into a
-//! new folder, the session the library is built from.
+//! New ▸ Piano from recordings…: a sheet the WAVs are chosen or dropped into, read in
+//! the background, a row saying what was found in each, and Create, which copies them
+//! into a new folder, the session the library is built from.
 //!
 //! One WAV is one recording of the whole instrument. Several are one of three shapes,
 //! drawbar's guess preselected: a few recordings (layers or ranges, told apart by their
@@ -77,11 +77,11 @@ pub(crate) fn per_note_options(min_snr_db: f64) -> PlanOptions {
     options
 }
 
-pub const MENU_ITEM: &str = "Piano library…";
+pub const MENU_ITEM: &str = "Piano from recordings…";
 pub const MENU_HINT: &str = "copies WAVs into a new folder, a session to build a library from";
 const UNMARKED: &str = "left unmarked";
 
-/// What the recordings are, as **New ▸ Piano library…** asks.
+/// What the recordings are, as **New ▸ Piano from recordings…** asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Shape {
@@ -1112,7 +1112,7 @@ pub(crate) fn first_differing(formats: &[(&str, u32, u16)]) -> Option<String> {
 /// None where its name states no stroke.
 ///
 /// ⚠️ A finished stroke is never searched for hits: it is the stroke its name says, as
-/// New ▸ Piano library builds it.
+/// New ▸ Piano from recordings… builds it.
 pub(crate) fn named_whole(path: &str, bytes: &[u8]) -> Option<String> {
     let (root, bank, layer) = stroke_of(path)?;
     let held = wav::read_marks(bytes).ok()?;
@@ -1474,8 +1474,8 @@ const LEAVE_WIDTH: f32 = 32.0;
 /// The height of the list, and of the empty sheet's drop zone.
 const LIST_HEIGHT: f32 = 280.0;
 
-/// The New ▸ Piano library… sheet, while one is open, and the session's folder's id once
-/// it is made.
+/// The New ▸ Piano from recordings… sheet, while one is open, and the session's folder's
+/// id once it is made.
 pub fn dialog(
     ctx: &egui::Context,
     workspace: &mut Workspace,

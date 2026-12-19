@@ -131,7 +131,7 @@ finished strokes.
 ![The New piano library sheet over eighteen one-strike WAVs, Ivy-soft, Ivy-mid and Ivy-loud of C3, D#3, F#3, A3, C4 and A4, the soft D#3 and F#3 struck at -50 dBFS. Name reads Ivy, Category Grand, Skip hits 54 dB and Read as One note per WAV. Each row shows its file, its note and what was found, such as C3, layer 3 of 3; the soft D#3 and F#3 rows read too quiet, left unmarked. The foot says 18 WAVs, 2 too quiet for Skip hits, beside Cancel and Create.](../assets/new-piano-sheet-light.png#gh-light-mode-only)
 ![The New piano library sheet over eighteen one-strike WAVs, Ivy-soft, Ivy-mid and Ivy-loud of C3, D#3, F#3, A3, C4 and A4, the soft D#3 and F#3 struck at -50 dBFS. Name reads Ivy, Category Grand, Skip hits 54 dB and Read as One note per WAV. Each row shows its file, its note and what was found, such as C3, layer 3 of 3; the soft D#3 and F#3 rows read too quiet, left unmarked. The foot says 18 WAVs, 2 too quiet for Skip hits, beside Cancel and Create.](../assets/new-piano-sheet-dark.png#gh-dark-mode-only)
 
-1. Choose **New ▸ Piano library…**, then drop the WAVs on the window or choose
+1. Choose **New ▸ Piano from recordings…**, then drop the WAVs on the window or choose
    **Choose WAVs…**. **Add WAVs…** adds more, from another folder, and the
    cross at the end of a row leaves that WAV out.
 2. Check **Read as**. drawbar guesses from the files; choosing another reads

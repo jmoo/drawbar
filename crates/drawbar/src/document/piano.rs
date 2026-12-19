@@ -3431,7 +3431,7 @@ const CAPABILITIES: Stands = [
     (Cap::ReadOnly, "per file"),
     (
         Cap::Editable,
-        "File › New › Piano library… builds one from WAVs",
+        "File › New › Piano from recordings… builds one from WAVs",
     ),
     (Cap::Editable, "strokes are self-contained"),
     (Cap::Editable, "banks, layers, range"),
@@ -4305,7 +4305,7 @@ mod tests {
             let Some(edit) = plan_for(row.name) else {
                 match row.name {
                     "replace / add a stroke" => {
-                        assert_eq!(crate::newpiano::MENU_ITEM, "Piano library…")
+                        assert_eq!(crate::newpiano::MENU_ITEM, "Piano from recordings…")
                     }
                     "write to the instrument" => {
                         assert!(!crate::device::read_only(ObjectClass::Piano))

@@ -1646,7 +1646,7 @@ enum Incoming {
         making: Making,
         files: Vec<(String, Vec<u8>)>,
     },
-    /// Every WAV a pick or drop for the New ▸ Piano library… sheet `sheet` returned.
+    /// Every WAV a pick or drop for the New ▸ Piano from recordings… sheet `sheet` returned.
     PianoWavs {
         sheet: u64,
         files: Vec<(String, Vec<u8>)>,
@@ -1797,7 +1797,7 @@ pub struct Workspace {
     /// The WAVs a New pick came back with, waiting on their root keys. See
     /// [`crate::newproject`].
     draft: Option<Draft>,
-    /// The WAVs a New ▸ Piano library… pick came back with. See [`crate::newpiano`].
+    /// The WAVs a New ▸ Piano from recordings… pick came back with. See [`crate::newpiano`].
     piano_setup: Option<crate::newpiano::Setup>,
     /// The Build piano library sheet, while one is open, and the one the dock asked for,
     /// to open with the next frame's.
@@ -3968,14 +3968,14 @@ impl Workspace {
         self.piano_ask.take()
     }
 
-    /// Open the New ▸ Piano library… sheet with no WAVs yet, unless it is open.
+    /// Open the New ▸ Piano from recordings… sheet with no WAVs yet, unless it is open.
     pub fn new_piano_setup(&mut self) {
         let token = self.frame;
         self.piano_setup
             .get_or_insert_with(|| crate::newpiano::Setup::new(token));
     }
 
-    /// Ask for WAVs for the open New ▸ Piano library… sheet, from any folder.
+    /// Ask for WAVs for the open New ▸ Piano from recordings… sheet, from any folder.
     pub fn pick_piano_wavs(&self) {
         let Some(sheet) = self.piano_setup.as_ref().map(|setup| setup.token()) else {
             return;
@@ -3983,7 +3983,7 @@ impl Workspace {
         self.pick_wavs_for("session", move |files| Incoming::PianoWavs { sheet, files });
     }
 
-    /// Read `paths` dropped on the open New ▸ Piano library… sheet off the window's
+    /// Read `paths` dropped on the open New ▸ Piano from recordings… sheet off the window's
     /// thread, a folder as the WAVs directly in it, and add them to the sheet.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn drop_piano_wavs(&self, paths: Vec<std::path::PathBuf>) {
@@ -4053,7 +4053,7 @@ impl Workspace {
         self.draft.take()
     }
 
-    /// The open New ▸ Piano library… sheet's WAVs.
+    /// The open New ▸ Piano from recordings… sheet's WAVs.
     pub fn piano_setup_mut(&mut self) -> Option<&mut crate::newpiano::Setup> {
         self.piano_setup.as_mut()
     }

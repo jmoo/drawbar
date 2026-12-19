@@ -67,8 +67,8 @@ Format 5.x trims in whole decibels.
 To build from **one WAV per stroke**, named like `060-b0-l00.wav` for middle C,
 attack, loudest layer:
 
-1. Choose **New ▸ Piano library…** and drop your WAVs on the window, or choose
-   **Choose WAVs…**. drawbar reads them as **Finished strokes**.
+1. Choose **New ▸ Piano from recordings…** and drop your WAVs on the window, or
+   choose **Choose WAVs…**. drawbar reads them as **Finished strokes**.
 2. Enter a **Name** and **Category**, then choose **Create**. drawbar copies
    the WAVs into a new folder, the session, each marked as the stroke its name
    says, and opens it.
