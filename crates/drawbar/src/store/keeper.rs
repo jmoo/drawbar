@@ -6048,8 +6048,7 @@ mod tests {
     }
 
     fn resting(root: &Temp, name: &str) -> Arc<OnDisk> {
-        let file = File::open(root.at(name)).unwrap();
-        Arc::new(OnDisk::open(file, None).unwrap().unwrap())
+        Arc::new(OnDisk::open(root.at(name), None).unwrap().unwrap())
     }
 
     /// A plan over a piano library of a vendor's size is saved through its file: each

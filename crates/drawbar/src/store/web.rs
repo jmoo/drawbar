@@ -12,7 +12,7 @@ use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::io;
 use std::rc::Rc;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
@@ -518,7 +518,7 @@ async fn drive(
         }
         if let Ok(folder) = &folder {
             folder.forget();
-            folder.follow(&moved(&answers)).await;
+            folder.follow(&exec::moved(&answers)).await;
         }
         for answer in answers {
             if let (Event::Committed { made, finished, .. }, Some(hints)) = (&answer, &hints) {
@@ -579,36 +579,6 @@ fn after(ms: i32) -> Promise {
             let _ = set.call2(&global, &resolve, &ms.into());
         }
     })
-}
-
-/// Every file and folder `answers` say moved, from and to, in order.
-fn moved(answers: &[Event]) -> Vec<(LibPath, LibPath)> {
-    let viewed = |viewed: &super::Viewed| {
-        let followed = viewed.followed.iter().flatten();
-        let followed = followed.filter_map(|(from, to)| Some((from.clone()?, to.clone()?)));
-        viewed
-            .moves
-            .iter()
-            .cloned()
-            .chain(followed)
-            .collect::<Vec<_>>()
-    };
-    answers
-        .iter()
-        .flat_map(|answer| match answer {
-            Event::Moved {
-                from,
-                to,
-                result: Ok(()),
-            } => vec![(from.clone(), to.clone())],
-            Event::Committed {
-                result: Ok(seen), ..
-            }
-            | Event::Scanned(Ok(seen)) => viewed(seen),
-            Event::Opened(Ok(opened)) => viewed(&opened.viewed),
-            _ => Vec::new(),
-        })
-        .collect()
 }
 
 /// The next job, waiting for one while there is none, or `None` once the backend is
@@ -754,7 +724,7 @@ pub async fn copy_of(dir: &RelPath) -> Result<web_sys::Blob, String> {
     let folder = Folder {
         root,
         dirs: RefCell::default(),
-        resting: RefCell::default(),
+        resting: Default::default(),
     };
     Ok(copy_blob(&folder).await?.0)
 }
@@ -966,9 +936,8 @@ struct Folder {
     /// ⚠️ Safari and Firefox keep a handle on its folder wherever it moves, so the handles
     /// are let go around each read, since the worker may have moved a folder since.
     dirs: RefCell<HashMap<String, FileSystemDirectoryHandle>>,
-    /// The files left resting, each at the path it is at now, so a move takes their
-    /// snapshots again where they went.
-    resting: RefCell<Vec<(Weak<OnDisk>, LibPath)>>,
+    /// The files left resting, so a move takes their snapshots again where they went.
+    resting: exec::Resting,
 }
 
 impl Folder {
@@ -981,16 +950,8 @@ impl Folder {
     /// Follow the files left resting through `moves`, each a file or a folder from and
     /// to: each moved takes its snapshot again where it went.
     async fn follow(&self, moves: &[(LibPath, LibPath)]) {
-        let mut moved = Vec::new();
-        for (file, at) in self.resting.borrow_mut().iter_mut() {
-            let Some(to) = moves.iter().find_map(|(from, to)| at.moved(from, to)) else {
-                continue;
-            };
-            *at = to.clone();
-            moved.push((file.clone(), to));
-        }
-        for (file, at) in moved {
-            let (Some(file), Ok(handle)) = (file.upgrade(), self.file(at.as_str()).await) else {
+        for (file, at) in self.resting.follow(moves) {
+            let Ok(handle) = self.file(at.as_str()).await else {
                 continue;
             };
             if let Ok(snapshot) = snapshot(&handle).await {
@@ -1008,7 +969,7 @@ impl Folder {
         Ok(Folder {
             root,
             dirs: RefCell::default(),
-            resting: RefCell::default(),
+            resting: Default::default(),
         })
     }
 
@@ -1147,12 +1108,8 @@ impl Fs for Folder {
         let Some(file) = OnDisk::open(snapshot, known.and_then(|print| print.crc)).await? else {
             return Ok(None);
         };
-        let (file, at) = (Arc::new(file), LibPath::parse(path));
-        if let Some(at) = at {
-            let mut resting = self.resting.borrow_mut();
-            resting.retain(|(file, _)| file.strong_count() > 0);
-            resting.push((Arc::downgrade(&file), at));
-        }
+        let file = Arc::new(file);
+        self.resting.keep(&file, path);
         Ok(Some(file))
     }
 }

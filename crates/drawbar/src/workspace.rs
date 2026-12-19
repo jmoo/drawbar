@@ -5203,7 +5203,11 @@ mod tests {
         swapped.write_to(&mut other).unwrap();
         let other = other.into_inner();
         assert_eq!(other.len(), bytes.len(), "a same-length swap");
-        std::fs::write(dir.at("Marimba.nsmp"), &other).unwrap();
+        let path = dir.at("Marimba.nsmp");
+        let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, &other).unwrap();
+        let written = std::fs::File::options().write(true).open(&path);
+        written.and_then(|file| file.set_modified(time)).unwrap();
 
         let ctx = crate::testing::context();
         let crate::work::Answer::Answered(Ok(sums)) = file.verify(&ctx).wait() else {
