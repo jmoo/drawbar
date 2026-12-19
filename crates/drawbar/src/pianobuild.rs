@@ -164,7 +164,7 @@ impl Sheet {
         workspace.piano_build = Some(self);
     }
 
-    /// The sheet over `wavs`, its library named `name` cut to fit and saved in `dir`,
+    /// The sheet over `wavs`, its library named `name` and saved in `dir`,
     /// with the names of the WAVs `left_out` of it. The category, cleaning and decay
     /// start as the WAVs' settings, `stated` by each name, say where they agree.
     fn of(
@@ -177,7 +177,7 @@ impl Sheet {
         let named = (stated.iter()).map(|(name, settings)| (name.as_str(), settings));
         let kind = take_build::stated_kind(named).ok().flatten();
         let settings = || stated.iter().map(|(_, settings)| settings);
-        let name = npno::fitted_name(name.trim()).trim().to_string();
+        let name = name.trim().to_string();
         Sheet {
             dir,
             wavs,
@@ -195,8 +195,8 @@ impl Sheet {
     }
 
     /// Why the library cannot be built yet, in words for the user: no WAV is here or
-    /// marks a hit, the library it rebuilds cannot be built over now, or its name is one
-    /// the library's name field does not take.
+    /// marks a hit, the library it rebuilds cannot be built over now, or its name holds
+    /// nothing the library's name field takes.
     fn refusal(&self, workspace: &Workspace) -> Option<String> {
         if self.wavs.is_empty() {
             let why = match self.left_out.is_empty() {
@@ -208,22 +208,25 @@ impl Sheet {
         if let Some(why) = (self.rebuilds.as_ref()).and_then(|(id, _)| blocked(workspace, *id)) {
             return Some(why);
         }
-        let name = self.name.trim();
+        let name = self.library_name();
         if name.is_empty() {
-            return Some("Name the library".to_string());
+            return Some(match self.name.trim().chars().next() {
+                None => "Name the library".to_string(),
+                Some(refused) => format!(
+                    "A piano library's name field can't hold {}",
+                    shown_char(refused)
+                ),
+            });
         }
-        match npno::check_name(name) {
-            Ok(()) => encode::check_options(&Options::new(name), self.version)
-                .err()
-                .map(|e| e.to_string()),
-            Err(npno::NameRefusal::TooLong { bytes, most }) => Some(format!(
-                "The name is {bytes} bytes, but a piano library's name field holds {most}"
-            )),
-            Err(npno::NameRefusal::Refuses(refused)) => Some(format!(
-                "A piano library's name field can't hold {}",
-                shown_char(refused)
-            )),
-        }
+        encode::check_options(&Options::new(&name), self.version)
+            .err()
+            .map(|e| e.to_string())
+    }
+
+    /// The name the library is built under: the typed one without the characters its name
+    /// field cannot hold, cut to fit.
+    fn library_name(&self) -> String {
+        npno::fitted_name(self.name.trim()).trim().to_string()
     }
 
     fn rules(&self) -> Rules {
@@ -889,7 +892,7 @@ impl Building {
     /// The library the coded strokes make, under the sheet's rules.
     fn built(&mut self, sheet: &Sheet) -> Result<Built, String> {
         let coded = std::mem::take(&mut self.coded);
-        let options = Options::new(sheet.name.trim());
+        let options = Options::new(&sheet.library_name());
         let library = build_coded(&sheet.rules(), &options, coded).map_err(|e| e.to_string())?;
         let (strokes, roots) = (library.strokes().len(), library.roots().len());
         let mut file = std::io::Cursor::new(Vec::new());
@@ -1364,38 +1367,38 @@ mod tests {
             (wurlitzer.kind, wurlitzer.clean, wurlitzer.decays),
             (Kind::Wurlitzer, false, false)
         );
-        for folder in [
-            "an extremely long grand piano folder name",
-            "Flügel Grand #2",
-            "Ölberg",
-        ] {
-            let name = sheet(folder).name;
-            assert!(npno::check_name(&name).is_ok(), "{folder}: {name:?}");
-        }
-        assert_eq!(sheet("Flügel #2").name, "Flgel 2");
     }
 
-    /// The sheet refuses a name the library's name field cannot hold before building,
-    /// naming a character that draws as a space or nothing by its code.
+    /// The sheet takes a name as typed and builds the library under it cut to what the
+    /// name field holds, saved in a file of the name as typed. A name of nothing the field
+    /// holds is refused, naming a character that draws as a space or nothing by its code.
     #[test]
-    fn the_sheet_refuses_a_name_its_field_cannot_hold() {
+    fn the_sheet_takes_a_name_as_typed_and_fits_it_to_the_name_field() {
         let files = vec![("a.wav", marked(60, "060-b0-v00", &wav::Settings::default()))];
-        let (workspace, ids, dir) = library(files);
-        let mut sheet = Sheet::of(dir, "Ivy", ids, Vec::new(), stated(&workspace));
-        sheet.name = "x".repeat(30);
+        let (mut workspace, ids, dir) = library(files);
+        let mut sheet = Sheet::of(dir, "Flügel #2", ids, Vec::new(), stated(&workspace));
+        assert_eq!(sheet.name, "Flügel #2");
+        let typed = "Flügel Grand #2, the long one\u{a0}too, really";
+        sheet.name = typed.to_string();
         assert_eq!(sheet.refusal(&workspace), None);
-        sheet.name = "x".repeat(31);
+        let built = built(&sheet, &workspace).unwrap();
+        let library = drawbar_format::from_stream(&mut std::io::Cursor::new(&built.bytes));
+        let named = crate::document::piano::snapshot(&library.unwrap()).unwrap();
+        assert_eq!(named.unwrap().name, "Flgel Grand 2, the long onetoo");
+        let id = commit(&sheet, built, 0, &mut workspace, &mut Log::default()).unwrap();
+        let leaf = &workspace.get(id).unwrap().name;
+        assert_eq!(*leaf, names::portable(&format!("{typed}.npno")));
+
+        sheet.name = "  ".to_string();
         assert_eq!(
             sheet.refusal(&workspace).as_deref(),
-            Some("The name is 31 bytes, but a piano library's name field holds 30")
+            Some("Name the library")
         );
         for (refused, character) in [
-            ("Flügel", "“ü”"),
-            ("Grand #2", "“#”"),
-            ("Grand\u{a0}2", "U+00A0"),
-            ("Grand\t2", "U+0009"),
-            ("Grand\u{200b}", "U+200B"),
-            ("Grand\u{2068}", "U+2068"),
+            ("ü", "“ü”"),
+            ("##", "“#”"),
+            ("\u{200b}", "U+200B"),
+            ("\u{2068}ü", "U+2068"),
         ] {
             sheet.name = refused.to_string();
             assert_eq!(
