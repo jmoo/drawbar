@@ -1733,9 +1733,11 @@ fn in_bank(state: &DeviceState, class: ObjectClass, at: Location, banks: &[&str]
         .is_some_and(|name| banks.iter().any(|bank| name.eq_ignore_ascii_case(bank)))
 }
 
-/// The kind a piano library's file states, from its index or its decode.
+/// The kind a piano library's file states, from its index or its decode, or as a read of
+/// it found.
 fn piano_kind(entity: &LocalEntity) -> Option<PianoKind> {
-    let code = crate::document::piano::library_says(entity, |library| library.kind_code())?;
+    let code = crate::document::piano::library_says(entity, |library| library.kind_code())
+        .or_else(|| entity.remembered()?.piano_kind)?;
     PianoKind::from_code(code)
 }
 
