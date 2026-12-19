@@ -177,8 +177,9 @@ finished strokes.
    hit is to add one there. The left and right arrows step through the hits and
    on to the next WAV.
 7. **Don't decay long notes** at the top starts as the WAVs say. Change it to
-   hear the hits the other way with **Play hit** and **Loop wrap**. It holds
-   while the tab is open and is never written into the WAVs.
+   hear the hits the other way with **Play hit**; **Loop wrap** plays the loop
+   at one level either way. It holds while the tab is open and is never
+   written into the WAVs.
 8. Choose **Save all** to keep your fixes, then **Build piano library…** in
    the **Build** card. **Don't decay long notes** starts as the session's tab
    has it, and the other choices from what the WAVs say. They work as for a
