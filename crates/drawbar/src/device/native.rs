@@ -55,36 +55,40 @@ impl Link {
         let emit = Emit::new(self.events.clone(), self.ctx.clone());
         let scratch = self.scratch.clone();
 
-        self.worker = Some(std::thread::spawn(move || {
-            let mut device = match open() {
-                Ok((card, device)) => {
-                    emit.send(DeviceEvent::Connected(card));
-                    device
-                }
-                Err(fault) => {
-                    emit.send(DeviceEvent::ConnectFailed(fault));
-                    return;
-                }
-            };
-            let mut flow = drawbar_usb::block_on(worker::announce(&mut device, &emit));
-            // `recv` ends when the UI drops its sender, so a disconnect that races the
-            // thread still stops it.
-            if flow == Flow::Continue {
-                flow = Flow::Released;
-                while let Ok(cmd) = rx.recv() {
-                    flow = drawbar_usb::block_on(worker::run(&mut device, cmd, &scratch, &emit));
-                    if flow != Flow::Continue {
-                        break;
+        let worker = std::thread::Builder::new()
+            .name("device".to_string())
+            .spawn(move || {
+                let mut device = match open() {
+                    Ok((card, device)) => {
+                        emit.send(DeviceEvent::Connected(card));
+                        device
+                    }
+                    Err(fault) => {
+                        emit.send(DeviceEvent::ConnectFailed(fault));
+                        return;
+                    }
+                };
+                let mut flow = drawbar_usb::block_on(worker::announce(&mut device, &emit));
+                // `recv` ends when the UI drops its sender, so a disconnect that races the
+                // thread still stops it.
+                if flow == Flow::Continue {
+                    flow = Flow::Released;
+                    while let Ok(cmd) = rx.recv() {
+                        flow =
+                            drawbar_usb::block_on(worker::run(&mut device, cmd, &scratch, &emit));
+                        if flow != Flow::Continue {
+                            break;
+                        }
                     }
                 }
-            }
-            // Dropping the device drops its transport and releases the claimed interface,
-            // so Nord Sound Manager and drawbar-cli can claim it.
-            drop(device);
-            emit.send(DeviceEvent::Disconnected {
-                lost: flow == Flow::Lost,
+                // Dropping the device drops its transport and releases the claimed interface,
+                // so Nord Sound Manager and drawbar-cli can claim it.
+                drop(device);
+                emit.send(DeviceEvent::Disconnected {
+                    lost: flow == Flow::Lost,
+                });
             });
-        }));
+        self.worker = Some(worker.expect("failed to spawn thread"));
     }
 
     pub fn disconnect(&mut self) {

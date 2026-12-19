@@ -302,9 +302,13 @@ fn bundle_writes_back(bytes: &[u8]) -> Result<(), String> {
 /// rendering so that any new one still fails. Each entry repeats a fact
 /// documented on its component.
 fn known_unexplained(field: &str, value: &str) -> bool {
-    // Unexplained: Stage 4 factory programs store 10 in `KbZone4` fields, which
-    // the zone table does not name. See `KbZone4`.
-    field.ends_with(".kb_zones") && value == "unknown (10)"
+    // Stage 4 factory programs store 10 in `KbZone4` fields, which the zone table
+    // does not name. See `KbZone4`.
+    let zone = field.ends_with(".kb_zones") && value == "unknown (10)";
+    // Stage 4 factory programs store 0 and 9 in split points, the two ends of the
+    // table that no panel reading names. See `SplitNote4`.
+    let split = field.ends_with("_split_point") && matches!(value, "unknown (0)" | "unknown (9)");
+    zone || split
 }
 
 /// The trials for one tree, named `<label>/<path under root>`. The mutation

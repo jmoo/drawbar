@@ -35,11 +35,12 @@ const LONGEST: usize = 5_000;
 const CONTACT: usize = 200;
 
 /// The most entries of the activity log a report carries.
-const ENTRIES: usize = 200;
+pub(crate) const ENTRIES: usize = 200;
 
 /// The most of the activity log a report carries, newest kept, in characters. Held under
-/// the collector's limit for the field, `log` in `js/telemetry/src/check.js`.
-const LOG: usize = 60_000;
+/// the collector's limit for the field, `log` in `js/telemetry/src/check.js`, with a crash
+/// report ahead of it.
+pub(crate) const LOG: usize = 60_000;
 
 /// How long to wait before trying again once a send found no one, in seconds.
 const RETRY: f64 = 15.0;
@@ -103,6 +104,14 @@ struct Frozen {
     body: String,
 }
 
+/// A crash report as the sheet offers it. Its `log` names files, and goes only with the
+/// activity log; its `report` holds the panic's message, which can name a file too.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Crash {
+    pub report: String,
+    pub log: String,
+}
+
 /// What the reader pressed.
 enum Pressed {
     Send,
@@ -119,12 +128,15 @@ pub struct Report {
     with_faults: bool,
     with_build: bool,
     with_log: bool,
+    with_crash: bool,
     /// Whether the reader has changed an attachment, after which a change of kind leaves
     /// them as they are.
     handpicked: bool,
     /// What went wrong recently and what this build is, read when the sheet opens.
     faults: Vec<String>,
     build: String,
+    /// The crash report it offers, which goes ahead of the activity log.
+    crash: Option<Crash>,
     /// What Send took, which every retry sends again unchanged, so the report the
     /// collector keeps under [`Report::id`] is the one the reader sent. Thawed by a
     /// refusal, since nothing was kept.
@@ -153,9 +165,24 @@ impl Report {
             handpicked: false,
             faults: telemetry::recent(),
             build: build_lines(device, workspace, store),
+            crash: None,
+            with_crash: false,
             frozen: None,
             state: State::Drafting,
         }
+    }
+
+    /// This sheet, offering `crash` checked.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn with_crash(mut self, crash: Crash) -> Report {
+        self.crash = Some(crash);
+        self.with_crash = true;
+        self
+    }
+
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn carries_crash(&self) -> bool {
+        self.crash.is_some()
     }
 
     fn send(&mut self, ctx: &egui::Context, log: &Log) {
@@ -214,8 +241,20 @@ impl Report {
                 &attached(self.with_faults, &self.faults.join("\n")),
             ),
             ("build", &attached(self.with_build, &self.build)),
-            ("log", &attached(self.with_log, tail)),
+            ("log", &self.log(tail)),
         ])
+    }
+
+    /// The crash report and the activity log's `tail`, as far as each is attached.
+    fn log(&self, tail: &str) -> String {
+        let crash = self.crash.as_ref().filter(|_| self.with_crash);
+        let crash = crash.map(|crash| match self.with_log {
+            true => format!("{}\nlog:\n{}", crash.report, crash.log),
+            false => crash.report.clone(),
+        });
+        let tail = self.with_log.then(|| tail.to_string());
+        let parts: Vec<String> = [crash, tail].into_iter().flatten().collect();
+        parts.join("\n\n")
     }
 
     /// The body to send: the one already frozen, or this one, frozen now.
@@ -270,6 +309,7 @@ impl Report {
             self.attachments()
                 .into_iter()
                 .for_each(|on| *on = kind.attaches());
+            self.with_crash = kind.attaches() && self.crash.is_some();
         }
     }
 
@@ -360,6 +400,11 @@ impl Report {
                 )
                 .changed();
             self.handpicked |= picked;
+            if self.crash.is_some() {
+                self.handpicked |= ui
+                    .checkbox(&mut self.with_crash, "The crash report")
+                    .changed();
+            }
         });
         egui::CollapsingHeader::new("What will be sent")
             .id_salt("report-preview")
@@ -430,8 +475,9 @@ impl Report {
                 self.build
             ));
         }
-        if self.with_log {
-            out.push_str(&format!("\n{tail}"));
+        let log = self.log(&tail);
+        if !log.is_empty() {
+            out.push_str(&format!("\n{log}"));
         }
         out
     }
@@ -513,7 +559,7 @@ fn files(workspace: &Workspace, store: Option<&Store>) -> String {
 
 /// The last `most` characters of `text`, starting on a line of its own where one is
 /// in reach.
-fn newest(text: &str, most: usize) -> String {
+pub(crate) fn newest(text: &str, most: usize) -> String {
     let skip = text.chars().count().saturating_sub(most);
     if skip == 0 {
         return text.to_string();
@@ -543,7 +589,10 @@ fn spawn(future: impl std::future::Future<Output = ()> + 'static) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn spawn(future: impl std::future::Future<Output = ()> + Send + 'static) {
-    std::thread::spawn(move || drawbar_usb::block_on(future));
+    std::thread::Builder::new()
+        .name("report".to_string())
+        .spawn(move || drawbar_usb::block_on(future))
+        .expect("failed to spawn thread");
 }
 
 /// Draw the sheet if it is open, send it when asked, and close it when the reader is
@@ -652,6 +701,53 @@ mod tests {
         assert!(!preview.contains("after Send"), "{preview}");
     }
 
+    fn crashed(state: State) -> Report {
+        report(state).with_crash(Crash {
+            report: "location: a.rs:1:2\n".to_string(),
+            log: "opened Secret.nprog".to_string(),
+        })
+    }
+
+    #[test]
+    fn a_crash_report_and_its_log_go_as_far_as_each_is_attached() {
+        let log = Log::default();
+        for (with_crash, with_log, sent) in [
+            (
+                true,
+                true,
+                "location: a.rs:1:2\n\nlog:\nopened Secret.nprog\n\nconnected",
+            ),
+            (true, false, "location: a.rs:1:2\n"),
+            (false, true, "connected"),
+            (false, false, ""),
+        ] {
+            let mut report = crashed(State::Drafting);
+            (report.with_crash, report.with_log) = (with_crash, with_log);
+            let body = report.body(&electro(), "connected");
+            let quoted = telemetry::quoted(sent);
+            assert!(
+                body.contains(&format!("\"log\":{quoted}")),
+                "crash {with_crash}, log {with_log}: {body}"
+            );
+            let preview = report.preview(&log);
+            let shown = (preview.contains("a.rs:1:2"), preview.contains("Secret"));
+            assert_eq!(
+                shown,
+                (with_crash, with_crash && with_log),
+                "crash {with_crash}, log {with_log}: {preview}"
+            );
+        }
+    }
+
+    #[test]
+    fn feedback_leaves_out_the_crash_report() {
+        let mut report = crashed(State::Drafting);
+        report.turn(Kind::Feedback);
+        assert!(!report.body(&electro(), "").contains("a.rs:1:2"));
+        report.turn(Kind::Problem);
+        assert!(report.body(&electro(), "").contains("a.rs:1:2"));
+    }
+
     #[test]
     fn a_refusal_thaws_the_body_since_nothing_was_kept() {
         let mut report = report(sending(Some(Err(Undelivered::Refused(413)))));
@@ -700,6 +796,8 @@ mod tests {
             handpicked: false,
             faults: vec!["put: transport".to_string()],
             build: "Version: 0.10.0\n".to_string(),
+            crash: None,
+            with_crash: false,
             frozen: None,
             state,
         }

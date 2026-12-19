@@ -177,6 +177,7 @@ pub(crate) fn context() -> egui::Context {
     let ctx = egui::Context::default();
     ctx.set_fonts(crate::app::fonts());
     ctx.all_styles_mut(crate::app::metrics);
+    crate::app::passes(&ctx);
     ctx
 }
 
@@ -285,6 +286,17 @@ pub(crate) fn where_(said: &[Word], text: &str) -> egui::Rect {
         .find(|word| word.text == text)
         .unwrap_or_else(|| panic!("{text} was never painted: {said:?}"))
         .rect
+}
+
+/// Whether the last frame `ctx` ran left a tooltip open.
+pub(crate) fn tooltip_open(ctx: &egui::Context) -> bool {
+    ctx.memory(|memory| {
+        memory
+            .areas()
+            .visible_layer_ids()
+            .iter()
+            .any(|layer| layer.order == egui::Order::Tooltip)
+    })
 }
 
 /// Every rectangle a frame painted, in paint order.

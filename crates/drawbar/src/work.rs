@@ -111,21 +111,24 @@ pub fn run<T: Send + 'static>(
     let progress = Progress::default();
     let reported = progress.clone();
     let ctx = ctx.clone();
-    std::thread::spawn(move || {
-        let worked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&reported)));
-        match worked {
-            Ok(answer) => {
-                let _ = tx.send(answer);
+    let started = std::thread::Builder::new()
+        .name("work".to_string())
+        .spawn(move || {
+            let worked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&reported)));
+            match worked {
+                Ok(answer) => {
+                    let _ = tx.send(answer);
+                }
+                Err(panic) => {
+                    let why = (panic.downcast_ref::<&str>().map(|why| why.to_string()))
+                        .or_else(|| panic.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "it panicked".to_string());
+                    reported.say(format!("{STOPPED} stopped: {why}"));
+                }
             }
-            Err(panic) => {
-                let why = (panic.downcast_ref::<&str>().map(|why| why.to_string()))
-                    .or_else(|| panic.downcast_ref::<String>().cloned())
-                    .unwrap_or_else(|| "it panicked".to_string());
-                reported.say(format!("{STOPPED} stopped: {why}"));
-            }
-        }
-        ctx.request_repaint();
-    });
+            ctx.request_repaint();
+        });
+    started.expect("failed to spawn thread");
     Job { rx, progress }
 }
 

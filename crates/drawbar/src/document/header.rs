@@ -111,6 +111,11 @@ pub enum Stage {
     Narrow,
 }
 
+/// The passes one frame may take, so that a header settles in the frame its left group
+/// changes: the first pass, one to start again from [`Stage::Full`], and one for each
+/// stage it then steps down.
+pub(crate) const PASSES: std::num::NonZeroUsize = std::num::NonZeroUsize::new(5).unwrap();
+
 /// The least widths of [`Stage::Full`], [`Stage::Quiet`] and [`Stage::Faces`].
 const BREAKPOINTS: [f32; 3] = [1000.0, 860.0, 720.0];
 
@@ -331,6 +336,8 @@ pub(super) fn ui(
     let visuals = ui.visuals().clone();
     let mut act = Clicked::default();
 
+    let mut restage = false;
+    let mut held = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()));
     let drawn = egui::Frame::new()
         .fill(visuals.window_fill)
         .inner_margin(egui::Margin {
@@ -342,7 +349,7 @@ pub(super) fn ui(
                 false => 8,
             },
         })
-        .show(ui, |ui| {
+        .show(&mut held, |ui| {
             ui.spacing_mut().item_spacing.x = GAP;
             ui.spacing_mut().interact_size.y = CONTROL;
             let mut shows = 0;
@@ -352,10 +359,14 @@ pub(super) fn ui(
                 |rhs, act| right(rhs, entity, facts, stage, act),
                 |lhs, act| shows = left(lhs, entity, facts, boxes, sets, act),
             );
-            let restage = learned.frame(shows, stage, width, wrapped);
+            restage = learned.frame(shows, stage, width, wrapped);
             ui.data_mut(|data| data.insert_temp(key, learned));
             if restage {
                 ui.ctx().request_discard("header restaged");
+            }
+            // A frame out of passes shows this one, and the next goes on from it.
+            if restage && !ui.ctx().will_discard() {
+                ui.ctx().request_repaint();
             }
             // A take's Detect and its limit: a row of their own at the left, so the
             // top row keeps its name, size and state on one line.
@@ -378,8 +389,19 @@ pub(super) fn ui(
             }
         });
 
+    // ⚠️ A pass about to be drawn again takes the height the header last settled at. A
+    // taller one would move the page under a held pointer, and a control that reads the
+    // pointer's place would write a value nobody dragged to.
+    let mut rect = drawn.response.rect;
+    let settled = ui.id().with(("settled height", entity.id));
+    match (restage, ui.data(|data| data.get_temp::<f32>(settled))) {
+        (true, Some(height)) => rect.set_height(height),
+        (true, None) => {}
+        (false, _) => ui.data_mut(|data| data.insert_temp(settled, rect.height())),
+    }
+    ui.advance_cursor_after_rect(rect);
+
     let hairline = egui::Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color);
-    let rect = drawn.response.rect;
     ui.painter()
         .hline(ui.max_rect().x_range(), rect.bottom() - 0.5, hairline);
     act
@@ -688,7 +710,7 @@ fn loud(
         Tone::Blocked => (warn(&visuals), warn(&visuals), visuals.text_color()),
         Tone::Idle => (visuals.widgets.noninteractive.bg_stroke.color, quiet, quiet),
     };
-    let clicked = pill(
+    let drawn = pill(
         ui,
         Pill {
             glyph: Some((loud.glyph, LOUD, mark)),
@@ -701,9 +723,11 @@ fn loud(
             height: CONTROL,
             live: loud.tone == Tone::Ready,
         },
-    )
-    .on_hover_text(&loud.hint)
-    .clicked();
+    );
+    let clicked = drawn.clicked();
+    if !loud.hint.is_empty() {
+        drawn.on_hover_text(&loud.hint);
+    }
     match (clicked, loud.click) {
         (true, Click::Pick) => act.pick = true,
         (true, Click::Save) => act.save = true,
@@ -1335,7 +1359,7 @@ fn state(entity: &LocalEntity, facts: &Facts<'_>) -> Option<StateLine> {
 
 /// The one loud action: Save while it is edited, else a send to a slot the user picks
 /// for a document with no link, a load of a slot that holds it, or Sync where the two
-/// differ.
+/// differ. A document whose class is not loaded live, with nothing to sync, has none.
 ///
 /// A project's is its build, which [`project::loud`] gives.
 ///
@@ -1406,6 +1430,7 @@ pub(crate) fn action(entity: &LocalEntity, device: &DeviceState) -> Option<Loud>
                 )
             })
         }
+        (Standing::Same | Standing::Unread, _) if !class.loads_live() => None,
         (Standing::Same | Standing::Unread, _) => Some(idle(format!(
             "{} has not been found on the keyboard yet",
             folder(class)
@@ -1980,6 +2005,125 @@ mod tests {
         let held = action(workspace.get(id).unwrap(), &device.state).unwrap();
         assert_eq!(held.tone, Tone::Ready, "{}", held.hint);
         assert_eq!(held.click, Click::Sync);
+    }
+
+    /// A Settings file linked to its slot, listed as an Electro 5 lists it: no checksum,
+    /// the body's length.
+    fn linked_settings() -> (Workspace, crate::device::Device, u64) {
+        let (mut workspace, mut log) = workspace();
+        let class = ObjectClass::Settings;
+        let id = workspace.ingest(
+            "Settings.ne5s".into(),
+            Origin::Fresh,
+            Fresh::Settings.bytes().unwrap(),
+            &mut log,
+        );
+        let print = workspace.get(id).unwrap().saved_print().unwrap();
+        let mut device = crate::device::Device::new(egui::Context::default());
+        device.pretend_lengths(class, 1, &[Some(("Settings", print.len))]);
+        let at = Location { bank: 0, slot: 0 };
+        link_at(&mut workspace, &device.state, id, class, (at, ""), print);
+        (workspace, device, id)
+    }
+
+    #[test]
+    fn settings_in_sync_is_not_offered_load_on_instrument() {
+        let (workspace, device, id) = linked_settings();
+        let entity = workspace.get(id).unwrap();
+        let linked = crate::device::standing_of(&device.state, entity).unwrap();
+        assert_eq!(linked.standing, Standing::Same);
+        assert!(action(entity, &device.state).is_none(), "no loud action");
+        assert_eq!(loads(entity, &device.state), None, "no quiet pill");
+    }
+
+    #[test]
+    fn settings_not_read_yet_is_offered_nothing_and_not_told_the_keyboard_lacks_it() {
+        let (mut workspace, device, read) = linked_settings();
+        let print = workspace.get(read).unwrap().saved_print().unwrap();
+        let listed = crate::workspace::Saved {
+            id: 9,
+            name: "Listed.ne5s".into(),
+            path: Some(crate::store::LibPath::root().join("Listed.ne5s")),
+            origin: Origin::Fresh,
+            content: crate::workspace::Content::unread(u64::from(print.len)),
+            unsaved: None,
+        };
+        workspace.restore(vec![listed], None, &mut Log::default());
+        let at = Location { bank: 0, slot: 0 };
+        link_at(
+            &mut workspace,
+            &device.state,
+            9,
+            ObjectClass::Settings,
+            (at, ""),
+            print,
+        );
+
+        let entity = workspace.get(9).unwrap();
+        let linked = crate::device::standing_of(&device.state, entity).unwrap();
+        assert_eq!(linked.standing, Standing::Unread);
+        assert_eq!(action(entity, &device.state).map(|loud| loud.hint), None);
+        assert_eq!(loads(entity, &device.state), None);
+    }
+
+    /// The loud action of `id`, labeled `label`, hovered, and what the next frame painted:
+    /// its words, and whether a tooltip was open.
+    fn hovered_loud(
+        workspace: &Workspace,
+        device: &DeviceState,
+        id: u64,
+        label: &str,
+    ) -> (Vec<String>, bool) {
+        let ctx = testing::context();
+        ctx.style_mut(|style| style.interaction.tooltip_delay = 0.0);
+        let queue = Queue::default();
+        let facts = facts(device, &queue);
+        let entity = workspace.get(id).unwrap();
+        let frame = |events: Vec<egui::Event>, time: f64| {
+            let input = egui::RawInput {
+                time: Some(time),
+                ..testing::screen(egui::vec2(600.0, 200.0), events)
+            };
+            testing::run(&ctx, input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    loud(ui, entity, &facts, Stage::Full, &mut Clicked::default());
+                });
+            })
+        };
+        let at = testing::where_(&testing::painted(&frame(Vec::new(), 0.0)), label).center();
+        frame(vec![egui::Event::PointerMoved(at)], 1.0);
+        let output = frame(Vec::new(), 2.0);
+        (testing::words(&output), testing::tooltip_open(&ctx))
+    }
+
+    #[test]
+    fn hovering_save_or_sync_shows_no_tooltip() {
+        let (mut workspace, mut log) = workspace();
+        let class = ObjectClass::SetList;
+        let bytes = Fresh::SetList.bytes().unwrap();
+        let id = workspace.ingest("Blue Room.ne5t".into(), Origin::Fresh, bytes, &mut log);
+        let mut device = crate::device::Device::new(egui::Context::default());
+        let print = workspace.get(id).unwrap().saved_print().unwrap();
+        let earlier = older(&workspace, id);
+        let at = Location { bank: 6, slot: 3 };
+        let holds = |crc| [None, None, None, Some(("Blue Room", crc))];
+        device.pretend_bodies(class, 7, &holds(print.crc));
+        link_at(&mut workspace, &device.state, id, class, (at, ""), earlier);
+
+        let (said, tooltip) = hovered_loud(&workspace, &device.state, id, LOAD_ON_INSTRUMENT);
+        let hint = "plays Set lists 7:4 on the keyboard";
+        assert!(said.iter().any(|word| word == hint), "{said:?}");
+        assert!(tooltip, "an action with a hint shows it");
+
+        device.pretend_bodies(class, 7, &holds(earlier.crc));
+        let (said, tooltip) = hovered_loud(&workspace, &device.state, id, SYNC);
+        assert!(!tooltip, "Sync… has no hint, so no tooltip opens: {said:?}");
+
+        let mut edited = workspace.get(id).unwrap().bytes.to_vec();
+        *edited.last_mut().expect("a byte to move") ^= 0xff;
+        workspace.replace_bytes(id, edited, crate::workspace::Cause::User, &mut log);
+        let (said, tooltip) = hovered_loud(&workspace, &device.state, id, "Save");
+        assert!(!tooltip, "Save has no hint, so no tooltip opens: {said:?}");
     }
 
     #[test]

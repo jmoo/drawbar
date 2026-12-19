@@ -118,6 +118,7 @@ const COLUMN_MIN: f32 = 280.0;
 const GLYPH: f32 = 12.0;
 const NAME: f32 = 11.0;
 const NOTE: f32 = 10.0;
+const GAP: f32 = 7.0;
 
 /// The capability table under its heading: `live · read · absent` at the right, the
 /// absent ones named in the note, the rows in as many columns as the width allows.
@@ -190,13 +191,13 @@ fn capability(ui: &mut egui::Ui, cell: egui::Rect, row: &Row) {
         _ => visuals.weak_text_color(),
     };
     let name = painter.layout_no_wrap(row.name.to_string(), egui::FontId::proportional(NAME), ink);
-    let left = glyph.right() + 7.0;
+    let left = glyph.right() + GAP;
     painter.galley(
         egui::pos2(left, cell.center().y - name.size().y / 2.0),
         name.clone(),
         ink,
     );
-    let after = left + name.size().x + 7.0;
+    let after = left + name.size().x + GAP;
     let detail = match row.note.is_empty() {
         true => row.state.word(),
         false => row.note,
@@ -253,7 +254,8 @@ pub fn facts(ui: &mut egui::Ui, rows: &[Fact]) {
     }
 }
 
-/// One row of the three-column record: a key, a mono value, and a note.
+/// One row of the three-column record: a key, a mono value, and a note. A value with no
+/// note runs on through the note's column.
 fn three(ui: &mut egui::Ui, key: (&str, bool), value: &str, note: &str) {
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), ROW_H),
@@ -269,6 +271,10 @@ fn three(ui: &mut egui::Ui, key: (&str, bool), value: &str, note: &str) {
     let inner = rect.shrink2(egui::vec2(PAD, 0.0));
     let track = inner.width() / 3.8;
     let (text, mono) = key;
+    let value_end = match note.is_empty() {
+        true => inner.right(),
+        false => inner.left() + track * 2.0 - GAP,
+    };
     let cells = [
         (
             text,
@@ -277,27 +283,27 @@ fn three(ui: &mut egui::Ui, key: (&str, bool), value: &str, note: &str) {
                 false => egui::FontId::proportional(NAME),
             },
             visuals.weak_text_color(),
-            inner.left(),
+            inner.left()..inner.left() + track - GAP,
         ),
         (
             value,
             egui::FontId::monospace(NAME),
             visuals.text_color(),
-            inner.left() + track,
+            inner.left() + track..value_end,
         ),
         (
             note,
             egui::FontId::proportional(NOTE),
             app::caption(&visuals),
-            inner.left() + track * 2.0,
+            inner.left() + track * 2.0..inner.right(),
         ),
     ];
-    for (text, font, ink, left) in cells {
+    for (text, font, ink, span) in cells {
         cut(
             painter,
-            left,
+            span.start,
             rect.center().y,
-            inner.right() - left,
+            span.end - span.start,
             text,
             egui::TextFormat::simple(font, ink),
         );
@@ -341,5 +347,78 @@ mod tests {
             "an empty note reads as the state's word"
         );
         assert!(painted.contains(&"baked".to_string()));
+    }
+
+    /// The words `rows` paint on a narrow page, and the rect the rows are laid out in.
+    fn drawn(rows: &[Fact]) -> (Vec<testing::Word>, egui::Rect) {
+        let mut page = egui::Rect::NOTHING;
+        let output = testing::run(
+            &context(),
+            testing::screen(egui::vec2(400.0, 200.0), Vec::new()),
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    page = ui.max_rect();
+                    facts(ui, rows);
+                });
+            },
+        );
+        (testing::painted(&output), page)
+    }
+
+    #[test]
+    fn a_long_key_and_value_are_cut_before_the_next_column() {
+        let key = "a key far wider than its column on a narrow page";
+        let value = "a value far wider than its column on a narrow page";
+        let note = "a note far wider than its column on a narrow page";
+        let (said, page) = drawn(&[Fact {
+            key,
+            value: value.to_string(),
+            note,
+        }]);
+        let [key, value, note] = [key, value, note].map(|text| testing::where_(&said, text));
+        assert!(
+            key.right() < value.left(),
+            "the key at {key:?} runs into the value at {value:?}"
+        );
+        assert!(
+            value.right() < note.left(),
+            "the value at {value:?} runs into the note at {note:?}"
+        );
+        assert!(
+            note.right() <= page.right() - PAD,
+            "the note at {note:?} runs past the row's end at {}",
+            page.right() - PAD
+        );
+    }
+
+    #[test]
+    fn a_value_with_no_note_runs_to_the_end_of_the_row() {
+        let noted = "a value with a note, far wider than its column";
+        let alone = "a value with no note, far wider than its column";
+        let note = "the note";
+        let (said, page) = drawn(&[
+            Fact {
+                key: "Noted",
+                value: noted.to_string(),
+                note,
+            },
+            Fact {
+                key: "Alone",
+                value: alone.to_string(),
+                note: "",
+            },
+        ]);
+        let note = testing::where_(&said, note);
+        let alone = testing::where_(&said, alone);
+        assert!(
+            alone.right() > note.left(),
+            "the noteless value at {alone:?} stops before the note's column at {}",
+            note.left()
+        );
+        assert!(
+            alone.right() <= page.right() - PAD,
+            "the noteless value at {alone:?} runs past the row's end at {}",
+            page.right() - PAD
+        );
     }
 }
