@@ -205,7 +205,10 @@ impl Backend {
         let (tx, commands) = channel::<Cmd>();
         let (answers, rx) = channel();
         let unrun = Arc::new(AtomicUsize::new(0));
-        let disk = Disk { root: root.clone() };
+        let disk = Disk {
+            root: root.clone(),
+            resting: Default::default(),
+        };
         let (folder, kept) = (root.clone(), local.clone());
         let ctx = ctx.clone();
         let ran = unrun.clone();
@@ -285,6 +288,7 @@ impl Backend {
                         if let Some(refusing) = unread.take() {
                             landed = refusing.answers("its answers were made to be lost", false);
                         }
+                        disk.follow(&exec::moved(&landed));
                         for event in landed.drain(..) {
                             let _ = answers.send(exec::rest_landed(&disk, event).await);
                             ctx.request_repaint();
@@ -578,6 +582,8 @@ impl toshokan::asynch::Fs for Blocking {
 /// A library's files on this machine's disk.
 struct Disk {
     root: PathBuf,
+    /// The files left resting, so a move reads each where it went.
+    resting: exec::Resting,
 }
 
 /// Where the library path `path` is on disk under `root`. A folder on the way to it that
@@ -621,6 +627,16 @@ pub(super) fn locate(root: &Path, path: &str) -> io::Result<PathBuf> {
 impl Disk {
     fn locate(&self, path: &str) -> io::Result<PathBuf> {
         locate(&self.root, path)
+    }
+
+    /// Follow the files left resting through `moves`, each a file or a folder from and
+    /// to: each moved is read where it went from now on.
+    fn follow(&self, moves: &[(LibPath, LibPath)]) {
+        for (file, at) in self.resting.follow(moves) {
+            if let Ok(path) = self.locate(at.as_str()) {
+                file.moved_to(path);
+            }
+        }
     }
 }
 
@@ -691,8 +707,13 @@ impl Fs for Disk {
         path: &str,
         known: Option<Fingerprint>,
     ) -> io::Result<Option<Arc<OnDisk>>> {
-        let file = File::open(self.locate(path)?)?;
-        Ok(OnDisk::open(file, known.and_then(|print| print.crc))?.map(Arc::new))
+        let Some(file) = OnDisk::open(self.locate(path)?, known.and_then(|print| print.crc))?
+        else {
+            return Ok(None);
+        };
+        let file = Arc::new(file);
+        self.resting.keep(&file, path);
+        Ok(Some(file))
     }
 
     async fn identity(&self, path: &LibPath) -> io::Result<Option<toshokan::Identity>> {
@@ -713,6 +734,7 @@ mod tests {
     fn disk(root: &Temp) -> Disk {
         Disk {
             root: root.0.clone(),
+            resting: Default::default(),
         }
     }
 

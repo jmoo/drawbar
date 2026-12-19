@@ -1,9 +1,11 @@
-//! The desktop's files, read by position through a handle held open.
+//! The desktop's files, read by position through a handle opened for each read.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::ops::Range;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use eframe::egui;
 
@@ -11,8 +13,9 @@ use super::{crc_of, seek, Index, OnDisk, CHUNK};
 use crate::work::{self, Job, Progress};
 
 /// Raise the soft limit on open files as far as the system lets this process, since each
-/// piano or sample instrument left in its file holds one open, and macOS starts a process
-/// at 256. Where the system refuses, the limit stays as it was.
+/// read of a piano or sample instrument left in its file opens it, many may be read at
+/// once, and macOS starts a process at 256. Where the system refuses, the limit stays as
+/// it was.
 #[cfg(unix)]
 pub fn raise_open_files() {
     use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
@@ -35,35 +38,73 @@ pub fn raise_open_files() {
     let _ = setrlimit(Resource::Nofile, raised);
 }
 
-/// The file, held open.
+/// The file, opened for each read at the path it is at now, so that nothing holds it open
+/// between reads and the folder it is in can be moved: Windows refuses to rename a
+/// folder while a file in it is open.
 #[derive(Debug)]
 pub(super) struct Source {
-    file: File,
+    path: Mutex<PathBuf>,
     len: u64,
+    /// The file's modification time when it was indexed, where the system keeps one.
+    modified: Option<SystemTime>,
 }
 
 impl OnDisk {
-    /// Index `file` when it is a piano or sample instrument. `None` for any other file,
-    /// and for one whose index does not read, which is then read whole so that its decode
-    /// says why.
+    /// Index the file at `path` when it is a piano or sample instrument. `None` for any
+    /// other file, and for one whose index does not read, which is then read whole so
+    /// that its decode says why.
     ///
     /// `crc` is the file's CRC-32 where it is already known; otherwise [`OnDisk::crc_now`]
     /// takes it when it is first asked for.
-    pub fn open(file: File, crc: Option<u32>) -> io::Result<Option<OnDisk>> {
-        let len = file.metadata()?.len();
-        let Some(index) = Index::read(&mut At::new(&file, len), len)? else {
+    pub fn open(path: PathBuf, crc: Option<u32>) -> io::Result<Option<OnDisk>> {
+        let meta = fs::metadata(&path)?;
+        let source = Source {
+            path: Mutex::new(path),
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        };
+        let len = source.len;
+        let Some(index) = Index::read(&mut source.at(), len)? else {
             return Ok(None);
         };
-        Ok(Some(OnDisk::indexed(Source { file, len }, len, crc, index)))
+        Ok(Some(OnDisk::indexed(source, len, crc, index)))
     }
 
-    /// A buffered reader over the whole file, which never moves the handle's own cursor.
+    /// A buffered reader over the whole file, which opens it at its first read.
     pub fn reader(&self) -> BufReader<At<'_>> {
         self.source.reader()
+    }
+
+    /// Read the file at `path` from now on: where the library moved it.
+    pub fn moved_to(&self, path: PathBuf) {
+        *self.source.path.lock().expect("unpoisoned") = path;
     }
 }
 
 impl Source {
+    /// The file, open, where it is still the one indexed: of the same length and
+    /// modification time. Any other fails as [`crate::rewrite::changed`].
+    ///
+    /// ⚠️ A file written in place that keeps both reads as whatever it holds now.
+    fn open(&self) -> io::Result<File> {
+        let file = File::open(&*self.path.lock().expect("unpoisoned"))?;
+        let meta = file.metadata()?;
+        if meta.len() != self.len || meta.modified().ok() != self.modified {
+            return Err(crate::rewrite::changed(
+                "the file changed on disk since it was read".into(),
+            ));
+        }
+        Ok(file)
+    }
+
+    fn at(&self) -> At<'_> {
+        At {
+            source: self,
+            file: None,
+            pos: 0,
+        }
+    }
+
     pub(super) fn read(&self, _serial: u64, range: Range<u64>) -> io::Result<Vec<u8>> {
         let want = usize::try_from(range.end - range.start)
             .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
@@ -87,7 +128,7 @@ impl Source {
     }
 
     fn fill(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
-        let mut at = At::new(&self.file, self.len);
+        let mut at = self.at();
         at.seek(SeekFrom::Start(offset))?;
         at.read_exact(buf)
     }
@@ -101,7 +142,7 @@ impl Source {
     }
 
     fn reader(&self) -> BufReader<At<'_>> {
-        BufReader::with_capacity(CHUNK, At::new(&self.file, self.len))
+        BufReader::with_capacity(CHUNK, self.at())
     }
 
     pub(super) fn pass<S: Send + 'static, T: Send + 'static>(
@@ -133,27 +174,26 @@ impl Source {
     }
 }
 
-/// A file read by position, so readers on several threads share one handle.
+/// A file read by position through a handle of its own, opened at its first read and
+/// closed when this is dropped.
 pub struct At<'a> {
-    file: &'a File,
+    source: &'a Source,
+    file: Option<File>,
     pos: u64,
-    len: u64,
-}
-
-impl<'a> At<'a> {
-    fn new(file: &'a File, len: u64) -> At<'a> {
-        At { file, pos: 0, len }
-    }
 }
 
 impl Read for At<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let left = self.len.saturating_sub(self.pos);
+        let left = self.source.len.saturating_sub(self.pos);
         let want = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
         if want == 0 {
             return Ok(0);
         }
-        let n = read_at(self.file, &mut buf[..want], self.pos)?;
+        let file = match &mut self.file {
+            Some(file) => file,
+            opened => opened.insert(self.source.open()?),
+        };
+        let n = read_at(file, &mut buf[..want], self.pos)?;
         self.pos += n as u64;
         Ok(n)
     }
@@ -161,7 +201,7 @@ impl Read for At<'_> {
 
 impl Seek for At<'_> {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
-        self.pos = seek(self.pos, self.len, to)?;
+        self.pos = seek(self.pos, self.source.len, to)?;
         Ok(self.pos)
     }
 }

@@ -4194,6 +4194,49 @@ impl Session {
     }
 }
 
+/// A folder holding a piano library resting in its file moves into another folder and is
+/// renamed there, and the library reads where it went. Windows refuses to move or rename
+/// a folder while a file in it is open.
+#[test]
+fn a_folder_holding_a_resting_piano_moves_and_renames() {
+    let root = Temp::new();
+    let bytes = crate::testing::piano(1);
+    fs::create_dir_all(root.at("Brass")).unwrap();
+    fs::create_dir_all(root.at("Poor")).unwrap();
+    fs::write(root.at("Brass/Grand.npno"), &bytes).unwrap();
+    let mut session = Session::listed(&root);
+    session.ask_all();
+    let id = session.only();
+    let rests = |session: &Session| session.bench.workspace.get(id).unwrap().rests().cloned();
+    assert!(rests(&session).is_some(), "the piano rests in its file");
+    let folder = |session: &Session, at: &str| {
+        let at = LibPath::parse(at).unwrap();
+        let id = session.bench.browser.folders.id_of(&at);
+        id.unwrap_or_else(|| panic!("{at} is listed"))
+    };
+
+    let brass = folder(&session, "Brass");
+    let Bench {
+        workspace, browser, ..
+    } = &mut session.bench;
+    let moved = LibPath::parse("Poor/Brass").unwrap();
+    browser.folders.relocate(brass, moved, workspace);
+    session.sync();
+    assert_eq!(root.names("Poor/Brass"), ["Grand.npno"], "moved");
+    let brass = folder(&session, "Poor/Brass");
+    session.rename_folder(brass, "Horns");
+    session.sync();
+
+    assert_eq!(session.said("did not change as asked"), 0);
+    assert_eq!(root.names("Poor"), ["Horns"], "renamed");
+    let file = rests(&session).expect("it still rests in its file");
+    let len = bytes.len() as u64;
+    assert!(
+        file.read(0..len).unwrap() == bytes,
+        "it reads where it went"
+    );
+}
+
 /// An edit of a sample instrument resting in its file is saved by copying the file
 /// through with the edited sections in place: the file then holds what a whole decode,
 /// the same edit and a whole write make, and the asset rests in it, holding nothing

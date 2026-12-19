@@ -2103,8 +2103,9 @@ mod tests {
         let (from, edit) = workspace.send_edit(id).expect("the store takes it");
         let (out, _) = testing::streamed(&edit.pieces(&from).unwrap(), &bytes);
         std::fs::write(dir.at("Saved.nsmp"), out.unwrap()).unwrap();
-        let saved = std::fs::File::open(dir.at("Saved.nsmp")).unwrap();
-        let saved = crate::ondisk::OnDisk::open(saved, None).unwrap().unwrap();
+        let saved = crate::ondisk::OnDisk::open(dir.at("Saved.nsmp"), None)
+            .unwrap()
+            .unwrap();
         workspace.edit_saved(id, std::sync::Arc::new(saved));
         let ran = document.settle(&ctx, Vec::new(), workspace, &[], log);
         assert_eq!(ran, [Act::SaveDoc(id)]);
@@ -5022,8 +5023,9 @@ mod tests {
         let (from, edit) = workspace.send_edit(id).expect("the store takes it");
         let (out, _) = testing::streamed(&edit.pieces(&from).unwrap(), &bytes);
         std::fs::write(dir.at("Saved.npno"), out.unwrap()).unwrap();
-        let saved = std::fs::File::open(dir.at("Saved.npno")).unwrap();
-        let saved = crate::ondisk::OnDisk::open(saved, None).unwrap().unwrap();
+        let saved = crate::ondisk::OnDisk::open(dir.at("Saved.npno"), None)
+            .unwrap()
+            .unwrap();
         workspace.edit_saved(id, std::sync::Arc::new(saved));
         let ran = document.settle(&ctx, Vec::new(), workspace, &[], log);
         assert_eq!(ran, [Act::SaveDoc(id)]);
@@ -5774,8 +5776,9 @@ mod tests {
             sample::apply(&sample_bytes(), &[("name".into(), "Vibes".into())]).unwrap(),
         )
         .unwrap();
-        let file = std::fs::File::open(dir.at("Saved.nsmp")).unwrap();
-        let file = crate::ondisk::OnDisk::open(file, None).unwrap().unwrap();
+        let file = crate::ondisk::OnDisk::open(dir.at("Saved.nsmp"), None)
+            .unwrap()
+            .unwrap();
         open.workspace.edit_saved(id, std::sync::Arc::new(file));
         assert_eq!(open.settled(Vec::new()), [export()], "what waited runs");
         assert!(!open.document.awaits_save(id, &open.workspace));
@@ -5978,9 +5981,8 @@ mod tests {
 
         let mut open = Open::empty();
         std::fs::write(dir.at("Checked.nsmp"), sample_bytes()).unwrap();
-        let checked = std::fs::File::open(dir.at("Checked.nsmp")).unwrap();
         let crc = drawbar_format::crc::crc32(&sample_bytes());
-        let checked = crate::ondisk::OnDisk::open(checked, Some(crc))
+        let checked = crate::ondisk::OnDisk::open(dir.at("Checked.nsmp"), Some(crc))
             .unwrap()
             .unwrap();
         open.id = testing::rest(&mut open.workspace, "Checked.nsmp", checked.into());

@@ -1,8 +1,9 @@
 //! Reading a library's files for [`super::Cmd::Read`], the same way whichever backend
 //! holds them. Every change to the files is an [`super::Intent`], which toshokan writes.
 
+use std::cell::RefCell;
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use super::{Event, Failure, Fingerprint, Found, LibPath, Stat};
 use crate::ondisk::OnDisk;
@@ -121,6 +122,67 @@ async fn rested(fs: &impl Fs, found: Result<Found, Failure>) -> Result<Found, Fa
         found.identity = fs.identity(&found.path).await.map_err(io)?;
     }
     Ok(found)
+}
+
+/// The files a backend left resting, each at the path it is at now, so that a move
+/// takes each where it went.
+#[derive(Default)]
+pub struct Resting(RefCell<Vec<(Weak<OnDisk>, LibPath)>>);
+
+impl Resting {
+    /// Follow `file`, left resting at `path`.
+    pub fn keep(&self, file: &Arc<OnDisk>, path: &str) {
+        let Some(at) = LibPath::parse(path) else {
+            return;
+        };
+        let mut resting = self.0.borrow_mut();
+        resting.retain(|(file, _)| file.strong_count() > 0);
+        resting.push((Arc::downgrade(file), at));
+    }
+
+    /// Follow the files left resting through `moves`, each a file or a folder from and
+    /// to: each moved, with where it went.
+    pub fn follow(&self, moves: &[(LibPath, LibPath)]) -> Vec<(Arc<OnDisk>, LibPath)> {
+        let mut moved = Vec::new();
+        for (file, at) in self.0.borrow_mut().iter_mut() {
+            let Some(to) = moves.iter().find_map(|(from, to)| at.moved(from, to)) else {
+                continue;
+            };
+            *at = to.clone();
+            moved.extend(file.upgrade().map(|file| (file, to)));
+        }
+        moved
+    }
+}
+
+/// Every file and folder `answers` say moved, from and to, in order.
+pub fn moved(answers: &[Event]) -> Vec<(LibPath, LibPath)> {
+    let viewed = |viewed: &super::Viewed| {
+        let followed = viewed.followed.iter().flatten();
+        let followed = followed.filter_map(|(from, to)| Some((from.clone()?, to.clone()?)));
+        viewed
+            .moves
+            .iter()
+            .cloned()
+            .chain(followed)
+            .collect::<Vec<_>>()
+    };
+    answers
+        .iter()
+        .flat_map(|answer| match answer {
+            Event::Moved {
+                from,
+                to,
+                result: Ok(()),
+            } => vec![(from.clone(), to.clone())],
+            Event::Committed {
+                result: Ok(seen), ..
+            }
+            | Event::Scanned(Ok(seen)) => viewed(seen),
+            Event::Opened(Ok(opened)) => viewed(&opened.viewed),
+            _ => Vec::new(),
+        })
+        .collect()
 }
 
 /// Why a read [`Failure::Room`] refused did not run.

@@ -525,8 +525,7 @@ pub(crate) fn largest_allocation_anywhere<T>(f: impl FnOnce() -> T) -> (T, usize
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn on_disk(dir: &Temp, name: &str, bytes: &[u8]) -> Arc<crate::ondisk::OnDisk> {
     fs::write(dir.at(name), bytes).expect("the file is written");
-    let file = fs::File::open(dir.at(name)).expect("the file opens");
-    let indexed = crate::ondisk::OnDisk::open(file, None).expect("the file reads");
+    let indexed = crate::ondisk::OnDisk::open(dir.at(name), None).expect("the file reads");
     Arc::new(indexed.expect("a piano or sample instrument is indexed"))
 }
 
