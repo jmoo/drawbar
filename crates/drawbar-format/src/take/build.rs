@@ -3,6 +3,7 @@
 //! key, and each stroke's layer value, gain and release balance. [`prepared`] does it
 //! all, so every caller builds a take alike.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{malformed, Result};
@@ -441,6 +442,10 @@ pub fn clash_said(clash: &LayerClash) -> String {
 /// it: resampled to the instrument's rate with its loop, released `under_attack` its
 /// attack, and pitched `shift` semitones from its recording. Also how many samples
 /// resampling clipped.
+///
+/// Past a loop's end the stroke is resampled as it plays, its loop again from the start:
+/// the audio recorded there is never coded, and resampling reads past the samples it
+/// makes.
 pub fn recording(
     pcm: &Pcm16,
     root: u8,
@@ -449,11 +454,16 @@ pub fn recording(
     under_attack: Option<f64>,
     shift: i32,
 ) -> Result<(Recording, usize)> {
-    let audio = encode::resample(&pcm.samples, usize::from(pcm.channels), pcm.rate)?;
     let sustain = pcm
         .sample_loop
         .map(|found| encode::sustain(found, pcm.rate))
         .transpose()?;
+    let channels = usize::from(pcm.channels);
+    let samples = match pcm.sample_loop {
+        Some(held) => Cow::Owned(looping_on(&pcm.samples, channels, held)),
+        None => Cow::Borrowed(&pcm.samples[..]),
+    };
+    let audio = encode::resample(&samples, channels, pcm.rate)?;
     Ok((
         Recording {
             root,
@@ -466,6 +476,23 @@ pub fn recording(
         },
         audio.clipped,
     ))
+}
+
+/// `samples`, `channels` interleaved, with every frame after `held`'s end replaced by the
+/// frame its loop plays there. Unchanged where the loop is not within them.
+fn looping_on(samples: &[i16], channels: usize, held: Loop) -> Vec<i16> {
+    let mut out = samples.to_vec();
+    let (start, end) = (held.start as usize, held.end as usize);
+    let frames = samples.len() / channels.max(1);
+    if start > end || end >= frames {
+        return out;
+    }
+    let length = end - start + 1;
+    for frame in end + 1..frames {
+        let from = start + (frame - end - 1) % length;
+        out.copy_within(from * channels..(from + 1) * channels, frame * channels);
+    }
+    out
 }
 
 /// The strokes of `takes`, in stroke order: each take's regions, cleaned unless its
@@ -1043,6 +1070,56 @@ mod tests {
         };
         assert_eq!(clicked(Some(Loop::forward(1, 2))).peak(), 0.1);
         assert_eq!(clicked(None).peak(), 1.0, "unlooped, it plays to its end");
+    }
+
+    /// A take's stroke resampled to the instrument's rate codes the same audio whatever
+    /// its take holds after its loop end, however loud, and counts none of it clipped.
+    #[test]
+    fn a_click_past_a_stroke_s_loop_end_reaches_nothing_a_library_codes() {
+        let take = Audio {
+            rate: 44_100,
+            channels: 1,
+            samples: (0..9_000)
+                .map(|i| (i as f32 * 0.037).sin() * 0.04)
+                .collect(),
+        };
+        let region = Region {
+            start: 0,
+            frames: 9_000,
+            label: "060-b0-l00".into(),
+        };
+        let made = |click: bool| {
+            let mut audio = take.samples.clone();
+            if click {
+                audio[7_000..7_003].fill(1.0);
+            }
+            let stroke = Stroke {
+                audio,
+                sample_loop: Some(Loop::forward(5_000, 6_999)),
+                fade: None,
+                ..region_stroke(&take, &region, 60)
+            };
+            let gain = 0.9 / stroke.peak();
+            let prepared = Prepared {
+                stroke,
+                value: 0,
+                gain,
+                under_attack: None,
+            };
+            let (recording, clipped) = prepared.recording().unwrap();
+            let end = recording.sustain.unwrap().end() as usize;
+            (recording.channels[0][..end].to_vec(), clipped)
+        };
+        let (clean, clicked) = (made(false), made(true));
+        let moved: Vec<_> = (clean.0.iter().zip(&clicked.0))
+            .map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs())
+            .filter(|&moved| moved != 0)
+            .collect();
+        assert_eq!(
+            moved, [0; 0],
+            "how far each coded sample the click changed moved"
+        );
+        assert_eq!(clicked.1, 0, "resampled samples counted clipped");
     }
 
     /// Releases whose balance with their attack is not known share the gain that brings

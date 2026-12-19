@@ -2040,6 +2040,53 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A loud click just past a quiet WAV's loop end, clipped by the gain that levels what
+    /// plays, reaches none of the audio a library codes from a WAV resampled to the
+    /// instrument's rate, and counts as no resampled sample clipped.
+    #[test]
+    fn a_click_past_a_loop_end_reaches_nothing_a_library_codes() {
+        let built = |click: bool| {
+            let dir = crate::edit::tests::scratch(&format!("piano-folder-click-{click}"));
+            let mut samples: Vec<f32> = tone(261.6, 9_000).iter().map(|x| x / 10.0).collect();
+            if click {
+                samples[2 * 7_000..2 * 7_003].fill(1.0);
+            }
+            let audio = wav::Audio {
+                rate: 44_100,
+                channels: 2,
+                samples,
+            };
+            let file = wav::write(&audio, wav::Encoding::Int { bits: 16 }).unwrap();
+            let loops = wav::Marks {
+                regions: vec![],
+                loops: vec![wav::Loop::forward(5_000, 6_999)],
+            };
+            let path = dir.join("060-b0-l00.wav");
+            std::fs::write(path, wav::with_marks(&file, &loops).unwrap()).unwrap();
+            let files = stroke_files(&dir).unwrap();
+            let gains = folder_gains(&files, true).unwrap();
+            let (mut made, counts) =
+                recordings(&Ui::piped(), &files, vec![0], gains, vec![None]).unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            let made = made.remove(0);
+            let end = made.sustain.unwrap().end() as usize;
+            let coded: Vec<Vec<i16>> = (made.channels.iter())
+                .map(|channel| channel[..end].to_vec())
+                .collect();
+            (coded, counts.clipped)
+        };
+        let (clean, clicked) = (built(false), built(true));
+        let moved = (clean.0.iter().flatten().zip(clicked.0.iter().flatten()))
+            .map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs())
+            .filter(|&moved| moved != 0)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            moved, [0; 0],
+            "how far each coded sample the click changed moved"
+        );
+        assert_eq!(clicked.1, 0, "resampled samples counted clipped");
+    }
+
     /// A soft layer and a release, 32 dB under their root's loudest layer, are raised
     /// to its peak before rounding. The soft layer still plays as loud against it as
     /// unraised, and the release, which the WAVs' build plays 10.5 dB under the loudest
