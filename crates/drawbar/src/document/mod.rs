@@ -2455,7 +2455,7 @@ mod tests {
         );
     }
 
-    /// A view of a keyboard slot has no file, so its name box renames it here only.
+    /// A view of a keyboard slot has no file, so the rename of its file renames the view.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_view_of_a_slot_is_renamed_from_its_name_box_without_a_file() {

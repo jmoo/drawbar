@@ -229,6 +229,54 @@ pub fn renamed(original: &str, typed: &str) -> Option<String> {
     }
 }
 
+/// Settle a name being typed in place, given the field as drawn this frame. On the
+/// field's first frame, `fresh`, it takes the keyboard with the whole name selected.
+///
+/// `Some(true)` once Enter lets the field go, `Some(false)` once Escape or a click away
+/// does, and `None` while it is still being typed in.
+///
+/// ⚠️ Global Enter may belong to another editor. Only an Enter on the keypress that took
+/// this field's focus counts.
+pub(crate) fn settled(
+    ui: &egui::Ui,
+    field: &egui::text_edit::TextEditOutput,
+    text: &str,
+    fresh: &mut bool,
+) -> Option<bool> {
+    if std::mem::take(fresh) {
+        field.response.request_focus();
+        field.response.scroll_to_me(None);
+        let all = egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(text.chars().count()),
+        );
+        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), field.response.id) {
+            state.cursor.set_char_range(Some(all));
+            state.store(ui.ctx(), field.response.id);
+        }
+        return None;
+    }
+    let lost = field.response.lost_focus();
+    lost.then(|| ui.input(|i| i.key_pressed(egui::Key::Enter)))
+}
+
+/// What renaming the asset `id` to `name` sends: the rename of its file, as the tree's
+/// does, and, for a view of a slot whose class the keyboard renames, that slot's rename.
+pub fn renames(workspace: &Workspace, id: u64, name: String) -> Vec<Act> {
+    let slot = workspace
+        .get(id)
+        .filter(|_| workspace.is_view(id))
+        .and_then(|entity| entity.origin.slot())
+        .filter(|(class, _)| !read_only(*class) && class.renames_and_copies());
+    let label = slot.zip(crate::device::slot_label(&name));
+    let mut acts: Vec<Act> = label
+        .map(|((class, at), name)| Act::RenameSlot { class, at, name })
+        .into_iter()
+        .collect();
+    acts.push(Act::RenameLocal { id, name });
+    acts
+}
+
 pub struct Browser {
     selection: Selection,
     rename: Option<Rename>,
@@ -532,27 +580,7 @@ impl Browser {
                     .show(ui)
             })
             .inner;
-        if rename.fresh {
-            rename.fresh = false;
-            output.response.request_focus();
-            output.response.scroll_to_me(None);
-            let all = egui::text::CCursorRange::two(
-                egui::text::CCursor::new(0),
-                egui::text::CCursor::new(rename.text.chars().count()),
-            );
-            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), output.response.id) {
-                state.cursor.set_char_range(Some(all));
-                state.store(ui.ctx(), output.response.id);
-            }
-            return None;
-        }
-        // ⚠️ Global Enter may belong to another editor. Commit only when this field lost
-        // focus on the same keypress.
-        let lost = output.response.lost_focus();
-        let entered = lost && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if !lost {
-            return None;
-        }
+        let entered = settled(ui, &output, &rename.text, &mut rename.fresh)?;
         let typed = std::mem::take(&mut rename.text);
         self.rename = None;
         entered.then(|| renamed(original, &typed)).flatten()
@@ -1716,6 +1744,63 @@ mod tests {
             renamed("Africa Split", "  LA Grand  "),
             Some("LA Grand".into())
         );
+    }
+
+    /// A view of a program has no file, so renaming it renames its slot on the keyboard
+    /// as well as the view.
+    #[test]
+    fn renaming_a_view_of_a_slot_renames_the_slot_too() {
+        let mut bench = Bench::new();
+        let bytes = Fresh::Program.bytes().unwrap();
+        let (class, at) = (ObjectClass::Program, Location { bank: 6, slot: 3 });
+        let origin = crate::workspace::Origin::Device { class, at };
+        let id = bench
+            .workspace
+            .view("Africa Split.ne5p".into(), origin, bytes, &mut bench.log);
+
+        let acts = renames(&bench.workspace, id, "LA Grand.ne5p".into());
+
+        assert!(
+            matches!(
+                &acts[..],
+                [
+                    Act::RenameSlot { class: c, at: a, name: slot },
+                    Act::RenameLocal { id: i, name: here },
+                ] if *c == class && *a == at && slot == "LA Grand"
+                    && *i == id && here == "LA Grand.ne5p"
+            ),
+            "{acts:?}"
+        );
+    }
+
+    /// The keyboard keeps a piano under the name it was sent with, so a view of one is
+    /// renamed on this computer only. A kept file renames only its file.
+    #[test]
+    fn renaming_a_piano_view_or_a_kept_file_sends_no_slot_rename() {
+        let mut bench = Bench::new();
+        let at = Location { bank: 0, slot: 0 };
+        let origin = crate::workspace::Origin::Device {
+            class: ObjectClass::Piano,
+            at,
+        };
+        let piano = bench.workspace.view(
+            "Grand.npno".into(),
+            origin,
+            testing::piano(1),
+            &mut bench.log,
+        );
+        let kept = bench
+            .workspace
+            .create(Fresh::Program, &mut bench.log)
+            .unwrap();
+
+        for id in [piano, kept] {
+            let acts = renames(&bench.workspace, id, "LA Grand".into());
+            assert!(
+                matches!(&acts[..], [Act::RenameLocal { id: i, .. }] if *i == id),
+                "{acts:?}"
+            );
+        }
     }
 
     /// A new tag on two assets asks the library to tag those two, and not the third.
