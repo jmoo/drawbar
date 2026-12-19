@@ -95,6 +95,9 @@ takes it back. These buttons change only the view.
   name is invalid or already taken.
 - **A note needs a loop or release.** Select the hit, choose **Add ▸ Loop** or
   **Add ▸ Release**, and adjust the markers.
+- **A WAV holds only a key-off.** In a WAV with no hits, select nothing and
+  choose **Add ▸ Release**: the whole WAV becomes the key-off of the note its
+  name gives, such as `Ivy-060-b2-l00.wav` or `Ivy-C4.wav`.
 - **A short note should die away rather than hold.** Select the hit and choose
   **Add ▸ Fade**, then drag where the fade starts. A hit loops or fades, never
   both: delete its loop to add a fade, or its fade to add a loop.
@@ -142,7 +145,12 @@ finished strokes.
    them again. Each row says what was found, such as **C1, layer 2 of 3**. With
    one recording per note, each row also shows its note: drawbar takes it from
    the file names where they name notes (`Ivy-C3.wav`), else from the pitch,
-   put back in order where the names number the notes. Change a wrong one there,
+   put back in order where the names number the notes. Where every file is
+   named as a stroke, such as `Ivy-060-b0-v30.wav` or `Ivy-060-b0-l01.wav`, its
+   note and layer come from its name, not its level, and a layer means what it
+   means in [finished strokes](pianos.md#a-new-library). A file named as a
+   key-off, such as `Ivy-060-b2-l00.wav`, is that key-off over the whole file.
+   Change a wrong note there,
    a WAV too quiet to mark included. **pitch reads …** marks a row whose pitch
    sounds like another note. Lower **Skip hits** to mark quieter WAVs.
 3. Name the session, choose its **Category**, select **Don't decay long
@@ -155,7 +163,8 @@ finished strokes.
    a take. From here on, drawbar reads notes from the hits, not the file names.
 5. Choose **Detect** at the top to find the notes, layers, loops and releases
    of every WAV that has no hits yet. WAVs with hits stay as they are, and a
-   new WAV of their note becomes another layer of it, placed by its level. The
+   new WAV of their note becomes another layer of it, placed by its level, or
+   by its name where every WAV is named as a stroke. The
    button counts the WAVs as it goes. To find one WAV's hits again, select it
    and choose **Detect again**; where it finds none, the WAV's hits are cleared.
    Detect writes what it finds into the files at once, and one **Undo** puts

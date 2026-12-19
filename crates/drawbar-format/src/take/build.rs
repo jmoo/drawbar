@@ -414,7 +414,7 @@ pub fn noise(take: &Take) -> Option<Noise> {
 }
 
 /// Why the build refuses the layer names of `clash`'s root and bank.
-fn clash_said(clash: &LayerClash) -> String {
+pub fn clash_said(clash: &LayerClash) -> String {
     let what = format!("root {} {}", note::name(clash.root), clash.bank.name());
     match clash.how {
         Clash::BothForms => format!(

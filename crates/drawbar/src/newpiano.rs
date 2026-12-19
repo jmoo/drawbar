@@ -291,6 +291,13 @@ impl Setup {
             set::place_notes(struck(pins), &names, &notes, &options)
         };
         let (before, after) = (place(&self.read_with), place(&self.pins));
+        // A set whose names give a note no layer values is refused by a read, and read again.
+        let (Ok(values), Ok(_)) = (
+            set::named_values(&names, &after),
+            set::named_values(&names, &before),
+        ) else {
+            return false;
+        };
         let struck = struck(&self.pins);
         let mut files = Vec::new();
         for (at, (was, now)) in before.iter().zip(&after).enumerate() {
@@ -311,7 +318,8 @@ impl Setup {
                 let (path, bytes) = &self.files[at];
                 let bytes = wire::Handed::new(bytes.clone());
                 let limit = layered.min_snr_db;
-                files.push((at, path.clone(), bytes, (*note, *layer, *of), limit));
+                let layer = (*note, *layer, *of);
+                files.push((at, path.clone(), bytes, layer, limit, values[at]));
             }
         }
         self.read_with = self.pins.clone();
@@ -577,9 +585,16 @@ pub struct Replan {
     files: Vec<Replaced>,
 }
 
-/// A file placed again: its place in the pick, its name and bytes, its new layer, and
-/// the Skip hits it is planned at, in dB over the noise.
-type Replaced = (usize, String, wire::Handed, (u8, usize, usize), f64);
+/// A file placed again: its place in the pick, its name and bytes, its new layer, the
+/// Skip hits it is planned at, in dB over the noise, and the layer value its name states.
+type Replaced = (
+    usize,
+    String,
+    wire::Handed,
+    (u8, usize, usize),
+    f64,
+    Option<u8>,
+);
 
 /// Each file planned again, by its place in the pick: its marks, or why it did not read.
 type Replanned = Vec<(usize, Result<Option<String>, String>)>;
@@ -595,13 +610,14 @@ impl Work for Replan {
 
     fn run(self, _: &Progress) -> Replanned {
         (self.files.into_iter())
-            .map(|(at, path, bytes, (note, layer, of), limit)| {
+            .map(|(at, path, bytes, (note, layer, of), limit, value)| {
                 let files = [(path, bytes.into_inner().unwrap_or_default())];
                 let placed = Placed::Layer { note, layer, of };
                 let options = per_note_options(limit);
                 let options = set::as_layer(&options, Some(&placed)).unwrap_or(options);
-                let replanned = read_mono(&files, 0)
-                    .map(|(mono, rate)| marks_of(&plan::plan(&mono, rate, &options)));
+                let replanned = read_mono(&files, 0).map(|(mono, rate)| {
+                    marks_of(&set::valued(plan::plan(&mono, rate, &options), value))
+                });
                 (at, replanned)
             })
             .collect()
@@ -760,8 +776,14 @@ pub(crate) fn detect_set(
 ) -> Result<SetDetected, String> {
     let (planned, marks) = match shape {
         Shape::PerNote => {
-            let planned = set::per_note(files.len(), options, &[], |i| read_mono(files, i));
-            let marks = placed_marks(&planned);
+            // Only stroke names place the set here, as Detect reads them.
+            let mut names: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
+            if set::named_strokes(&names).is_none() {
+                names.clear();
+            }
+            let planned = set::per_note(files.len(), options, &names, |i| read_mono(files, i))
+                .map_err(|why| why.to_string())?;
+            let marks = placed_marks(files, &planned);
             (
                 planned.into_iter().map(|p| p.map(|p| p.plan)).collect(),
                 marks,
@@ -787,9 +809,17 @@ pub(crate) fn detect_set(
             return Err(why);
         }
     }
+    let keyoff = |at: usize| (shape == Shape::PerNote).then(|| set::named_release(&files[at].0));
     let (mut kept, mut too_quiet, mut notes) = (0, 0, BTreeSet::new());
-    for (plan, marked) in planned.iter().zip(&marks) {
+    for (at, (plan, marked)) in planned.iter().zip(&marks).enumerate() {
         let Ok(plan) = plan else { continue };
+        if let Some(Some((root, _))) = keyoff(at) {
+            if marked.is_some() {
+                kept += 1;
+                notes.insert(root);
+            }
+            continue;
+        }
         let quiet = |p: &&plan::Planned| matches!(p.fate, Fate::TooQuiet { .. });
         too_quiet += plan.hits.iter().filter(quiet).count();
         if marked.is_some() {
@@ -925,12 +955,17 @@ fn marks_each(planned: &[Result<Plan, String>]) -> Vec<Option<String>> {
         .collect()
 }
 
-/// As [`marks_each`] of takes of one note each, `planned` as the set places them: one not
-/// placed as a layer is left unmarked.
+/// As [`marks_each`] of `files` of one note each, `planned` as the set places them: one
+/// named as a key-off is that key-off over the whole file, and any other not placed as a
+/// layer is left unmarked.
 #[cfg(test)]
-fn placed_marks(planned: &[Result<set::Planned, String>]) -> Vec<Option<String>> {
-    (planned.iter())
-        .map(|planned| match planned.as_ref().ok()? {
+fn placed_marks(
+    files: &[(String, Vec<u8>)],
+    planned: &[Result<set::Planned, String>],
+) -> Vec<Option<String>> {
+    (planned.iter().zip(files))
+        .map(|(planned, (path, bytes))| match planned.as_ref().ok()? {
+            _ if set::named_release(path).is_some() => named_whole(path, bytes),
             set::Planned {
                 plan,
                 placed: Some(Placed::Layer { .. }),
@@ -986,7 +1021,7 @@ fn found_each(
     options.min_snr_db = limit;
     let is_stroke = |i: usize| {
         let (path, bytes) = &files[i];
-        stroke_of(path).is_some()
+        folder::named_stroke(path).is_some()
             || wav::read_marks(bytes)
                 .is_ok_and(|marks| crate::document::wav::marks_a_stroke(&marks))
     };
@@ -1119,7 +1154,7 @@ pub(crate) fn first_differing(formats: &[(&str, u32, u16)]) -> Option<String> {
 /// ⚠️ A finished stroke is never searched for hits: it is the stroke its name says, as
 /// New ▸ Piano from recordings… builds it.
 pub(crate) fn named_whole(path: &str, bytes: &[u8]) -> Option<String> {
-    let (root, bank, layer) = stroke_of(path)?;
+    let (root, bank, layer) = folder::named_stroke(path)?;
     let held = wav::read_marks(bytes).ok()?;
     let frames = u32::try_from(wav::layout(bytes).ok()?.frames()).ok()?;
     let marks = Marks {
@@ -1326,6 +1361,10 @@ fn one_each(
         .collect();
     let names: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
     let placed = set::place_notes(struck.clone(), &names, &notes, &options);
+    let (values, clash) = match set::named_values(&names, &placed) {
+        Ok(values) => (values, None),
+        Err(clash) => (vec![None; files.len()], Some(clash)),
+    };
     let layer = |at: usize| {
         let known = known[at].as_ref().ok()?;
         let Some(Placed::Layer { note, layer, of }) = placed[at] else {
@@ -1340,7 +1379,7 @@ fn one_each(
         Some(read_mono(files, at).map(|(mono, rate)| KnownLayer {
             placed: (note, layer, of),
             limit: options.min_snr_db,
-            marks: marks_of(&plan::plan(&mono, rate, &options)),
+            marks: marks_of(&set::valued(plan::plan(&mono, rate, &options), values[at])),
         }))
     };
     let layers = take::each_on(threads, files.len(), |at| {
@@ -1356,15 +1395,22 @@ fn one_each(
             (Err(_), _) => {}
         }
     }
-    let rows = (known.iter().zip(&placed).zip(&struck))
-        .map(|((known, placed), struck)| match (known, placed) {
-            (Err(why), _) => unread(why),
-            (Ok(_), Some(placed)) => placed_row(placed, struck.as_ref(), files),
-            (Ok(known), None) => unplaced_row(known),
-        })
+    let keyoff = |path: &str| set::named_release(path).is_some();
+    let rows: Vec<Row> = (known.iter().zip(&placed).zip(&struck).zip(files))
+        .map(
+            |(((known, placed), struck), (path, bytes))| match (known, placed) {
+                (Err(why), _) => unread(why),
+                (Ok(_), _) if keyoff(path) => Row::good(stroke_row(path, bytes)),
+                (Ok(_), Some(placed)) => placed_row(placed, struck.as_ref(), files),
+                (Ok(known), None) => unplaced_row(known),
+            },
+        )
         .collect();
-    let marks: Vec<Option<String>> = (known.iter())
-        .map(|known| known.as_ref().ok()?.layer.as_ref()?.marks.clone())
+    let marks: Vec<Option<String>> = (known.iter().zip(files))
+        .map(|(known, (path, bytes))| match keyoff(path) {
+            true => named_whole(path, bytes),
+            false => known.as_ref().ok()?.layer.as_ref()?.marks.clone(),
+        })
         .collect();
     let notes = (known.iter().zip(&marks).zip(files))
         .map(|((known, marks), (path, _))| match marks {
@@ -1372,11 +1418,20 @@ fn one_each(
             None => unmarked_note(known.as_ref().ok(), path),
         })
         .collect();
-    Found {
+    let mut found = Found {
         notes,
         known: known.into_iter().map(Result::ok).collect(),
         ..made(have, Shape::PerNote, rows, marks)
+    };
+    if let (None, Some(set::SetError::Layers(clash))) = (&found.refused, &clash) {
+        for (row, placed) in found.rows.iter_mut().zip(&placed) {
+            if matches!(placed, Some(Placed::Layer { note, .. }) if *note == clash.root) {
+                row.bad = true;
+            }
+        }
+        found.refused = Some(set::SetError::Layers(*clash).to_string());
     }
+    found
 }
 
 /// The note of a one-note file at `path` left unmarked: its loudest hit's, else the one
@@ -1431,17 +1486,10 @@ fn placed_row(placed: &Placed, struck: Option<&Hit>, files: &[(String, Vec<u8>)]
     }
 }
 
-/// The stroke a WAV's name states: `060-b0-l00`, or `<stem>-060-b0-l00`.
-fn stroke_of(path: &str) -> Option<(u8, Bank, LayerTag)> {
-    let leaf = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    let stem = leaf.rsplit_once('.').map_or(leaf, |(stem, _)| stem);
-    parse_stroke_name(stem, Stem::Any)
-}
-
 /// A finished stroke's row: "C4 attack, layer 1", or for a take already marked "marked:
 /// 10 notes (C2 – C4) with 3 velocity layers each".
 fn stroke_row(path: &str, bytes: &[u8]) -> String {
-    if let Some((root, bank, layer)) = stroke_of(path) {
+    if let Some((root, bank, layer)) = folder::named_stroke(path) {
         let layer = match layer {
             LayerTag::Index(n) => format!("layer {}", u16::from(n) + 1),
             LayerTag::Value(n) => format!("layer value {n}"),
@@ -1914,6 +1962,145 @@ pub(crate) mod tests {
             ["C3, layer 1 of 2", "C3, layer 2 of 2", "G3, layer 1 of 1"]
         );
         assert!(found.marks.iter().all(Option::is_some));
+    }
+
+    /// A sample set leveled layer by layer, its soft hits as loud as its hard ones, named
+    /// as strokes: chosen as one note per WAV, its names place it, louder levels or not,
+    /// and a value its name states is the value its marks carry. Its hits, loops and
+    /// releases are still found.
+    #[test]
+    fn wavs_named_as_strokes_are_placed_by_their_names_as_one_note_each() {
+        let files = picked(&[
+            ("Rhodes-048-b0-v00.wav", take(&[(48, -24.0)])),
+            ("Rhodes-048-b0-v30.wav", take(&[(48, -12.0)])),
+            ("Rhodes-048-b0-v85.wav", take(&[(48, -6.0)])),
+            ("Rhodes-055-b0-l01.wav", take(&[(55, -6.0)])),
+            ("Rhodes-055-b0-l00.wav", take(&[(55, -24.0)])),
+        ]);
+        let found = super::found(
+            &files,
+            Some(Have::PerNote),
+            &[],
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        );
+        assert_eq!(found.shape, Shape::PerNote);
+        assert_eq!(
+            said(&found),
+            [
+                "C3, layer 1 of 3",
+                "C3, layer 2 of 3",
+                "C3, layer 3 of 3",
+                "G3, layer 2 of 2",
+                "G3, layer 1 of 2",
+            ]
+        );
+        let labels: Vec<String> = (found.marks.iter())
+            .map(|marks| {
+                let marks = crate::document::wav::detected_marks(marks.as_deref().unwrap());
+                let marks = marks.unwrap();
+                let attack = marks
+                    .regions
+                    .iter()
+                    .find(|r| r.label.contains("-b0-"))
+                    .unwrap();
+                attack.label.clone()
+            })
+            .collect();
+        assert_eq!(labels[..3], ["048-b0-v00", "048-b0-v30", "048-b0-v85"]);
+        // `l01` of two is the value `piano build` gives it, as Finished strokes builds it.
+        let softer = drawbar_format::formats::npno::encode::layer_value(
+            1,
+            2,
+            drawbar_format::formats::npno::Version::V6,
+        );
+        assert_eq!(labels[3], format!("055-b0-v{softer:02}"));
+        assert_eq!(labels[4], "055-b0-v00");
+    }
+
+    /// WAVs whose names `piano build` would refuse, one note's layers named both by
+    /// index and by value, refuse the set as one note per WAV, their rows marked.
+    #[test]
+    fn wavs_named_with_layers_a_build_refuses_refuse_one_note_per_wav() {
+        let files = picked(&[
+            ("Rhodes-048-b0-l00.wav", take(&[(48, -6.0)])),
+            ("Rhodes-048-b0-v30.wav", take(&[(48, -12.0)])),
+            ("Rhodes-055-b0-l00.wav", take(&[(55, -6.0)])),
+        ]);
+        let found = super::found(
+            &files,
+            Some(Have::PerNote),
+            &[],
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        );
+        let refused = found.refused.as_deref().unwrap_or_default();
+        assert!(refused.contains("root C3 attack"), "{refused}");
+        let bad: Vec<bool> = found.rows.iter().map(|row| row.bad).collect();
+        assert_eq!(bad, [true, true, false]);
+    }
+
+    /// A note set in the sheet that makes two WAVs name one layer of it is not placed
+    /// again in place: the set is read again, and refused.
+    #[test]
+    fn a_note_set_that_names_one_layer_twice_refuses_one_note_per_wav() {
+        let mut setup = Setup::over(picked(&[
+            ("Rhodes-048-b0-v00.wav", take(&[(48, -6.0)])),
+            ("Rhodes-050-b0-v00.wav", take(&[(50, -6.0)])),
+        ]));
+        setup.have = Some(Have::PerNote);
+        read_through(&mut setup);
+        assert_eq!(setup.found.as_ref().unwrap().refused, None);
+
+        setup.pins[1] = Some(48);
+        assert!(!setup.replace(&crate::testing::context()), "read again");
+        read_through(&mut setup);
+        let refused = setup.found.as_ref().unwrap().refused.clone();
+        assert!(refused.is_some_and(|why| why.contains("twice")));
+
+        setup.pins[1] = None;
+        assert!(!setup.replace(&crate::testing::context()), "read again");
+        read_through(&mut setup);
+        assert_eq!(setup.found.as_ref().unwrap().refused, None);
+    }
+
+    /// A WAV named as a key-off, chosen as one note per WAV, is that key-off over the
+    /// whole file: never searched for a hit, nor a layer of its note, and the WAVs named
+    /// as attacks are still placed by their names.
+    #[test]
+    fn a_wav_named_as_a_key_off_is_that_key_off_as_one_note_each() {
+        let files = picked(&[
+            ("Toy-055-b0-v00.wav", take(&[(55, -24.0)])),
+            ("Toy-055-b0-v40.wav", take(&[(55, -6.0)])),
+            ("Toy-055-b2-v00.wav", take(&[(55, -12.0)])),
+        ]);
+        let found = super::found(
+            &files,
+            Some(Have::PerNote),
+            &[],
+            plan::MIN_SNR_DB,
+            &Progress::default(),
+        );
+        assert_eq!(
+            said(&found),
+            [
+                "G3, layer 1 of 2",
+                "G3, layer 2 of 2",
+                "G3 release, layer value 0"
+            ]
+        );
+        let regions = |at: usize| {
+            let value = found.marks[at].as_deref().unwrap();
+            crate::document::wav::detected_marks(value).unwrap().regions
+        };
+        let keyoff = regions(2);
+        assert_eq!(keyoff.len(), 1);
+        assert_eq!(keyoff[0].label, "055-b2-v00");
+        assert_eq!(keyoff[0].start, 0);
+        let frames = wav::layout(&files[2].1).unwrap().frames();
+        assert_eq!(u64::from(keyoff[0].frames), frames as u64, "the whole file");
+        assert!(regions(0).iter().any(|r| r.label == "055-b0-v00"));
+        assert!(regions(1).iter().any(|r| r.label == "055-b0-v40"));
     }
 
     /// A WAV set to another note in the dialog is placed as that note, and its row says
@@ -2696,40 +2883,51 @@ pub(crate) mod tests {
     }
 
     /// With no note set, one note per WAV places, describes and marks each WAV as the
-    /// set's own planner does.
+    /// set's own planner does, WAVs named as strokes and key-offs too.
     #[test]
     fn one_note_per_wav_places_and_marks_as_the_set_planner_does() {
-        let files = picked(&[
+        let levels = picked(&[
             ("Grand-01.wav", take(&[(48, -6.0)])),
             ("Grand-02.wav", take(&[(48, -24.0)])),
             ("Grand-03.wav", take(&[(50, -60.0)])),
             ("Grand-04.wav", take(&[(52, -6.0)])),
             ("Grand-05.wav", take(&[(55, -12.0)])),
         ]);
-        let names: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
-        let options = per_note_options(plan::MIN_SNR_DB);
-        let planned = set::per_note(files.len(), &options, &names, |i| read_mono(&files, i));
-        let found = one_each(
-            &files,
-            Some(Have::PerNote),
-            &[],
-            plan::MIN_SNR_DB,
-            &[],
-            &|| (),
-        );
-        assert!(found.rows[2].quiet, "{:?}", found.rows[2]);
-        for (at, planned) in planned.iter().enumerate() {
-            let planned = planned.as_ref().unwrap();
-            match &planned.placed {
-                Some(placed) => assert_eq!(
-                    found.rows[at],
-                    placed_row(placed, planned.struck.as_ref(), &files),
-                    "{at}"
-                ),
-                None => assert_eq!(found.rows[at].note, None, "{at}"),
+        let named = picked(&[
+            ("Toy-055-b0-l00.wav", take(&[(55, -24.0)])),
+            ("Toy-055-b0-l01.wav", take(&[(55, -6.0)])),
+            ("Toy-055-b2-v00.wav", take(&[(55, -12.0)])),
+            ("Toy-057-b0-v30.wav", take(&[(57, -6.0)])),
+        ]);
+        for (files, quiet) in [(levels, Some(2)), (named, None)] {
+            let names: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
+            let options = per_note_options(plan::MIN_SNR_DB);
+            let planned = set::per_note(files.len(), &options, &names, |i| read_mono(&files, i));
+            let planned = planned.unwrap();
+            let found = one_each(
+                &files,
+                Some(Have::PerNote),
+                &[],
+                plan::MIN_SNR_DB,
+                &[],
+                &|| (),
+            );
+            if let Some(at) = quiet {
+                assert!(found.rows[at].quiet, "{:?}", found.rows[at]);
             }
+            for (at, planned) in planned.iter().enumerate() {
+                let planned = planned.as_ref().unwrap();
+                match &planned.placed {
+                    Some(placed) => assert_eq!(
+                        found.rows[at],
+                        placed_row(placed, planned.struck.as_ref(), &files),
+                        "{at}"
+                    ),
+                    None => assert_eq!(found.rows[at].note, None, "{at}"),
+                }
+            }
+            assert_eq!(found.marks, placed_marks(&files, &planned), "{names:?}");
         }
-        assert_eq!(found.marks, placed_marks(&planned));
     }
 
     /// A WAV whose layer another's leaving changes is planned again as the one it now is.

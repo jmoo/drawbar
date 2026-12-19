@@ -2,6 +2,7 @@
 //! its WAVs are shown in, and the note a WAV's name states, which New reads once.
 
 use crate::formats::npno::encode::{parse_stroke_name, LayerTag, Stem};
+use crate::formats::npno::Bank;
 use crate::formats::nsmpproj::{HIGHEST_NOTE, LOWEST_NOTE};
 use crate::note;
 
@@ -105,10 +106,16 @@ fn stem(path: &str) -> &str {
     leaf.rsplit_once('.').map_or(leaf, |(stem, _)| stem)
 }
 
+/// The stroke a WAV's name states, as `060-b0-l00.wav` and `Grand-060-b2-v30.wav` do:
+/// its root, bank and layer.
+pub fn named_stroke(path: &str) -> Option<(u8, Bank, LayerTag)> {
+    parse_stroke_name(stem(path), Stem::Any)
+}
+
 /// The note a WAV's name states: a stroke's root, as `060-b0-l00.wav` names it, or a note
 /// name ending its stem, as `Grand-C3.wav`.
 pub fn named_note(path: &str) -> Option<u8> {
-    parse_stroke_name(stem(path), Stem::Any)
+    named_stroke(path)
         .map(|(root, _, _)| root)
         .or_else(|| trailing_note(path))
 }
