@@ -1,0 +1,19 @@
+<!-- drawbar's own, drawn in the style of lucide-static v0.469.0 -->
+<svg
+  class="drawbar piano-keys"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="#ffffff"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="20" height="16" x="2" y="4" rx="2" />
+  <path d="M6.7 4v9h4V4z" fill="#ffffff" />
+  <path d="M13.3 4v9h4V4z" fill="#ffffff" />
+  <path d="M8.7 13v7" />
+  <path d="M15.3 13v7" />
+</svg>

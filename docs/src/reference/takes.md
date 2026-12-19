@@ -61,6 +61,14 @@ loop, too short to hold one or sinking to 20 dB over the floor before one fits, 
 out before its key-up, from where it came within 20 dB of the floor, or from halfway
 along where the note never gets that close.
 
+A file holding one note that dies away to its end, with no rest after it and no
+key-up, and ends at least 50 dB under its loudest within 4 seconds of its strike,
+plays whole, as recorded: no loop, no fade and no release. A steel drum, marimba or
+bell can die away within such a file, where a loop would start early and hold a
+stretch whose tone is still changing. A note damped at least 0.3 seconds after its
+strike keeps its key-up and release where its file runs on a tenth of a second past
+the damper, however short the file.
+
 ## Regions
 
 An attack is labeled `060-b0-v00`, a release `060-b2-v00`, and a fade
@@ -80,7 +88,8 @@ its root's fundamental, which takes the hum and the action's knock with it. A no
 below F4 also has its strongest hum lines notched where they lie clear of the note's
 own partials. As the note dies, a low-pass follows its top end down, so the hiss
 above it goes too, while the strike keeps all its treble. Nothing is touched where
-the note stands over the hiss.
+the note stands over the hiss. A take where neither hum nor hiss is found is left as
+recorded.
 
 ## Shaping
 
@@ -102,11 +111,14 @@ stays silent.
 A format 6 library plays each stroke at the level of its root's loudest layer,
 whatever the stroke's own level, and each root at the level of its loudest layer's
 audio. So before rounding, `build` brings each region of a take to a peak of
--13 dBFS. The soft layers keep their detail above the 16-bit steps, and
-a note recorded quieter plays as loud as the others. Releases with no attack of their
+-13 dBFS, measured on the audio it plays: up to its loop's end, where it loops. The
+soft layers keep their detail above the 16-bit steps, and a note recorded quieter
+plays as loud as the others. Releases with no attack of their
 root and layer in the same WAV, such as releases in WAVs of their own, are the
 exception: one gain brings the loudest of them to -13 dBFS and keeps the others at
-their recorded balance with it. The library grows, because
+their recorded balance with it. A folder of one WAV per stroke is brought to the same
+peak, each WAV as a region is, so WAVs normalized near full scale play no louder than
+a take. The library grows, because
 louder audio takes more bits to code.
 
 Such a library also reaches all 88 keys where it can. The lowest root's strokes are
@@ -142,3 +154,59 @@ Audio after a loop's end is not used, and the loop's last four samples are repla
 by the four just before its start, which a seamless loop already has. A loop is
 exact in a WAV at 35,002 Hz. At any other rate its ends move to the nearest frame of
 the resampled audio.
+
+## Sessions
+
+A folder is a session when at least one WAV directly in it states a shape
+(`shape=` in its settings) and every WAV that states one states the same. Its
+WAVs are the ones that state it. **New ▸ Piano from recordings…**, **Add** and
+`drawbar-cli piano prep` write the shape, with the category and, for one note
+per WAV, the one-note floor. **New** also writes whether held notes decay
+(`decays=`). The session's tab and the Build sheet start **Don't decay long
+notes** selected where a WAV states `decays=off` and none states `on`. The tab
+never writes it back. As a library opens, drawbar reads each WAV's headers and
+settings, not its audio, to find the sessions.
+
+File names are read by **New** and `drawbar-cli piano prep`, to propose each
+WAV's note: where every name ends in a note name, before any take number such as
+`_4`, `_v2` or `_rr1`, that note, the row flagged where the pitch reads another;
+where the names number the notes in order, a pitch that strays from the
+series is put back on it; and finished strokes are named as their stroke.
+
+With one note per WAV, **New**, **Detect** and `prep` also read stroke names. A WAV named
+as a key-off (`060-b2-v00`) is never a layer: **New** and **Detect** mark it as that
+key-off over the whole file, and `prep` leaves it out. Where every WAV is named as
+an attack (`060-b0-l01`, `060-b0-v30`) or a key-off, the names place the set,
+not the levels: each WAV is the note and layer its name states, with its loops
+and releases still found, and its layer value is the one a build gives that
+name, `l` spread over the note's layers as in a format 6 library.
+A set whose names mix `l` and `v` on one note, or name one layer twice,
+is refused, as the build would refuse it. One WAV named otherwise and the levels
+place the set. After that, notes come from the hits. The overview orders WAVs by
+the lowest note they mark, then its loudest layer; WAVs marking none come last,
+in folder order.
+
+**Detect** plans every WAV of the session but marks only those with no hits.
+Marked WAVs keep their hits; an unmarked WAV becomes another layer of their
+notes, placed by its level, or by its name as above. With one note per WAV a
+marked WAV counts as the note it marks; with one WAV per layer each WAV's level is
+measured first. A new layer takes a value between its louder and softer neighbors; where none
+is free, every layer of that note takes a new value in loudness order, which
+changes only the marked WAVs' labels. Where a note's marked layers are named by
+index, its new layers are too, in loudness order. A new layer's key-off is named
+as its attack, unless the note's marked key-offs use the other form; then it takes
+theirs, in loudness order among them. Finished strokes are marked as
+their names say. **Detect again** runs on the selected WAV alone, and clears its
+hits where it finds none.
+
+**Detect** and **Add** write each changed WAV's marks and settings into its file
+at once, rewriting the chunks around its audio, as one change that one **Undo**
+takes back. Where one of those WAVs holds unsaved edits, is being saved or moved,
+or changed on disk, nothing is written, and the WAVs are named under the
+session's buttons. Where the library stops answering before the write is done,
+its WAVs are named as possibly not written, and read again.
+
+A build reads each WAV three times, one at a time: its marks, which are checked
+for strokes two WAVs share before anything else is read; its strokes measured,
+which sets every stroke's layer value, gain and release balance; and its strokes
+cut and coded. It keeps only the coded strokes between WAVs.

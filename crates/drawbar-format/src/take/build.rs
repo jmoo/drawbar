@@ -3,6 +3,7 @@
 //! key, and each stroke's layer value, gain and release balance. [`prepared`] does it
 //! all, so every caller builds a take alike.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{malformed, Result};
@@ -67,11 +68,13 @@ impl Stroke<'_> {
         layers::level(&self.audio, usize::from(self.take.channels), self.take.rate)
     }
 
-    /// Its loudest sample.
+    /// Its loudest sample a library plays, as [`played_peak`] finds it.
     pub fn peak(&self) -> f32 {
-        self.audio
-            .iter()
-            .fold(0.0, |most, x| f32::max(most, x.abs()))
+        played_peak(
+            &self.audio,
+            usize::from(self.take.channels.max(1)),
+            self.sample_loop,
+        )
     }
 
     /// Its audio shaped, raised by `gain` and dithered to 16 bits, as [`cut`] makes it.
@@ -86,6 +89,16 @@ impl Stroke<'_> {
             dither_seed(self.root, self.bank, self.layer),
         )
     }
+}
+
+/// The loudest of `samples`, `channels` interleaved, that a library plays: those up to
+/// the end of `sample_loop`, after which nothing is coded, or all where there is none.
+pub fn played_peak(samples: &[f32], channels: usize, sample_loop: Option<Loop>) -> f32 {
+    let played = match sample_loop {
+        Some(held) => &samples[..((held.end as usize + 1) * channels).min(samples.len())],
+        None => samples,
+    };
+    played.iter().fold(0.0, |most, x| f32::max(most, x.abs()))
 }
 
 /// `frames`, a region of `take` holding a stroke of `bank`, shaped, raised by `gain`
@@ -414,7 +427,7 @@ pub fn noise(take: &Take) -> Option<Noise> {
 }
 
 /// Why the build refuses the layer names of `clash`'s root and bank.
-fn clash_said(clash: &LayerClash) -> String {
+pub fn clash_said(clash: &LayerClash) -> String {
     let what = format!("root {} {}", note::name(clash.root), clash.bank.name());
     match clash.how {
         Clash::BothForms => format!(
@@ -429,6 +442,10 @@ fn clash_said(clash: &LayerClash) -> String {
 /// it: resampled to the instrument's rate with its loop, released `under_attack` its
 /// attack, and pitched `shift` semitones from its recording. Also how many samples
 /// resampling clipped.
+///
+/// Past a loop's end the stroke is resampled as it plays, its loop again from the start:
+/// the audio recorded there is never coded, and resampling reads past the samples it
+/// makes.
 pub fn recording(
     pcm: &Pcm16,
     root: u8,
@@ -437,11 +454,16 @@ pub fn recording(
     under_attack: Option<f64>,
     shift: i32,
 ) -> Result<(Recording, usize)> {
-    let audio = encode::resample(&pcm.samples, usize::from(pcm.channels), pcm.rate)?;
     let sustain = pcm
         .sample_loop
         .map(|found| encode::sustain(found, pcm.rate))
         .transpose()?;
+    let channels = usize::from(pcm.channels);
+    let samples = match pcm.sample_loop {
+        Some(held) => Cow::Owned(looping_on(&pcm.samples, channels, held)),
+        None => Cow::Borrowed(&pcm.samples[..]),
+    };
+    let audio = encode::resample(&samples, channels, pcm.rate)?;
     Ok((
         Recording {
             root,
@@ -454,6 +476,23 @@ pub fn recording(
         },
         audio.clipped,
     ))
+}
+
+/// `samples`, `channels` interleaved, with every frame after `held`'s end replaced by the
+/// frame its loop plays there. Unchanged where the loop is not within them.
+fn looping_on<T: Copy>(samples: &[T], channels: usize, held: Loop) -> Vec<T> {
+    let mut out = samples.to_vec();
+    let (start, end) = (held.start as usize, held.end as usize);
+    let frames = samples.len() / channels.max(1);
+    if start > end || end >= frames {
+        return out;
+    }
+    let length = end - start + 1;
+    for frame in end + 1..frames {
+        let from = start + (frame - end - 1) % length;
+        out.copy_within(from * channels..(from + 1) * channels, frame * channels);
+    }
+    out
 }
 
 /// The strokes of `takes`, in stroke order: each take's regions, cleaned unless its
@@ -640,19 +679,31 @@ fn region_stroke<'a>(
 /// of their own are, share one gain instead: the one that brings the loudest of them to
 /// the peak, so their audio keeps its recorded balance. Not compared by ear.
 fn gains(strokes: &[Measured], leveled: bool, balances: &[Option<f64>]) -> Vec<f32> {
+    let peaks: Vec<(Bank, f32)> = (strokes.iter())
+        .map(|stroke| (stroke.bank, stroke.peak))
+        .collect();
+    peak_gains(&peaks, leveled, balances)
+}
+
+/// The gain each stroke is raised or lowered by, as a take's regions are, for strokes
+/// given by their bank and loudest sample, `peaks`, as a folder of one WAV per stroke
+/// gives them. `balances` holds one entry per stroke.
+pub fn peak_gains(peaks: &[(Bank, f32)], leveled: bool, balances: &[Option<f64>]) -> Vec<f32> {
     let target = 10f32.powf(TAKE_PEAK_DB as f32 / 20.0);
-    let peaks: Vec<f32> = strokes.iter().map(|stroke| stroke.peak).collect();
     let raise = |peak: f32| match leveled && peak > 0.0 {
         true => target / peak,
         false => 1.0,
     };
-    let shares =
-        |at: usize| strokes[at].bank == Bank::Release && balances[at].is_none() && peaks[at] > 0.0;
-    let loudest = (0..strokes.len())
+    let shares = |at: usize| {
+        let (bank, peak) = peaks[at];
+        bank == Bank::Release && balances[at].is_none() && peak > 0.0
+    };
+    let peaks: Vec<f32> = peaks.iter().map(|&(_, peak)| peak).collect();
+    let loudest = (0..peaks.len())
         .filter(|&at| shares(at))
         .map(|at| peaks[at])
         .reduce(f32::max);
-    (0..strokes.len())
+    (0..peaks.len())
         .map(|at| match (shares(at), loudest) {
             (true, Some(loudest)) => raise(loudest),
             _ => raise(peaks[at]),
@@ -679,18 +730,24 @@ fn pitched_roots<'a>(strokes: &[Stroke<'a>]) -> Result<Vec<Stroke<'a>>> {
     pitched(strokes, &pitches(&roots, true))
 }
 
-/// The strokes of each root of `pitches` among `strokes`, pitched to the root it names.
+/// The strokes of each root of `pitches` among `strokes`, pitched to the root it names,
+/// each as it plays: past its loop's end, its loop again from the start.
 fn pitched<'a>(strokes: &[Stroke<'a>], pitches: &[(u8, u8)]) -> Result<Vec<Stroke<'a>>> {
     let mut out = Vec::new();
     for &(from, to) in pitches {
         let shift = i32::from(to) - i32::from(from);
         for stroke in strokes.iter().filter(|stroke| stroke.root == from) {
             let take = stroke.take;
+            let channels = usize::from(take.channels.max(1));
+            let samples = match stroke.sample_loop {
+                Some(held) => looping_on(&stroke.audio, channels, held),
+                None => stroke.audio.clone(),
+            };
             let pitched = match resample::pitched(
                 &Audio {
                     rate: take.rate,
                     channels: take.channels,
-                    samples: stroke.audio.clone(),
+                    samples,
                 },
                 shift,
             ) {
@@ -698,7 +755,7 @@ fn pitched<'a>(strokes: &[Stroke<'a>], pitches: &[(u8, u8)]) -> Result<Vec<Strok
                 Err(e) => return malformed(format!("{}: {e}", stroke.whose())),
             };
             let frames = pitched.frames() as u32;
-            let before = stroke.audio.len() / usize::from(take.channels.max(1));
+            let before = stroke.audio.len() / channels;
             let scale = |at: u32| {
                 ((f64::from(at) * f64::from(frames) / before as f64).round() as u32).min(frames)
             };
@@ -707,11 +764,15 @@ fn pitched<'a>(strokes: &[Stroke<'a>], pitches: &[(u8, u8)]) -> Result<Vec<Strok
                 take,
                 region: stroke.region,
                 audio: pitched.samples,
-                // A loop's end is its last frame, so it stays on one.
-                sample_loop: stroke.sample_loop.map(|found| Loop {
-                    start: scale(found.start).min(frames.saturating_sub(1)),
-                    end: scale(found.end).min(frames.saturating_sub(1)),
-                    ..found
+                sample_loop: stroke.sample_loop.map(|found| {
+                    let start = scale(found.start).min(frames.saturating_sub(1));
+                    // A loop's end is its last frame: the one before the frame after it.
+                    let end = scale(found.end + 1).saturating_sub(1).max(start);
+                    Loop {
+                        start,
+                        end,
+                        ..found
+                    }
                 }),
                 fade: stroke.fade.map(scale),
                 shift,
@@ -995,6 +1056,128 @@ mod tests {
         assert!((raised[1] * 0.05 - target).abs() < 1e-6, "{raised:?}");
         assert_eq!(raised[2], 1.0, "silence is not raised");
         assert_eq!(gains(&refs, false, &[None; 3]), [1.0; 3]);
+    }
+
+    /// The audio after a stroke's loop end is never coded, so a click there does not set
+    /// its peak.
+    #[test]
+    fn a_stroke_peaks_on_the_audio_a_library_plays() {
+        let take = Audio {
+            rate: 35_002,
+            channels: 1,
+            samples: vec![0.0; 100],
+        };
+        let region = Region {
+            start: 0,
+            frames: 100,
+            label: "060-b0-l00".into(),
+        };
+        let clicked = |sample_loop| Stroke {
+            audio: vec![0.0, -0.1, 0.05, 1.0],
+            sample_loop,
+            fade: None,
+            ..region_stroke(&take, &region, 60)
+        };
+        assert_eq!(clicked(Some(Loop::forward(1, 2))).peak(), 0.1);
+        assert_eq!(clicked(None).peak(), 1.0, "unlooped, it plays to its end");
+    }
+
+    /// A take's stroke resampled to the instrument's rate codes the same audio whatever
+    /// its take holds after its loop end, however loud, and counts none of it clipped.
+    #[test]
+    fn a_click_past_a_stroke_s_loop_end_reaches_nothing_a_library_codes() {
+        let take = Audio {
+            rate: 44_100,
+            channels: 1,
+            samples: (0..9_000)
+                .map(|i| (i as f32 * 0.037).sin() * 0.04)
+                .collect(),
+        };
+        let region = Region {
+            start: 0,
+            frames: 9_000,
+            label: "060-b0-l00".into(),
+        };
+        let made = |click: bool| {
+            let mut audio = take.samples.clone();
+            if click {
+                audio[7_000..7_003].fill(1.0);
+            }
+            let stroke = Stroke {
+                audio,
+                sample_loop: Some(Loop::forward(5_000, 6_999)),
+                fade: None,
+                ..region_stroke(&take, &region, 60)
+            };
+            let gain = 0.9 / stroke.peak();
+            let prepared = Prepared {
+                stroke,
+                value: 0,
+                gain,
+                under_attack: None,
+            };
+            let (recording, clipped) = prepared.recording().unwrap();
+            let end = recording.sustain.unwrap().end() as usize;
+            (recording.channels[0][..end].to_vec(), clipped)
+        };
+        let (clean, clicked) = (made(false), made(true));
+        let moved: Vec<_> = (clean.0.iter().zip(&clicked.0))
+            .map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs())
+            .filter(|&moved| moved != 0)
+            .collect();
+        assert_eq!(
+            moved, [0; 0],
+            "how far each coded sample the click changed moved"
+        );
+        assert_eq!(clicked.1, 0, "resampled samples counted clipped");
+    }
+
+    /// Pitched either way, a stroke's played audio and peak are the same whatever its take
+    /// holds after its loop end, and its loop ends no later than the source's does.
+    #[test]
+    fn a_click_past_a_stroke_s_loop_end_reaches_nothing_of_its_pitched_root() {
+        let take = Audio {
+            rate: 44_100,
+            channels: 1,
+            samples: (0..9_000)
+                .map(|i| (i as f32 * 0.037).sin() * 0.04)
+                .collect(),
+        };
+        let region = Region {
+            start: 0,
+            frames: 9_000,
+            label: "060-b0-l00".into(),
+        };
+        let held = Loop::forward(5_000, 6_999);
+        for to in [72u8, 48] {
+            let made = |click: bool| {
+                let mut audio = take.samples.clone();
+                if click {
+                    audio[7_000..7_003].fill(1.0);
+                }
+                let stroke = Stroke {
+                    audio,
+                    sample_loop: Some(held),
+                    fade: None,
+                    ..region_stroke(&take, &region, 60)
+                };
+                pitched(&[stroke], &[(60, to)]).unwrap().remove(0)
+            };
+            let (clean, clicked) = (made(false), made(true));
+            let found = clicked.sample_loop.unwrap();
+            let ratio = clicked.audio.len() as f64 / take.samples.len() as f64;
+            assert!(
+                f64::from(found.end + 1) <= f64::from(held.end + 1) * ratio,
+                "pitched to {to}: loop {found:?} ends past the source's at {held:?}"
+            );
+            let played = found.end as usize + 1;
+            assert_eq!(
+                clean.audio[..played],
+                clicked.audio[..played],
+                "pitched to {to}: the click reached its played audio"
+            );
+            assert_eq!(clean.peak(), clicked.peak(), "pitched to {to}: its peak");
+        }
     }
 
     /// Releases whose balance with their attack is not known share the gain that brings

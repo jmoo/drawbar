@@ -42,6 +42,9 @@ const FACT: f32 = 52.0;
 /// The height of a line that holds a pill: a library a slot needs.
 const LINE: f32 = 28.0;
 
+/// How many lines of a piano library's WAVs the Build card shows before it scrolls.
+const LISTED: f32 = 8.0;
+
 /// The space under a meter, before the next folder's name.
 const AFTER_METER: f32 = 7.0;
 
@@ -88,8 +91,11 @@ pub fn ui(
         .auto_shrink([false; 2])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = GUTTER;
-            let folded = cards(ui).then_some((&mut shell.selection_open, &mut shell.tags_open));
             let shown = shell.picked.now(front, browser, workspace, device, queue);
+            if let Some(build) = &shown.build {
+                build_card(ui, build, &mut acts);
+            }
+            let folded = cards(ui).then_some((&mut shell.selection_open, &mut shell.tags_open));
             selection(ui, shown, browser, device, folded, &mut acts);
             if !device.state.connected() {
                 return;
@@ -256,8 +262,8 @@ struct Shown {
     wearing: Vec<(u64, String, bool)>,
     /// What one picked row plays, or what plays it.
     sounds: Option<Sounds>,
-    /// What one picked row was built from, or what was built from it.
-    built: Option<Built>,
+    /// What the Build card shows of one picked row.
+    build: Option<Build>,
 }
 
 /// What the selection card says about what is picked.
@@ -353,10 +359,10 @@ impl Shown {
             .filter(|(action, offer)| !(one && *action == Bulk::Copy && !offer.live))
             .collect();
         let wearing = wearing(&locals, browser.tags());
-        let (sounds, built) = match checked.as_slice() {
+        let (sounds, build) = match checked.as_slice() {
             [item] => (
                 sounds(*item, workspace, &device.state),
-                built(*item, workspace),
+                build(*item, workspace),
             ),
             _ => (None, None),
         };
@@ -369,7 +375,7 @@ impl Shown {
             offers,
             wearing,
             sounds,
-            built,
+            build,
         }
     }
 }
@@ -412,9 +418,6 @@ fn selection(
     kept_apart(ui, &shown.locals, browser, acts);
     if let Some(sounds) = &shown.sounds {
         sounds_card(ui, sounds, acts);
-    }
-    if let Some(built) = &shown.built {
-        built_card(ui, built, acts);
     }
     let answer = answered(browser, device).filter(|_| shown.sources.front.is_none());
     if let Some((slot, deps)) = answer {
@@ -1009,19 +1012,22 @@ fn sounds_card(ui: &mut egui::Ui, sounds: &Sounds, acts: &mut Vec<Act>) {
     }
 }
 
-/// What the Built from or Built into card lists for the one picked row.
+/// What the Build card shows of the one picked row.
 #[derive(Debug, PartialEq, Eq)]
-enum Built {
-    /// The WAVs a piano library was built from: each one's asset and name, or `None` and
-    /// its name when it was built, where it is gone.
-    From(Vec<(Option<u64>, String)>),
-    /// The piano libraries built from a WAV.
-    Into(Vec<(u64, String)>),
+enum Build {
+    /// A piano library: the WAVs it was built from, each its asset and name, or `None`
+    /// and its name when the library was built, where it is gone.
+    Library {
+        id: u64,
+        wavs: Vec<(Option<u64>, String)>,
+    },
+    /// A WAV: the piano libraries built from it.
+    Wav { id: u64, into: Vec<(u64, String)> },
 }
 
-/// What the one picked row was built from, or what was built from it: `None` for a row
-/// the library names neither way.
-fn built(item: Item, workspace: &Workspace) -> Option<Built> {
+/// What the Build card shows of the one picked row: `None` for a row that is no WAV and
+/// no piano library the library names the WAVs of.
+fn build(item: Item, workspace: &Workspace) -> Option<Build> {
     let Item::Local(id) = item else {
         return None;
     };
@@ -1035,49 +1041,88 @@ fn built(item: Item, workspace: &Workspace) -> Option<Built> {
             Some((id, name)) => (Some(id), name),
             None => (None, crate::strings::display_name(&wav.name).to_string()),
         });
-        return Some(Built::From(wavs.collect()));
+        let wavs = wavs.collect();
+        return Some(Build::Library { id, wavs });
     }
-    let into: Vec<_> = workspace
-        .built_into(id)
-        .into_iter()
-        .filter_map(named)
-        .collect();
-    (!into.is_empty()).then_some(Built::Into(into))
+    workspace
+        .get(id)
+        .filter(|entity| Kind::of(entity) == Kind::Wav)?;
+    let into = workspace.built_into(id).into_iter().filter_map(named);
+    let into = into.collect();
+    Some(Build::Wav { id, into })
 }
 
-/// The Built from card of a piano library, or the Built into card of a WAV.
-fn built_card(ui: &mut egui::Ui, built: &Built, acts: &mut Vec<Act>) {
-    let (title, count) = match built {
-        Built::From(wavs) => ("Built from", wavs.len()),
-        Built::Into(libraries) => ("Built into", libraries.len()),
+/// The Build card: of a piano library, the WAVs it was built from and Rebuild; of a WAV,
+/// the libraries built from it, each with Rebuild, and Build piano library….
+fn build_card(ui: &mut egui::Ui, build: &Build, acts: &mut Vec<Act>) {
+    let count = match build {
+        Build::Library { wavs, .. } => wavs.len(),
+        Build::Wav { into, .. } => into.len(),
     };
     let head = Head {
-        badge: Some((count.to_string(), caption(ui.visuals()))),
-        ..Head::fixed(Glyph::Hammer, title)
+        badge: (count > 0).then(|| (count.to_string(), caption(ui.visuals()))),
+        ..Head::fixed(Glyph::Hammer, "Build")
     };
-    let open = |ui: &mut egui::Ui, id: u64, name: &str, acts: &mut Vec<Act>| {
-        if ui
-            .link(egui::RichText::new(name).text_style(ui_text()))
-            .clicked()
-        {
-            acts.push(Act::Open(Item::Local(id)));
-        }
-    };
-    card(ui, head, |ui| match built {
-        Built::From(wavs) => {
-            for (id, name) in wavs {
-                match id {
-                    Some(id) => open(ui, *id, name, acts),
-                    None => gone(ui, name),
+    card(ui, head, |ui| match build {
+        Build::Library { id, wavs } => {
+            ui.horizontal(|ui| {
+                crate::panel::tonal(ui);
+                if ui.button(crate::pianobuild::REBUILD).clicked() {
+                    acts.push(Act::RebuildPiano(*id));
                 }
-            }
+                let missing = wavs.iter().filter(|(wav, _)| wav.is_none()).count();
+                if missing > 0 {
+                    faint(ui, &format!("{missing} missing, left out"));
+                }
+            });
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical()
+                .id_salt("built_from")
+                .max_height(LISTED * LINE)
+                .show(ui, |ui| {
+                    for (wav, name) in wavs {
+                        match wav {
+                            Some(wav) => opens(ui, *wav, name, acts),
+                            None => gone(ui, name),
+                        }
+                    }
+                });
         }
-        Built::Into(libraries) => {
-            for (id, name) in libraries {
-                open(ui, *id, name, acts);
+        Build::Wav { id, into } => {
+            for (library, name) in into {
+                let line = egui::vec2(ui.available_width(), LINE);
+                let right = egui::Layout::right_to_left(egui::Align::Center);
+                ui.allocate_ui_with_layout(line, right, |ui| {
+                    if ui.small_button(crate::pianobuild::REBUILD).clicked() {
+                        acts.push(Act::RebuildPiano(*library));
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        opens(ui, *library, name, acts);
+                    });
+                });
+            }
+            ui.add_space(6.0);
+            crate::panel::tonal(ui);
+            if ui.button(crate::pianobuild::BUILD_PIANO).clicked() {
+                acts.push(Act::BuildPiano(*id));
             }
         }
     });
+}
+
+/// The name of an asset, shortened to the room there is, as a link that opens it.
+fn opens(ui: &mut egui::Ui, id: u64, name: &str, acts: &mut Vec<Act>) {
+    let ink = ui.visuals().hyperlink_color;
+    let named = egui::RichText::new(name).text_style(ui_text()).color(ink);
+    let link = ui.add(
+        egui::Label::new(named)
+            .truncate()
+            .sense(egui::Sense::click()),
+    );
+    let link = link.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if link.on_hover_text(name).clicked() {
+        acts.push(Act::Open(Item::Local(id)));
+    }
 }
 
 /// A WAV a piano library was built from that is gone: its name, marked as a missing
@@ -1748,6 +1793,7 @@ mod tests {
         let c3 = ingest("Take-C3.wav", testing::wav_bytes());
         let other = ingest("Other.wav", testing::wav_bytes());
         let grand = ingest("Grand.npno", testing::piano(1));
+        let upright = ingest("Upright.npno", testing::piano(1));
         let wavs = vec![
             BuiltFrom {
                 name: "Take-C3.wav".into(),
@@ -1761,17 +1807,32 @@ mod tests {
         workspace.follow_built([(grand, wavs)].into());
 
         assert_eq!(
-            built(Item::Local(grand), &workspace),
-            Some(Built::From(vec![
-                (Some(c3), "Take-C3".into()),
-                (None, "Take-C4".into()),
-            ]))
+            build(Item::Local(grand), &workspace),
+            Some(Build::Library {
+                id: grand,
+                wavs: vec![(Some(c3), "Take-C3".into()), (None, "Take-C4".into())],
+            })
         );
         assert_eq!(
-            built(Item::Local(c3), &workspace),
-            Some(Built::Into(vec![(grand, "Grand".into())]))
+            build(Item::Local(c3), &workspace),
+            Some(Build::Wav {
+                id: c3,
+                into: vec![(grand, "Grand".into())],
+            })
         );
-        assert_eq!(built(Item::Local(other), &workspace), None);
+        assert_eq!(
+            build(Item::Local(other), &workspace),
+            Some(Build::Wav {
+                id: other,
+                into: vec![],
+            }),
+            "any WAV builds"
+        );
+        assert_eq!(
+            build(Item::Local(upright), &workspace),
+            None,
+            "a library built from nothing named"
+        );
     }
 
     #[test]
@@ -1794,52 +1855,143 @@ mod tests {
         };
         workspace.follow_built([(zeta, wavs()), (alpha, wavs())].into());
         assert_eq!(
-            built(Item::Local(take), &workspace),
-            Some(Built::Into(vec![
-                (alpha, "Alpha".into()),
-                (zeta, "Zeta".into())
-            ]))
+            build(Item::Local(take), &workspace),
+            Some(Build::Wav {
+                id: take,
+                into: vec![(alpha, "Alpha".into()), (zeta, "Zeta".into())],
+            })
         );
     }
 
-    #[test]
-    fn the_built_from_card_says_which_wav_is_missing_and_opens_one_clicked() {
-        let ctx = context();
-        let built = Built::From(vec![
-            (Some(7), "Take-C3.wav".into()),
-            (None, "Take-C4.wav".into()),
-        ]);
-        let draw = |input| {
-            let mut acts = Vec::new();
-            let output = testing::run(&ctx, input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| built_card(ui, &built, &mut acts));
-            });
-            (output, acts)
+    /// Draw `build`'s card, as clicked by `events`: what it painted, and the acts.
+    fn build_drawn(
+        ctx: &egui::Context,
+        build: &Build,
+        events: Vec<egui::Event>,
+    ) -> (Vec<testing::Word>, Vec<Act>) {
+        let mut acts = Vec::new();
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
         };
-        let (output, _) = draw(egui::RawInput::default());
-        let said = testing::words(&output);
+        let output = testing::run(ctx, input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| build_card(ui, build, &mut acts));
+        });
+        (testing::painted(&output), acts)
+    }
+
+    #[test]
+    fn a_librarys_build_card_says_which_wav_is_missing_opens_one_and_rebuilds() {
+        let ctx = context();
+        let build = Build::Library {
+            id: 9,
+            wavs: vec![
+                (Some(7), "Take-C3.wav".into()),
+                (None, "Take-C4.wav".into()),
+            ],
+        };
+        build_drawn(&ctx, &build, Vec::new());
+        let (said, _) = build_drawn(&ctx, &build, Vec::new());
         for word in [
-            "Built from",
+            "Build",
             "2",
             "Take-C3.wav",
             "!",
             "Take-C4.wav",
             "missing",
+            "Rebuild",
+            "1 missing, left out",
         ] {
-            assert!(said.iter().any(|held| held == word), "{word}: {said:?}");
+            assert!(said.iter().any(|held| held.text == word), "{word}");
         }
-        let painted = testing::painted(&output);
-        for (name, opens) in [
+        let top = |word: &str| testing::where_(&said, word).top();
+        assert!(top("Rebuild") < top("Take-C3.wav"), "Rebuild over the list");
+        for (name, clicked) in [
             ("Take-C3.wav", vec![Act::Open(Item::Local(7))]),
             ("Take-C4.wav", vec![]),
+            ("Rebuild", vec![Act::RebuildPiano(9)]),
         ] {
-            let at = testing::where_(&painted, name).center();
-            let input = egui::RawInput {
-                events: testing::click(at),
-                ..Default::default()
-            };
-            assert_eq!(draw(input).1, opens, "{name}");
+            let at = testing::where_(&said, name).center();
+            assert_eq!(
+                build_drawn(&ctx, &build, testing::click(at)).1,
+                clicked,
+                "{name}"
+            );
         }
+    }
+
+    #[test]
+    fn a_wavs_build_card_opens_and_rebuilds_its_library_and_builds_a_new_one() {
+        let ctx = context();
+        let build = Build::Wav {
+            id: 5,
+            into: vec![(8, "Grand".into())],
+        };
+        build_drawn(&ctx, &build, Vec::new());
+        let (said, _) = build_drawn(&ctx, &build, Vec::new());
+        for (name, clicked) in [
+            ("Grand", vec![Act::Open(Item::Local(8))]),
+            ("Rebuild", vec![Act::RebuildPiano(8)]),
+            (crate::pianobuild::BUILD_PIANO, vec![Act::BuildPiano(5)]),
+        ] {
+            let at = testing::where_(&said, name).center();
+            assert_eq!(
+                build_drawn(&ctx, &build, testing::click(at)).1,
+                clicked,
+                "{name}"
+            );
+        }
+    }
+
+    /// A WAV's Build card is the first in the dock, above the document's own cards and
+    /// the Selection card.
+    #[test]
+    fn the_build_card_tops_the_dock() {
+        let Bench {
+            ctx,
+            mut browser,
+            mut workspace,
+            device,
+            queue,
+            mut shell,
+            mut log,
+            ..
+        } = Bench::new();
+        let take = workspace.ingest(
+            "Take.wav".into(),
+            Origin::Fresh,
+            testing::wav_bytes(),
+            &mut log,
+        );
+        let mut frame = || {
+            let input = testing::screen(egui::vec2(800.0, 900.0), Vec::new());
+            let output = testing::run(&ctx, input, |ctx| {
+                egui::SidePanel::right("inspector")
+                    .exact_width(crate::shell::INSPECTOR)
+                    .show(ctx, |panel| {
+                        let own = |ui: &mut egui::Ui| {
+                            card(ui, Head::fixed(Glyph::Waves, "Morph"), |_| {});
+                            true
+                        };
+                        super::ui(
+                            panel,
+                            Some(take),
+                            own,
+                            &mut shell,
+                            &mut browser,
+                            &workspace,
+                            &device,
+                            &queue,
+                        );
+                    });
+            });
+            testing::painted(&output)
+        };
+        frame();
+        let said = frame();
+        let top = |title: &str| testing::where_(&said, title).top();
+        assert!(top("Build") < top("Morph"), "above the document's cards");
+        assert!(top("Morph") < top("Selection"));
     }
 
     #[test]

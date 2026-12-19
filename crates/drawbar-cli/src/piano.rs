@@ -829,11 +829,40 @@ impl StrokeFile<'_> {
         }
     }
 
-    /// The stroke's audio, a region's raised by `gain` before it is dithered to 16 bits.
+    /// The stroke's audio raised by `gain`, then dithered to 16 bits where that changes it.
     fn pcm(&self, gain: f32) -> Result<wav::Pcm16, String> {
         match self {
-            StrokeFile::File { path, .. } => crate::wav::pcm16(path),
+            StrokeFile::File { path, .. } => {
+                let mut pcm = crate::wav::pcm16(path)?;
+                if gain != 1.0 {
+                    let raised: Vec<f32> = (pcm.samples.iter())
+                        .map(|&x| f32::from(x) / 32_768.0 * gain)
+                        .collect();
+                    let seed = build::dither_seed(self.root(), self.bank(), self.layer());
+                    pcm.samples = wav::dithered(&raised, seed);
+                }
+                Ok(pcm)
+            }
             StrokeFile::Region(stroke) => Ok(stroke.pcm(gain)),
+        }
+    }
+
+    /// The stroke's loudest sample a library plays, at full scale 1, as
+    /// [`build::played_peak`] finds it.
+    fn peak(&self) -> Result<f32, String> {
+        match self {
+            StrokeFile::File { path, .. } => {
+                let pcm = crate::wav::pcm16(path)?;
+                let samples: Vec<f32> = (pcm.samples.iter())
+                    .map(|&x| f32::from(x) / 32_768.0)
+                    .collect();
+                Ok(build::played_peak(
+                    &samples,
+                    usize::from(pcm.channels),
+                    pcm.sample_loop,
+                ))
+            }
+            StrokeFile::Region(stroke) => Ok(stroke.peak()),
         }
     }
 }
@@ -871,6 +900,16 @@ fn stroke_files(dir: &Path) -> Result<Vec<StrokeFile<'static>>, String> {
     }
     out.sort_by_key(|s| (s.root(), s.bank().code(), s.layer(), s.name()));
     Ok(out)
+}
+
+/// The gain each of a folder's `files` is raised or lowered by before it is coded: as a
+/// take's regions are, where the library is `leveled`, so a folder of WAVs plays as loud
+/// as a take, however loud its WAVs were normalized.
+fn folder_gains(files: &[StrokeFile], leveled: bool) -> Result<Vec<f32>, String> {
+    let peaks = (files.iter())
+        .map(|file| Ok((file.bank(), file.peak()?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(build::peak_gains(&peaks, leveled, &vec![None; files.len()]))
 }
 
 /// The layer value each file's stroke states in a `version` library, in the order the
@@ -1083,8 +1122,9 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
         true => {
             let files = stroke_files(&args.input[0])?;
             let values = layer_values(&files, version)?;
-            let count = files.len();
-            (files, values, vec![1.0; count], vec![None; count])
+            let gains = folder_gains(&files, leveled)?;
+            let balances = vec![None; files.len()];
+            (files, values, gains, balances)
         }
         false => {
             let prepared = take_strokes(ui, &names, &takes, version, leveled)?;
@@ -1151,7 +1191,7 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
     }
     if raised > 0 {
         ui.note(format!(
-            "{raised} region(s) were brought to a {TAKE_PEAK_DB} dBFS peak, by {:+.1} to \
+            "{raised} stroke(s) were brought to a {TAKE_PEAK_DB} dBFS peak, by {:+.1} to \
              {:+.1} dB, before rounding to 16 bits, so every root plays as loud as the others",
             20.0 * least.log10(),
             20.0 * most.log10()
@@ -1428,8 +1468,8 @@ mod tests {
         wav::read(&deep).unwrap()
     }
 
-    /// The regions of `take` written into `dir` as 16-bit WAVs of their own, unraised,
-    /// cleaned and their loops shaped as a take's build does it.
+    /// The regions of `take` written into `dir` as 16-bit WAVs of their own, at their
+    /// take's level, cleaned and their loops shaped as a take's build does it.
     fn write_cuts(dir: &Path, take: &wav::Audio, marks: &wav::Marks) {
         std::fs::create_dir(dir).unwrap();
         let noise = drawbar_format::take::clean::Noise::of(
@@ -1844,20 +1884,42 @@ mod tests {
             .collect()
     }
 
-    /// What the build of the directory of WAVs at `dir` hands the encoder.
-    fn file_recordings(dir: &Path, version: Version) -> Vec<encode::Recording> {
+    /// The directory of WAVs at `dir` built into `out` as a format 6 library with each WAV
+    /// at its own level, unleveled, and what the build handed the encoder.
+    fn unleveled_build(dir: &Path, out: &Path) -> Vec<encode::Recording> {
         let files = stroke_files(dir).unwrap();
-        let values = layer_values(&files, version).unwrap();
+        let values = layer_values(&files, Version::V6).unwrap();
         let count = files.len();
-        recordings(
+        let (recordings, _) = recordings(
             &Ui::piped(),
             &files,
             values,
             vec![1.0; count],
             vec![None; count],
         )
-        .unwrap()
-        .0
+        .unwrap();
+        let Ok(crate::PianoAction::Build(args)) = piano(&[
+            "build",
+            "x",
+            "--name",
+            "Take",
+            "--kind",
+            "wurlitzer",
+            "--format",
+            "6",
+            "-o",
+            "x",
+        ]) else {
+            panic!("build did not parse");
+        };
+        let library = encode::build(
+            &build_rules(&args, None).unwrap(),
+            &encode::Options::new("Take").variant(&args.variant),
+            &recordings,
+        )
+        .unwrap();
+        std::fs::write(out, to_bytes(&library, out).unwrap()).unwrap();
+        recordings
     }
 
     /// The recording `stroke` was encoded from.
@@ -1888,6 +1950,141 @@ mod tests {
                 (peak, loudest(lane) - f64::from(stroke.trim()) / 10.0)
             })
             .collect()
+    }
+
+    /// A folder of WAVs normalized near full scale is brought to the peak a take's regions
+    /// are, as a take would be; releases in files of their own share one gain, so they keep
+    /// their balance with each other.
+    #[test]
+    fn a_folder_of_wavs_is_leveled_as_a_take_is() {
+        let dir = crate::edit::tests::scratch("piano-folder-levels");
+        let scaled =
+            |frames: Vec<f32>, by: f32| -> Vec<f32> { frames.iter().map(|x| x * by).collect() };
+        let write = |name: &str, samples: Vec<f32>| {
+            let audio = wav::Audio {
+                rate: codec::RATE,
+                channels: 2,
+                samples,
+            };
+            std::fs::write(
+                dir.join(name),
+                wav::write(&audio, wav::Encoding::Int { bits: 16 }).unwrap(),
+            )
+            .unwrap();
+        };
+        write("060-b0-l00.wav", scaled(tone(261.6, 9_000), 2.2));
+        write("064-b0-l00.wav", scaled(tone(329.6, 9_000), 0.5));
+        write("060-b2-l00.wav", scaled(tone(261.6, 2_000), 0.4));
+        write("064-b2-l00.wav", scaled(tone(329.6, 2_000), 0.2));
+        let files = stroke_files(&dir).unwrap();
+        let gains = folder_gains(&files, true).unwrap();
+        let peaks: Vec<f64> = (files.iter().zip(&gains))
+            .map(|(file, &gain)| {
+                let pcm = file.pcm(gain).unwrap();
+                let peak = pcm.samples.iter().map(|x| x.unsigned_abs()).max().unwrap();
+                20.0 * (f64::from(peak) / 32_768.0).log10()
+            })
+            .collect();
+        let at = |name: &str| files.iter().position(|f| f.name() == name).unwrap();
+        for attack in ["060-b0-l00.wav", "064-b0-l00.wav"] {
+            assert!(
+                (peaks[at(attack)] - TAKE_PEAK_DB).abs() < 0.05,
+                "{attack} peaks at {:.2} dBFS",
+                peaks[at(attack)]
+            );
+        }
+        assert!((peaks[at("060-b2-l00.wav")] - TAKE_PEAK_DB).abs() < 0.05);
+        let apart = peaks[at("060-b2-l00.wav")] - peaks[at("064-b2-l00.wav")];
+        assert!(
+            (apart - 20.0 * 2f64.log10()).abs() < 0.1,
+            "the releases play {apart:.2} dB apart"
+        );
+        assert_eq!(
+            folder_gains(&files, false).unwrap(),
+            vec![1.0; files.len()],
+            "a format 5 library plays each WAV at its own level"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A WAV's audio after its loop end is never played, so a click there leaves its
+    /// level as it is: two roots peaking alike up to their loop ends get one gain.
+    #[test]
+    fn a_folder_wav_is_leveled_on_the_audio_it_plays() {
+        let dir = crate::edit::tests::scratch("piano-folder-played-peak");
+        let write = |name: &str, samples: Vec<f32>| {
+            let audio = wav::Audio {
+                rate: codec::RATE,
+                channels: 2,
+                samples,
+            };
+            let file = wav::write(&audio, wav::Encoding::Int { bits: 16 }).unwrap();
+            let loops = wav::Marks {
+                regions: vec![],
+                loops: vec![wav::Loop::forward(5_000, 6_999)],
+            };
+            std::fs::write(dir.join(name), wav::with_marks(&file, &loops).unwrap()).unwrap();
+        };
+        let quiet = |hz| tone(hz, 9_000).iter().map(|x| x / 4.0).collect::<Vec<_>>();
+        let mut clicked = quiet(329.6);
+        clicked[2 * 8_500] = 1.0;
+        write("060-b0-l00.wav", quiet(261.6));
+        write("064-b0-l00.wav", clicked);
+        let files = stroke_files(&dir).unwrap();
+        let gains = folder_gains(&files, true).unwrap();
+        let apart = 20.0 * (gains[0] / gains[1]).log10();
+        assert!(
+            apart.abs() < 0.1,
+            "the roots are raised {apart:.2} dB apart"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A loud click just past a quiet WAV's loop end, clipped by the gain that levels what
+    /// plays, reaches none of the audio a library codes from a WAV resampled to the
+    /// instrument's rate, and counts as no resampled sample clipped.
+    #[test]
+    fn a_click_past_a_loop_end_reaches_nothing_a_library_codes() {
+        let built = |click: bool| {
+            let dir = crate::edit::tests::scratch(&format!("piano-folder-click-{click}"));
+            let mut samples: Vec<f32> = tone(261.6, 9_000).iter().map(|x| x / 10.0).collect();
+            if click {
+                samples[2 * 7_000..2 * 7_003].fill(1.0);
+            }
+            let audio = wav::Audio {
+                rate: 44_100,
+                channels: 2,
+                samples,
+            };
+            let file = wav::write(&audio, wav::Encoding::Int { bits: 16 }).unwrap();
+            let loops = wav::Marks {
+                regions: vec![],
+                loops: vec![wav::Loop::forward(5_000, 6_999)],
+            };
+            let path = dir.join("060-b0-l00.wav");
+            std::fs::write(path, wav::with_marks(&file, &loops).unwrap()).unwrap();
+            let files = stroke_files(&dir).unwrap();
+            let gains = folder_gains(&files, true).unwrap();
+            let (mut made, counts) =
+                recordings(&Ui::piped(), &files, vec![0], gains, vec![None]).unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            let made = made.remove(0);
+            let end = made.sustain.unwrap().end() as usize;
+            let coded: Vec<Vec<i16>> = (made.channels.iter())
+                .map(|channel| channel[..end].to_vec())
+                .collect();
+            (coded, counts.clipped)
+        };
+        let (clean, clicked) = (built(false), built(true));
+        let moved = (clean.0.iter().flatten().zip(clicked.0.iter().flatten()))
+            .map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs())
+            .filter(|&moved| moved != 0)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            moved, [0; 0],
+            "how far each coded sample the click changed moved"
+        );
+        assert_eq!(clicked.1, 0, "resampled samples counted clipped");
     }
 
     /// A soft layer and a release, 32 dB under their root's loudest layer, are raised
@@ -1926,7 +2123,6 @@ mod tests {
         let take = write_take(&path, &audio, &marks);
         write_cuts(&dir.join("cuts"), &take, &marks);
         build_from(&path, &dir.join("take.npno")).unwrap();
-        build_from(&dir.join("cuts"), &dir.join("cuts.npno")).unwrap();
 
         let raised = stroke_levels(
             &dir.join("take.npno"),
@@ -1934,7 +2130,7 @@ mod tests {
         );
         let unraised = stroke_levels(
             &dir.join("cuts.npno"),
-            &file_recordings(&dir.join("cuts"), Version::V6),
+            &unleveled_build(&dir.join("cuts"), &dir.join("cuts.npno")),
         );
         for stroke in 1..raised.len() {
             let under = 20.0 * (f64::from(raised[0].0) / f64::from(raised[stroke].0)).log10();

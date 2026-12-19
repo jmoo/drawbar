@@ -2,6 +2,7 @@
 //! its WAVs are shown in, and the note a WAV's name states, which New reads once.
 
 use crate::formats::npno::encode::{parse_stroke_name, LayerTag, Stem};
+use crate::formats::npno::Bank;
 use crate::formats::nsmpproj::{HIGHEST_NOTE, LOWEST_NOTE};
 use crate::note;
 
@@ -105,24 +106,73 @@ fn stem(path: &str) -> &str {
     leaf.rsplit_once('.').map_or(leaf, |(stem, _)| stem)
 }
 
+/// The stroke a WAV's name states, as `060-b0-l00.wav` and `Grand-060-b2-v30.wav` do:
+/// its root, bank and layer.
+pub fn named_stroke(path: &str) -> Option<(u8, Bank, LayerTag)> {
+    parse_stroke_name(stem(path), Stem::Any)
+}
+
 /// The note a WAV's name states: a stroke's root, as `060-b0-l00.wav` names it, or a note
 /// name ending its stem, as `Grand-C3.wav`.
 pub fn named_note(path: &str) -> Option<u8> {
-    parse_stroke_name(stem(path), Stem::Any)
+    named_stroke(path)
         .map(|(root, _, _)| root)
         .or_else(|| trailing_note(path))
 }
 
-/// The note a name ending a WAV's stem states, as `Grand-C3.wav` and `hit-Bb2.wav` do.
+/// The note a name ending a WAV's stem states, as `Grand-C3.wav` and `hit-Bb2.wav` do,
+/// or ending it before take numbers, as `Steel_083_B5_4.wav` and `Grand-C3_v2.wav` do.
 /// The name must start with a letter, so a trailing `1` is a take number, not MIDI note 1.
+/// None for a stroke name ([`named_stroke`]), whose `b0` is a bank and `v30` a layer.
 pub fn trailing_note(path: &str) -> Option<u8> {
-    let token = stem(path).rsplit(['-', '_', ' ']).next()?;
-    token
-        .chars()
-        .next()
-        .filter(char::is_ascii_alphabetic)
-        .and_then(|_| note::parse(token).ok())
-        .filter(|note| (LOWEST_NOTE..=HIGHEST_NOTE).contains(note))
+    split_trailing_note(stem(path)).map(|(_, note)| note)
+}
+
+/// The part of a WAV's stem before the note name ending it ([`trailing_note`]):
+/// `Steel_083_` of `Steel_083_B5_4.wav`.
+pub fn before_trailing_note(path: &str) -> Option<&str> {
+    split_trailing_note(stem(path)).map(|(head, _)| head)
+}
+
+fn split_trailing_note(stem: &str) -> Option<(&str, u8)> {
+    if parse_stroke_name(stem, Stem::Any).is_some() {
+        return None;
+    }
+    let mut end = stem.len();
+    loop {
+        let start = stem[..end].rfind(['-', '_', ' ']).map_or(0, |at| at + 1);
+        let token = &stem[start..end];
+        if !token.is_empty() && !take_number(token) {
+            let note = (token.chars().next())
+                .filter(char::is_ascii_alphabetic)
+                .and_then(|_| note::parse(token).ok())
+                .filter(|note| (LOWEST_NOTE..=HIGHEST_NOTE).contains(note))?;
+            return Some((&stem[..start], note));
+        }
+        end = start.checked_sub(1)?;
+    }
+}
+
+/// The note each of `names` proposes, where every one ends in a note name as
+/// [`trailing_note`] reads it: a set named note by note, which pitch can misread by an
+/// octave or more. None for every one where any name states no note.
+pub fn proposed_notes(names: &[&str]) -> Vec<Option<u8>> {
+    let named: Vec<Option<u8>> = names.iter().map(|name| trailing_note(name)).collect();
+    match named.iter().all(Option::is_some) {
+        true => named,
+        false => vec![None; names.len()],
+    }
+}
+
+/// Whether a part of a WAV's name numbers its take rather than naming anything: digits
+/// alone, or a velocity or round-robin count such as `v2`, `vel3` or `rr1`.
+fn take_number(token: &str) -> bool {
+    let lower = token.to_ascii_lowercase();
+    let count = ["vel", "rr", "v"]
+        .iter()
+        .find_map(|prefix| lower.strip_prefix(prefix))
+        .unwrap_or(&lower);
+    !count.is_empty() && count.chars().all(|c| c.is_ascii_digit())
 }
 
 #[cfg(test)]
@@ -176,5 +226,36 @@ mod tests {
         assert_eq!(named_note("Grand-C3.wav"), note::parse("C3").ok());
         assert_eq!(named_note("Grand-07.wav"), None);
         assert_eq!(named_note("Grand.wav"), None);
+    }
+
+    #[test]
+    fn a_note_name_is_read_past_the_take_numbers_after_it() {
+        let b5 = note::parse("B5").ok();
+        assert_eq!(trailing_note("SteelDrum_083__B5_4.wav"), b5);
+        assert_eq!(trailing_note("Grand-B5_v2.wav"), b5);
+        assert_eq!(trailing_note("Grand B5 rr1.wav"), b5);
+        assert_eq!(trailing_note("Grand-B5-vel10_3.wav"), b5);
+        assert_eq!(
+            trailing_note("Grand-B5_soft_2.wav"),
+            None,
+            "a word after the note is not a take number"
+        );
+        assert_eq!(trailing_note("Grand_083_4.wav"), None, "numbers only");
+        assert_eq!(
+            before_trailing_note("dir/SteelDrum_083__B5_4.wav"),
+            Some("SteelDrum_083__")
+        );
+    }
+
+    #[test]
+    fn a_stroke_name_states_no_trailing_note() {
+        for name in [
+            "Rhodes-048-b0-v30.wav",
+            "Toy-055-b0-v00.wav",
+            "055-b2-v00.wav",
+        ] {
+            assert_eq!(trailing_note(name), None, "{name}");
+        }
+        assert_eq!(named_note("Toy-055-b0-v00.wav"), Some(55));
     }
 }

@@ -72,6 +72,9 @@ pub enum Sustain {
     },
     /// The note dies before its key-up: from `fade` it fades to silence at `end`.
     Dies { fade: usize, end: usize },
+    /// The note dies away within its recording, which plays as recorded: no loop and no
+    /// fade. See [`plays_whole`].
+    Whole,
 }
 
 impl Sustain {
@@ -82,10 +85,41 @@ impl Sustain {
                 (at + start) as u32,
                 (at + start + len - 1) as u32,
             )),
-            Sustain::Dies { .. } => None,
+            Sustain::Dies { .. } | Sustain::Whole => None,
         }
     }
 }
+
+/// The longest recording of one note that plays whole, in seconds from its strike: a
+/// loop in any shorter would start early, where the tone is still changing. Set by hand,
+/// with no recorded measurement; not confirmed on hardware.
+pub const WHOLE_SECONDS: f64 = 4.0;
+
+/// How far under its loudest a note recorded alone must end to play whole, in dB.
+/// Vendor dying notes loop on silence 48 to 63 dB under their peak. Inferred from
+/// specimens; not confirmed on hardware.
+pub const WHOLE_UNDER_DB: f64 = 50.0;
+
+/// Whether a note recorded alone, `seconds` long, struck at envelope frame `strike` of
+/// `db` whose frames are `frame_seconds` long, dies away within its recording: it ends
+/// at least [`WHOLE_UNDER_DB`] under its loudest, at most [`WHOLE_SECONDS`] after its
+/// strike. Its level at the end is the loudest of its last [`END_FRAMES`]. Where it also
+/// has no rest after it and no key-up, such a note plays whole.
+pub fn plays_whole(db: &[f64], strike: usize, frame_seconds: f64, seconds: f64) -> bool {
+    let Some(after) = db.get(strike..).filter(|after| !after.is_empty()) else {
+        return false;
+    };
+    let loudest = after.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let last = after.len().saturating_sub(END_FRAMES);
+    let end = after[last..]
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    seconds - strike as f64 * frame_seconds <= WHOLE_SECONDS && loudest - end >= WHOLE_UNDER_DB
+}
+
+/// Envelope frames at a recording's end whose loudest is the level it ends at.
+const END_FRAMES: usize = 5;
 
 /// The frame with the most of `db`, the first of several.
 fn peak(db: &[f64]) -> usize {
@@ -178,10 +212,7 @@ pub fn find_fade(
 ) -> usize {
     match find(attack, rate, note, floor_db, options) {
         Sustain::Dies { fade, .. } => fade,
-        Sustain::Loop { .. } => match Held::of(attack, rate, floor_db, options).dying() {
-            Sustain::Dies { fade, .. } => fade,
-            Sustain::Loop { start, .. } => start,
-        },
+        Sustain::Loop { .. } | Sustain::Whole => Held::of(attack, rate, floor_db, options).fade(),
     }
 }
 
@@ -246,18 +277,22 @@ impl Held<'_> {
     /// where it came within the die margin of the floor, or else from halfway between
     /// its strike settling and the damper.
     fn dying(&self) -> Sustain {
-        let len = self.x.len();
+        let fade = self.fade();
+        Sustain::Dies {
+            fade,
+            end: self.clear.max(fade + 1).min(self.x.len().max(1)),
+        }
+    }
+
+    /// Where [`Held::dying`] starts its fade.
+    fn fade(&self) -> usize {
         let halfway = (self.settled + self.clear) / 2;
-        let fade = (self.first_under(self.options.die_margin_db))
+        (self.first_under(self.options.die_margin_db))
             .map(|at| at * self.env.width)
             .filter(|&at| at < self.clear)
             .unwrap_or(halfway)
             .max(self.settled)
-            .min(len.saturating_sub(1));
-        Sustain::Dies {
-            fade,
-            end: self.clear.max(fade + 1).min(len.max(1)),
-        }
+            .min(self.x.len().saturating_sub(1))
     }
 
     /// The loop [`find`] places in the attack were it held, whether or not the note
@@ -644,6 +679,42 @@ pub fn fade_out(
 mod tests {
     use super::*;
     use std::f64::consts::TAU;
+
+    /// Frames of 1/64 s, exact in binary, so that 256 of them are 4 s to the bit.
+    #[test]
+    fn a_note_plays_whole_only_where_it_ends_50_db_under_within_4_s() {
+        let frame = 1.0 / 64.0;
+        // From 0 dB at its strike straight down to `end_db`, where it stays for its last
+        // END_FRAMES.
+        let note = |frames: usize, end_db: f64| -> Vec<f64> {
+            let fall = frames - END_FRAMES;
+            (0..frames)
+                .map(|i| end_db * (i as f64 / fall as f64).min(1.0))
+                .collect()
+        };
+        let whole = |db: &[f64], strike| plays_whole(db, strike, frame, db.len() as f64 * frame);
+        assert!(whole(&note(256, -50.0), 0), "50 dB in 4 s");
+        assert!(!whole(&note(257, -50.0), 0), "one frame over 4 s");
+        assert!(
+            !plays_whole(&note(256, -50.0), 0, frame, 4.0 + frame / 2.0),
+            "half a frame over 4 s, past its last whole frame"
+        );
+        assert!(!whole(&note(256, -49.9), 0), "49.9 dB down");
+
+        let struck_late = [vec![0.0; 44], note(256, -60.0)].concat();
+        assert!(whole(&struck_late, 44), "4 s from its strike");
+        assert!(!whole(&struck_late, 43), "4 s and a frame");
+        assert!(!whole(&struck_late, struck_late.len()), "struck at its end");
+
+        let mut flick = note(64, -60.0);
+        let at = flick.len() - END_FRAMES;
+        flick[at] = -49.0;
+        assert!(!whole(&flick, 0), "49 dB down within its last frames");
+        let last = flick.len() - 1;
+        flick[at] = -60.0;
+        flick[last] = -49.0;
+        assert!(!whole(&flick, 0), "49 dB down at its last frame");
+    }
 
     /// A tone at MIDI `note`, `seconds` long, falling `db_per_s` from `peak_db`, over
     /// noise at `noise_db`.

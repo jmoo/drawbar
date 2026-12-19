@@ -102,6 +102,14 @@ fn around(
     })
 }
 
+/// The points of the transform each [`TRACK_SECONDS`] block of a take at `rate` is
+/// tracked in, or `usize::MAX` where that many cannot be counted.
+pub(crate) fn block_points(rate: u32) -> usize {
+    (detect::samples(TRACK_SECONDS, rate).checked_mul(8))
+        .and_then(usize::checked_next_power_of_two)
+        .unwrap_or(usize::MAX)
+}
+
 /// Finds the hum in `x`, a take as [`detect::highpassed`] returns it.
 ///
 /// Its harmonics are measured on the take's quietest stretch: each harmonic of 50 or
@@ -146,10 +154,14 @@ pub fn find(x: &[f64], rate: u32, env: &Envelope) -> Result<Hum, NoHum> {
     }
 
     let block = detect::samples(TRACK_SECONDS, rate);
-    let nf = (block * 8).next_power_of_two();
-    let plan = fft::Plan::new(nf);
     let blocks = x.len().saturating_sub(1) / block.max(1);
-    let track: Vec<(f64, f64)> = crate::take::each(blocks, |i| {
+    if blocks == 0 {
+        return Err(NoHum::Untracked);
+    }
+    let nf = block_points(rate);
+    let plan = fft::Plan::new(nf);
+    let most = crate::take::blocks_at_once(x.len(), rate);
+    let track: Vec<(f64, f64)> = crate::take::each_on(most, blocks, |i| {
         let start = i * block;
         let spec = detect::spectrum(&x[start..start + block], &plan);
         let mut found: Vec<f64> = Vec::new();
