@@ -155,18 +155,28 @@ notes** selected where a WAV states `decays=off` and none states `on`. The tab
 never writes it back. As a library opens, drawbar reads each WAV's headers and
 settings, not its audio, to find the sessions.
 
-File names are read only by **New**, to propose each WAV's note: where every
+File names are read by **New**, to propose each WAV's note: where every
 name ends in a note name, that note, the row flagged where the pitch reads
 another; where the names number the notes in order, a pitch that strays from the
-series is put back on it; and finished strokes are named as their stroke. After that, notes come
-from the hits. The overview orders WAVs by the lowest note they mark, then its
-loudest layer; WAVs marking none come last, in folder order.
+series is put back on it; and finished strokes are named as their stroke.
+
+With one note per WAV, **New** and **Detect** also read stroke names. A WAV named
+as a key-off (`060-b2-v00`) is that key-off over the whole file, never a layer.
+Where every WAV is named as an attack (`060-b0-l01`, `060-b0-v30`) or a key-off,
+the names place the set, not the levels: each WAV is the note and layer its name
+states, with its loops and releases still found, and its layer value is the one a
+build gives that name, `l` spread over the note's layers as in a format 6
+library. A set whose names mix `l` and `v` on one note, or name one layer twice,
+is refused, as the build would refuse it. One WAV named otherwise and the levels
+place the set. After that, notes come from the hits. The overview orders WAVs by
+the lowest note they mark, then its loudest layer; WAVs marking none come last,
+in folder order.
 
 **Detect** plans every WAV of the session but marks only those with no hits.
 Marked WAVs keep their hits; an unmarked WAV becomes another layer of their
-notes, placed by its level. With one note per WAV a marked WAV counts as the
-note it marks; with one WAV per layer each WAV's level is measured first.
-A new layer takes a value between its louder and softer neighbors; where none
+notes, placed by its level, or by its name as above. With one note per WAV a
+marked WAV counts as the note it marks; with one WAV per layer each WAV's level is
+measured first. A new layer takes a value between its louder and softer neighbors; where none
 is free, every layer of that note takes a new value in loudness order, which
 changes only the marked WAVs' labels. Finished strokes are marked as their names
 say. **Detect again** runs on the selected WAV alone, and clears its hits where
