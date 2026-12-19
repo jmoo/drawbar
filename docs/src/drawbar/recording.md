@@ -115,6 +115,8 @@ takes it back. These buttons change only the view.
    tab and choose **Rebuild** beside the piano in the WAV's **Build** card.
    Rebuild builds the piano again from the WAVs it was built from, keeping its
    name and format, and replaces it, edits saved in the piano editor included.
+   A piano in its session's folder is rebuilt from the session as it is now, so
+   a WAV that has gained hits or joined the session since is built too.
    Save or revert unsaved edits first. One **Undo** puts the old piano back.
    The piano's own **Build** card lists its WAVs and has **Rebuild** too. A WAV
    deleted since is marked missing and left out.
