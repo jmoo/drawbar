@@ -373,7 +373,8 @@ pub fn named_strokes(names: &[&str]) -> Option<Vec<Option<(u8, LayerTag)>>> {
 /// value of the stroke its name states at the note it is placed as, as
 /// [`layer_values`] gives a format 6 library one, so `v30` is 30 and `l01` is spread
 /// over its note's layers as `piano build` spreads it. None for a take not placed by
-/// its name. Refused where one note's names mix `l` and `v` or name a layer twice.
+/// its name. Refused where one note's names mix `l` and `v` or name a layer twice, an
+/// extra past the layer limit included.
 pub fn named_values(
     names: &[&str],
     placed: &[Option<Placed>],
@@ -382,17 +383,25 @@ pub fn named_values(
     let Some(named) = named_strokes(names) else {
         return Ok(values);
     };
-    let strokes: Vec<(usize, (u8, Bank, LayerTag))> = (named.iter().zip(placed).enumerate())
+    // Each named take placed as a note's layer, or as an extra past the layer limit.
+    let strokes: Vec<(usize, bool, (u8, Bank, LayerTag))> = (named.iter().zip(placed))
+        .enumerate()
         .filter_map(|(at, stroke)| match stroke {
             (Some((_, layer)), Some(Placed::Layer { note, .. })) => {
-                Some((at, (*note, Bank::Attack, *layer)))
+                Some((at, true, (*note, Bank::Attack, *layer)))
+            }
+            (Some((_, layer)), Some(Placed::Extra { note })) => {
+                Some((at, false, (*note, Bank::Attack, *layer)))
             }
             _ => None,
         })
         .collect();
-    let stated: Vec<(u8, Bank, LayerTag)> = strokes.iter().map(|(_, stroke)| *stroke).collect();
+    let all: Vec<_> = strokes.iter().map(|&(_, _, stroke)| stroke).collect();
+    layer_values(&all, Version::V6).map_err(SetError::Layers)?;
+    let kept: Vec<_> = strokes.into_iter().filter(|&(_, kept, _)| kept).collect();
+    let stated: Vec<_> = kept.iter().map(|&(_, _, stroke)| stroke).collect();
     let spread = layer_values(&stated, Version::V6).map_err(SetError::Layers)?;
-    for ((at, _), value) in strokes.into_iter().zip(spread) {
+    for ((at, _, _), value) in kept.into_iter().zip(spread) {
         values[at] = Some(value);
     }
     Ok(values)
@@ -787,15 +796,12 @@ mod tests {
     }
 
     /// Names `piano build` would refuse, `l` and `v` on one note or one layer named
-    /// twice, refuse the set before anything is planned as a layer.
+    /// twice, refuse the set before anything is planned as a layer, however few layers
+    /// each note is limited to.
     #[test]
     fn names_that_give_a_note_no_layer_values_refuse_the_set() {
+        use crate::formats::npno::encode::Clash;
         let takes = [take(&[(48, 0.8)]), take(&[(48, 0.3)])];
-        let refused = |names: &[&str]| {
-            let options = PlanOptions::new(Vec::new(), None);
-            let read = |i: usize| Ok((takes[i].clone(), RATE));
-            plan_named(2, Shape::PerNote, &options, &[], names, read).err()
-        };
         let clash = |how| {
             Some(SetError::Layers(LayerClash {
                 root: 48,
@@ -803,16 +809,34 @@ mod tests {
                 how,
             }))
         };
-        use crate::formats::npno::encode::Clash;
-        assert_eq!(
-            refused(&["048-b0-l00.wav", "048-b0-v30.wav"]),
-            clash(Clash::BothForms)
-        );
-        assert_eq!(
-            refused(&["A-048-b0-v30.wav", "B-048-b0-v30.wav"]),
-            clash(Clash::Twice)
-        );
-        assert_eq!(refused(&["048-b0-v00.wav", "048-b0-v30.wav"]), None);
+        for layers in [None, Some(1)] {
+            let refused = |names: &[&str]| {
+                let mut options = PlanOptions::new(Vec::new(), None);
+                options.layers = layers;
+                let read = |i: usize| Ok((takes[i].clone(), RATE));
+                plan_named(2, Shape::PerNote, &options, &[], names, read).err()
+            };
+            assert_eq!(
+                refused(&["048-b0-l00.wav", "048-b0-v30.wav"]),
+                clash(Clash::BothForms),
+                "layers {layers:?}"
+            );
+            assert_eq!(
+                refused(&["A-048-b0-v30.wav", "B-048-b0-v30.wav"]),
+                clash(Clash::Twice),
+                "layers {layers:?}"
+            );
+            assert_eq!(
+                refused(&["048-b0-l00.wav", "Other-048-b0-l00.wav"]),
+                clash(Clash::Twice),
+                "layers {layers:?}"
+            );
+            assert_eq!(
+                refused(&["048-b0-v00.wav", "048-b0-v30.wav"]),
+                None,
+                "layers {layers:?}"
+            );
+        }
     }
 
     /// A take named as a key-off is no note's layer, whether or not the others are
