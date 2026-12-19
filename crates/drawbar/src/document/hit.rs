@@ -126,7 +126,15 @@ impl Cuts {
                     cuts.label = mark.label.clone();
                     cuts.attack = span;
                 }
-                Part::Release if cuts.release.is_none() => cuts.release = span,
+                Part::Release if cuts.release.is_none() => {
+                    // A key-off with no attack beside it, in a WAV of its own, is named
+                    // by itself: its cuts and Delete name it so.
+                    if cuts.attack.is_none() {
+                        cuts.name = mark.text.clone();
+                        cuts.label = mark.label.clone();
+                    }
+                    cuts.release = span;
+                }
                 Part::Fade if cuts.fade.is_none() => cuts.fade = span,
                 _ => {}
             }
@@ -630,6 +638,15 @@ pub const LOOP_ITEM: &str = "Loop";
 pub const FADE_ITEM: &str = "Fade";
 pub const RELEASE: &str = "Release";
 
+/// What Add ▸ Release says, on hover, where none is picked and the take marks hits: a
+/// key-off of a whole WAV is for a WAV that holds only it.
+pub const KEYOFF_MARKED: &str = "Pick a hit to add its release";
+
+/// What Add ▸ Release says, on hover, where none is picked and the WAV's name states no
+/// note.
+pub const KEYOFF_UNNAMED: &str =
+    "Name the WAV for its note, such as 077-b2-v00.wav, to add it as a key-off";
+
 /// What Add ▸ Note says, on hover, while a sample is picked.
 const HIT_WHERE: &str = "Click where the take marks no hit to add one there";
 
@@ -648,8 +665,15 @@ const PLACE_BEFORE: f64 = 0.5;
 const VIEW_SECONDS: f64 = 10.0;
 
 /// The Add and Delete menus, for the sample `cuts` describes in a take of `total`
-/// frames, or for a place where none is picked.
-fn menus(ui: &mut egui::Ui, cuts: Option<&Cuts>, total: f64, wanted: &mut Option<Wanted>) {
+/// frames, or for a place where none is picked: there Add ▸ Release adds `keyoff`, the
+/// whole WAV as the key-off its name gives, or says why not.
+fn menus(
+    ui: &mut egui::Ui,
+    cuts: Option<&Cuts>,
+    total: f64,
+    keyoff: Result<Hit, &str>,
+    wanted: &mut Option<Wanted>,
+) {
     let attack = cuts.is_some_and(|cuts| cuts.attack.is_some());
     let looped = cuts.is_some_and(|cuts| cuts.looped.is_some());
     // The build loops no sample that fades to silence.
@@ -660,6 +684,7 @@ fn menus(ui: &mut egui::Ui, cuts: Option<&Cuts>, total: f64, wanted: &mut Option
         .and_then(|cuts| cuts.attack.as_ref())
         .is_some_and(|attack| f64::from(attack.end) < total);
     let picked = cuts.is_some();
+    let whole = !picked && keyoff.is_ok();
     let items = |ui: &mut egui::Ui,
                  items: [(&str, Piece, bool); 4],
                  made: fn(Piece) -> Wanted,
@@ -668,6 +693,13 @@ fn menus(ui: &mut egui::Ui, cuts: Option<&Cuts>, total: f64, wanted: &mut Option
             let item = ui.add_enabled(there, egui::Button::new(word));
             let item = match (piece, picked, made(piece)) {
                 (Piece::Hit, true, Wanted::Add(_)) => item.on_disabled_hover_text(HIT_WHERE),
+                (Piece::Release, false, Wanted::Add(_)) => match keyoff {
+                    Ok(hit) => item.on_hover_text(format!(
+                        "The whole WAV, as {}'s key-off",
+                        drawbar_format::note::name(hit.0)
+                    )),
+                    Err(why) => item.on_disabled_hover_text(why),
+                },
                 (Piece::Loop, _, Wanted::Add(_)) if attack && faded => {
                     item.on_disabled_hover_text(LOOP_NOT_FADE)
                 }
@@ -689,7 +721,11 @@ fn menus(ui: &mut egui::Ui, cuts: Option<&Cuts>, total: f64, wanted: &mut Option
                 (HIT, Piece::Hit, !picked),
                 (LOOP_ITEM, Piece::Loop, attack && !looped && !faded),
                 (FADE_ITEM, Piece::Fade, attack && !faded && !looped),
-                (RELEASE, Piece::Release, attack && !release && room_after),
+                (
+                    RELEASE,
+                    Piece::Release,
+                    (attack && !release && room_after) || whole,
+                ),
             ],
             Wanted::Add,
             wanted,
@@ -723,6 +759,7 @@ fn placed(
     drawn: &mut Drawn,
     place: u32,
     close: &mut Close,
+    keyoff: Result<Hit, &str>,
     wanted: &mut Option<Wanted>,
 ) {
     let rate = f64::from(audio.rate.max(1));
@@ -757,7 +794,7 @@ fn placed(
             close.span = None;
         }
         ui.add_space(8.0);
-        menus(ui, None, total, wanted);
+        menus(ui, None, total, keyoff, wanted);
     });
     let width = take::lane_width(ui);
     let (rect, response) =
@@ -812,7 +849,8 @@ fn already(hit: Hit, wav: &str) -> String {
 /// `marked` holds the cut being dragged where it is now. The cut and the frame it was let
 /// go at, once a drag ends, and what the menus asked. `elsewhere` are the hits whose
 /// attacks the session's other WAVs mark, with the WAV marking each: the name box refuses
-/// them, and says so where the picked hit's attack is marked here too.
+/// them, and says so where the picked hit's attack is marked here too. `keyoff` is the
+/// key-off the whole WAV would be, where none is picked, or why it can be none.
 #[allow(clippy::too_many_arguments)]
 pub fn ui(
     ui: &mut egui::Ui,
@@ -824,6 +862,7 @@ pub fn ui(
     place: Option<u32>,
     close: &mut Close,
     elsewhere: &[(Hit, String)],
+    keyoff: Result<Hit, &str>,
 ) -> (Option<(Cut, u32)>, Option<Wanted>) {
     let mut wanted = None;
     let Ok(marks) = marked else {
@@ -844,7 +883,7 @@ pub fn ui(
     }
     let Some(hit) = picked else {
         match place {
-            Some(place) => placed(ui, audio, summary, drawn, place, close, &mut wanted),
+            Some(place) => placed(ui, audio, summary, drawn, place, close, keyoff, &mut wanted),
             None if marks.regions.is_empty() => {}
             None => {
                 ui.horizontal(|ui| {
@@ -999,7 +1038,7 @@ pub fn ui(
             close.span = Some(whole);
         }
         ui.add_space(8.0);
-        menus(ui, Some(&cuts), total, &mut wanted);
+        menus(ui, Some(&cuts), total, Err(""), &mut wanted);
     });
 
     let shown = close.shown(&cuts, total, rate);

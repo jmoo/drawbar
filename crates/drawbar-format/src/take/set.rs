@@ -1,6 +1,8 @@
 //! A set of takes planned as one library: one take per layer, one per range of keys, or
 //! one per note struck.
 
+use crate::formats::npno::encode::{parse_stroke_name, LayerTag, Stem};
+use crate::formats::npno::Bank;
 use crate::take::layers::{self, Placed};
 use crate::take::plan::{self, Fate, Plan, PlanOptions, SetLayer};
 
@@ -241,11 +243,17 @@ where
         .map(|plan| struck(plan.as_ref().ok()?))
         .collect();
     let placed = place_notes(struck.clone(), names, &[], options);
+    let values = named_values(names);
     let layered: Vec<Option<Result<Plan, String>>> = (0..count)
         .map(|i| {
             found[i].as_ref().ok()?;
             let options = as_layer(options, placed[i].as_ref())?;
-            Some(read(i).map(|(mono, rate)| plan::plan(&mono, rate, &options)))
+            Some(read(i).map(|(mono, rate)| {
+                valued(
+                    plan::plan(&mono, rate, &options),
+                    values.get(i).copied().flatten(),
+                )
+            }))
         })
         .collect();
     (found.into_iter().zip(layered).zip(placed).zip(struck))
@@ -296,12 +304,19 @@ pub fn placing_hit(
 /// Where each take of one note is placed, from what each [`struck`] and the takes'
 /// `names`: of a series, its pitch first set back on the series' line. A take `pinned`
 /// to a note is placed as that note, whatever its pitch reads. No names, no series.
+///
+/// Where every take's name states its stroke ([`named_strokes`]), the names place the
+/// set and the levels do not: a sample set leveled layer by layer gives no loudness
+/// order to go by.
 pub fn place_notes(
     mut struck: Vec<Option<crate::take::detect::Hit>>,
     names: &[&str],
     pinned: &[Option<u8>],
     options: &PlanOptions,
 ) -> Vec<Option<Placed>> {
+    if let Some(named) = named_strokes(names) {
+        return placed_by_names(&struck, &named, pinned);
+    }
     in_series(&mut struck, names);
     for (hit, note) in struck.iter_mut().zip(pinned) {
         if let (Some(hit), Some(note)) = (hit, note) {
@@ -313,6 +328,100 @@ pub fn place_notes(
         _ => false,
     };
     layers::place_series(&struck, options.layers, options.min_layer_gap_db, series)
+}
+
+/// The stroke `name` states, as `060-b0-v30.wav` or `Grand-060-b2-l02.wav` do: its note,
+/// bank and layer.
+fn named_stroke(name: &str) -> Option<(u8, Bank, LayerTag)> {
+    let leaf = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let stem = leaf.rsplit_once('.').map_or(leaf, |(stem, _)| stem);
+    parse_stroke_name(stem, Stem::Any)
+}
+
+/// The key-off `name` states, as `060-b2-v00.wav` does: its note and layer. None where it
+/// names an attack or no stroke.
+///
+/// ⚠️ A WAV named as a key-off is that key-off, the whole file: it is never searched for
+/// a hit, whatever the set's other WAVs are.
+pub fn named_release(name: &str) -> Option<(u8, LayerTag)> {
+    match named_stroke(name)? {
+        (root, Bank::Release, layer) => Some((root, layer)),
+        _ => None,
+    }
+}
+
+/// The attack stroke each of `names` states, as `060-b0-v30.wav` or
+/// `Grand-060-b0-l02.wav` do, where every one not named as a key-off
+/// ([`named_release`]) states one: its note, and its layer by index or by value. A
+/// key-off's is none. None where any other names no attack, or none names one.
+pub fn named_strokes(names: &[&str]) -> Option<Vec<Option<(u8, LayerTag)>>> {
+    // Each name's attack, or none for a key-off; a name of neither refuses the set.
+    let named: Vec<Option<(u8, LayerTag)>> = (names.iter())
+        .map(|name| match named_stroke(name)? {
+            (root, Bank::Attack, layer) => Some(Some((root, layer))),
+            (_, Bank::Release, _) => Some(None),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    named.iter().any(Option::is_some).then_some(named)
+}
+
+/// The layer value each of `names` states, where every one states its stroke
+/// ([`named_strokes`]) and this one an attack by value (`v30`); none where the value is
+/// spread as the set's layers are.
+pub fn named_values(names: &[&str]) -> Vec<Option<u8>> {
+    match named_strokes(names) {
+        Some(named) => (named.into_iter())
+            .map(|named| match named?.1 {
+                LayerTag::Value(value) => Some(value),
+                LayerTag::Index(_) => None,
+            })
+            .collect(),
+        None => vec![None; names.len()],
+    }
+}
+
+/// Each take placed as the attack stroke `named` states, or at the note it is `pinned`
+/// to: a note's takes ranked by their stated layers, the loudest (lowest) first. A take
+/// with no hit `struck`, or named as a key-off, is placed nowhere.
+fn placed_by_names(
+    struck: &[Option<crate::take::detect::Hit>],
+    named: &[Option<(u8, LayerTag)>],
+    pinned: &[Option<u8>],
+) -> Vec<Option<Placed>> {
+    let rank = |layer: &LayerTag| match layer {
+        LayerTag::Index(n) | LayerTag::Value(n) => *n,
+    };
+    let mut by_note: std::collections::BTreeMap<u8, Vec<(usize, u8)>> = Default::default();
+    for (at, named) in named.iter().enumerate() {
+        let Some((root, layer)) = named else { continue };
+        if struck.get(at).is_some_and(Option::is_some) {
+            let note = pinned.get(at).copied().flatten().unwrap_or(*root);
+            by_note.entry(note).or_default().push((at, rank(layer)));
+        }
+    }
+    let mut placed = vec![None; named.len()];
+    for (note, mut takes) in by_note {
+        takes.sort_by_key(|&(at, rank)| (rank, at));
+        let of = takes.len();
+        for (layer, (at, _)) in takes.into_iter().enumerate() {
+            placed[at] = Some(Placed::Layer { note, layer, of });
+        }
+    }
+    placed
+}
+
+/// `plan` with every hit it keeps at the layer `value`, where one is stated: a name's
+/// `v30` is the value the library plays it at.
+pub fn valued(mut plan: Plan, value: Option<u8>) -> Plan {
+    if let Some(stated) = value {
+        for planned in &mut plan.hits {
+            if let Fate::Kept { value, .. } = &mut planned.fate {
+                *value = stated;
+            }
+        }
+    }
+    plan
 }
 
 /// How a take placed as a note's layer is planned again, as that layer: none where it
@@ -542,6 +651,80 @@ mod tests {
             .map(|p| kept(&p.as_ref().expect("read").plan))
             .collect();
         assert_ne!(values[0], values[1], "a note's two takes are two layers");
+    }
+
+    /// Every take named as an attack stroke: the names place them, whatever their levels,
+    /// and a note set by hand still wins; one take named otherwise and none do.
+    #[test]
+    fn takes_named_as_strokes_are_placed_by_their_names() {
+        let hit = |level_db: f64, pitch: f64| {
+            Some(crate::take::detect::Hit {
+                number: 1,
+                onset: 0,
+                next: 1,
+                level_db,
+                pitch: Some(pitch),
+            })
+        };
+        let names = ["J-048-b0-v85.wav", "J-048-b0-v00.wav", "dir/048-b0-v30.wav"];
+        // The softest is the loudest, as a set leveled layer by layer can measure.
+        let struck = vec![hit(-3.0, 48.0), hit(-12.0, 48.0), hit(-6.0, 48.0)];
+        let options = PlanOptions::new(Vec::new(), None);
+        let layer = |layer, of| {
+            Some(Placed::Layer {
+                note: 48,
+                layer,
+                of,
+            })
+        };
+        assert_eq!(
+            place_notes(struck.clone(), &names, &[], &options),
+            [layer(2, 3), layer(0, 3), layer(1, 3)]
+        );
+        assert_eq!(named_values(&names), [Some(85), Some(0), Some(30)]);
+
+        let pinned = [None, None, Some(50)];
+        let placed = place_notes(struck.clone(), &names, &pinned, &options);
+        assert_eq!(placed[0], layer(1, 2));
+        assert_eq!(
+            placed[2],
+            Some(Placed::Layer {
+                note: 50,
+                layer: 0,
+                of: 1
+            })
+        );
+
+        let mixed = ["J-048-b0-v85.wav", "J-048-b0-v00.wav", "J-C3.wav"];
+        assert_eq!(named_strokes(&mixed), None);
+        assert_eq!(named_values(&mixed), [None, None, None]);
+        let released = ["048-b0-v00.wav", "048-b2-v00.wav", "Toy-050-b2-l01.wav"];
+        assert_eq!(
+            named_strokes(&released),
+            Some(vec![Some((48, LayerTag::Value(0))), None, None]),
+            "a key-off is no take of one note, and keeps the names placing the rest"
+        );
+        assert_eq!(named_values(&released), [Some(0), None, None]);
+        assert_eq!(
+            [
+                named_release(released[0]),
+                named_release(released[1]),
+                named_release(released[2])
+            ],
+            [
+                None,
+                Some((48, LayerTag::Value(0))),
+                Some((50, LayerTag::Index(1)))
+            ]
+        );
+        let struck_too = vec![hit(-6.0, 48.0), hit(-20.0, 48.0), hit(-20.0, 50.0)];
+        assert_eq!(
+            place_notes(struck_too, &released, &[], &options),
+            [layer(0, 1), None, None],
+            "a key-off is placed as no layer, though a hit reads in it"
+        );
+        assert_eq!(named_strokes(&["048-b2-v00.wav"]), None, "no attack named");
+        assert_eq!(named_strokes(&[]), None);
     }
 
     #[test]
