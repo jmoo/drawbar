@@ -143,7 +143,7 @@ fn card(
             let more = crate::strings::counted(more, "more change", "more changes");
             ui.add(egui::Label::new(egui::RichText::new(format!("and {more}")).weak()).wrap());
         }
-        let takes = each && kept.rows.iter().any(|row| row.takes);
+        let takes = each && kept.rows.iter().filter(|row| row.takes).count() > 1;
         if takes || whole {
             ui.horizontal(|ui| {
                 if takes && sheet::primary(ui, None, "Take all").clicked() {
@@ -164,8 +164,8 @@ fn card(
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_card_with_more_changes_than_it_lists_counts_the_rest_and_offers_take_all() {
+    /// What a card of `rows` takeable changes says.
+    fn words(rows: usize) -> Vec<String> {
         let row = |n: usize| crate::folders::KeptRow {
             key: (
                 toshokan::EntityId::from_u128(n as u128),
@@ -190,7 +190,7 @@ mod tests {
                 tip: None,
             },
             title: "A branch".into(),
-            rows: (0..ROWS + 2).map(row).collect(),
+            rows: (0..rows).map(row).collect(),
             dismissible: true,
         };
         let ctx = crate::testing::context();
@@ -200,7 +200,12 @@ mod tests {
                 card(ui, &kept, &mut Vec::new(), &mut None, &mut false);
             });
         });
-        let words = crate::testing::words(&output);
+        crate::testing::words(&output)
+    }
+
+    #[test]
+    fn a_card_with_more_changes_than_it_lists_counts_the_rest_and_offers_take_all() {
+        let words = words(ROWS + 2);
         let listed = |n: usize| words.contains(&format!("change {n}"));
         assert!(listed(ROWS - 1), "{words:?}");
         assert!(!listed(ROWS), "{words:?}");
@@ -209,5 +214,12 @@ mod tests {
             "{words:?}"
         );
         assert!(words.contains(&"Take all".to_string()), "{words:?}");
+    }
+
+    #[test]
+    fn a_card_with_one_change_offers_take_and_not_take_all() {
+        let words = words(1);
+        assert!(words.contains(&"Take".to_string()), "{words:?}");
+        assert!(!words.contains(&"Take all".to_string()), "{words:?}");
     }
 }

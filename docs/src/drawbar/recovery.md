@@ -138,13 +138,13 @@ appear on their own. For what remains:
 
 1. Open **Kept apart** to see who made each group of changes, when, and which
    sounds are involved.
-2. Choose **Take** to apply one change, or **Take all** to apply the group,
-   including changes beyond those listed on screen. Each change you take is a
-   step you can undo.
+2. Choose **Take** to apply one change. A group of several also offers
+   **Take all**, which applies the whole group, including changes beyond those
+   listed on screen. Each change you take is a step you can undo.
 3. If a file needs attention first, **Show file** helps you find it.
 
-![Kept apart open over the library, with its row in the sidebar counting three groups. Each group says who made the changes and when, lists a change with Take beside it, and ends with Take all. Two groups also offer Dismiss…. The third is waiting for the rest of its changes to sync.](../assets/kept-apart-light.png#gh-light-mode-only)
-![Kept apart open over the library, with its row in the sidebar counting three groups. Each group says who made the changes and when, lists a change with Take beside it, and ends with Take all. Two groups also offer Dismiss…. The third is waiting for the rest of its changes to sync.](../assets/kept-apart-dark.png#gh-dark-mode-only)
+![Kept apart open over the library, with its row in the sidebar counting three groups. Each group says who made the changes and when, and lists each change with Take beside it. The group of two changes ends with Take all and Dismiss…, a group of one change offers Dismiss… alone, and the third is waiting for the rest of its changes to sync.](../assets/kept-apart-light.png#gh-light-mode-only)
+![Kept apart open over the library, with its row in the sidebar counting three groups. Each group says who made the changes and when, and lists each change with Take beside it. The group of two changes ends with Take all and Dismiss…, a group of one change offers Dismiss… alone, and the third is waiting for the rest of its changes to sync.](../assets/kept-apart-dark.png#gh-dark-mode-only)
 
 **Dismiss…** hides a group on every computer sharing the library. Dismissing
 cannot be undone.

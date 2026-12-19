@@ -1669,7 +1669,6 @@ impl DrawbarApp {
         let around = crate::document::Around {
             queue: &self.queue,
             sync: &sync,
-            tags: self.browser.tags(),
             builds: &self.builds,
             folders: &self.browser.folders,
         };

@@ -34,9 +34,18 @@ in
       inherit workspace;
 
       craneLib = lib.crane;
-      commonArgs = import ./nix/common-args.nix {
+      sources = import ./nix/sources.nix {
         inherit lib;
+        inherit (final) runCommandLocal;
         inherit (self) craneLib workspace;
+      };
+      # What every cargo build of the workspace starts from.
+      commonArgs = {
+        # ⚠️ Crane otherwise reads the lock file out of each build's `src` while
+        # evaluating, and a crate's `src` is a derivation.
+        cargoVendorDir = self.craneLib.vendorCargoDeps { src = self.sources.workspace; };
+        src = self.sources.workspace;
+        strictDeps = true;
       };
       inherit (callPackage ./crates/drawbar/native-libs.nix { }) audioArgs guiLibs;
       cargoArtifacts = callPackage ./nix/cargo-artifacts.nix { };

@@ -5,6 +5,7 @@
   craneLib,
   cross,
   crossEnv,
+  sources,
   spec,
   target,
   workspace,
@@ -48,5 +49,6 @@ craneLib.mkCargoDerivation (
       tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" -c "${stem}" |
         gzip -9n >"$out/${stem}.tar.gz"
     '';
+    src = sources.crates.drawbar-cli;
   }
 )

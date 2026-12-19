@@ -15,6 +15,7 @@ use crate::app::{bad, good, ui as ui_text, warn};
 use crate::bring::{Change, Row, Rows, Sheet, Way, DIFFERS};
 use crate::browser::{cell_ink, Act, Carried, Held, Item, Kind};
 use crate::device::{fit, Device, DeviceState, Fit};
+use crate::drawbar_widget;
 use crate::fields::fields_of;
 use crate::icon::{painted, sized, Glyph};
 use crate::link::{Keyboard, Spot, Standing};
@@ -569,13 +570,35 @@ fn apart(here: &[u8], there: &[u8]) -> Option<Vec<FieldDiff>> {
             let there = held.iter().find(|other| other.path == field.path)?;
             (there.display != field.display).then(|| FieldDiff {
                 refers: refers(&field),
+                here: rendered(&field),
+                there: rendered(there),
                 path: field.path,
-                here: field.display,
-                there: there.display.clone(),
             })
         })
         .collect();
     (!differing.is_empty()).then_some(differing)
+}
+
+/// A field's value as the diff says it: a whole drawbar register as the editor's digits,
+/// `88 8000 000`, and anything else as `drawbar-format` renders it.
+fn rendered(field: &drawbar_format::fields::Field) -> String {
+    register(field).unwrap_or_else(|| field.display.clone())
+}
+
+/// The digits of a whole drawbar register.
+///
+/// ⚠️ A stored nibble above [`drawbar_widget::MAX`] reads as `?`, and two registers that
+/// differ only there would read alike, so such a register has no digits.
+fn register(field: &drawbar_format::fields::Field) -> Option<String> {
+    let drawbar_format::fields::ControlKind::Drawbar {
+        bars: 2.., order, ..
+    } = field.spec.control
+    else {
+        return None;
+    };
+    let positions = drawbar_widget::register(crate::fields::number(&field.value)?, order);
+    let pulled = positions.iter().all(|at| *at <= drawbar_widget::MAX);
+    pulled.then(|| drawbar_widget::digits(&positions))
 }
 
 /// The height of one waiting item, and of its first line, which its name and destination
@@ -2589,6 +2612,25 @@ mod tests {
         assert!(
             !said.iter().any(|word| word.text == NAME_ROW),
             "the name stays"
+        );
+    }
+
+    #[test]
+    fn a_drawbar_register_in_a_diff_reads_as_its_digits() {
+        let bytes = Fresh::Program.bytes().unwrap();
+        let path = "organ_panel.b3_preset1_drawbars";
+        let pulled = [(path.into(), "0x888000000".into())];
+        let (_, organ) = crate::fields::apply(&bytes, &pulled).unwrap();
+        let pushed = [(path.into(), "0x000000000".into())];
+        let (_, silent) = crate::fields::apply(&bytes, &pushed).unwrap();
+        let Diff::Fields(fields) = compare(&organ, &silent) else {
+            panic!("two programs differ by field");
+        };
+        let field = fields.iter().find(|field| field.path == path);
+        let field = field.expect("the register differs");
+        assert_eq!(
+            (field.here.as_str(), field.there.as_str()),
+            ("88 8000 000", "00 0000 000")
         );
     }
 

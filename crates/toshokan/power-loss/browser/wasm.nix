@@ -3,6 +3,7 @@
   commonArgs,
   craneLib,
   lld,
+  sources,
   wasm-bindgen-cli,
   workspace,
 }:
@@ -27,5 +28,6 @@ craneLib.mkCargoDerivation (
         target/wasm32-unknown-unknown/release/examples/browser_crash.wasm
     '';
     nativeBuildInputs = args.nativeBuildInputs ++ [ wasm-bindgen-cli ];
+    src = sources.crates.toshokan;
   }
 )

@@ -6,9 +6,11 @@
 //! family takes it and how that is known.
 //!
 //! ⚠️ Schema versions are not in the table. Which revisions of a tag an instrument
-//! accepts has not been measured, so a version is never a reason to refuse here.
+//! accepts has not been measured, so a version is a reason to refuse only where it names
+//! a sample instrument's generation. See [`Family::sample_layout`].
 
 use crate::fields::Library;
+use crate::formats::nsmp::codec::Layout;
 use crate::formats::{
     nc2, nc2d, nd2, nd3, ne3, ne4, ne5, ne6, ne7, ng2, nl4, nla1, no3, np, np2, np3, np4, np5,
     npip, npno, ns2, ns3, ns4, nsclassic, nsmp, nw, nw2,
@@ -378,13 +380,48 @@ impl Family {
         })
     }
 
-    /// Whether this family keeps files under `tag` in `slot`.
+    /// The one generation of sample instrument this family's instruments play. `None`
+    /// where the family has no sample library, or where nothing says which it plays.
+    ///
+    /// Nord lists one generation per model, and Nord Sound Manager converts a sample of
+    /// another generation before it sends one. Reported by public documentation; not
+    /// confirmed on hardware. The Electro 5 is confirmed on hardware.
+    ///
+    /// The Electro 7 is in none of Nord's lists. Reported by an owner; not confirmed on
+    /// this project's hardware: it does not play a v2 file and plays that file converted
+    /// to v4. That it takes no v3 file is assumed from the Stage 4.
+    pub const fn sample_layout(self) -> Option<Layout> {
+        match self {
+            Family::Electro3
+            | Family::Electro4
+            | Family::Electro5
+            | Family::Piano2
+            | Family::Piano3
+            | Family::Stage2
+            | Family::Wave => Some(Layout::V2),
+            Family::Electro6 | Family::Piano4 | Family::Stage3 | Family::Wave2 => Some(Layout::V3),
+            Family::Electro7 | Family::Piano5 | Family::Stage4 => Some(Layout::V4),
+            // ⚠️ One family names two models: the Grand plays v3 and the Grand 2 plays v4.
+            Family::Grand => None,
+            Family::StageClassic
+            | Family::Piano
+            | Family::C2
+            | Family::C2D
+            | Family::Organ3
+            | Family::Lead4
+            | Family::LeadA1
+            | Family::Drum2
+            | Family::Drum3 => None,
+        }
+    }
+
     /// Whether a file has ever been written to an instrument of this family and read
     /// back, which is what every write's mechanics were measured on.
     pub fn written(self) -> bool {
         CONFIRMED.iter().any(|(family, _, _)| *family == self)
     }
 
+    /// Whether this family keeps files under `tag` in `slot`.
     pub fn accepts(self, slot: Slot, tag: &str) -> Acceptance {
         if CONFIRMED.contains(&(self, slot, tag)) {
             return Acceptance::Confirmed;
@@ -481,6 +518,28 @@ mod tests {
         assert_eq!(
             Family::Stage4.accepts(Slot::Sample, nsmp::FORMAT),
             Acceptance::Unknown
+        );
+    }
+
+    #[test]
+    fn an_electro_7_plays_v4_samples_and_an_electro_5_v2() {
+        assert_eq!(Family::Electro7.sample_layout(), Some(Layout::V4));
+        assert_eq!(Family::Stage4.sample_layout(), Some(Layout::V4));
+        assert_eq!(Family::Electro5.sample_layout(), Some(Layout::V2));
+    }
+
+    /// ⚠️ A generation for a family that spans two would refuse one model its own files.
+    #[test]
+    fn a_family_without_one_sample_generation_names_none() {
+        assert_eq!(
+            Family::Grand.sample_layout(),
+            None,
+            "the Grand and the Grand 2 play different generations"
+        );
+        assert_eq!(
+            Family::Organ3.sample_layout(),
+            None,
+            "an organ has no sample library"
         );
     }
 

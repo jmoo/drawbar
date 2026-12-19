@@ -53,6 +53,9 @@ sounds. For a song and all its dependencies, [read a bundle](files.md#bundles).
 
 ## What a write does
 
+`put` refuses a sample of a
+[generation the instrument does not play](../getting-started/support.md#sample-generations).
+
 Before replacing an occupied program, song, sample or piano, `drawbar-cli` checks the
 input and saves the old sound to the working directory. To choose a different
 recovery folder, use `--rescue-dir DIR` or set `DRAWBAR_RESCUE_DIR`. The folder

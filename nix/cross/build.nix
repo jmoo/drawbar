@@ -8,6 +8,7 @@
   lib,
   cliInstallCheck,
   rustc,
+  sources,
   workspace,
 }:
 let
@@ -117,6 +118,8 @@ let
       preBuild = ''
         find "target/${tripleOf spec}/release" -maxdepth 1 -type f -delete
       '';
+
+      src = sources.crates.${crate};
     }
   );
 in

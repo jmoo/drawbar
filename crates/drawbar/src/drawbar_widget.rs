@@ -5,6 +5,7 @@
 //! (`0x087654321`) and `drawbar-cli inspect` prints the same digits (`888800000`). Nibble n is
 //! bar n in that printed order; the rest of this module is drawing.
 
+use drawbar_format::fields::PackedOrder;
 use eframe::egui;
 
 /// Bars in a register, and the highest position one can be pulled to.
@@ -37,6 +38,19 @@ pub fn bars(bits: u64) -> [u8; BARS] {
         let shift = 4 * (BARS - 1 - n) as u32;
         ((bits >> shift) & 0xf) as u8
     })
+}
+
+/// The nine positions of a register packed in `order`, leftmost bar first.
+///
+/// ⚠️ Read from the wrong end, a register comes out mirrored and still looks like a
+/// plausible registration, so the packing order comes from the field instead of being
+/// assumed.
+pub fn register(bits: u64, order: PackedOrder) -> [u8; BARS] {
+    let mut positions = bars(bits);
+    if order == PackedOrder::LowFirst {
+        positions.reverse();
+    }
+    positions
 }
 
 /// `bits` with each moved bar written into its nibble, or `None` if one was moved past

@@ -38,6 +38,22 @@ and synth presets get folders of their own. A storage folder drawbar doesn't
 recognize, such as the Stage 4's piano pedal sounds, appears under the
 instrument's own name and is read-only.
 
+## Sample generations
+
+An instrument plays one generation of sample instrument. drawbar and
+`drawbar-cli` send it no other.
+
+| Generation | Instruments |
+|---|---|
+| v2 (`.nsmp`) | Electro 3, 4 and 5, Piano 2 and 3, Stage 2, Wave |
+| v3 (`.nsmp3`) | Electro 6, Piano 4, Stage 3, Wave 2 |
+| v4 (`.nsmp4`) | Electro 7, Piano 5, Stage 4 |
+
+The table follows Nord's compatibility lists. Nord does not list the Electro 7,
+which is treated as the Stage 4 is. Only the Electro 5 has been tested. A Grand,
+Grand 2 or Piano 6 is not checked. Nord Sound Manager converts an older sample
+for a newer instrument.
+
 ## The library in the browser
 
 All of these recent desktop browsers can open files and keep a library for

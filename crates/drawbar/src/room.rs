@@ -123,21 +123,6 @@ fn incoming(
         .sum()
 }
 
-/// The free space in a class's partition: in bytes when the allocation unit is known,
-/// otherwise in bare units.
-pub fn free_space(class: ObjectClass, device: &DeviceState) -> Option<String> {
-    let status = counted(class, device)?;
-    let (free, total) = (status.available(), status.total());
-    Some(match device.allocation_unit(class) {
-        Some(unit) => format!(
-            "{} free of {}",
-            measure(free.saturating_mul(u64::from(unit.get()))),
-            measure(total.saturating_mul(u64::from(unit.get()))),
-        ),
-        None => format!("{free} of {total} units free"),
-    })
-}
-
 /// The free space in a class's partition, in bytes.
 ///
 /// ⚠️ `None` until the partition has reported its allocation unit: free space is a count
@@ -602,23 +587,6 @@ mod tests {
         );
         assert_eq!(room_for(class, at(0), &device.state), None);
         assert_eq!(constraint(&queue, &workspace, &device.state), None);
-    }
-
-    #[test]
-    fn free_space_reads_in_bytes_only_once_the_allocation_unit_has_arrived() {
-        let mut device = Device::new(egui::Context::default());
-        let class = ObjectClass::Sample;
-        device.state.inventory.push(status(class, 84, 64, 1472));
-        assert_eq!(
-            free_space(class, &device.state).as_deref(),
-            Some("64 of 1536 units free")
-        );
-        device.pretend_partitions(&[(class, "Samp Lib", 131_064)]);
-        assert_eq!(
-            free_space(class, &device.state).as_deref(),
-            Some("8.0 MB free of 192.0 MB")
-        );
-        assert_eq!(free_space(ObjectClass::Program, &device.state), None);
     }
 
     #[test]
