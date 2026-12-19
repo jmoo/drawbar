@@ -91,8 +91,8 @@ impl Sustain {
 }
 
 /// The longest recording of one note that plays whole, in seconds from its strike: a
-/// loop or fade over any shorter saves little room. Set by hand, with no recorded
-/// measurement; not confirmed on hardware.
+/// loop in any shorter would start early, where the tone is still changing. Set by hand,
+/// with no recorded measurement; not confirmed on hardware.
 pub const WHOLE_SECONDS: f64 = 4.0;
 
 /// How far under its loudest a note recorded alone must end to play whole, in dB.
@@ -102,10 +102,9 @@ pub const WHOLE_UNDER_DB: f64 = 50.0;
 
 /// Whether a note recorded alone, struck at envelope frame `strike` of `db` whose frames
 /// are `frame_seconds` long, dies away within its recording: it ends at least
-/// [`WHOLE_UNDER_DB`] under its loudest, at most [`WHOLE_SECONDS`] after its strike.
-/// Where it also has no rest after it, such a note plays whole, as a steel drum, marimba
-/// or bell does: a loop would hold a
-/// stretch whose tone is still changing, and its fast early fall is no key-up.
+/// [`WHOLE_UNDER_DB`] under its loudest, at most [`WHOLE_SECONDS`] after its strike. Its
+/// level at the end is the loudest of its last [`END_FRAMES`]. Where it also has no rest
+/// after it and no key-up, such a note plays whole.
 pub fn plays_whole(db: &[f64], strike: usize, frame_seconds: f64) -> bool {
     let Some(after) = db.get(strike..).filter(|after| !after.is_empty()) else {
         return false;
@@ -678,32 +677,51 @@ pub fn fade_out(
 
 #[cfg(test)]
 mod tests {
-
-    /// A note recorded alone plays whole where it ends 50 dB under its loudest within
-    /// 4 s of its strike.
-    #[test]
-    fn a_note_plays_whole_only_where_it_dies_soon_after_its_strike() {
-        let falling = |seconds: f64, db_per_s: f64| -> Vec<f64> {
-            (0..(seconds * 100.0) as usize)
-                .map(|i| -10.0 - db_per_s * i as f64 / 100.0)
-                .collect()
-        };
-        assert!(
-            plays_whole(&falling(1.8, 40.0), 0, 0.01),
-            "72 dB down in 1.8 s"
-        );
-        assert!(!plays_whole(&falling(1.8, 20.0), 0, 0.01), "36 dB down");
-        assert!(
-            !plays_whole(&falling(6.0, 20.0), 0, 0.01),
-            "longer than 4 s"
-        );
-        assert!(
-            !plays_whole(&falling(1.8, 40.0), 180, 0.01),
-            "struck at its end"
-        );
-    }
     use super::*;
     use std::f64::consts::TAU;
+
+    /// Frames of 1/64 s, exact in binary, so that 256 of them are 4 s to the bit.
+    #[test]
+    fn a_note_plays_whole_only_where_it_ends_50_db_under_within_4_s() {
+        let frame = 1.0 / 64.0;
+        // From 0 dB at its strike straight down to `end_db`, where it stays for its last
+        // END_FRAMES.
+        let note = |frames: usize, end_db: f64| -> Vec<f64> {
+            let fall = frames - END_FRAMES;
+            (0..frames)
+                .map(|i| end_db * (i as f64 / fall as f64).min(1.0))
+                .collect()
+        };
+        assert!(plays_whole(&note(256, -50.0), 0, frame), "50 dB in 4 s");
+        assert!(
+            !plays_whole(&note(257, -50.0), 0, frame),
+            "one frame over 4 s"
+        );
+        assert!(!plays_whole(&note(256, -49.9), 0, frame), "49.9 dB down");
+
+        let struck_late = [vec![0.0; 44], note(256, -60.0)].concat();
+        assert!(plays_whole(&struck_late, 44, frame), "4 s from its strike");
+        assert!(!plays_whole(&struck_late, 43, frame), "4 s and a frame");
+        assert!(
+            !plays_whole(&struck_late, struck_late.len(), frame),
+            "struck at its end"
+        );
+
+        let mut flick = note(64, -60.0);
+        let at = flick.len() - END_FRAMES;
+        flick[at] = -49.0;
+        assert!(
+            !plays_whole(&flick, 0, frame),
+            "49 dB down within its last frames"
+        );
+        let last = flick.len() - 1;
+        flick[at] = -60.0;
+        flick[last] = -49.0;
+        assert!(
+            !plays_whole(&flick, 0, frame),
+            "49 dB down at its last frame"
+        );
+    }
 
     /// A tone at MIDI `note`, `seconds` long, falling `db_per_s` from `peak_db`, over
     /// noise at `noise_db`.
