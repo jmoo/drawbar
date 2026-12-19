@@ -113,8 +113,10 @@ takes it back. These buttons change only the view.
 4. The piano is saved beside the WAV and opens in a new tab. To fix a cut or
    loop after you have played it on the keyboard, adjust the mark in the WAV
    tab and choose **Rebuild** beside the piano in the WAV's **Build** card.
-   Rebuild builds the piano again from the WAVs it was built from, keeping its
-   name and format, and replaces it, edits saved in the piano editor included.
+   Rebuild builds the piano again from the WAVs it was built from and replaces
+   it. It keeps the piano's name, format, **Category** and **Gain**, as set in
+   the piano editor too; other edits saved there are replaced. **Clean audio**
+   and **Don't decay long notes** start from the WAVs again.
    A piano in its session's folder is rebuilt from the session as it is now, so
    a WAV that has gained hits or joined the session since is built too.
    Save or revert unsaved edits first. One **Undo** puts the old piano back.

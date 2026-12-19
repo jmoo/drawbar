@@ -23,6 +23,7 @@ use drawbar_format::wav;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 
+use crate::document::piano::library_says;
 use crate::log::Log;
 use crate::sessions::Sessions;
 use crate::store::{names, wire, LibPath};
@@ -79,11 +80,12 @@ impl Sheet {
         Ok(Sheet::of(dir, &name, wavs, left_out, stated))
     }
 
-    /// The sheet Rebuild opens on the piano library `library`, saved over it, its name and
-    /// format as it states them: over the WAVs it was built from that are still here, or,
-    /// where it sits in a session holding one of them, over the session's WAVs as Build
-    /// piano library… takes them, and any of those WAVs outside it. None for a library
-    /// that names no WAV it was built from; why not, while the session is still being read.
+    /// The sheet Rebuild opens on the piano library `library`, saved over it, its name,
+    /// format, category and gain as it states them: over the WAVs it was built from that
+    /// are still here, or, where it sits in a session holding one of them, over the
+    /// session's WAVs as Build piano library… takes them, and any of those WAVs outside
+    /// it. None for a library that names no WAV it was built from; why not, while the
+    /// session is still being read.
     pub fn rebuild(
         library: u64,
         workspace: &Workspace,
@@ -127,10 +129,14 @@ impl Sheet {
             |named| named.name,
         );
         let gone = gone.into_iter().map(|wav| wav.name.clone()).collect();
+        let fresh = Sheet::of(dir, &name, wavs, left_out, stated);
+        let kind = library_says(entity, |library| Kind::from_code(library.kind_code())).flatten();
         Ok(Some(Sheet {
             version: crate::document::piano::version(entity).unwrap_or_default(),
+            kind: kind.unwrap_or(fresh.kind),
+            gain: library_says(entity, |library| library.gain()).unwrap_or(fresh.gain),
             rebuilds: Some((library, gone)),
-            ..Sheet::of(dir, &name, wavs, left_out, stated)
+            ..fresh
         }))
     }
 
@@ -1724,6 +1730,38 @@ mod tests {
             .unwrap();
         assert_eq!(rebuild.wavs, [ids[0]]);
         assert!(rebuild.left_out.is_empty());
+    }
+
+    /// Rebuild keeps the category and gain the library states, though its WAVs state
+    /// another category.
+    #[test]
+    fn rebuild_keeps_the_category_and_gain_of_the_library() {
+        let files = vec![("a.wav", marked(60, "060-b0-v00", &wav::Settings::default()))];
+        let (mut workspace, ids, dir) = library(files);
+        let mut log = Log::default();
+        let mut sheet = Sheet::of(dir, "Ivy", ids, Vec::new(), stated(&workspace));
+        assert_eq!(sheet.kind, Kind::Grand, "what the WAV states");
+        (sheet.kind, sheet.gain) = (Kind::Upright, -25);
+        let first = built(&sheet, &workspace).unwrap();
+        let id = commit(&sheet, first, 0, &mut workspace, &mut log).unwrap();
+        follow_noted(&mut workspace, id);
+        workspace.read_now([id], &mut log);
+        workspace.take_file_asks();
+
+        let rebuild = Sheet::rebuild(id, &workspace, &Sessions::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!((rebuild.kind, rebuild.gain), (Kind::Upright, -25));
+        let again = built(&rebuild, &workspace).unwrap();
+        let entity = drawbar_format::from_stream(&mut std::io::Cursor::new(again.bytes));
+        let Ok(Entity::Piano(piano)) = entity else {
+            panic!("the rebuilt bytes are no piano library: {entity:?}");
+        };
+        let library = piano.library().unwrap();
+        assert_eq!(
+            (Kind::from_code(library.kind_code()), library.gain()),
+            (Some(Kind::Upright), -25)
+        );
     }
 
     /// A sheet over a WAV in a folder whose Detect runs does not open, as it would build
