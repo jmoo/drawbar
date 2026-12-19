@@ -1038,7 +1038,7 @@ pub fn ui(
             close.span = Some(whole);
         }
         ui.add_space(8.0);
-        menus(ui, Some(&cuts), total, Err(""), &mut wanted);
+        menus(ui, Some(&cuts), total, keyoff, &mut wanted);
     });
 
     let shown = close.shown(&cuts, total, rate);
