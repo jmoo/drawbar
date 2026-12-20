@@ -511,7 +511,8 @@ pub(crate) fn line(from: usize, values: &[f64]) -> (f64, f64) {
 /// start after the damper's thump, so the key-up is where the level leaves the note's
 /// slow decay before it.
 pub fn keyup(env: &Envelope, start: usize, stop: usize) -> Option<usize> {
-    keyup_where(env, start, stop, |_| true)
+    let starts = start..stop.saturating_sub(frames(KEYUP_SPAN));
+    keyup_where(env, starts, stop.saturating_sub(1), |_, _| true)
 }
 
 /// The frame a key is released in, as [`keyup`] finds it, in a note recorded alone,
@@ -519,43 +520,51 @@ pub fn keyup(env: &Envelope, start: usize, stop: usize) -> Option<usize> {
 /// steep as the note's fall over the [`KEYUP_SPAN`] before it, and stay
 /// [`KEYUP_STAYS_DOWN_DB`] under where it began for [`KEYUP_HELD_DOWN`] after. A beating
 /// note's dip comes back up, and a high note falls into the floor as steeply as it
-/// began. Heard on sample sets; not confirmed on hardware.
+/// began. A fall closer to `stop` than [`KEYUP_SPAN`] is measured over what is left
+/// before it, so a note trimmed soon after its damper keeps its key-up. Heard on sample
+/// sets; not confirmed on hardware.
 pub fn damped_keyup(env: &Envelope, start: usize, stop: usize) -> Option<usize> {
     let db = &env.db;
     let span = frames(KEYUP_SPAN);
     let floor = env.floor();
-    keyup_where(env, start, stop, |i| {
+    let last = stop.min(db.len()).saturating_sub(1);
+    keyup_where(env, start..last, last, |i, end| {
         let Some(before) = i.checked_sub(span).map(|b| db[b] - db[i]) else {
             return false;
         };
-        let drop = db[i] - db[i + span];
-        let mut after = i + span..(i + span + frames(KEYUP_HELD_DOWN)).min(db.len());
+        let drop = db[i] - db[end];
+        let mut after = end..(i + span + frames(KEYUP_HELD_DOWN)).min(db.len());
         db[i] > floor + KEYUP_ALONE_OVER_DB
             && drop >= 2.0 * before
             && after.all(|k| db[k] < db[i] - KEYUP_STAYS_DOWN_DB)
     })
 }
 
+/// The key-up among falls starting over `starts`, each fall at `i` measured to `end`,
+/// the frame [`KEYUP_SPAN`] after it or `last`, whichever is first; `accept(i, end)`
+/// decides whether a fall may be one.
 fn keyup_where(
     env: &Envelope,
-    start: usize,
-    stop: usize,
-    accept: impl Fn(usize) -> bool,
+    starts: std::ops::Range<usize>,
+    last: usize,
+    accept: impl Fn(usize, usize) -> bool,
 ) -> Option<usize> {
     let db = &env.db;
     let span = frames(KEYUP_SPAN);
     let floor = env.floor();
-    let fits = |i: usize| db[i] > floor + 15.0 && accept(i);
+    let end = |i: usize| (i + span).min(last);
+    let fall = |i: usize| db[i] - db[end(i)];
+    let fits = |i: usize| db[i] > floor + 15.0 && accept(i, end(i));
     let mut best = KEYUP_DROP_DB;
     let mut at = None;
-    for i in start..stop.saturating_sub(span) {
-        let drop = db[i] - db[i + span];
-        if drop >= best && fits(i) {
-            (best, at) = (drop, Some(i));
+    let start = starts.start;
+    for i in starts {
+        if fall(i) >= best && fits(i) {
+            (best, at) = (fall(i), Some(i));
         }
     }
     let mut at = at?;
-    if let Some(first) = (start..at).find(|&i| db[i] - db[i + span] >= best - 3.0 && fits(i)) {
+    if let Some(first) = (start..at).find(|&i| fall(i) >= best - 3.0 && fits(i)) {
         at = first;
     }
     Some(keyup_onset(db, start, at, span))

@@ -216,7 +216,7 @@ async fn execute<T: Transport>(
                 .await
                 .map_err(spoil(fault, None))?;
             Ok(Some(format!(
-                "{}: {} banks, {} items, {}, one session",
+                "{}: {} banks, {} items, {}, one pass",
                 class.label(),
                 walked.banks,
                 walked.items,
@@ -1168,7 +1168,7 @@ async fn copy_all<T: Transport>(
         .await;
     read.map_err(spoil(fault, None))?;
     Ok(Some(format!(
-        "copied {copied} of {} from {} in one session",
+        "copied {copied} of {} from {} in one pass",
         slots.len(),
         class.label()
     )))

@@ -161,7 +161,7 @@ failed write leaves each path holding its old bytes or its new ones
 drawbar never reads a file whole to write it: a copy, or an edit
 of a resting file, streams a chunk at a time.
 
-Undo reaches only this session's intents. It is refused where the same thing
+Undo reaches only the intents made since the library was opened. It is refused where the same thing
 was changed since
 ([Undo and redo](https://github.com/jmoo/drawbar/blob/master/crates/toshokan/spec/protocol.md#undo-and-redo)),
 and where a file no longer holds what the intent left there. drawbar lets go of
@@ -170,8 +170,8 @@ that fails because the folder could not be read or written, or the library is
 read-only, stays, except a redo that a change made since has ended.
 An intent too large for one log entry is refused before it writes anything.
 
-The trash holds what a delete or a save displaced, for this session's undo and
-nothing else. After each change drawbar keeps this session's items, newest
+The trash holds what a delete or a save displaced since the library was opened,
+for undo and nothing else. After each change drawbar keeps those items, newest
 first, up to 1 GiB, and empties the rest. The Edit menu stops at the first
 change whose item was emptied. Closing the library empties the trash, and so
 does opening one that can be written, once any unfinished change is settled

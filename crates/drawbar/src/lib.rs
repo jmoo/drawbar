@@ -14,6 +14,7 @@ mod closing;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod crash;
 pub mod demo;
+pub mod detecting;
 pub mod device;
 pub mod document;
 pub mod drawbar_widget;
@@ -40,9 +41,11 @@ pub mod menu;
 mod menubar;
 pub mod named;
 pub mod net;
+pub mod newpiano;
 pub mod newproject;
 pub mod ondisk;
 pub mod panel;
+pub mod pianobuild;
 pub mod platform;
 mod plays;
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -51,6 +54,7 @@ pub mod queue;
 mod report;
 pub mod rewrite;
 pub mod room;
+pub mod sessions;
 pub mod sheet;
 pub mod shell;
 pub mod splash;

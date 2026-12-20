@@ -417,6 +417,26 @@ fn marked_take(peaks: &[f64]) -> Vec<u8> {
     wav::with_marks(&take(peaks), &marks).unwrap()
 }
 
+/// In a session, Play hit and Loop wrap play the picked hit decaying as the session's row
+/// says, in place of what the take states, and make it ready again when the row changes.
+#[test]
+fn a_sessions_decay_plays_in_place_of_what_the_take_states() {
+    let unclean = wav::Settings {
+        clean: Some(false),
+        ..wav::Settings::default()
+    };
+    let bytes = wav::with_settings(&marked_take(&[0.5]), &unclean).unwrap();
+    let mut state = opened(&bytes);
+    state.pick_first();
+    let decays = |state: &mut State| {
+        state.prepare();
+        state.audition.ready.as_ref().map(|(made, _)| made.4)
+    };
+    assert_eq!(decays(&mut state), Some(true), "the take states none");
+    state.session_decays = Some(false);
+    assert_eq!(decays(&mut state), Some(false), "as the session's row says");
+}
+
 fn cut(cut: hit::Cut, frame: u32) -> (String, String) {
     (cut_path("069-b0-v22", cut), frame.to_string())
 }
@@ -494,6 +514,35 @@ fn pieces_are_added_and_deleted_in_the_marks() {
     assert_eq!(marks.loops.len(), 1, "the other hit's loop stays");
 }
 
+/// A fade is added to a hit with no loop and deleted again, leaving its attack.
+#[test]
+fn a_fade_is_added_and_deleted_in_the_marks() {
+    let bytes = marked_take(&[0.9, 0.3]);
+    let set = |path: String, value: &str| (path, value.to_string());
+    let sets = [
+        set(format!("{ADDED}071-b0-v00"), "60000..70000"),
+        set(format!("{ADDED}071-b0-v00-fade"), "66000..70000"),
+    ];
+    let (out, _) = apply(&bytes, &bytes, &sets).unwrap();
+    let labels = |bytes: &[u8]| {
+        let marks = wav::read_marks(bytes).unwrap();
+        marks
+            .regions
+            .into_iter()
+            .map(|r| r.label)
+            .collect::<Vec<_>>()
+    };
+    assert!(labels(&out).contains(&"071-b0-v00-fade".to_string()));
+    let delete = set(format!("{DELETED}071-b0-v00/fade"), "");
+    let (faceless, _) = apply(&out, &out, &[delete]).unwrap();
+    let left = labels(&faceless);
+    assert!(
+        !left.contains(&"071-b0-v00-fade".to_string()),
+        "the fade is gone"
+    );
+    assert!(left.contains(&"071-b0-v00".to_string()), "its attack stays");
+}
+
 /// What the edits leave the build accepts, as its own check of a take's marks says,
 /// and an edit after which the build would refuse the take is refused when made.
 #[test]
@@ -540,6 +589,63 @@ fn an_edit_the_build_would_refuse_is_refused() {
     assert!(builds(&mended).is_ok());
 }
 
+#[test]
+fn the_last_hit_deletes_leaving_the_take_unmarked() {
+    let delete = [(format!("{DELETED}069-b0-v22/hit"), String::new())];
+    let unmarked = |bytes: &[u8]| {
+        let (out, _) = apply(bytes, bytes, &delete).unwrap();
+        wav::read_marks(&out).unwrap()
+    };
+    let bytes = marked_take(&[0.9, 0.3]);
+    assert_eq!(unmarked(&bytes), wav::Marks::default());
+
+    let mut marks = wav::read_marks(&bytes).unwrap();
+    marks.regions.push(wav::Region {
+        start: 60_000,
+        frames: 10_000,
+        label: "069-b1-v22".into(),
+    });
+    marks.loops.push(wav::Loop::forward(62_000, 65_999));
+    let resonant = wav::with_marks(&bytes, &marks).unwrap();
+    assert_eq!(
+        unmarked(&resonant),
+        wav::Marks::default(),
+        "a looped resonance"
+    );
+}
+
+#[test]
+fn an_edit_leaving_a_loop_or_region_but_no_stroke_is_refused() {
+    let bytes = marked_take(&[0.9, 0.3]);
+    let set = |path: String, value: &str| (path, value.to_string());
+    let stray = [
+        set(format!("{DELETED}069-b0-v22/hit"), ""),
+        set(format!("{ADDED}nonsense"), "100..200"),
+    ];
+    let why = apply(&bytes, &bytes, &stray).unwrap_err();
+    assert!(why.starts_with("the build would refuse this"), "{why}");
+    let looped = [set(DETECTED.to_string(), "loop 100 200")];
+    let why = apply(&bytes, &bytes, &looped).unwrap_err();
+    assert!(why.starts_with("the build would refuse this"), "{why}");
+}
+
+#[test]
+fn a_looped_release_deletes_with_its_loop() {
+    let bytes = marked_take(&[0.9, 0.3]);
+    let mut marks = wav::read_marks(&bytes).unwrap();
+    marks.loops.push(wav::Loop::forward(53_000, 54_999));
+    let looped = wav::with_marks(&bytes, &marks).unwrap();
+    let delete = [(format!("{DELETED}069-b0-v22/release"), String::new())];
+    let (out, _) = apply(&looped, &looped, &delete).unwrap();
+    let left = wav::read_marks(&out).unwrap();
+    assert_eq!(left.regions.len(), 1, "{left:?}");
+    assert_eq!(
+        left.loops,
+        wav::read_marks(&bytes).unwrap().loops,
+        "the attack's loop stays"
+    );
+}
+
 /// A rename relabels every region of the hit, keeps its loop, and refuses a name
 /// the take marks already or one whose layer form the note's other layers do not share.
 #[test]
@@ -562,22 +668,28 @@ fn a_hit_is_renamed_every_region_of_it() {
     let why = apply(&both, &both, &rename("071-b0-l01")).unwrap_err();
     assert!(why.starts_with("the build would refuse this"), "{why}");
     assert!(why.contains("some by value"), "{why}");
+}
 
-    assert_eq!(
-        hit::named("B4 v30"),
-        Ok((
-            71,
-            drawbar_format::formats::npno::encode::LayerTag::Value(30)
-        ))
-    );
-    assert_eq!(
-        hit::named("c4 l01"),
-        Ok((
-            60,
-            drawbar_format::formats::npno::encode::LayerTag::Index(1)
-        ))
-    );
-    assert!(hit::named("B4").is_err() && hit::named("H4 v30").is_err());
+#[test]
+fn a_note_mixing_layer_kinds_is_mended_in_the_layer_box() {
+    use drawbar_format::formats::npno::encode::LayerTag;
+    let bytes = marked_take(&[0.9, 0.3]);
+    let mut marks = wav::read_marks(&bytes).unwrap();
+    for (start, label) in [(60_000, "071-b0-v30"), (66_000, "071-b0-l01")] {
+        marks.regions.push(wav::Region {
+            start,
+            frames: 4000,
+            label: label.into(),
+        });
+    }
+    let mixed = wav::with_marks(&bytes, &marks).unwrap();
+    let to = hit::layered((71, LayerTag::Index(1)), "v20").unwrap();
+    assert_eq!(to, (71, LayerTag::Value(20)));
+    let rename = [(format!("{RENAMED}071-b0-l01"), "071-b0-v20".to_string())];
+    let (mended, _) = apply(&mixed, &mixed, &rename).unwrap();
+    let frames = wav::layout(&mended).unwrap().frames();
+    let marks = wav::read_marks(&mended).unwrap();
+    assert!(drawbar_format::take::build::cuts("take.wav", &marks, frames).is_ok());
 }
 
 /// A refused add or rename puts the pick back where it was, so it names no hit the take
@@ -851,4 +963,220 @@ fn a_detect_result_for_audio_since_changed_is_let_go() {
         said.contains("200 dB or less") && !said.contains("70"),
         "{said}"
     );
+}
+
+/// Of the releases other WAVs mark, a hit takes its note's at its own layer, or else
+/// the nearest, the louder of two as near; another note's never.
+#[test]
+fn a_hit_takes_its_notes_nearest_release() {
+    use drawbar_format::formats::npno::encode::LayerTag::{Index, Value};
+    let attacks: Vec<_> = (0..4).map(|at| (60, Index(at))).collect();
+    let releases = [
+        ((60, Index(0)), 1),
+        ((60, Index(2)), 2),
+        ((62, Index(1)), 3),
+    ];
+    let lent = |hit| super::release_for(hit, &attacks, &releases);
+    assert_eq!(lent((60, Index(0))), Some(((60, Index(0)), 1)));
+    assert_eq!(lent((60, Index(1))), Some(((60, Index(0)), 1)));
+    assert_eq!(lent((60, Index(3))), Some(((60, Index(2)), 2)));
+    assert_eq!(lent((61, Index(0))), None);
+    let valued = [((60, Index(1)), 1), ((60, Value(20)), 2)];
+    assert_eq!(
+        super::release_for((60, Value(22)), &[], &valued),
+        Some(((60, Value(20)), 2))
+    );
+}
+
+/// A hit takes the key-off whose layer value is its own as a format 6 library values
+/// each: of two attacks `l00` and `l01`, the soft one takes `v50`, not `v00`.
+#[test]
+fn a_hit_takes_the_release_at_the_layer_value_it_plays_at() {
+    use drawbar_format::formats::npno::encode::LayerTag::{Index, Value};
+    let attacks = [(60, Index(0)), (60, Index(1))];
+    let releases = [((60, Value(0)), 1), ((60, Value(50)), 2)];
+    assert_eq!(
+        super::release_for((60, Index(1)), &attacks, &releases),
+        Some(((60, Value(50)), 2))
+    );
+    assert_eq!(
+        super::release_for((60, Index(0)), &attacks, &releases),
+        Some(((60, Value(0)), 1))
+    );
+}
+
+/// A WAV's own key-offs take their part in valuing its note's key-offs, as the build values
+/// every key-off of the session: of `l00` here and `l01` and `l02` elsewhere, an attack at
+/// `v30` plays with `l01` at 25, and one at `v00` with its own `l00`.
+#[test]
+fn a_hit_takes_its_release_among_every_key_off_of_its_session() {
+    use encode::LayerTag::Index;
+    let region = |start: u32, label: &str| wav::Region {
+        start,
+        frames: 30_000,
+        label: label.into(),
+    };
+    let marked = |attack: &str| {
+        let marks = wav::Marks {
+            regions: vec![region(22_050, attack), region(110_250, "060-b2-l00")],
+            loops: Vec::new(),
+        };
+        let mut state = opened(&wav::with_marks(&take(&[0.5, 0.5]), &marks).unwrap());
+        state.pick_first();
+        state
+    };
+    let elsewhere = [((60, Index(1)), 2), ((60, Index(2)), 3)];
+    assert_eq!(
+        marked("060-b0-v30").lender(1, &[], &elsewhere),
+        Some(((60, Index(1)), 2))
+    );
+    assert_eq!(
+        marked("060-b0-v00").lender(1, &[], &elsewhere),
+        Some(((60, Index(0)), 1))
+    );
+    assert_eq!(
+        marked("060-b0-v00").lender(1, &[], &[]),
+        Some(((60, Index(0)), 1)),
+        "its own key-off, where the session marks no other"
+    );
+}
+
+/// A release lent from another WAV is cut where its working marks put it, an unsaved move
+/// included, and is lent again once they move.
+#[test]
+fn a_lent_release_is_cut_where_its_working_marks_put_it() {
+    let hit = (
+        60,
+        drawbar_format::formats::npno::encode::LayerTag::Value(0),
+    );
+    let marks = |start: u32| wav::Marks {
+        regions: vec![wav::Region {
+            start,
+            frames: 1000 - start,
+            label: "060-b2-v00".into(),
+        }],
+        loops: Vec::new(),
+    };
+    let bytes = wav::with_marks(&mono(&[1_000; 1000]), &marks(0)).unwrap();
+    let (mut workspace, id) = library(&bytes);
+    let saved = super::borrow(&workspace, id, hit).unwrap();
+    assert_eq!(saved.audio.samples.len(), 1000);
+
+    let mut take = super::Take::of(&bytes).unwrap();
+    take.marks = marks(200);
+    workspace.hold_take(id, take, crate::workspace::Cause::User);
+    assert!(workspace.get(id).unwrap().is_unsaved());
+    let moved = super::borrow(&workspace, id, hit).unwrap();
+    assert_eq!(moved.audio.samples.len(), 800, "cut where it was moved to");
+    assert_ne!(moved.from, saved.from, "lent again");
+}
+
+/// Where none is picked, Add ▸ Release marks a WAV that marks nothing as a key-off over
+/// the whole of it: of the note and layer its name states as one, or the note it names
+/// at the loudest layer, named as the session's hits are. A WAV marking a stroke, or
+/// naming no note, says why it cannot.
+#[test]
+fn a_wav_marking_nothing_is_added_whole_as_a_key_off() {
+    use encode::LayerTag::{Index, Value};
+    let empty: Result<take::Marked, String> = Ok(take::Marked {
+        regions: Vec::new(),
+        loops: Vec::new(),
+    });
+    let taken_l = [((60, Index(1)), "a.wav".to_string())];
+    assert_eq!(
+        whole_keyoff("Toy-077-b2-v00.wav", &empty, &[]),
+        Ok((77, Value(0)))
+    );
+    assert_eq!(
+        whole_keyoff("Toy-077-b2-l01.wav", &empty, &[]),
+        Ok((77, Index(1)))
+    );
+    assert_eq!(
+        whole_keyoff("Toy-077-b0-v00.wav", &empty, &[]),
+        Ok((77, Value(0)))
+    );
+    assert_eq!(
+        whole_keyoff("keyoff-G4.wav", &empty, &taken_l),
+        Ok((67, Index(0)))
+    );
+    assert_eq!(
+        whole_keyoff("keyoff.wav", &empty, &[]),
+        Err(hit::KEYOFF_UNNAMED)
+    );
+    let bytes = marked_take(&[0.9]);
+    let marked = Ok(take::Marked::from_marks(&wav::read_marks(&bytes).unwrap()));
+    assert_eq!(
+        whole_keyoff("077-b2-v00.wav", &marked, &[]),
+        Err(hit::KEYOFF_MARKED)
+    );
+
+    let audio = wav::read(&bytes).unwrap();
+    let frames = (audio.samples.len() / usize::from(audio.channels)) as u32;
+    let mut view = take::View::default();
+    view.place = Some(100);
+    let mut sets = Sets::new();
+    pieces(
+        hit::Wanted::Add(hit::Piece::Release),
+        &audio,
+        &take::Marked {
+            regions: Vec::new(),
+            loops: Vec::new(),
+        },
+        None,
+        false,
+        Some((77, Value(0))),
+        &mut view,
+        &mut sets,
+    );
+    assert_eq!(
+        sets,
+        [(format!("{ADDED}077-b2-v00"), span_value(&(0..frames)))]
+    );
+    assert_eq!(
+        (view.picked, view.place),
+        (Some((77, Value(0))), None),
+        "picked, so its lane shows it at once"
+    );
+
+    // Added, it is picked by itself, deleted, and its cuts drag.
+    let blank = wav::with_marks(&bytes, &wav::Marks::default()).unwrap();
+    let (added, _) = apply(&blank, &blank, &sets).unwrap();
+    let marks = wav::read_marks(&added).unwrap();
+    let marked = take::Marked::from_marks(&marks);
+    let cuts = hit::Cuts::of(&marked, (77, Value(0)));
+    assert_eq!(cuts.label, "077-b2-v00");
+    assert_eq!(cuts.release, Some(0..frames));
+    let mut sets = Sets::new();
+    pieces(
+        hit::Wanted::Delete(hit::Piece::Release),
+        &audio,
+        &marked,
+        None,
+        false,
+        None,
+        &mut view,
+        &mut sets,
+    );
+    let (deleted, _) = apply(&added, &added, &sets).unwrap();
+    assert!(wav::read_marks(&deleted).unwrap().regions.is_empty());
+    assert_eq!(view.picked, None);
+    let dragged = hit::moved(&marks, (77, Value(0)), hit::Cut::ReleaseStart, 500, frames);
+    assert_eq!(dragged.unwrap().regions[0].start, 500, "{sets:?}");
+}
+
+/// Add ▸ Release on an unmarked WAV takes its note from the name the WAV has now, as it
+/// is renamed while open.
+#[test]
+fn a_whole_take_key_off_follows_the_wav_s_name() {
+    let (mut workspace, id) = library(&take(&[0.9]));
+    workspace.rename(id, "Ivy-C4.wav".into());
+    let mut state = State::new(workspace.get(id).unwrap(), None);
+    let keyoff = |state: &State| whole_keyoff(&state.name, &state.read.marked, &state.taken);
+    assert_eq!(keyoff(&state), Ok((60, encode::LayerTag::Value(0))));
+    workspace.rename(id, "Ivy-D4.wav".into());
+    state.follow(workspace.get(id).unwrap(), None);
+    assert_eq!(keyoff(&state), Ok((62, encode::LayerTag::Value(0))));
+    workspace.rename(id, "recording.wav".into());
+    state.follow(workspace.get(id).unwrap(), None);
+    assert_eq!(keyoff(&state), Err(hit::KEYOFF_UNNAMED));
 }
