@@ -796,7 +796,7 @@ impl SessionTabs {
 
     /// How many decibels under its root's loudest attack the build plays each release
     /// the session in `folder` marks, by hit and WAV id, as
-    /// [`crate::document::overview::release_unders`] says: none until its overview is read.
+    /// `document::overview::release_unders` says: none until its overview is read.
     pub fn release_unders(&self, folder: u64) -> Vec<((crate::document::overview::Hit, u64), f64)> {
         match (self.open.get(&folder)).and_then(|open| open.overview.as_ref()) {
             Some(overview) => crate::document::overview::release_unders(overview.outlines()),

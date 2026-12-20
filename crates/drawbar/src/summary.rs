@@ -29,7 +29,7 @@ pub struct Summary {
     /// For a sample instrument, its generation. See [`LocalEntity::generation`].
     pub generation: Option<&'static str>,
     /// For a piano library, the category code it states. See
-    /// [`crate::document::piano::library_says`].
+    /// `document::piano::library_says`.
     pub piano_kind: Option<u8>,
     /// For a Sample Editor project, the WAVs it names, as it names them with `/` between
     /// folders: relative to the project's folder in every project the editor writes.
