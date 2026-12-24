@@ -27,6 +27,19 @@ pub const KEYUP_HELD_DOWN: f64 = 0.5;
 /// How far over the floor a key-up in a note recorded alone starts, in dB: a high note
 /// that has all but died needs no release.
 pub const KEYUP_ALONE_OVER_DB: f64 = 20.0;
+/// How far a key-up in a note recorded alone falls over [`KEYUP_SPAN`] at least, in dB. A
+/// piano's fast first decay and a fade a sample set ends its notes with fell 14 dB at
+/// most there, and dampers in sample sets 23 dB or more. Measured on sample sets; not
+/// confirmed on hardware.
+pub const KEYUP_ALONE_DROP_DB: f64 = 20.0;
+/// How far under the note's loudest a key-up in a note recorded alone starts at most, in
+/// dB, and how soon after its fall the note comes within [`KEYUP_ALONE_OVER_DB`] of the
+/// floor, in seconds. A sample set's closing fade started 48 dB or more under its note's
+/// loudest, and a piano's fast first decay rang on for seconds after; dampers in sample
+/// sets fell 35 to 38 dB under the loudest and left the note within a second. Measured on
+/// sample sets; not confirmed on hardware.
+pub const KEYUP_ALONE_UNDER_DB: f64 = 45.0;
+pub const KEYUP_ALONE_ENDS: f64 = 1.5;
 
 /// The key-up starts where the level leaves the note's slow decay by this much.
 pub const KEYUP_LEAVE_DB: f64 = 3.0;
@@ -517,10 +530,13 @@ pub fn keyup(env: &Envelope, start: usize, stop: usize) -> Option<usize> {
 
 /// The frame a key is released in, as [`keyup`] finds it, in a note recorded alone,
 /// which may ring on into the floor with no key-up at all: the fall must also be twice as
-/// steep as the note's fall over the [`KEYUP_SPAN`] before it, and stay
-/// [`KEYUP_STAYS_DOWN_DB`] under where it began for [`KEYUP_HELD_DOWN`] after. A beating
-/// note's dip comes back up, and a high note falls into the floor as steeply as it
-/// began. A fall closer to `stop` than [`KEYUP_SPAN`] is measured over what is left
+/// steep as the note's fall over the [`KEYUP_SPAN`] before it, fall at least
+/// [`KEYUP_ALONE_DROP_DB`], and stay [`KEYUP_STAYS_DOWN_DB`] under where it began for
+/// [`KEYUP_HELD_DOWN`] after; and it must start within [`KEYUP_ALONE_UNDER_DB`] of the
+/// note's loudest and leave the note near the floor within [`KEYUP_ALONE_ENDS`]. A beating
+/// note's dip comes back up, a high note falls into the floor as steeply as it began, a
+/// piano's fast first decay falls too little and rings on, and a sample set's closing fade
+/// falls too little and too far under the note. A fall closer to `stop` than [`KEYUP_SPAN`] is measured over what is left
 /// before it, so a note trimmed soon after its damper keeps its key-up. Heard on sample
 /// sets; not confirmed on hardware.
 pub fn damped_keyup(env: &Envelope, start: usize, stop: usize) -> Option<usize> {
@@ -528,13 +544,22 @@ pub fn damped_keyup(env: &Envelope, start: usize, stop: usize) -> Option<usize> 
     let span = frames(KEYUP_SPAN);
     let floor = env.floor();
     let last = stop.min(db.len()).saturating_sub(1);
+    // The note's own loudest: the search starts after its strike.
+    let loudest = db[..=last]
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
     keyup_where(env, start..last, last, |i, end| {
         let Some(before) = i.checked_sub(span).map(|b| db[b] - db[i]) else {
             return false;
         };
         let drop = db[i] - db[end];
         let mut after = end..(i + span + frames(KEYUP_HELD_DOWN)).min(db.len());
+        let mut ending = end..(end + frames(KEYUP_ALONE_ENDS)).min(db.len());
         db[i] > floor + KEYUP_ALONE_OVER_DB
+            && db[i] >= loudest - KEYUP_ALONE_UNDER_DB
+            && ending.any(|k| db[k] < floor + KEYUP_ALONE_OVER_DB)
+            && drop >= KEYUP_ALONE_DROP_DB
             && drop >= 2.0 * before
             && after.all(|k| db[k] < db[i] - KEYUP_STAYS_DOWN_DB)
     })
@@ -811,8 +836,9 @@ pub(crate) mod tests {
     }
 
     /// In a note recorded alone, a damper's fall that stays down is a key-up; a beating
-    /// note's dip that comes back, and a high note that falls into the floor as steeply
-    /// as it began, are not, though [`keyup`] takes both.
+    /// note's dip that comes back, a high note that falls into the floor as steeply as it
+    /// began, a piano's fast first decay, a sample set's closing fade far under the note,
+    /// and a fall that leaves the note ringing are not, though [`keyup`] takes them all.
     #[test]
     fn a_note_recorded_alone_has_a_key_up_only_where_a_damper_fell() {
         let steady = |n: usize, db: f64| std::iter::repeat_n(db, n);
@@ -824,10 +850,27 @@ pub(crate) mod tests {
             .collect(),
         );
         let falling = levels((0..200).map(|i| -20.0 - 0.6 * f64::from(i)).collect());
+        // A piano's fast first decay: 14 dB in 0.2 s, then a slow one.
+        let first_decay = levels(
+            (steady(50, -20.0).chain((0..20).map(|i| -20.0 - 0.7 * f64::from(i))))
+                .chain((0..130).map(|i| -34.0 - 0.05 * f64::from(i)))
+                .collect(),
+        );
+        // A fade a sample set closes its note with, 51 dB under the note's loudest.
+        let closing = levels(
+            (steady(10, -4.0).chain(steady(110, -55.0)))
+                .chain(steady(180, -90.0))
+                .collect(),
+        );
+        // A fall that leaves the note ringing well over the floor.
+        let rings_on = levels(steady(100, -30.0).chain(steady(300, -52.0)).collect());
         for (what, env, found) in [
             ("damper", &damped, true),
             ("dip", &dip, false),
             ("steady fall", &falling, false),
+            ("first decay", &first_decay, false),
+            ("closing fade", &closing, false),
+            ("rings on", &rings_on, false),
         ] {
             assert!(keyup(env, 0, 200).is_some(), "{what}: any fall");
             assert_eq!(damped_keyup(env, 0, 200).is_some(), found, "{what}");
