@@ -1281,11 +1281,16 @@ pub fn ui(
                     .map(|(_, note)| *note);
                 let one_note = state.detect.one_note;
                 let keyoff = whole_keyoff(&state.name, &read.marked, &state.taken).ok();
+                // The attack the WAV's name states, which a hit added to it takes.
+                let named = drawbar_format::take::folder::named_stroke(&state.name)
+                    .filter(|(_, bank, _)| *bank == Bank::Attack)
+                    .map(|(root, _, layer)| (root, layer));
                 pieces(
                     wanted,
                     audio,
                     held,
                     note,
+                    named,
                     one_note,
                     keyoff,
                     &mut state.view,
@@ -1362,7 +1367,9 @@ fn whole_keyoff(
 
 /// The sets that do what the close lane's menus asked of the picked hit, or of the
 /// place clicked: a hit added there is picked, and a hit deleted leaves its place. A hit
-/// added in a recording of `one_note` finds its key-up as Detect does in one. Where none
+/// added takes the attack the WAV's name states, `named`, while the take marks none of
+/// it. A hit added in a recording of `one_note` finds its key-up as Detect does in one.
+/// Where none
 /// is picked, Add ▸ Release marks the whole take as `keyoff`.
 #[allow(clippy::too_many_arguments)]
 fn pieces(
@@ -1370,6 +1377,7 @@ fn pieces(
     audio: &Audio,
     marked: &take::Marked,
     note: Option<u8>,
+    named: Option<take::Hit>,
     one_note: bool,
     keyoff: Option<take::Hit>,
     view: &mut take::View,
@@ -1387,7 +1395,7 @@ fn pieces(
         return;
     }
     if let (Wanted::Add(Piece::Hit), Some(place)) = (wanted, view.place) {
-        let added = adding::hit_named(audio, marked, place, note, one_note);
+        let added = adding::hit_named(audio, marked, place, note, named, one_note);
         sets.push((format!("{ADDED}{}", added.label), span_value(&added.attack)));
         if let Some(release) = &added.release {
             sets.push((
