@@ -39,8 +39,10 @@ floor is left out: leveled with the others, its hiss would come up with it. Each
 hit becomes an attack, from its strike to its key-up, and a release from the key-up.
 A key-off that stands clear of neither the quiet before its hit nor the floor gets no
 release. In a file holding one note, which may simply ring on into the floor, a fall
-is a key-up only where it is twice as steep as the note's own decay, starts 20 dB over
-the floor, and stays down: a beating note's dip and a high note dying into the floor
+is a key-up only where it is twice as steep as the note's own decay, falls at least
+20 dB in 0.2 s, starts 20 dB over the floor and within 45 dB of the note's loudest, and
+stays down, coming within 20 dB of the floor within 1.5 s: a beating note's dip, a high note dying
+into the floor, a piano's fast first decay and a fade a sample set ends its notes with
 are not.
 
 ## Sustain
