@@ -497,6 +497,22 @@ impl Audition {
             _ => None,
         }
     }
+
+    /// What the card says under Clean audio once `audio`'s noise is found, set to be
+    /// cleaned by the `clean` floor: what cleaning takes out, or why it is heard as
+    /// recorded. None where it is not set to be cleaned or is still being found.
+    pub fn caption(&self, audio: &Audio, clean: Option<Floor>) -> Option<String> {
+        if let Some(why) = self.uncleaned(audio, clean) {
+            return Some(not_cleaned(&why));
+        }
+        let floor = clean?;
+        match &self.noise {
+            Some((at, Search::Done(noise))) if *at == (print(audio), floor) => {
+                Some(cleaned(noise).to_string())
+            }
+            _ => None,
+        }
+    }
 }
 
 /// What the card asks the player to do.
@@ -557,8 +573,7 @@ pub fn controls(
             Cleaning::Finding
         )
     });
-    let uncleaned =
-        (state.audio()).and_then(|audio| state.audition.uncleaned(audio, state.cleaned()));
+    let said = (state.audio()).and_then(|audio| state.audition.caption(audio, state.cleaned()));
     let audition = &mut state.audition;
     audition.waiting &= finding;
     let accent = app::accent(ui.visuals());
@@ -634,10 +649,9 @@ pub fn controls(
     if ui.checkbox(&mut cleaned, CLEAN_AUDIO).changed() {
         asked = Some(Ask::Clean(cleaned));
     }
-    let caption = match (finding, uncleaned) {
-        (true, _) => Some("finding the take's hum and hiss…".to_string()),
-        (false, Some(why)) => Some(not_cleaned(&why)),
-        (false, None) => None,
+    let caption = match finding {
+        true => Some("finding the take's hum and hiss…".to_string()),
+        false => said,
     };
     if let Some(caption) = caption {
         ui.label(
@@ -656,6 +670,16 @@ pub const NO_QUIET: &str = "no quiet stretch to measure";
 /// heard as recorded, for the reason `why`.
 pub fn not_cleaned(why: &str) -> String {
     format!("hum and hiss not found: {why}; heard as recorded")
+}
+
+/// What the card says under Clean audio where the take's `noise` was found: what
+/// cleaning takes out. Every take set to be cleaned says what happened to it.
+pub fn cleaned(noise: &Noise) -> &'static str {
+    match (noise.hum.is_some(), noise.hiss.is_some()) {
+        (true, true) => "hum taken out under the note, hiss above it as it dies",
+        (true, false) => "hum taken out under the note",
+        (false, _) => "hiss taken out above the note as it dies; the sound under it kept",
+    }
 }
 
 /// What a control pressed while the take's noise is being found says.
@@ -818,8 +842,18 @@ mod tests {
             None,
             "another floor's search is not this one's"
         );
+        assert_eq!(
+            audition.caption(&audio, Some(Floor::OneNote)),
+            Some(not_cleaned(NO_QUIET))
+        );
         audition.noise = Some((at, found(Some(vec![1e-9; 4]))));
         assert_eq!(audition.uncleaned(&audio, Some(Floor::OneNote)), None);
+        assert_eq!(
+            audition.caption(&audio, Some(Floor::OneNote)).as_deref(),
+            Some("hiss taken out above the note as it dies; the sound under it kept"),
+            "a cleaned take says so too"
+        );
+        assert_eq!(audition.caption(&audio, None), None);
         let died = "the noise search stopped: out of memory".to_string();
         audition.noise = Some((at, Search::Lost(died.clone())));
         assert_eq!(audition.uncleaned(&audio, Some(Floor::OneNote)), Some(died));
