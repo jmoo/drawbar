@@ -328,8 +328,9 @@ a Stage 4). Instead:
 
 - **Too-quiet hits** are left out (see Hits). Treble boost and Dyno expose whatever noise a soft hit
   carries.
-- **Hum.** Mains hum is tracked from the take, its frequency measured every 4 s. Each stroke gets a
-  4th-order high-pass at 0.7 × its fundamental. Below F4 the strongest hum lines are also notched,
+- **Hum.** Mains hum is tracked from the take, its frequency measured every 4 s. Each stroke of a
+  take with hum gets a 4th-order high-pass at 0.7 × its fundamental; a take with no hum keeps what
+  lies under its note, so its strokes keep their knock alike whether or not hiss was measured. Below F4 the strongest hum lines are also notched,
   but only where a line is at least 30 notch-widths from a partial of the note. The filters run
   forward only: run both ways, the notches rang ahead of the attack and, near a partial, on with the
   note (heard on a Stage 4). On the interface take, 93% of the floor was 50 Hz hum.

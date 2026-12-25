@@ -83,10 +83,11 @@ and a `smpl` chunk keeps its unity note and sampler data.
 ## Cleaning
 
 The take's mains hum is found and followed as its frequency wanders, and its hiss is
-measured in its quietest stretch. Each stroke then loses everything under 0.7 times
-its root's fundamental, which takes the hum and the action's knock with it. A note
-below F4 also has its strongest hum lines notched where they lie clear of the note's
-own partials. As the note dies, a low-pass follows its top end down, so the hiss
+measured in its quietest stretch. Where hum is found, each stroke loses everything
+under 0.7 times its root's fundamental, which takes the hum and the action's knock
+with it. A note below F4 also has its strongest hum lines notched where they lie
+clear of the note's own partials. Where no hum is found, what lies under the note,
+such as a piano's hammer knock, is left as recorded. As the note dies, a low-pass follows its top end down, so the hiss
 above it goes too, while the strike keeps all its treble. Nothing is touched where
 the note stands over the hiss. A take where neither hum nor hiss is found is left as
 recorded.
