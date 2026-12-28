@@ -3,7 +3,7 @@
 //! placed at the operator's click with lengths to drag, so an add never fails for want
 //! of a hit.
 
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use drawbar_format::formats::npno::encode::{self, LayerTag};
 use drawbar_format::formats::npno::Bank;
@@ -415,13 +415,14 @@ fn layer(audio: &Audio, marked: &Marked, root: u8, db: f64) -> LayerTag {
             _ => None,
         })
         .collect();
-    LayerTag::Value(free_value(target, &taken))
+    LayerTag::Value(free_value(target, 0..=100, &taken))
 }
 
 /// The attack a WAV's `name` states, which a hit added to it takes. `taken` are the hits
 /// the session's other WAVs mark, each with its WAV's name: where they mark its note by
 /// layer value, as Detect does, a layer named by index is a value too, between those of
-/// the layers its index lies between. The build refuses a note named both ways.
+/// the layers its index lies between, or one of theirs where no value is left there. The
+/// build refuses a note named both ways.
 pub fn stated(name: &str, taken: &[(Hit, String)]) -> Option<Hit> {
     let attack = |name: &str| match folder::named_stroke(name)? {
         (root, Bank::Attack, layer) => Some((root, layer)),
@@ -460,15 +461,19 @@ pub fn stated(name: &str, taken: &[(Hit, String)]) -> Option<Hit> {
         (Some(louder), None) => louder + LAYER_BEYOND,
         (None, None) => f64::from(softest) + LAYER_BEYOND,
     };
+    // Past every layer where its index says nothing of where it lies.
+    let above = louder.or(softer.is_none().then_some(f64::from(softest)));
+    let room =
+        above.map_or(0, |value| value as i32 + 1)..=softer.map_or(100, |value| value as i32 - 1);
     let held: Vec<u8> = layers.iter().map(|(_, value)| *value).collect();
-    Some((root, LayerTag::Value(free_value(target, &held))))
+    Some((root, LayerTag::Value(free_value(target, room, &held))))
 }
 
-/// The layer value nearest `target` that is none of `taken`, the lower of two as near.
-fn free_value(target: f64, taken: &[u8]) -> u8 {
+/// The layer value in `room` nearest `target` that is none of `taken`, the lower of two as
+/// near, or `target`'s own where there is none.
+fn free_value(target: f64, room: RangeInclusive<i32>, taken: &[u8]) -> u8 {
     let target = target.clamp(0.0, 100.0).round() as i32;
-    (0..=100)
-        .filter(|value: &i32| !taken.contains(&(*value as u8)))
+    room.filter(|value| !taken.contains(&(*value as u8)))
         .min_by_key(|value| ((value - target).abs(), *value))
         .unwrap_or(target) as u8
 }
@@ -831,6 +836,22 @@ mod tests {
         assert_eq!(of("105-b0-l04.wav", &taken), Some(value(70)));
         assert_eq!(of("105-b0-v33.wav", &taken), Some(value(33)));
         assert_eq!(of("072-b0-l02.wav", &taken), Some(index(2)), "alone");
+        // With no value left past its neighbor it takes that one's, which the hit card
+        // says is taken, and never one on the neighbor's other side.
+        assert_eq!(
+            of(
+                "105-b0-l00.wav",
+                &marked(&[(105, value(0), "105-b0-l01.wav")])
+            ),
+            Some(value(0))
+        );
+        assert_eq!(
+            of(
+                "105-b0-l06.wav",
+                &marked(&[(105, value(100), "105-b0-l05.wav")])
+            ),
+            Some(value(100))
+        );
         let indexed = marked(&[(105, index(0), "105-b0-l00.wav")]);
         assert_eq!(of("105-b0-l04.wav", &indexed), Some(index(4)));
         assert_eq!(of("105-b2-l04.wav", &taken), None, "a key-off");

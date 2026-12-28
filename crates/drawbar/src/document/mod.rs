@@ -4300,6 +4300,43 @@ mod tests {
         assert_eq!(picked(&mut open), Some((57, Value(80))));
     }
 
+    /// Add ▸ Hit names a hit for the WAV it is in, beside the layers the session's other
+    /// WAVs mark.
+    #[test]
+    fn a_hit_added_in_a_session_takes_its_wav_s_name_among_the_other_wavs_layers() {
+        use drawbar_format::formats::npno::encode::LayerTag::Value;
+        use drawbar_format::wav as prep;
+        let rate = 35_002;
+        let samples = (0..rate * 4)
+            .map(|i| {
+                let t = i as f32 / rate as f32 - 1.0;
+                f32::from(u8::from(t > 0.0)) * 0.3 * (std::f32::consts::TAU * 440.0 * t).sin()
+            })
+            .collect();
+        let audio = prep::Audio {
+            rate,
+            channels: 1,
+            samples,
+        };
+        let bytes = prep::write(&audio, prep::Encoding::Int { bits: 24 }).unwrap();
+        let mut open = Open::file("105-b0-l02.wav", bytes);
+        open.document.in_session = true;
+        open.document.taken = vec![
+            ((105, Value(0)), "105-b0-l01.wav".into()),
+            ((105, Value(50)), "105-b0-l03.wav".into()),
+        ];
+        open.twice();
+        open.state().wav.as_mut().unwrap().view.place = Some(rate);
+        open.twice();
+        for word in ["Add", "Hit"] {
+            let said = open.painted(Vec::new());
+            open.frame(testing::click(testing::where_(&said, word).center()));
+            open.twice();
+        }
+        let picked = open.state().wav.as_ref().unwrap().view.picked;
+        assert_eq!(picked, Some((105, Value(25))));
+    }
+
     /// The hit editor shows a name typed and refused, or the hit's own: once the other
     /// hit of that name is gone, or at Escape with neither box in use, the hit's own.
     #[test]
