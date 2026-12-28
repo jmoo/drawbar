@@ -1630,17 +1630,19 @@ fn home(entity: &LocalEntity) -> Option<ObjectClass> {
 /// The name a write gives its slot, as `drawbar-cli put` names it: the name a rescue's file name
 /// carries, else an asset's name without its format suffix, and `None` for a blank name.
 pub(crate) fn slot_label(name: &str) -> Option<String> {
-    // Application bound; the instrument's maximum is unknown.
-    const LONGEST: usize = 64;
-
     let name = name.trim();
     let rescued = drawbar_usb::envelope::Rescued::parse(name)
         .map(|rescued| rescued.name)
         .filter(|carried| !carried.trim().is_empty());
-    let label = rescued
-        .as_deref()
-        .unwrap_or_else(|| without_tag(name))
-        .trim();
+    slot_name(rescued.as_deref().unwrap_or_else(|| without_tag(name)))
+}
+
+/// A name typed for a slot, cut to what a write sends, and `None` for a blank one.
+pub(crate) fn slot_name(typed: &str) -> Option<String> {
+    // Application bound; the instrument's maximum is unknown.
+    const LONGEST: usize = 64;
+
+    let label = typed.trim();
     if label.is_empty() {
         return None;
     }

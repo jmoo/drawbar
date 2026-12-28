@@ -260,23 +260,6 @@ pub(crate) fn settled(
     lost.then(|| ui.input(|i| i.key_pressed(egui::Key::Enter)))
 }
 
-/// What renaming the asset `id` to `name` sends: the rename of its file, as the tree's
-/// does, and, for a view of a slot whose class the keyboard renames, that slot's rename.
-pub fn renames(workspace: &Workspace, id: u64, name: String) -> Vec<Act> {
-    let slot = workspace
-        .get(id)
-        .filter(|_| workspace.is_view(id))
-        .and_then(|entity| entity.origin.slot())
-        .filter(|(class, _)| !read_only(*class) && class.renames_and_copies());
-    let label = slot.zip(crate::device::slot_label(&name));
-    let mut acts: Vec<Act> = label
-        .map(|((class, at), name)| Act::RenameSlot { class, at, name })
-        .into_iter()
-        .collect();
-    acts.push(Act::RenameLocal { id, name });
-    acts
-}
-
 pub struct Browser {
     selection: Selection,
     rename: Option<Rename>,
@@ -1744,63 +1727,6 @@ mod tests {
             renamed("Africa Split", "  LA Grand  "),
             Some("LA Grand".into())
         );
-    }
-
-    /// A view of a program has no file, so renaming it renames its slot on the keyboard
-    /// as well as the view.
-    #[test]
-    fn renaming_a_view_of_a_slot_renames_the_slot_too() {
-        let mut bench = Bench::new();
-        let bytes = Fresh::Program.bytes().unwrap();
-        let (class, at) = (ObjectClass::Program, Location { bank: 6, slot: 3 });
-        let origin = crate::workspace::Origin::Device { class, at };
-        let id = bench
-            .workspace
-            .view("Africa Split.ne5p".into(), origin, bytes, &mut bench.log);
-
-        let acts = renames(&bench.workspace, id, "LA Grand.ne5p".into());
-
-        assert!(
-            matches!(
-                &acts[..],
-                [
-                    Act::RenameSlot { class: c, at: a, name: slot },
-                    Act::RenameLocal { id: i, name: here },
-                ] if *c == class && *a == at && slot == "LA Grand"
-                    && *i == id && here == "LA Grand.ne5p"
-            ),
-            "{acts:?}"
-        );
-    }
-
-    /// The keyboard keeps a piano under the name it was sent with, so a view of one is
-    /// renamed on this computer only. A kept file renames only its file.
-    #[test]
-    fn renaming_a_piano_view_or_a_kept_file_sends_no_slot_rename() {
-        let mut bench = Bench::new();
-        let at = Location { bank: 0, slot: 0 };
-        let origin = crate::workspace::Origin::Device {
-            class: ObjectClass::Piano,
-            at,
-        };
-        let piano = bench.workspace.view(
-            "Grand.npno".into(),
-            origin,
-            testing::piano(1),
-            &mut bench.log,
-        );
-        let kept = bench
-            .workspace
-            .create(Fresh::Program, &mut bench.log)
-            .unwrap();
-
-        for id in [piano, kept] {
-            let acts = renames(&bench.workspace, id, "LA Grand".into());
-            assert!(
-                matches!(&acts[..], [Act::RenameLocal { id: i, .. }] if *i == id),
-                "{acts:?}"
-            );
-        }
     }
 
     /// A new tag on two assets asks the library to tag those two, and not the third.
