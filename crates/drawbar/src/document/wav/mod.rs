@@ -1313,7 +1313,13 @@ pub fn ui(
     }
     if state.audio().is_some() {
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        // In a session, a WAV marking no hit still steps on to the WAV before or after it.
+        let stepping = state.marks_hits() || state.in_session;
+        let mut found = None;
+        // Only what shows: a row over this one wider than the card widens `ui` past it.
+        let shows = ui.max_rect().intersect(ui.clip_rect()).width();
+        let fits = ui.horizontal(|ui| {
+            ui.set_max_width(shows);
             let shown = state.view.picked.is_some() || state.view.place.is_some();
             let (label, glyph) = match (playing, shown) {
                 (true, _) => ("Stop", Glyph::X),
@@ -1322,14 +1328,20 @@ pub fn ui(
             };
             audition = sample::action(ui, label, glyph, app::accent(ui.visuals()));
             if state.marks_hits() {
-                asked = audition::controls(ui, state, played);
+                (asked, found) = audition::controls(ui, state, played);
             }
-            // In a session, a WAV marking no hit still steps on to the WAV before or after
-            // it.
-            if state.marks_hits() || state.in_session {
-                steps(ui, state);
+            let fits = ui.available_width() >= STEPS_ROOM;
+            if stepping && fits {
+                steps(ui, state, found.take());
             }
+            fits
         });
+        if stepping && !fits.inner {
+            ui.horizontal(|ui| {
+                ui.set_max_width(shows);
+                steps(ui, state, found);
+            });
+        }
     }
     if let Some(audition::Ask::Clean(on)) = asked {
         sets.push((CLEAN.to_string(), if on { "on" } else { "off" }.to_string()));
@@ -1453,9 +1465,16 @@ pub const BEFORE: &str = "Previous hit";
 /// What the arrow that picks the hit after the picked one says, on hover.
 pub const AFTER: &str = "Next hit";
 
+/// The least width left in the controls' row for the arrows, and some of what is said
+/// beside them, to go there: with less they take a row of their own.
+const STEPS_ROOM: f32 = 120.0;
+
 /// The small arrows at the far right of the row under the picked hit, which pick the
 /// hit before and after it in the take.
-fn steps(ui: &mut egui::Ui, state: &mut State) {
+///
+/// `found`, what Clean audio found, is said in the room the arrows leave, cut short where
+/// it does not fit and whole on hover.
+fn steps(ui: &mut egui::Ui, state: &mut State, found: Option<String>) {
     let Some((total, rate)) = state.audio().map(|audio| {
         let channels = usize::from(audio.channels.max(1));
         (
@@ -1486,6 +1505,14 @@ fn steps(ui: &mut egui::Ui, state: &mut State) {
                     None => state.stepped = Some(forward),
                 }
             }
+        }
+        if let Some(found) = found {
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let said = egui::RichText::new(found)
+                    .small()
+                    .color(app::caption(ui.visuals()));
+                ui.add(egui::Label::new(said).truncate());
+            });
         }
     });
 }

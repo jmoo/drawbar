@@ -4533,6 +4533,72 @@ mod tests {
         );
     }
 
+    /// What Clean audio found never pushes the arrows off the row, in a narrow window as in
+    /// a wide one: it is cut short where it does not fit, and with too little room left
+    /// the arrows take the next row.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_arrows_stay_in_the_row_beside_what_clean_audio_found() {
+        use drawbar_format::wav as prep;
+        let rate = 35_002u32;
+        let audio = prep::Audio {
+            rate,
+            channels: 1,
+            samples: (0..rate * 6)
+                .map(|i| match i < rate * 3 {
+                    true => 0.3 * (i as f32 * 0.05).sin(),
+                    false => 0.0,
+                })
+                .collect(),
+        };
+        let raw = prep::write(&audio, prep::Encoding::Int { bits: 24 }).unwrap();
+        let marks = prep::Marks {
+            regions: vec![prep::Region {
+                start: 0,
+                frames: 3 * rate,
+                label: "060-b0-v22".into(),
+            }],
+            loops: Vec::new(),
+        };
+        let mut open = Open::file("Wurli take.wav", prep::with_marks(&raw, &marks).unwrap());
+        open.twice();
+        let said = open.painted(Vec::new());
+        open.frame(testing::click(testing::where_(&said, "C4 v22").center()));
+        let not_found = audition::not_cleaned(audition::NOT_FOUND);
+        let mut words = open.twice();
+        for _ in 0..1_000 {
+            if words.contains(&not_found) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            words = open.twice();
+        }
+        assert!(words.contains(&not_found), "{words:?}");
+        for width in [736.0, 640.0, 560.0, 480.0, 300.0] {
+            open.width = width;
+            open.twice();
+            let said = open.painted(Vec::new());
+            let (back, on) = (testing::where_(&said, "←"), testing::where_(&said, "→"));
+            assert!(
+                on.right() <= width && back.left() >= 0.0,
+                "{width}: ← {back:?}, → {on:?}"
+            );
+            for word in said
+                .iter()
+                .filter(|word| word.text == audition::CLEAN_AUDIO)
+            {
+                assert!(
+                    back.left() >= word.rect.right() || back.top() >= word.rect.bottom(),
+                    "{width}: Clean audio {:?}, ← {back:?}",
+                    word.rect
+                );
+            }
+            if width == 736.0 {
+                testing::where_(&said, &not_found);
+            }
+        }
+    }
+
     /// A three-zone project from the `drawbar-format` fixtures, written by this project's
     /// tools.
     fn project_bytes() -> Vec<u8> {

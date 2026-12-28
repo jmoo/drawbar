@@ -484,14 +484,14 @@ impl Audition {
     }
 
     /// Why `audio`, set to be cleaned by the `clean` floor, is heard as recorded: its
-    /// noise search died, or found no quiet stretch to measure. None where it is
+    /// noise search died, or found nothing to take out. None where it is
     /// cleaned, not set to be, or its noise is still being found.
     pub fn uncleaned(&self, audio: &Audio, clean: Option<Floor>) -> Option<String> {
         let floor = clean?;
         match &self.noise {
             Some((at, found)) if *at == (print(audio), floor) => match found {
                 Search::Running(_) => None,
-                Search::Done(noise) => (!noise.found()).then(|| NO_QUIET.to_string()),
+                Search::Done(noise) => (!noise.found()).then(|| NOT_FOUND.to_string()),
                 Search::Lost(why) => Some(why.clone()),
             },
             _ => None,
@@ -562,8 +562,10 @@ pub fn controls(
     ui: &mut egui::Ui,
     state: &mut wav::State,
     played: impl Fn(usize) -> Option<f64>,
-) -> Option<Ask> {
-    let cuts = state.cuts().filter(|cuts| cuts.attack.is_some())?;
+) -> (Option<Ask>, Option<String>) {
+    let Some(cuts) = state.cuts().filter(|cuts| cuts.attack.is_some()) else {
+        return (None, None);
+    };
     let mut asked = None;
     let clean = state.clean();
     state.prepare();
@@ -653,23 +655,16 @@ pub fn controls(
         true => Some("finding the take's hum and hiss…".to_string()),
         false => said,
     };
-    if let Some(caption) = caption {
-        ui.label(
-            egui::RichText::new(caption)
-                .small()
-                .color(app::caption(ui.visuals())),
-        );
-    }
-    asked
+    (asked, caption)
 }
 
-/// Why a take found no hum or hiss where its noise search found nothing to measure.
-pub const NO_QUIET: &str = "no quiet stretch to measure";
+/// Why a take is heard as recorded where its noise search found nothing to take out.
+pub const NOT_FOUND: &str = "no hum or hiss found";
 
-/// What the card says under Clean audio where the take is set to be cleaned but is
+/// What the card says beside Clean audio where the take is set to be cleaned but is
 /// heard as recorded, for the reason `why`.
 pub fn not_cleaned(why: &str) -> String {
-    format!("hum and hiss not found: {why}; heard as recorded")
+    format!("as recorded: {why}")
 }
 
 /// What the card says beside Clean audio where the take's `noise` was found: what
@@ -831,7 +826,7 @@ mod tests {
             ..Default::default()
         };
         let why = audition.uncleaned(&audio, Some(Floor::OneNote));
-        assert_eq!(why.as_deref(), Some(NO_QUIET), "nothing quiet to measure");
+        assert_eq!(why.as_deref(), Some(NOT_FOUND), "nothing to take out");
         assert_eq!(
             audition.uncleaned(&audio, None),
             None,
@@ -844,7 +839,7 @@ mod tests {
         );
         assert_eq!(
             audition.caption(&audio, Some(Floor::OneNote)),
-            Some(not_cleaned(NO_QUIET))
+            Some(not_cleaned(NOT_FOUND))
         );
         audition.noise = Some((at, found(Some(vec![1e-9; 4]))));
         assert_eq!(audition.uncleaned(&audio, Some(Floor::OneNote)), None);
@@ -857,10 +852,7 @@ mod tests {
         let died = "the noise search stopped: out of memory".to_string();
         audition.noise = Some((at, Search::Lost(died.clone())));
         assert_eq!(audition.uncleaned(&audio, Some(Floor::OneNote)), Some(died));
-        assert_eq!(
-            not_cleaned(NO_QUIET),
-            "hum and hiss not found: no quiet stretch to measure; heard as recorded"
-        );
+        assert_eq!(not_cleaned(NOT_FOUND), "as recorded: no hum or hiss found");
     }
 
     #[test]
