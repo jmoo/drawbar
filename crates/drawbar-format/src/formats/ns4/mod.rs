@@ -43,17 +43,17 @@
 //!
 //! The controls a Stage 4 answers to over MIDI have been set on an instrument and read
 //! back, on all layers and all six effect chains, and each moved only bits that declared
-//! fields hold. The focus fields, the outputs, the auxiliary keyboard, the Extern menu and the
-//! filter group are not in ns4decode's tables and come from the same readings, as do the
-//! value names.
+//! fields hold. The focus fields, the outputs, the auxiliary keyboard, the Extern menu
+//! and the filter group are not in ns4decode's tables and come from such readings, as do
+//! the value names.
 //!
 //! ⚠️ The synth's vibrato names are not settled: the control listed as vibrato amount
 //! moves `vibrato_rate`, and the one listed as vibrato rate moves `vibrato_amount`.
 //!
-//! ⚠️ Every other placement rests on the tables alone. Among them are the morph siblings,
-//! the program transpose, the split crossfades, the master-clock switches, the amp drive,
-//! the oscillator envelope amount and the arpeggiator's pattern. Reported by public
-//! documentation; not confirmed on hardware.
+//! ⚠️ A placement no reading moved rests on the tables alone. Among them are the morph
+//! siblings, the program transpose, the split crossfades, the master-clock switches, the
+//! amp drive, the oscillator envelope amount and the arpeggiator's pattern. Reported by
+//! public documentation; not confirmed on hardware.
 //!
 //! The value tables ns4decode also publishes are not used here.
 
