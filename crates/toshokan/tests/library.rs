@@ -726,6 +726,9 @@ through_both!(
     a_rollback_leaves_a_file_put_where_a_folder_it_would_make_again_was,
     a_file_replaced_outside_by_an_empty_folder_refuses_its_trees_move_as_a_directory,
     a_folder_whose_listing_fails_moves_its_files_and_leaves_its_folders,
+    a_folder_made_in_the_commit_that_moves_its_folder_moves_with_it,
+    a_folder_removed_in_the_commit_that_moves_its_folder_is_not_made_again,
+    a_move_whose_entry_lists_the_folders_it_emptied_is_undone_and_redone_whole,
     files_rescanned_together_list_their_directory_once,
     a_view_says_what_changed_since_the_view_before,
     adopting_a_file_reads_no_other_file_of_its_length,
@@ -5908,6 +5911,77 @@ fn a_folder_whose_listing_fails_moves_its_files_and_leaves_its_folders<F: Facade
     assert_eq!(read(&folder, "new/a.wav").as_deref(), Some(&b"a"[..]));
     assert_eq!(library_dirs(&folder), ["new", "old", "old/empty"]);
     assert_eq!(moved.left, [path("old")]);
+}
+
+fn a_folder_made_in_the_commit_that_moves_its_folder_moves_with_it<F: Facade>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    put(&folder, "old/a.wav", b"a");
+    let (mut a, _) = F::open(Probe::new(&machine(&folder)), env("a", 1, &clock)).unwrap();
+    a.rescan().unwrap();
+    let moved = a
+        .commit("Rename", |i| {
+            i.make_dir(&path("old/e1/e2"))
+                .move_tree(&path("old"), &path("new"))
+        })
+        .unwrap();
+    assert_eq!(library_dirs(&folder), ["new", "new/e1", "new/e1/e2"]);
+    assert_eq!(moved.left, []);
+    a.undo().unwrap();
+    assert_eq!(read(&folder, "old/a.wav").as_deref(), Some(&b"a"[..]));
+    assert!(
+        library_dirs(&folder)
+            .iter()
+            .all(|dir| !dir.starts_with("new")),
+        "undone"
+    );
+}
+
+fn a_folder_removed_in_the_commit_that_moves_its_folder_is_not_made_again<F: Facade>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    put(&folder, "old/a.wav", b"a");
+    make_dirs(&folder, &["old/gone", "old/kept"]);
+    let (mut a, _) = F::open(Probe::new(&machine(&folder)), env("a", 1, &clock)).unwrap();
+    a.rescan().unwrap();
+    a.commit("Rename", |i| {
+        i.remove_dir(&path("old/gone"))
+            .move_tree(&path("old"), &path("new"))
+    })
+    .unwrap();
+    assert_eq!(library_dirs(&folder), ["new", "new/kept"]);
+}
+
+fn a_move_whose_entry_lists_the_folders_it_emptied_is_undone_and_redone_whole<F: Facade>() {
+    let file_by_file = Capabilities {
+        rename_dir: false,
+        ..FOLDER.get()
+    };
+    let folder = MemDisk::with_capabilities(file_by_file, Capabilities::ALL);
+    let clock = TestClock::at(1_000);
+    put(&folder, "old/sub/a.wav", b"a");
+    make_dirs(&folder, &["old/empty"]);
+    let (mut a, _) = F::open(Probe::new(&machine(&folder)), env("a", 1, &clock)).unwrap();
+    a.rescan().unwrap();
+    create(&mut a, "old/song.npno", b"song");
+    a.commit("Rename", |i| {
+        i.move_tree(&path("old"), &path("new"))
+            .remove_dir(&path("old/sub"))
+            .remove_dir(&path("old"))
+    })
+    .unwrap();
+    let files_at = |tree: &str| {
+        BTreeMap::from([
+            (path(&format!("{tree}/song.npno")), b"song".to_vec()),
+            (path(&format!("{tree}/sub/a.wav")), b"a".to_vec()),
+        ])
+    };
+    a.undo().unwrap();
+    assert_eq!(library_dirs(&folder), ["old", "old/empty", "old/sub"]);
+    assert_eq!(library_files(&folder), files_at("old"));
+    a.redo().unwrap();
+    assert_eq!(library_dirs(&folder), ["new", "new/empty", "new/sub"]);
+    assert_eq!(library_files(&folder), files_at("new"));
 }
 
 fn a_file_by_file_move_another_rolls_back_brings_back_the_empty_folders_it_removed<F: Facade>() {

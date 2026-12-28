@@ -285,9 +285,10 @@ pub struct Applied {
 /// `env`'s names, are refused, as is a directory made at or under a path a step
 /// puts something at.
 ///
-/// A tree moved by per-file renames moves the files `bindings` knows of and the
-/// directories of `empty` under it; a directory left behind holding anything
-/// else stays.
+/// A tree moved by per-file renames moves the files `bindings` knows of, the
+/// directories of `empty` under it and those an earlier change makes there, but
+/// none an earlier change removes; a directory left behind holding anything else
+/// stays.
 pub fn resolve(
     changes: &[FileChange],
     bindings: &Bindings,
@@ -357,12 +358,12 @@ struct Resolver<'r> {
 /// The directories at and under `dir` that hold `files`, `dir`, and `empty`,
 /// deepest first: those a move of every one of `files` and `empty` out of `dir`
 /// leaves to remove.
-fn emptied(files: &[&RelPath], empty: &[&RelPath], dir: &RelPath) -> Vec<RelPath> {
+fn emptied(files: &[&RelPath], empty: BTreeSet<RelPath>, dir: &RelPath) -> Vec<RelPath> {
     let mut dirs: Vec<RelPath> = files
         .iter()
         .flat_map(|path| std::iter::successors(path.parent(), RelPath::parent))
         .filter(|parent| parent.starts_with(dir))
-        .chain(empty.iter().map(|path| (*path).clone()))
+        .chain(empty)
         .chain([dir.clone()])
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -636,9 +637,18 @@ impl Resolver<'_> {
         let listed = |dir: &RelPath| {
             std::iter::successors(Some(dir.clone()), RelPath::parent).any(|at| files.contains(&at))
         };
-        let empty: Vec<&RelPath> = under
-            .filter(|dir| dir.starts_with(from) && *dir != from && !listed(dir))
-            .collect();
+        let mut empty: BTreeSet<RelPath> = under.cloned().collect();
+        // The steps before this one make and remove directories after `empty` was listed.
+        for step in &self.plan.steps {
+            match step {
+                EffectStep::MakeDir { path } => {
+                    empty.extend(std::iter::successors(Some(path.clone()), RelPath::parent));
+                }
+                EffectStep::RemoveDir { path } => drop(empty.remove(path)),
+                _ => {}
+            }
+        }
+        empty.retain(|dir| dir.starts_with(from) && dir != from && !listed(dir));
         if rename_dir {
             self.step(EffectStep::Rename {
                 from: from.clone(),
@@ -666,7 +676,7 @@ impl Resolver<'_> {
         }
         if !rename_dir && !files.contains(from) {
             let files: Vec<&RelPath> = files.iter().copied().collect();
-            for path in emptied(&files, &empty, from) {
+            for path in emptied(&files, empty, from) {
                 self.step(EffectStep::RemoveDir { path });
             }
         }

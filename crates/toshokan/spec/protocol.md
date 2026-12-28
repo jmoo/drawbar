@@ -541,7 +541,8 @@ a trash, `to_trash`; a rename, `rename`, refused when something is at the
 destination; restoring a trash item over a file, `to_trash` then `from_trash`. A
 directory moves by one `rename` where the backend renames directories, otherwise
 by a `make_dir` of its new name and of each directory under it that holds nothing
-when the commit lists the tree, one `rename` per file the last scan saw, then
+when the commit lists the tree, with those an earlier step of the commit makes
+there and without those one removes, one `rename` per file the last scan saw, then
 `remove_dir` of each directory it emptied and of its old name, deepest first. A
 `to_trash` whose path holds nothing when it runs is skipped, as there is nothing to
 keep, and a `place` or `rename` makes the directories its destination needs, so a
