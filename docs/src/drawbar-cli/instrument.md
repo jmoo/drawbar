@@ -36,6 +36,10 @@ file. A recovery copy with a name in parentheses, such as
 `drawbar-rescued-7-50 (Grand).ne5p`, gives the slot that name. Use `--yes` to
 answer in advance when scripting a write.
 
+A program or set list slot takes a name of up to 16 letters, numbers, spaces and
+hyphens. `put` and `rename` swap anything else for a hyphen or leave it out, and
+say so: `J.Bach` becomes `J-Bach`.
+
 ## Organize slots
 
 | Task | Example | Effect |

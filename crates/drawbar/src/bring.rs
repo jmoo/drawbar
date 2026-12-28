@@ -9,7 +9,7 @@ use drawbar_usb::{Location, ObjectClass};
 
 use crate::device::Expect;
 use crate::device::{
-    fit, occupied, slot_label, standing_of, there, Device, DeviceCmd, DeviceState, Purpose,
+    fit, goes_by, occupied, standing_of, there, Device, DeviceCmd, DeviceState, Purpose,
 };
 use crate::link::{Held, Keyboard, Print, Spot, Standing, There};
 use crate::log::{Log, Relinked, Restored, Undo};
@@ -458,8 +458,11 @@ pub fn change(
         There::Vacant => None,
         There::Holds { .. } => Some(name_at(state, held.class(), from)),
     };
-    let agreed = held.name().map(str::to_string);
-    if by.is_some() && by == agreed.or_else(|| slot_label(&entity.name)) {
+    let agrees = |by: &String| match held.name() {
+        Some(agreed) => by == agreed,
+        None => goes_by(held.class(), &entity.name, by),
+    };
+    if by.as_ref().is_some_and(agrees) {
         return None;
     }
     let ours = |crc: u32| crc == held.base.crc || crc == here.crc;

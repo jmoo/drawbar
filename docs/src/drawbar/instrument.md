@@ -59,6 +59,10 @@ slot that name. The instrument keeps one sample or piano of each name in a
 folder, so if the name is already in use, the file goes on Sync to replace that
 slot. Rename your file first to keep both.
 
+A program or song on the instrument has a name of up to 16 letters, numbers,
+spaces and hyphens. When you send or rename one, drawbar swaps anything else for
+a hyphen or leaves it out, so `J.Bach` becomes `J-Bach`.
+
 Samples and pianos cannot be renamed or duplicated on the instrument. Copy one
 to this computer, rename the copy and send it.
 
