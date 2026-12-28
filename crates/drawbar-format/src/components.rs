@@ -1217,7 +1217,7 @@ impl<const LIBRARY: u8, const OFFSET: u32> LibraryRefOf<LIBRARY, OFFSET> {
     /// Which catalog resolves this id.
     pub const LIBRARY: Library = Library::expect_code(LIBRARY);
 
-    /// The [`library_id`] of the name referenced, with `OFFSET` taken off. Zero is
+    /// The [`library_id`] of the name referenced: the stored value less `OFFSET`. Zero is
     /// "nothing referenced".
     pub fn id(&self) -> u32 {
         self.inner
@@ -1327,14 +1327,15 @@ pub type PianoRef = LibraryRefOf<{ Library::Piano.code() }>;
 /// An id into the sample library (`.nsmp`).
 pub type SampleRef = LibraryRefOf<{ Library::Sample.code() }>;
 
-/// The Stage 3 stores a library id plus `0x7FFF_FFFF`, wrapping, so nothing referenced
-/// stores `0x7FFF_FFFF`. Inferred from specimens; not confirmed on hardware.
+/// What a Stage 3 adds to a library id to store it.
 const STAGE_3_OFFSET: u32 = 0x7FFF_FFFF;
 
-/// An id into the piano library, as a Stage 3 stores it.
+/// An id into the piano library, as a Stage 3 stores it: plus `0x7FFF_FFFF`, wrapping, so
+/// nothing referenced stores `0x7FFF_FFFF`. Inferred from specimens; not confirmed on
+/// hardware.
 pub type PianoRef3 = LibraryRefOf<{ Library::Piano.code() }, STAGE_3_OFFSET>;
 
-/// An id into the sample library, as a Stage 3 stores it.
+/// An id into the sample library, stored as [`PianoRef3`] is.
 pub type SampleRef3 = LibraryRefOf<{ Library::Sample.code() }, STAGE_3_OFFSET>;
 
 switch!(
