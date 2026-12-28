@@ -1136,10 +1136,7 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
         ));
     }
     if balanced > 0 {
-        ui.note(format!(
-            "{balanced} release(s) play at their recorded level under their own attack, \
-             lifted by at most 12 dB toward 14 dB under it"
-        ));
+        ui.note(balance_note(balanced));
     }
     if let Some(gain) = shared_gain {
         ui.note(format!(
@@ -1192,6 +1189,17 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
         damper_reach(rules.damper_top),
     ));
     Ok(())
+}
+
+/// How a build levels the `balanced` releases recorded with their attacks, for the line it
+/// prints.
+fn balance_note(balanced: usize) -> String {
+    format!(
+        "{balanced} release(s) play at their recorded level under their own attack, \
+         lifted by at most {:.0} dB toward {:.0} dB under it",
+        encode::RELEASE_LIFT,
+        encode::RELEASE_NEAREST
+    )
 }
 
 /// What a `damper_top` reaches, for the line a build prints.
@@ -1957,6 +1965,20 @@ mod tests {
             against(&raised, 2)
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_build_says_how_far_it_lifts_a_takes_releases() {
+        let quiet = 100.0;
+        let lift = quiet - encode::release_under(quiet);
+        let nearest = encode::release_under(lift);
+        assert_eq!(
+            balance_note(3),
+            format!(
+                "3 release(s) play at their recorded level under their own attack, lifted \
+                 by at most {lift} dB toward {nearest} dB under it"
+            )
+        );
     }
 
     /// A fade region must end with the attack it names, and only an attack or
