@@ -8,6 +8,7 @@ use std::ops::Range;
 use drawbar_format::formats::npno::encode::{self, LayerTag};
 use drawbar_format::formats::npno::Bank;
 use drawbar_format::take::detect::{self, Envelope};
+use drawbar_format::take::folder;
 use drawbar_format::take::sustain::{self, SustainOptions};
 use drawbar_format::wav::Audio;
 
@@ -118,8 +119,8 @@ pub fn hit(audio: &Audio, marked: &Marked, place: u32) -> Added {
 
 /// As [`hit`], where its pitch is not read named by `note`, the note found for the
 /// recording it is in, before the nearest root the take marks. Where the recording's
-/// own name states an attack, `named`, and the take marks none of it yet, the hit is
-/// that note and layer whatever its pitch and loudness, as Detect names it. In a
+/// own name states an attack, `named` as [`stated`] reads it, and the take marks nothing
+/// of its note yet, the hit is that note and layer whatever its pitch and loudness. In a
 /// recording of `one_note` its key-up is found as Detect finds one there: only where a
 /// damper fell.
 pub fn hit_named(
@@ -223,7 +224,9 @@ pub fn hit_named(
         .or(note)
         .or_else(|| nearest_root(marked, onset as u32))
         .unwrap_or(MIDDLE_C);
-    let named = named.filter(|stroke| !marked.regions.iter().any(|mark| mark.hit == Some(*stroke)));
+    let named = named.filter(|(root, _)| {
+        !(marked.regions.iter()).any(|mark| mark.hit.is_some_and(|(note, _)| note == *root))
+    });
     let hit = named.unwrap_or_else(|| {
         (
             root,
@@ -404,7 +407,6 @@ fn layer(audio: &Audio, marked: &Marked, root: u8, db: f64) -> LayerTag {
             .unwrap_or(0.0),
         _ => 0.0,
     };
-    let target = target.clamp(0.0, 100.0).round() as i32;
     let taken: Vec<u8> = marked
         .regions
         .iter()
@@ -413,11 +415,62 @@ fn layer(audio: &Audio, marked: &Marked, root: u8, db: f64) -> LayerTag {
             _ => None,
         })
         .collect();
-    let value = (0..=100)
+    LayerTag::Value(free_value(target, &taken))
+}
+
+/// The attack a WAV's `name` states, which a hit added to it takes. `taken` are the hits
+/// the session's other WAVs mark, each with its WAV's name: where they mark its note by
+/// layer value, as Detect does, a layer named by index is a value too, between those of
+/// the layers its index lies between. The build refuses a note named both ways.
+pub fn stated(name: &str, taken: &[(Hit, String)]) -> Option<Hit> {
+    let attack = |name: &str| match folder::named_stroke(name)? {
+        (root, Bank::Attack, layer) => Some((root, layer)),
+        _ => None,
+    };
+    let (root, layer) = attack(name)?;
+    let LayerTag::Index(at) = layer else {
+        return Some((root, layer));
+    };
+    // The index each layer's WAV is named by, where it is, and the value it is marked by.
+    let layers: Vec<(Option<u8>, u8)> = (taken.iter())
+        .filter_map(|(hit, wav)| match *hit {
+            (note, LayerTag::Value(value)) if note == root => {
+                let index = attack(wav).and_then(|(_, layer)| match layer {
+                    LayerTag::Index(index) => Some(index),
+                    LayerTag::Value(_) => None,
+                });
+                Some((index, value))
+            }
+            _ => None,
+        })
+        .collect();
+    let Some(softest) = layers.iter().map(|(_, value)| *value).max() else {
+        return Some((root, layer));
+    };
+    let values = |beside: fn(&u8, &u8) -> bool| {
+        (layers.iter())
+            .filter(move |(index, _)| index.is_some_and(|index| beside(&index, &at)))
+            .map(|(_, value)| f64::from(*value))
+    };
+    let louder = values(u8::lt).reduce(f64::max);
+    let softer = values(u8::gt).reduce(f64::min);
+    let target = match (louder, softer) {
+        (Some(louder), Some(softer)) => (louder + softer) / 2.0,
+        (None, Some(softer)) => softer - LAYER_BEYOND,
+        (Some(louder), None) => louder + LAYER_BEYOND,
+        (None, None) => f64::from(softest) + LAYER_BEYOND,
+    };
+    let held: Vec<u8> = layers.iter().map(|(_, value)| *value).collect();
+    Some((root, LayerTag::Value(free_value(target, &held))))
+}
+
+/// The layer value nearest `target` that is none of `taken`, the lower of two as near.
+fn free_value(target: f64, taken: &[u8]) -> u8 {
+    let target = target.clamp(0.0, 100.0).round() as i32;
+    (0..=100)
         .filter(|value: &i32| !taken.contains(&(*value as u8)))
         .min_by_key(|value| ((value - target).abs(), *value))
-        .unwrap_or(target) as u8;
-    LayerTag::Value(value)
+        .unwrap_or(target) as u8
 }
 
 /// The label of `hit`'s attack.
@@ -739,8 +792,8 @@ mod tests {
     }
 
     /// A hit added to a recording whose name states an attack is that note and layer,
-    /// whatever its pitch says, as Detect names it; once the take marks that attack, a
-    /// further hit is named as before.
+    /// whatever its pitch says; once the take marks that note, a further hit is named by
+    /// its own pitch and loudness.
     #[test]
     fn a_hit_added_to_a_recording_named_as_a_stroke_takes_its_name() {
         let audio = take(0.5);
@@ -754,6 +807,48 @@ mod tests {
         };
         let again = hit_named(&audio, &marked, RATE * 2, None, named, true);
         assert_ne!(again.hit, (105, LayerTag::Index(4)), "the name is taken");
+    }
+
+    /// A layer named by index joins its note's layers in the form they are marked in, as
+    /// the build refuses a note named both ways: between the ones its index lies between,
+    /// or past the last.
+    #[test]
+    fn an_index_in_a_name_is_a_value_among_layers_marked_by_value() {
+        let marked = |hits: &[(u8, LayerTag, &str)]| -> Vec<(Hit, String)> {
+            (hits.iter())
+                .map(|&(root, layer, wav)| ((root, layer), wav.to_string()))
+                .collect()
+        };
+        let (value, index) = (LayerTag::Value, LayerTag::Index);
+        let taken = marked(&[
+            (105, value(0), "105-b0-l00.wav"),
+            (105, value(20), "105-b0-l01.wav"),
+            (105, value(60), "105-b0-l03.wav"),
+            (60, value(70), "060-b0-l00.wav"),
+        ]);
+        let of = |name: &str, taken: &[(Hit, String)]| stated(name, taken).map(|hit| hit.1);
+        assert_eq!(of("105-b0-l02.wav", &taken), Some(value(40)));
+        assert_eq!(of("105-b0-l04.wav", &taken), Some(value(70)));
+        assert_eq!(of("105-b0-v33.wav", &taken), Some(value(33)));
+        assert_eq!(of("072-b0-l02.wav", &taken), Some(index(2)), "alone");
+        let indexed = marked(&[(105, index(0), "105-b0-l00.wav")]);
+        assert_eq!(of("105-b0-l04.wav", &indexed), Some(index(4)));
+        assert_eq!(of("105-b2-l04.wav", &taken), None, "a key-off");
+        assert_eq!(of("A7.wav", &taken), None);
+    }
+
+    /// Detect marks a recording named `l04` by a layer value: that attack is marked, so a
+    /// second hit in it does not take the name again.
+    #[test]
+    fn a_second_hit_in_a_recording_detect_marked_by_value_does_not_take_its_name() {
+        let audio = take(0.5);
+        let marked = Marked {
+            regions: vec![take::mark("105-b0-v70", 0..RATE / 2)],
+            ..Marked::default()
+        };
+        let named = Some((105, LayerTag::Index(4)));
+        let again = hit_named(&audio, &marked, RATE * 2, None, named, true);
+        assert_ne!(again.hit, (105, LayerTag::Index(4)));
     }
 
     /// A note whose layers are named by index takes the next index, not a value: the

@@ -1281,10 +1281,7 @@ pub fn ui(
                     .map(|(_, note)| *note);
                 let one_note = state.detect.one_note;
                 let keyoff = whole_keyoff(&state.name, &read.marked, &state.taken).ok();
-                // The attack the WAV's name states, which a hit added to it takes.
-                let named = drawbar_format::take::folder::named_stroke(&state.name)
-                    .filter(|(_, bank, _)| *bank == Bank::Attack)
-                    .map(|(root, _, layer)| (root, layer));
+                let named = adding::stated(&state.name, &state.taken);
                 pieces(
                     wanted,
                     audio,
@@ -1367,10 +1364,9 @@ fn whole_keyoff(
 
 /// The sets that do what the close lane's menus asked of the picked hit, or of the
 /// place clicked: a hit added there is picked, and a hit deleted leaves its place. A hit
-/// added takes the attack the WAV's name states, `named`, while the take marks none of
-/// it. A hit added in a recording of `one_note` finds its key-up as Detect does in one.
-/// Where none
-/// is picked, Add ▸ Release marks the whole take as `keyoff`.
+/// added takes the attack the WAV's name states, `named`, while the take marks nothing of
+/// its note. A hit added in a recording of `one_note` finds its key-up as Detect does in one.
+/// Where none is picked, Add ▸ Release marks the whole take as `keyoff`.
 #[allow(clippy::too_many_arguments)]
 fn pieces(
     wanted: hit::Wanted,
