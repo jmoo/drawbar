@@ -1,9 +1,9 @@
 //! An asset left in its file: a piano or sample instrument, which runs to hundreds of
 //! megabytes, is read by range through its index rather than held.
 //!
-//! The desktop reads the file by position, through a handle opened for each read. The
-//! browser reads slices of the `File` the page took of it, and a slice answers only
-//! later: a read on the frame of a range not fetched yet answers
+//! The desktop reads the file by position, through a handle opened for each read, or for
+//! the whole of a send. The browser reads slices of the `File` the page took of it, and a
+//! slice answers only later: a read on the frame of a range not fetched yet answers
 //! [`io::ErrorKind::WouldBlock`] and fetches it, and a pass over the whole file runs as a
 //! task of its own.
 
@@ -28,13 +28,13 @@ mod web;
 #[cfg(unix)]
 pub use native::raise_open_files;
 #[cfg(not(target_arch = "wasm32"))]
-use native::Source;
+use native::{At, Source};
 #[cfg(target_arch = "wasm32")]
 pub use web::repaint_with;
 #[cfg(target_arch = "wasm32")]
-use web::Source;
-#[cfg(target_arch = "wasm32")]
 pub(crate) use web::{slice, sliced, Sliced};
+#[cfg(target_arch = "wasm32")]
+use web::{At, Source};
 
 /// Where each stroke or zone's audio sits in the file.
 #[derive(Debug)]
@@ -101,11 +101,11 @@ impl Index {
 /// A piano or sample instrument's file, left where it is, with its index.
 ///
 /// ⚠️ On the desktop a read opens the file where the library last moved it, and fails
-/// once the file is replaced, or rewritten to another length or time, since it was
-/// indexed. A file rewritten in place keeping both reads as whatever is there now; a
-/// rescan notices the change and indexes the file again. A file moved outside drawbar
-/// reads as gone until a scan finds where it went. In the browser a read of a file
-/// changed since it was indexed fails.
+/// where the file there has another length or modification time than the one indexed. One
+/// replaced or rewritten that keeps both reads as whatever is there now, and a rescan
+/// does not notice it either. A file moved outside drawbar reads as gone until a scan
+/// finds where it went. In the browser a read of a file changed since it was indexed
+/// fails.
 #[derive(Debug)]
 pub struct OnDisk {
     source: Source,
@@ -215,6 +215,14 @@ impl OnDisk {
         Ok(*self.crc.get_or_init(|| crc))
     }
 
+    /// The file as a send reads it.
+    pub fn send(&self) -> Sending<'_> {
+        Sending {
+            file: self,
+            at: self.at(),
+        }
+    }
+
     /// The CRC, where a pass has taken it already.
     pub fn known_crc(&self) -> Option<u32> {
         self.crc.get().copied()
@@ -267,22 +275,31 @@ impl OnDisk {
     }
 }
 
-/// How a send reads the file: a transfer chunk at a time, by position through a handle
-/// opened for each on the desktop, and by slice through the snapshot in the browser.
-impl drawbar_usb::FileSource for &OnDisk {
+/// The file as a send reads it: a transfer chunk at a time, by position on the desktop,
+/// and by slice through the snapshot in the browser.
+///
+/// The desktop opens the file at the first read and holds it open until this is dropped,
+/// so a file saved over, moved or deleted meanwhile is sent as it was. ⚠️ Until then
+/// Windows refuses to move the folder it is in.
+pub struct Sending<'a> {
+    file: &'a OnDisk,
+    at: At<'a>,
+}
+
+impl drawbar_usb::FileSource for Sending<'_> {
     fn len(&self) -> u64 {
-        self.len
+        self.file.len
     }
 
     async fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         let range = offset
             ..offset
                 .checked_add(buf.len() as u64)
-                .filter(|end| *end <= self.len)
+                .filter(|end| *end <= self.file.len)
                 .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
         #[cfg(test)]
-        self.sending(range.clone())?;
-        self.source.read_into(self.serial, range.start, buf).await
+        self.file.sending(range.clone())?;
+        self.at.read_into(range.start, buf).await
     }
 }
 

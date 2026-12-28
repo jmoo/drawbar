@@ -75,6 +75,10 @@ impl OnDisk {
         self.source.reader()
     }
 
+    pub(super) fn at(&self) -> At<'_> {
+        self.source.at()
+    }
+
     /// Read the file at `path` from now on: where the library moved it.
     pub fn moved_to(&self, path: PathBuf) {
         *self.source.path.lock().expect("unpoisoned") = path;
@@ -85,7 +89,7 @@ impl Source {
     /// The file, open, where it is still the one indexed: of the same length and
     /// modification time. Any other fails as [`crate::rewrite::changed`].
     ///
-    /// ⚠️ A file written in place that keeps both reads as whatever it holds now.
+    /// ⚠️ A file replaced or written in place that keeps both reads as whatever is there.
     fn open(&self) -> io::Result<File> {
         let file = File::open(&*self.path.lock().expect("unpoisoned"))?;
         let meta = file.metadata()?;
@@ -113,24 +117,8 @@ impl Source {
             .try_reserve_exact(want)
             .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
         bytes.resize(want, 0);
-        self.fill(range.start, &mut bytes)?;
+        self.at().fill(range.start, &mut bytes)?;
         Ok(bytes)
-    }
-
-    /// Fill `buf` with the bytes at `offset`, on the calling thread.
-    pub(super) async fn read_into(
-        &self,
-        _serial: u64,
-        offset: u64,
-        buf: &mut [u8],
-    ) -> io::Result<()> {
-        self.fill(offset, buf)
-    }
-
-    fn fill(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
-        let mut at = self.at();
-        at.seek(SeekFrom::Start(offset))?;
-        at.read_exact(buf)
     }
 
     pub(super) fn whole(&self, len: u64) -> io::Result<Vec<u8>> {
@@ -180,6 +168,18 @@ pub struct At<'a> {
     source: &'a Source,
     file: Option<File>,
     pos: u64,
+}
+
+impl At<'_> {
+    fn fill(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.seek(SeekFrom::Start(offset))?;
+        self.read_exact(buf)
+    }
+
+    /// Fill `buf` with the bytes at `offset`, on the calling thread.
+    pub(super) async fn read_into(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.fill(offset, buf)
+    }
 }
 
 impl Read for At<'_> {

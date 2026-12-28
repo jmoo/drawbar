@@ -4363,6 +4363,27 @@ fn a_check_that_missed_a_file_drawbar_moves_runs_again_where_it_went() {
     ids.iter().for_each(|id| session.checked(*id));
 }
 
+/// A send holds the file it began with, so a save over it meanwhile does not stop the
+/// send partway.
+#[test]
+fn a_resting_sample_saved_over_while_it_is_sent_is_sent_as_it_was() {
+    use drawbar_usb::FileSource;
+
+    let root = Temp::new();
+    let (mut session, id, bytes) = resting_sample(&root);
+    let file = session.bench.workspace.get(id).unwrap().rests().cloned();
+    let file = file.unwrap();
+    let mut sending = file.send();
+    let mut sent = vec![0; bytes.len()];
+    let (first, rest) = sent.split_at_mut(64);
+    drawbar_usb::block_on(sending.read_at(0, first)).unwrap();
+    session.rename_resting(id, "Vibes");
+    session.sync();
+    assert!(root.read("Zoned.nsmp") != bytes, "it is saved over");
+    drawbar_usb::block_on(sending.read_at(64, rest)).unwrap();
+    assert!(sent == bytes);
+}
+
 /// An edit of a sample instrument resting in its file is saved by copying the file
 /// through with the edited sections in place: the file then holds what a whole decode,
 /// the same edit and a whole write make, and the asset rests in it, holding nothing
