@@ -63,8 +63,10 @@
 //! near the bottom at 19. Confirmed on hardware (Electro 5). A fade of 0 cuts it 40 dB
 //! within 10 ms. Confirmed on hardware. A built electric piano states a slower fade than
 //! most kinds. Chosen by ear on an Electro 7; not confirmed on other instruments. A
-//! built upright, grand or Wurlitzer fades as its kind's vendor libraries do, longest in
-//! the bass. Inferred from specimens; not confirmed on hardware.
+//! built upright or Wurlitzer fades as its kind's vendor libraries do, longest in the
+//! bass. Inferred from specimens; not confirmed on hardware. A built grand fades longest
+//! in the bass too, slower than a vendor grand. Chosen by ear on an Electro 7, on a grand
+//! with no release strokes; not confirmed on other instruments.
 //!
 //! # Loops
 //!
@@ -196,10 +198,10 @@ impl Kind {
     /// How slowly this kind's attack strokes fade at key-up, as the note-off fade falls
     /// in a straight line from the first `(key, fade)` to the second, held past either:
     /// the larger, the longer a damper takes, longest in the bass. None for a kind with
-    /// one fade on every key. Inferred from vendor libraries of the kind (an upright and a
-    /// reed piano); not confirmed on hardware. A grand's, 50 on its lowest roots to 38 at
-    /// its top, was chosen by ear on an Electro 7 for a grand built with no release
-    /// strokes: the 35 to 26 inferred before from a vendor grand cut its notes short.
+    /// one fade on every key. An upright's and a reed piano's: Inferred from vendor
+    /// libraries of the kind; not confirmed on hardware. A grand's: Chosen by ear on an
+    /// Electro 7, on a grand with no release strokes; not confirmed on other instruments.
+    /// A vendor grand's falls from 35 to 26.
     fn note_off_slope(self) -> Option<((u8, f64), (u8, f64))> {
         match self {
             Kind::Upright => Some(((22, 50.0), (108, 35.0))),
@@ -1007,12 +1009,11 @@ const KEY_UP_MEASURED: [(u8, f64); 6] = [
 /// The fade [`REC_NOTE_OFF`] states for a stroke of `bank` on `root` in an instrument of
 /// `kind`. Vendor electric pianos hold 26 to 35 on attack strokes and 46 to 70 on release
 /// strokes. An attack or resonance stroke of an upright, a grand or a Wurlitzer states
-/// its kind's [`Kind::note_off_slope`] at its root: Inferred from vendor libraries of
-/// those kinds; not confirmed on hardware. Most other kinds' state 32, which fades a
-/// released note without a click: Confirmed on hardware. An upright's lowest keys state
-/// 50, a fall of 264 ms on an Electro 5. An electric piano's states 40, a slower fade
-/// outside the range vendor electric pianos hold: Chosen by ear on an Electro 7; not
-/// confirmed on other instruments. On an Electro 5 it falls 40 dB in 88 ms. A release
+/// its kind's [`Kind::note_off_slope`] at its root. Most other kinds' state 32, which
+/// fades a released note without a click: Confirmed on hardware. An upright's and a
+/// grand's lowest keys state 50, a fall of 264 ms on an Electro 5. An electric piano's
+/// states 40, a slower fade outside the range vendor electric pianos hold: Chosen by ear
+/// on an Electro 7; not confirmed on other instruments. On an Electro 5 it falls 40 dB in 88 ms. A release
 /// stroke states 60: Inferred from specimens; not confirmed on hardware. On an Electro 5
 /// it falls 40 dB in about 0.8 s.
 fn note_off_fade(bank: Bank, kind: Kind, root: u8) -> u8 {
@@ -2865,10 +2866,9 @@ mod tests {
         );
     }
 
-    /// A grand's attack fades at key-up slower than before: 50 on its lowest roots falling
-    /// to 38 at its top, 50 − 12 × 43/85 = 43.9 at F4.
+    /// 50 − 12 × 43/85 = 43.9 at F4.
     #[test]
-    fn a_grand_s_attack_fades_slower_at_key_up_the_lower_its_root() {
+    fn a_grand_s_attack_fades_longer_at_key_up_the_lower_its_root() {
         let fade = |root| note_off_fade(Bank::Attack, Kind::Grand, root);
         assert_eq!([21, 22, 65, 107, 108].map(fade), [50, 50, 44, 38, 38]);
     }
