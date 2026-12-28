@@ -1260,6 +1260,11 @@ impl State {
         }
     }
 
+    /// Whether the library the last [`State::begin`] opened could be read.
+    pub fn reads(&self) -> bool {
+        self.facts().is_some()
+    }
+
     fn facts(&self) -> Option<&Facts> {
         self.open.as_ref()?.facts.as_ref().ok()
     }
