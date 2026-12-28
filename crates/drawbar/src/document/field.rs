@@ -1291,8 +1291,8 @@ fn turned(
 /// The mark at twelve o'clock on a knob whose musical zero is its center.
 ///
 /// ⚠️ The knob's sweep is symmetrical about straight up, so the slot's midpoint is
-/// already where the tick goes. The lit arc still fills from the bottom stop, because the
-/// stored range runs `0..=127` and nothing in it is negative.
+/// already where the tick goes. The lit arc fills from there only for a field that stores
+/// its sign; a range of `0..=127` still fills from the bottom stop.
 fn detent(ui: &egui::Ui, dial: egui::Rect) {
     let top = egui::pos2(dial.center().x, dial.top());
     ui.painter().line_segment(

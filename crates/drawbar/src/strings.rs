@@ -453,7 +453,11 @@ fn vocabulary(path: &str) -> Option<Vocabulary> {
         "piano_panel.category" => PIANO_CATEGORY,
         "organ_panel.b3_perc_speed" => PERC_SPEED,
         // Undotted, but a program's fields and not a settings menu's.
-        "aux_kb_curve" | "rotary_speaker_output" => return None,
+        "aux_kb_curve"
+        | "rotary_speaker_output"
+        | "piano_b_output"
+        | "synth_b_output"
+        | "synth_c_output" => return None,
         // The settings menus share one vocabulary: the wording is per value, and no two
         // settings spell the same variant differently.
         _ if !path.contains('.') => SETTINGS_WORDS,
@@ -650,6 +654,9 @@ mod tests {
         for (path, value) in [
             ("aux_kb_curve", "Medium"),
             ("rotary_speaker_output", "Auto"),
+            ("piano_b_output", "Auto"),
+            ("synth_b_output", "Auto"),
+            ("synth_c_output", "Auto"),
         ] {
             assert_eq!(value_label(path, value), value, "{path}");
         }
