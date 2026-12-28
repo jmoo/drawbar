@@ -1414,9 +1414,11 @@ impl eframe::App for DrawbarApp {
         }
 
         // Before the panels, so an editor open this frame still has focus when Escape is
-        // handled. An overlay takes Escape for itself: the activity log, the zoom popover,
-        // or any modal up last frame, which an Escape this frame has already closed.
-        if !crate::menu::covered(ctx) && !self.shell.log_open && !self.shell.zoom_open {
+        // handled. A hit's name being typed takes Escape for itself, and so does an overlay:
+        // the activity log, the zoom popover, or any modal up last frame, which an Escape
+        // this frame has already closed.
+        let naming = (self.tabs.active()).is_some_and(|id| self.document.names_hit(id));
+        if !naming && !crate::menu::covered(ctx) && !self.shell.log_open && !self.shell.zoom_open {
             self.browser.let_go(ctx);
         }
 

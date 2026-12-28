@@ -417,6 +417,11 @@ impl Close {
         (self.hit, self.naming) = (Some(hit), Default::default());
     }
 
+    /// Whether the note or the layer box holds what is typed in it.
+    pub fn naming(&self) -> bool {
+        self.naming.iter().any(Option::is_some)
+    }
+
     /// The cut being dragged on `hit`, and the frame it is at.
     pub fn dragging(&self, hit: Option<Hit>) -> Option<(Cut, u32)> {
         self.dragging.filter(|_| hit.is_some() && hit == self.hit)

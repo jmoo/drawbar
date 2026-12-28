@@ -354,6 +354,14 @@ impl Document {
         open.wav.as_ref()?.view.picked
     }
 
+    /// Whether the picked hit's note or layer box holds a name being typed, or one left
+    /// refused, in the WAV `id` where it is the document open: Escape cancels it.
+    pub fn names_hit(&self, id: u64) -> bool {
+        (self.open.as_ref().filter(|open| open.id == id))
+            .and_then(|open| open.wav.as_ref())
+            .is_some_and(|wav| wav.close.naming())
+    }
+
     /// Pick `pick` in the WAV `id` once it is open, as a click in its session's overview
     /// asks.
     pub fn pick(&mut self, id: u64, pick: overview::Pick) {
