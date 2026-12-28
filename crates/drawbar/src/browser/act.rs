@@ -1233,6 +1233,16 @@ fn rename(
     };
     if !entity.kept {
         let slot = slot_rename(&device.state, entity, &name);
+        // The open copy is called what its slot will be.
+        let name = match &slot {
+            Some(Ok(DeviceCmd::Rename {
+                class, name: typed, ..
+            })) => match class.slot_name(typed) {
+                Some(given) if given != *typed => given,
+                _ => name,
+            },
+            _ => name,
+        };
         workspace.rename(id, name.clone());
         log.say(format!("Renamed it “{name}”."));
         return match slot {
@@ -1265,13 +1275,19 @@ fn slot_rename(
         true => crate::strings::display_name(name),
         false => name,
     };
-    let name = crate::device::slot_name(typed)?;
     let held = match state.connected() {
         true => still_holds(state, class, at, entity.saved_print()).map(|_| ()),
         false => Err("no keyboard is attached".to_string()),
     };
     Some(match held {
-        Ok(()) => Ok(DeviceCmd::Rename { class, at, name }),
+        Ok(()) if class.slot_name(typed).is_none() => {
+            Err("The slot was not renamed: a name needs an English letter or a number.".into())
+        }
+        Ok(()) => Ok(DeviceCmd::Rename {
+            class,
+            at,
+            name: typed.to_string(),
+        }),
         Err(why) => Err(format!("The slot was not renamed: {why}.")),
     })
 }
@@ -2262,7 +2278,6 @@ mod tests {
             id,
             name: name.clone(),
         }]);
-        assert_eq!(bench.workspace.get(id).unwrap().name, name, "the open copy");
         let queued = bench.device.queued();
         let sent = queued.iter().find_map(|cmd| match cmd {
             DeviceCmd::Rename {
@@ -2272,6 +2287,8 @@ mod tests {
             } if (*c, *to) == (class, at(3)) => Some(name.clone()),
             _ => None,
         });
+        let copy = &bench.workspace.get(id).unwrap().name;
+        assert_eq!(copy, sent.as_ref().unwrap_or(&name), "the open copy");
         (sent, bench.log.status().1.to_string())
     }
 
@@ -2282,15 +2299,26 @@ mod tests {
     }
 
     #[test]
-    fn renaming_a_view_renames_its_slot_as_typed() {
+    fn renaming_a_view_renames_its_slot_and_both_take_the_name_the_slot_can_hold() {
         let bytes = Fresh::Program.bytes().unwrap();
         let crc = crate::workspace::print_of(&bytes).unwrap().crc;
         for class in [ObjectClass::Program, ObjectClass::SetList] {
-            for name in ["LA Grand", "J.Bach"] {
+            for (typed, given) in [
+                ("LA Grand", Some("LA Grand")),
+                ("J.Bach", Some("J-Bach")),
+                ("Longer than sixteen", Some("Longer than sixt")),
+                ("...", None),
+            ] {
                 let mut bench = Bench::new();
                 fourth_slot(&mut bench, class, crc);
-                let (sent, _) = view_renamed(&mut bench, class, name);
-                assert_eq!(sent.as_deref(), Some(name), "{class:?}");
+                let (sent, said) = view_renamed(&mut bench, class, typed);
+                assert_eq!(sent.as_deref(), given, "{class:?}");
+                let told = given != Some(typed);
+                assert_eq!(
+                    said.contains("16 letters") || said.contains("needs"),
+                    told,
+                    "{said}"
+                );
             }
         }
     }
