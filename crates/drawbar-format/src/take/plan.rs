@@ -651,6 +651,35 @@ mod tests {
         }
     }
 
+    /// Trimmed so soon, the file holds less than 20 dB of these dampers' fall.
+    #[test]
+    fn a_slowly_damped_note_trimmed_tight_keeps_its_release() {
+        let rate = 35_002;
+        let up = 2.0;
+        for (ms, tail) in [(100.0, 0.1), (150.0, 0.1), (200.0, 0.15), (264.0, 0.15)] {
+            let hiss = take(rate, up + tail, &[], -110.0);
+            let x: Vec<f64> = (hiss.iter().enumerate())
+                .map(|(i, n)| {
+                    let t = i as f64 / f64::from(rate);
+                    let db = -12.0 - 6.0 * t - (t - up).max(0.0) * 40_000.0 / ms;
+                    n + 10f64.powf(db / 20.0) * (std::f64::consts::TAU * 261.6 * t).sin()
+                })
+                .collect();
+            let plan = plan(&x, rate, &one_note());
+            let [planned] = plan.hits.as_slice() else {
+                panic!("40 dB in {ms} ms: {:?}", plan.hits);
+            };
+            let Fate::Kept { cuts, .. } = &planned.fate else {
+                panic!("40 dB in {ms} ms: {:?}", planned.fate);
+            };
+            let keyup = cuts.keyup.map(|at| at as f64 * detect::FRAME);
+            assert!(
+                keyup.is_some_and(|at| (at - up).abs() < 0.05) && cuts.release.is_some(),
+                "40 dB in {ms} ms, trimmed {tail} s after: {cuts:?}"
+            );
+        }
+    }
+
     /// Only a one-note file starts with a hit: a take that starts mid-note does not.
     #[test]
     fn a_take_that_starts_mid_note_has_no_hit_at_its_start() {
