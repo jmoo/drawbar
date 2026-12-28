@@ -2070,7 +2070,7 @@ mod tests {
     }
 
     /// The sidebar's Open recent, with more libraries than the window has room for,
-    /// scrolls to its last library.
+    /// scrolls to its last library, and opens at the first again.
     #[test]
     fn a_long_open_recent_in_the_sidebar_scrolls_to_its_last_library() {
         let ctx = context();
@@ -2115,6 +2115,13 @@ mod tests {
         let said = (0..10).fold(Vec::new(), |_, _| frame(Vec::new()));
         let last = testing::where_(&said, "Library 39");
         assert!(last.bottom() <= screen.y, "{last:?} is past the window");
+
+        frame(testing::click(egui::pos2(screen.x - 5.0, 5.0)));
+        let said = frame(Vec::new());
+        assert!(!said.iter().any(|word| word.text == "Library 39"), "closed");
+        frame(testing::click(recent));
+        let said = (0..3).fold(Vec::new(), |_, _| frame(Vec::new()));
+        testing::where_(&said, "Library 00");
     }
 
     /// Tab moves down a long list a line at a time, and the list scrolls to keep the line

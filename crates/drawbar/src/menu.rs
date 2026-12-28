@@ -1192,12 +1192,19 @@ fn scrolled(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
     let tallest = ui.ctx().screen_rect().height() - 2.0 * MENU_FOOT;
     // egui starts a popup at a fixed height, which the list would scroll at.
     ui.set_max_height(tallest);
-    egui::ScrollArea::vertical()
-        .max_height(tallest)
-        .show(ui, |ui| {
-            contents(ui);
-            scroll_to_focus(ui);
-        });
+    let mut list = egui::ScrollArea::vertical().max_height(tallest);
+    if !ui.memory(|memory| memory.areas().visible_last_frame(&ui.layer_id())) {
+        list = list.vertical_scroll_offset(0.0);
+    }
+    let list = list.show(ui, |ui| {
+        contents(ui);
+        scroll_to_focus(ui);
+    });
+    // egui sizes a popup before its scroll bar shows, which would take its room from the
+    // widest line.
+    if ui.is_sizing_pass() && list.content_size.y > list.inner_rect.height() {
+        ui.set_min_width(list.content_size.x + ui.spacing().scroll.allocated_width());
+    }
 }
 
 /// Scroll to the line of `ui` the keyboard has just moved to, which egui leaves out of view.

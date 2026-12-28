@@ -3663,6 +3663,10 @@ mod tests {
         let seen = (0..10).fold(Vec::new(), |_, _| run(Vec::new()));
         let last = shown(&seen, "Out to the top level").expect("scrolled to the last line");
         assert!(last.bottom() <= SCREEN.y, "{last:?} is past the window");
+        assert!(
+            last.height() <= first.height(),
+            "{last:?} takes more than a line"
+        );
     }
 
     /// A question raised outside the browser is asked with the browser hidden.
