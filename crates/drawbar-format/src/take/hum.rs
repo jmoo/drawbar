@@ -27,7 +27,8 @@ pub struct Hum {
     pub mains: u32,
     /// Each harmonic of the mains that stands out of the hiss, with how far over it, in dB.
     pub harmonics: Vec<(u32, f64)>,
-    /// The mains frequency through the take: seconds into it, and Hz.
+    /// The mains frequency through the take: seconds into it, and Hz. Empty where it was
+    /// heard but not tracked, and then there are no harmonics to notch either.
     pub track: Vec<(f64, f64)>,
 }
 
@@ -212,10 +213,26 @@ pub fn find(x: &[f64], rate: u32, env: &Envelope) -> Result<Hum, NoHum> {
 }
 
 impl Hum {
-    /// The mains frequency `seconds` into the take, held at the ends of the track.
+    /// The hum to take out of a take's strokes, from what [`find`] made of it: one heard
+    /// but not tracked is only what lies under each note.
+    pub fn heard(found: &Result<Hum, NoHum>) -> Option<Hum> {
+        match found {
+            Ok(hum) => Some(hum.clone()),
+            Err(NoHum::Untracked) => Some(Hum {
+                mains: 50,
+                harmonics: Vec::new(),
+                track: Vec::new(),
+            }),
+            Err(NoHum::NoQuiet | NoHum::None) => None,
+        }
+    }
+
+    /// The mains frequency `seconds` into the take, held at the ends of the track, or
+    /// [`Hum::mains`] where there is none.
     pub fn mains_at(&self, seconds: f64) -> f64 {
-        let first = self.track[0];
-        let last = self.track[self.track.len() - 1];
+        let (Some(&first), Some(&last)) = (self.track.first(), self.track.last()) else {
+            return f64::from(self.mains);
+        };
         if seconds <= first.0 {
             return first.1;
         }

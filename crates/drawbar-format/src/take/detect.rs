@@ -864,7 +864,10 @@ pub(crate) mod tests {
         // A fall that leaves the note ringing well over the floor.
         let rings_on = levels(steady(100, -30.0).chain(steady(300, -52.0)).collect());
         let empty = levels(Vec::new());
-        let nothing = Envelope { db: Vec::new(), ..empty };
+        let nothing = Envelope {
+            db: Vec::new(),
+            ..empty
+        };
         assert_eq!(damped_keyup(&nothing, 0, 0), None, "no frames");
         for (what, env, found) in [
             ("damper", &damped, true),

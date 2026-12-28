@@ -498,7 +498,7 @@ impl Audition {
         }
     }
 
-    /// What the card says under Clean audio once `audio`'s noise is found, set to be
+    /// What the card says beside Clean audio once `audio`'s noise is found, set to be
     /// cleaned by the `clean` floor: what cleaning takes out, or why it is heard as
     /// recorded. None where it is not set to be cleaned or is still being found.
     pub fn caption(&self, audio: &Audio, clean: Option<Floor>) -> Option<String> {
@@ -672,13 +672,13 @@ pub fn not_cleaned(why: &str) -> String {
     format!("hum and hiss not found: {why}; heard as recorded")
 }
 
-/// What the card says under Clean audio where the take's `noise` was found: what
+/// What the card says beside Clean audio where the take's `noise` was found: what
 /// cleaning takes out.
 pub fn cleaned(noise: &Noise) -> &'static str {
     match (noise.hum.is_some(), noise.hiss.is_some()) {
-        (true, true) => "hum taken out under the note, hiss above it as it dies",
-        (true, false) => "hum taken out under the note",
-        (false, _) => "hiss taken out above the note as it dies",
+        (true, true) => "hum and hiss taken out",
+        (true, false) => "hum taken out",
+        (false, _) => "hiss taken out",
     }
 }
 
@@ -850,7 +850,7 @@ mod tests {
         assert_eq!(audition.uncleaned(&audio, Some(Floor::OneNote)), None);
         assert_eq!(
             audition.caption(&audio, Some(Floor::OneNote)).as_deref(),
-            Some("hiss taken out above the note as it dies"),
+            Some("hiss taken out"),
             "a cleaned take says so too"
         );
         assert_eq!(audition.caption(&audio, None), None);

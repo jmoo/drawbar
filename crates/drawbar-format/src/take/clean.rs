@@ -1,7 +1,7 @@
 //! A stroke with the take's noise taken out: hum under and around the note, and the
 //! hiss above it as the note dies. Where a take has no hum, what lies under its note
-//! (a piano's hammer knock, an action's thump) is left as recorded, so every stroke of
-//! a set keeps it alike whether or not hiss was found.
+//! (a piano's hammer knock, an action's thump) is kept, but for rumble under 15 Hz, so
+//! the strokes of a set keep it alike whether or not hiss was found.
 //!
 //! A take's noise is measured once, as [`Noise`]; each stroke is then cleaned by its
 //! own pitch. The build cleans every stroke of a take this way, and Detect searches for
@@ -33,7 +33,7 @@ pub struct Noise {
     pub hum: Option<Hum>,
     /// The take's hiss, with its hum out: the mean power in each bin of a
     /// [`HISS_N`]-point transform over its quietest stretch. None where it has no
-    /// stretch that long.
+    /// stretch that long, or that stretch is digital silence.
     pub hiss: Option<Vec<f64>>,
 }
 
@@ -51,13 +51,13 @@ impl Noise {
                 hiss: None,
             };
         }
-        let hum = hum::find(&x, rate, &env).ok();
+        let hum = hum::find(&x, rate, &env);
         let cleaned = match &hum {
-            Some(found) => found.removed(&x, rate),
-            None => x,
+            Ok(found) => found.removed(&x, rate),
+            Err(_) => x,
         };
         let quiet = Envelope::read(&cleaned, rate, floor);
-        Noise::measured(rate, hum, &cleaned, &quiet)
+        Noise::measured(rate, Hum::heard(&hum), &cleaned, &quiet)
     }
 
     /// The noise of a take at `rate` with `hum`, whose hum `cleaned` is with all of it
@@ -66,7 +66,8 @@ impl Noise {
         let quietest = hum::quietest(quiet);
         let from = (quietest.start * quiet.width).min(cleaned.len());
         let to = (quietest.end * quiet.width).min(cleaned.len());
-        let hiss = (to - from >= HISS_N).then(|| {
+        let silent = cleaned[from..to].iter().all(|v| *v == 0.0);
+        let hiss = (to - from >= HISS_N && !silent).then(|| {
             let frames = Stft::new().frames(&cleaned[from..to]);
             let mut mean = vec![0.0; HISS_N / 2 + 1];
             for frame in &frames {
@@ -135,13 +136,13 @@ impl Noise {
             return (channels.into_iter()).map(|x| x[skip..].to_vec()).collect();
         }
         let at = from as f64 / f64::from(self.rate);
-        // Hiss under the note is left: the note masks it, and a high-pass there takes the
-        // knock too.
+        // Hiss under the note is left: the note masks it, and a high-pass at the note takes
+        // the knock too. The offset and rumble the detectors do not read go either way.
         let channels: Vec<Vec<f64>> = channels
             .into_iter()
             .map(|x| match &self.hum {
                 Some(hum) => hum.under(&x, self.rate, at, f0)[skip..].to_vec(),
-                None => x[skip..].to_vec(),
+                None => detect::highpassed(&x, self.rate)[skip..].to_vec(),
             })
             .collect();
         match &self.hiss {
@@ -418,6 +419,60 @@ mod tests {
             (kept - 1.0).abs() < 0.02,
             "the knock under the note: {kept}"
         );
+    }
+
+    /// The offset and rumble the detectors do not read are not the note's: a take with
+    /// hiss and no hum loses them, or a dying note would never be heard to end.
+    #[test]
+    fn a_take_with_hiss_and_no_hum_loses_its_offset() {
+        let rate = 35_002;
+        let floor = hiss(rate as usize * 2, -80.0);
+        let noise = Noise::measured(rate, None, &floor, &Envelope::of(&floor, rate));
+        let x: Vec<f64> = (hiss(rate as usize * 4, -80.0).iter().enumerate())
+            .map(|(i, n)| {
+                let t = i as f64 / f64::from(rate);
+                n + 0.01 + (2.0 * PI * 261.6 * t).sin() * 0.3 * 10f64.powf(-t)
+            })
+            .collect();
+        let from = rate as usize * 3;
+        let y = noise.stroke_mono(&x, from, rate as usize / 2, 261.6);
+        let mean = y.iter().sum::<f64>() / y.len() as f64;
+        assert!(mean.abs() < 1e-4, "{mean}");
+    }
+
+    /// Hum heard in a file too short to track its frequency is still taken out under the
+    /// note.
+    #[test]
+    fn a_short_file_with_hum_loses_it_under_its_note() {
+        let rate = 35_002;
+        let f0 = 523.25;
+        let hum =
+            |t: f64| (2.0 * PI * 50.0 * t).sin() * 0.002 + (2.0 * PI * 150.0 * t).sin() * 0.002;
+        let x: Vec<f64> = (hiss(rate as usize * 7 / 2, -90.0).iter().enumerate())
+            .map(|(i, n)| {
+                let t = i as f64 / f64::from(rate);
+                let note = f64::from(u8::from(t < 2.0)) * 0.3 * 10f64.powf(-t);
+                n + hum(t) + note * (2.0 * PI * f0 * t).sin()
+            })
+            .collect();
+        let noise = Noise::of(&x, rate, Floor::OneNote);
+        let from = rate as usize * 5 / 2;
+        let y = noise.stroke_mono(&x, from, rate as usize / 2, f0);
+        let under = 20.0 * (rms(&y) / rms(&x[from..][..y.len()])).log10();
+        assert!(under < -20.0, "{under:.1} dB of the hum left");
+    }
+
+    /// Digital silence is no hiss to take out.
+    #[test]
+    fn a_take_whose_quiet_is_digital_silence_has_no_hiss() {
+        let rate = 35_002;
+        let x: Vec<f64> = (0..rate as usize * 4)
+            .map(|i| {
+                let t = i as f64 / f64::from(rate) - 1.0;
+                f64::from(u8::from(t > 0.0)) * (2.0 * PI * 261.6 * t).sin() * 0.3 * 10f64.powf(-t)
+            })
+            .collect();
+        assert!(!Noise::of(&x, rate, Floor::Take).found());
     }
 
     /// Where the note stands over the hiss nothing changes; once it has died, the hiss

@@ -89,7 +89,7 @@ measured in its quietest stretch. Where hum is found, each stroke loses everythi
 under 0.7 times its root's fundamental, which takes the hum and the action's knock
 with it. A note below F4 also has its strongest hum lines notched where they lie
 clear of the note's own partials. Where no hum is found, what lies under the note,
-such as a piano's hammer knock, is left as recorded. As the note dies, a low-pass
+such as a piano's hammer knock, is kept, less any rumble under 15 Hz. As the note dies, a low-pass
 follows its top end down, so the hiss above it goes too, while the strike keeps all
 its treble. Nothing is touched where the note stands over the hiss. A take where
 neither hum nor hiss is found is left as recorded.

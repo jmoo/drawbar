@@ -149,7 +149,7 @@ pub fn plan(mono: &[f64], rate: u32, options: &PlanOptions) -> Plan {
     };
     let quiet = Envelope::read(&cleaned, rate, floor_rule);
     let floor = quiet.floor();
-    let noise = Noise::measured(rate, hum.as_ref().ok().cloned(), &cleaned, &quiet);
+    let noise = Noise::measured(rate, Hum::heard(&hum), &cleaned, &quiet);
 
     let loudest = hits
         .iter()
