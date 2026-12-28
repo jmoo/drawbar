@@ -1715,13 +1715,15 @@ impl Browser {
             Act::Copy { class, at },
             acts,
         );
-        offer(
-            ui,
-            LOAD_ON_INSTRUMENT,
-            None,
-            Act::LoadOnInstrument { class, at },
-            acts,
-        );
+        if crate::device::loadable(&device.state, class, at) {
+            offer(
+                ui,
+                LOAD_ON_INSTRUMENT,
+                None,
+                Act::LoadOnInstrument { class, at },
+                acts,
+            );
+        }
         ui.separator();
         let edits = class.renames_and_copies();
         let fixed = "the instrument keeps the name a sound was sent with, and copies only \
@@ -2178,6 +2180,33 @@ mod tests {
             .collect();
         let why = "Hidden: it ends with a dot, which Windows drops.";
         assert!(said.iter().any(|word| word == why), "{said:?}");
+    }
+
+    #[test]
+    fn a_slots_menu_offers_load_on_instrument_for_a_program_and_not_for_settings() {
+        let Bench {
+            ctx,
+            mut browser,
+            mut device,
+            queue,
+            ..
+        } = Bench::new();
+        device.pretend_partitions(&crate::device::ELECTRO5);
+        device.pretend_scanned(ObjectClass::Program, 1, &["Grand"]);
+        device.pretend_scanned(ObjectClass::Settings, 1, &["Settings"]);
+        let mut offered = |class: ObjectClass| {
+            let at = Location { bank: 0, slot: 0 };
+            let mut acts = Vec::new();
+            let input = testing::screen(egui::vec2(800.0, 600.0), Vec::new());
+            let output = testing::run(&ctx, input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    browser.slot_menu(ui, class, at, &device, &queue, &mut acts);
+                });
+            });
+            words(&output).contains(&LOAD_ON_INSTRUMENT.to_string())
+        };
+        assert!(offered(ObjectClass::Program), "a program in a found slot");
+        assert!(!offered(ObjectClass::Settings), "the settings block");
     }
 
     #[test]
