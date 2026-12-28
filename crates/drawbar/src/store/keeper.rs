@@ -6034,7 +6034,7 @@ mod tests {
         assert!(
             answers
                 .iter()
-                .any(|event| matches!(event, Event::Committed { .. })),
+                .any(|event| matches!(event, Event::Committed { made: Some(_), .. })),
             "{answers:?}"
         );
         let storage = storage_of(&keeper.library).unwrap();
