@@ -1717,7 +1717,10 @@ pub fn read_only(class: ObjectClass) -> bool {
 }
 
 pub fn loadable(state: &DeviceState, class: ObjectClass, at: Location) -> bool {
-    state.connected() && !read_only(class) && state.slot(class, at).flatten().is_some()
+    state.connected()
+        && !read_only(class)
+        && class.loads_live()
+        && state.slot(class, at).flatten().is_some()
 }
 
 /// What a write into this class disturbs beyond the slot it lands in, for the question

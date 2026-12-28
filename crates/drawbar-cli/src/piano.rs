@@ -79,7 +79,8 @@ pub struct EditArgs {
     pub tune: Vec<String>,
 
     /// `KEY=ROOT`, repeatable: play KEY with ROOT's strokes. `KEY=-` uncovers the
-    /// key. Both sides take a note name or a number.
+    /// key. Both sides take a note name or a number. A KEY more than a semitone above
+    /// ROOT is refused.
     #[arg(long = "map", value_name = "KEY=ROOT")]
     pub map: Vec<String>,
 
@@ -1556,6 +1557,43 @@ mod tests {
                 "stroke {stroke} plays {built:.2} dB, recorded {recorded:.2}"
             );
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_map_routing_a_key_more_than_a_semitone_above_its_root_is_refused() {
+        let dir = crate::edit::tests::scratch("piano-map-above");
+        let audio = wav::Audio {
+            rate: codec::RATE,
+            channels: 2,
+            samples: tone(261.6, 9_000),
+        };
+        let marks = wav::Marks {
+            regions: vec![region(0, 9_000, "060-b0-l00")],
+            loops: Vec::new(),
+        };
+        let take = dir.join("take.wav");
+        write_take(&take, &audio, &marks);
+        let built = dir.join("take.npno");
+        build_as(&take, &built, "5").unwrap();
+        let out = dir.join("mapped.npno");
+        let mapped = |map: &str| {
+            let argv = ["edit", built.to_str().unwrap(), "--map", map, "-o"];
+            let Ok(crate::PianoAction::Edit(args)) =
+                piano(&[&argv[..], &[out.to_str().unwrap()]].concat())
+            else {
+                panic!("edit did not parse");
+            };
+            edit(&Ui::piped(), args)
+        };
+
+        assert_eq!(
+            mapped("62=60").unwrap_err(),
+            "--map 62=60: value key 62 is outside the keys at most 1 semitone above root 60"
+        );
+        assert!(!out.exists(), "a refused map writes nothing");
+        mapped("61=60").unwrap();
+        mapped("40=60").unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

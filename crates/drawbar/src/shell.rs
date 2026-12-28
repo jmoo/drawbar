@@ -2074,6 +2074,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_window_too_small_still_quits_from_its_key() {
+        let quit = egui::Event::Key {
+            key: egui::Key::Q,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND | egui::Modifiers::CTRL,
+        };
+        assert_eq!(
+            asked_while_too_small(Platform::Linux, Frame::System, vec![vec![quit]]),
+            [egui::ViewportCommand::Close]
+        );
+    }
+
     /// The system resizes and closes a window whose frame it draws, and the bar moves it.
     /// A browser tab is not a window to move.
     #[test]

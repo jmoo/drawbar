@@ -474,6 +474,15 @@ struct Root {
     keys: Vec<u8>,
 }
 
+impl Root {
+    /// Whether a drag may route `key` to it: a key the format lets it play, or one the
+    /// file already routes to it, which the plan then leaves as the file has it.
+    fn takes(&self, key: u8) -> bool {
+        usize::from(key) <= usize::from(self.note) + usize::from(npno::MOST_ABOVE_ROOT)
+            || self.keys.contains(&key)
+    }
+}
+
 /// Ascending `keys` as the contiguous runs they form.
 ///
 /// A root's keys form one run.
@@ -2012,7 +2021,8 @@ impl State {
             .rows
             .selected
             .and_then(|root| of_root.iter().position(|held| *held == root));
-        let acted = keys::size_cells(&mut inner, SPAN, &summary.cells, picked);
+        let takes = |cell: usize, key: u8| facts.roots[of_root[cell]].takes(key);
+        let acted = keys::size_cells(&mut inner, SPAN, &summary.cells, picked, takes);
         let keyboard = egui::Rect::from_min_size(
             inner.next_widget_position(),
             egui::vec2(inner.available_width().max(1.0), keys::KEYBOARD_H),
@@ -3496,9 +3506,9 @@ mod tests {
     const ROOTS: [u8; 3] = [48, 60, 72];
     const LAYERS: [u8; 3] = [0, 30, 60];
 
-    /// A library shaped like a small vendor one: three roots of three attack layers,
-    /// one of them also carrying a pedal-resonance and a release stroke, and a map that
-    /// answers every key from A0 to C8.
+    /// Three roots of three attack layers, one of them also carrying a pedal-resonance
+    /// and a release stroke, and a map that sends each key from A0 to C8 to the nearest
+    /// root.
     ///
     /// Each stroke has a different block count, so a figure read from the wrong stroke
     /// comes out wrong.
@@ -3814,7 +3824,7 @@ mod tests {
         assert_eq!(moved(&saved, &filed), (whole, vec![KIND_AT]));
 
         let mut routed = plan();
-        routed.key_roots.insert(60, Some(ROOTS[0]));
+        routed.key_roots.insert(60, Some(ROOTS[2]));
         assert_eq!(moved(&saved, &routed), (whole, vec![KEY_MAP_AT + 60]));
 
         // The trim is two bytes in the record of the stroke it names: the first record,
@@ -3869,9 +3879,9 @@ mod tests {
         // A route to a root a later drop takes away is not refused: the drop uncovers
         // the key, as dropping a root does.
         let mut dropped = plan.clone();
-        dropped.key_roots.insert(60, Some(ROOTS[0]));
+        dropped.key_roots.insert(60, Some(ROOTS[2]));
         for layer in LAYERS {
-            dropped.roots.insert((ROOTS[0], layer), false);
+            dropped.roots.insert((ROOTS[2], layer), false);
         }
         let made = rebuild(&saved, &dropped).unwrap();
         let entity = drawbar_format::from_stream(&mut Cursor::new(&made)).unwrap();
@@ -3893,14 +3903,13 @@ mod tests {
         assert_eq!(was, [(SPAN.low, 54), (55, 66), (67, SPAN.high)]);
 
         let mut moved = plan();
-        let now = keys::boundary(&was, SPAN, 0, keys::Edge::Top, 57);
-        reroute(&facts, &mut moved, &[0, 1, 2], &was, &now);
-        assert_eq!(spread(&moved), [(SPAN.low, 57), (58, 66), (67, SPAN.high)]);
+        drag(&facts, &mut moved, 0, keys::Edge::Top, 51);
+        assert_eq!(spread(&moved), [(SPAN.low, 51), (52, 66), (67, SPAN.high)]);
         assert_eq!(
             moved
-                .answers(&facts, 56)
+                .answers(&facts, 53)
                 .map(|index| facts.roots[index].note),
-            Some(48),
+            Some(60),
             "the keys moved with the boundary"
         );
         assert!(
@@ -3915,9 +3924,163 @@ mod tests {
 
         // The outer end has no root to share with, so it uncovers keys instead.
         let mut cut = plan();
-        let now = keys::boundary(&was, SPAN, 2, keys::Edge::Top, 100);
-        reroute(&facts, &mut cut, &[0, 1, 2], &was, &now);
+        drag(&facts, &mut cut, 2, keys::Edge::Top, 100);
         assert_eq!(Summary::of(&facts, &cut, None).silent, [(101, SPAN.high)]);
+    }
+
+    /// What dragging one end of a cell on the key map does to `plan`.
+    fn drag(facts: &Facts, plan: &mut Plan, cell: usize, edge: keys::Edge, note: u8) {
+        let summary = Summary::of(facts, plan, None);
+        let was: Vec<(u8, u8)> = summary.cells.iter().map(|c| (c.low, c.top)).collect();
+        let takes = |cell: usize, key: u8| facts.roots[summary.of_root[cell]].takes(key);
+        let now = keys::boundary(&was, SPAN, cell, edge, note, takes);
+        reroute(facts, plan, &summary.of_root, &was, &now);
+    }
+
+    #[test]
+    fn a_root_boundary_dragged_up_stops_a_semitone_above_the_root_taking_the_keys() {
+        let mut built = built();
+        built.map = (SPAN.low..=ROOTS[2] + 1)
+            .map(|key| (key, *ROOTS.iter().find(|root| key <= *root + 1).unwrap()))
+            .collect();
+        let saved = built.bytes().unwrap();
+        let facts = Facts::of(&saved).unwrap();
+        let spread = |plan: &Plan| -> Vec<(u8, u8)> {
+            (0..facts.roots.len())
+                .flat_map(|index| runs(&plan.keys_of(&facts, index)))
+                .collect()
+        };
+        assert_eq!(spread(&plan()), [(SPAN.low, 49), (50, 61), (62, 73)]);
+
+        let mut moved = plan();
+        drag(&facts, &mut moved, 1, keys::Edge::Top, 56);
+        assert_eq!(spread(&moved), [(SPAN.low, 49), (50, 56), (57, 73)]);
+        drag(&facts, &mut moved, 1, keys::Edge::Top, 70);
+        assert_eq!(spread(&moved), [(SPAN.low, 49), (50, 61), (62, 73)]);
+
+        drag(&facts, &mut moved, 0, keys::Edge::Top, 55);
+        drag(&facts, &mut moved, 2, keys::Edge::Low, 80);
+        drag(&facts, &mut moved, 2, keys::Edge::Top, 90);
+        assert!(moved.is_empty(), "{moved:?}");
+    }
+
+    /// The test library with its map replaced: each run of keys plays the root beside it.
+    fn mapped(routes: &[(RangeInclusive<u8>, u8)]) -> Vec<u8> {
+        let mut built = built();
+        built.map = routes
+            .iter()
+            .flat_map(|(keys, root)| keys.clone().map(move |key| (key, *root)))
+            .collect();
+        built.bytes().unwrap()
+    }
+
+    /// A map `piano edit --map` could write before routes this far above a root were
+    /// refused: root 60's keys start two semitones above it.
+    fn routed_far_above() -> Vec<u8> {
+        mapped(&[(SPAN.low..=62, 48), (63..=65, 60), (66..=SPAN.high, 72)])
+    }
+
+    #[test]
+    fn a_low_edge_dragged_down_stops_where_the_plan_can_still_be_saved() {
+        let saved = routed_far_above();
+        let facts = Facts::of(&saved).unwrap();
+        let mut moved = plan();
+        drag(&facts, &mut moved, 1, keys::Edge::Low, 55);
+        assert!(moved.is_empty(), "key 62 is two above root 60: {moved:?}");
+        planned(&saved, &moved).unwrap();
+    }
+
+    #[test]
+    fn a_top_edge_dragged_down_gives_the_root_above_only_keys_it_may_play() {
+        let saved = routed_far_above();
+        let facts = Facts::of(&saved).unwrap();
+        let mut moved = plan();
+        drag(&facts, &mut moved, 0, keys::Edge::Top, 55);
+        assert!(moved.is_empty(), "key 62 is two above root 60: {moved:?}");
+    }
+
+    #[test]
+    fn a_root_with_two_runs_takes_no_key_between_them_past_a_semitone_above_it() {
+        let saved = mapped(&[
+            (SPAN.low..=49, 48),
+            (50..=55, 60),
+            (56..=62, 48),
+            (63..=65, 60),
+            (66..=SPAN.high, 72),
+        ]);
+        let facts = Facts::of(&saved).unwrap();
+        let mut moved = plan();
+        let upper_run_of_60 = 3;
+        drag(&facts, &mut moved, upper_run_of_60, keys::Edge::Low, 57);
+        assert!(moved.is_empty(), "key 62 is two above root 60: {moved:?}");
+    }
+
+    /// Every plan one drag of any edge to any key can make is one a save accepts.
+    #[test]
+    fn no_single_drag_makes_a_plan_that_save_refuses() {
+        let maps = [
+            bytes(),
+            routed_far_above(),
+            mapped(&[
+                (SPAN.low..=49, 48),
+                (50..=55, 60),
+                (56..=62, 48),
+                (63..=65, 60),
+                (66..=SPAN.high, 72),
+            ]),
+        ];
+        for saved in maps {
+            let facts = Facts::of(&saved).unwrap();
+            let cells = Summary::of(&facts, &plan(), None).cells.len();
+            for cell in 0..cells {
+                for edge in [keys::Edge::Low, keys::Edge::Top] {
+                    for note in SPAN.low..=SPAN.high {
+                        let mut moved = plan();
+                        drag(&facts, &mut moved, cell, edge, note);
+                        if let Err(why) = planned(&saved, &moved) {
+                            panic!("cell {cell} {edge:?} to {note}: {why}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A root the file already routes keys far above can be dragged back up as far as
+    /// the file had it, and no further.
+    #[test]
+    fn a_root_the_file_routes_far_above_it_is_dragged_back_as_far_as_the_file_had_it() {
+        let facts = facts();
+        let mut moved = plan();
+        drag(&facts, &mut moved, 1, keys::Edge::Top, 58);
+        assert!(!moved.is_empty());
+        drag(&facts, &mut moved, 1, keys::Edge::Top, 70);
+        assert!(moved.is_empty(), "{moved:?}");
+    }
+
+    /// A plan kept from before a route this far above its root was refused no longer
+    /// applies to its file, and a revert lets it go.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_kept_plan_routing_a_key_far_above_its_root_does_not_apply_and_reverts() {
+        let dir = testing::Temp::new();
+        let file = testing::on_disk(&dir, "Test Piano.npno", &bytes());
+        let mut editor = Editor::new(facts().total * 2);
+        editor.id = testing::rest(&mut editor.workspace, "Test Piano.npno", file);
+        let mut kept = plan();
+        kept.key_roots.insert(56, Some(ROOTS[0]));
+        let edit = crate::rewrite::Edit::Piano(kept);
+        let cause = crate::workspace::Cause::User;
+        editor.workspace.hold_edit(editor.id, Some(edit), cause);
+        let why = editor
+            .workspace
+            .unapplied(editor.id)
+            .expect("it does not apply");
+        assert!(why.contains("key 56"), "{why}");
+
+        editor.workspace.revert(editor.id, &mut editor.log);
+        assert_eq!(editor.workspace.unapplied(editor.id), None);
+        assert!(editor.workspace.edit(editor.id).is_none());
     }
 
     /// A 6.x key sounds the softest layer whose threshold its velocity reaches, and
@@ -4320,7 +4483,8 @@ mod tests {
         match name {
             "name" => Some(|plan, _| plan.name = Some("Wurly 200A".to_string())),
             "key zones: root / top / low" => Some(|plan, facts| {
-                plan.route(facts, facts.roots[1].keys[0], Some(0));
+                let top = *facts.roots[0].keys.last().expect("the root answers a key");
+                plan.route(facts, top, Some(1));
             }),
             "per-zone gain / detune" => Some(|plan, facts| {
                 plan.trims.insert(
