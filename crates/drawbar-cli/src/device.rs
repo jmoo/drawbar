@@ -1741,8 +1741,9 @@ pub fn rename(
     class: ObjectClass,
     confirmed: bool,
 ) -> Result<(), String> {
-    let name = given(ui, class, &name)?;
     let (mut device, class) = open_instrument(class)?;
+    // After the open: a class given by its number is known only from the instrument.
+    let name = given(ui, class, &name)?;
     let old = peek(&mut device, class, at)?;
     ui.note(format!(
         "renaming {} from {:?} to {:?}",
