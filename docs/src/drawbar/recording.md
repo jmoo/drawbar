@@ -91,10 +91,10 @@ takes it back. These buttons change only the view.
   **Add ▸ Hit**. In a WAV named as a stroke, such as `105-b0-l04.wav`, the hit
   takes the note and layer its name gives.
 - **A note is mislabeled.** Above the lower waveform, type its **Note**, such
-  as `D4`, and its **Layer**, such as `30`, then leave the box. Layer 00 is the
-  loudest; a `v` or `l` before the number sets its kind. The two boxes are one
-  name: a red name is invalid or already taken, and stays typed until you change
-  the other box to free it. Escape cancels.
+  as `D4`, or its **Layer**, such as `30`, then leave the box. Layer 00 is the
+  loudest; a `v` or `l` before the number sets its kind. A red name is invalid
+  or already taken, and stays typed, so you can change the other box to free it.
+  Escape cancels both.
 - **A note needs a loop or release.** Select the hit, choose **Add ▸ Loop** or
   **Add ▸ Release**, and adjust the markers.
 - **A WAV holds only a key-off.** In a WAV with no hits, select nothing and

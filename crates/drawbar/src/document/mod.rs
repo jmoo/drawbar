@@ -4223,6 +4223,77 @@ mod tests {
         );
     }
 
+    /// A name typed in one box that another hit has stays typed, and is taken once the
+    /// other box frees it; picking another hit or Escape forgets it.
+    #[test]
+    fn a_refused_name_stays_typed_until_the_other_box_frees_it() {
+        use drawbar_format::formats::npno::encode::LayerTag::Value;
+        use drawbar_format::wav as prep;
+        let rate = 35_002;
+        let audio = prep::Audio {
+            rate,
+            channels: 1,
+            samples: vec![0.1; rate as usize * 40],
+        };
+        let bytes = prep::write(&audio, prep::Encoding::Int { bits: 24 }).unwrap();
+        let region = |at: u32, label: &str| prep::Region {
+            start: rate * at,
+            frames: rate * 5,
+            label: label.into(),
+        };
+        let marks = prep::Marks {
+            regions: vec![
+                region(1, "060-b0-v00"),
+                region(11, "060-b0-v80"),
+                region(21, "057-b0-v00"),
+            ],
+            loops: Vec::new(),
+        };
+        let bytes = prep::with_marks(&bytes, &marks).unwrap();
+        let mut open = Open::file("Wurli take.wav", bytes);
+        open.twice();
+        let picked = |open: &mut Open| open.state().wav.as_ref().unwrap().view.picked;
+        let click = |open: &mut Open, word: &str| {
+            let said = open.painted(Vec::new());
+            open.frame(testing::click(testing::where_(&said, word).center()));
+            open.twice();
+        };
+        let retype = |open: &mut Open, typed: &str, leave: egui::Key| {
+            let mut events = vec![testing::key(egui::Key::End)];
+            events.extend((0..3).map(|_| testing::key(egui::Key::Backspace)));
+            events.push(egui::Event::Text(typed.into()));
+            events.push(testing::key(leave));
+            open.frame(events);
+            open.twice();
+        };
+        let says = |open: &mut Open, word: &str| open.words().iter().any(|said| said == word);
+        let refused = "the take already marks A3 v00";
+
+        click(&mut open, "C4 v00");
+        click(&mut open, "C4");
+        retype(&mut open, "A3", egui::Key::Enter);
+        assert_eq!(picked(&mut open), Some((60, Value(0))), "A3 v00 is taken");
+        let said = open.words();
+        assert!(says(&mut open, "A3") && says(&mut open, refused), "{said:?}");
+
+        click(&mut open, "C4 v80");
+        assert!(!says(&mut open, "A3") && !says(&mut open, refused), "another hit");
+
+        click(&mut open, "C4 v00");
+        click(&mut open, "C4");
+        retype(&mut open, "A3", egui::Key::Enter);
+        click(&mut open, "A3");
+        open.frame(vec![testing::key(egui::Key::Escape)]);
+        open.twice();
+        assert!(says(&mut open, "C4") && !says(&mut open, refused), "Escape");
+
+        click(&mut open, "C4");
+        retype(&mut open, "A3", egui::Key::Enter);
+        click(&mut open, "00");
+        retype(&mut open, "80", egui::Key::Enter);
+        assert_eq!(picked(&mut open), Some((57, Value(80))));
+    }
+
     /// A take shows its category, the kind it is heard and built as, kept across a gain,
     /// and the picked sample's audition under it. A WAV that marks no sample shows no
     /// category.

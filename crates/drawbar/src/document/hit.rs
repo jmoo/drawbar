@@ -966,7 +966,7 @@ pub fn ui(
                 Ok(_) => response.on_hover_text(hint),
                 Err(why) => response.on_hover_text(why),
             };
-            if response.has_focus() {
+            if response.has_focus() || response.lost_focus() {
                 close.naming[at] = Some(text);
             }
             if let (Some(_), Err(why)) = (&close.naming[at], &read) {
