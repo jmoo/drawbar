@@ -37,9 +37,9 @@ pub const KEYUP_ALONE_DROP_DB: f64 = 20.0;
 /// sets 35 to 38 dB. Measured on sample sets; not confirmed on hardware.
 pub const KEYUP_ALONE_UNDER_DB: f64 = 45.0;
 /// How soon after its fall a note recorded alone comes within [`KEYUP_ALONE_OVER_DB`] of
-/// the floor, in seconds. A piano's fast first decay rang on for seconds after, and
-/// dampers in sample sets left the note within one. Measured on sample sets; not confirmed
-/// on hardware.
+/// the floor, in seconds, or would at the rate it falls where the file stops sooner. A
+/// piano's fast first decay rang on for seconds after, and dampers in sample sets left the
+/// note within one. Measured on sample sets; not confirmed on hardware.
 pub const KEYUP_ALONE_ENDS: f64 = 1.5;
 
 /// The key-up starts where the level leaves the note's slow decay by this much.
@@ -554,10 +554,16 @@ pub fn damped_keyup(env: &Envelope, start: usize, stop: usize) -> Option<usize> 
         let drop = db[i] - db[end];
         let least = KEYUP_ALONE_DROP_DB * (end - i) as f64 / span as f64;
         let mut after = end..(i + span + frames(KEYUP_HELD_DOWN)).min(db.len());
-        let mut ending = end..(end + frames(KEYUP_ALONE_ENDS)).min(db.len());
+        // Where the file stops before the note must have ended, its fall so far is taken on
+        // to then.
+        let ends = end + frames(KEYUP_ALONE_ENDS);
+        let seen = ends.min(db.len() - 1);
+        let reached = db[i] - (db[i] - db[seen]) * (ends - i) as f64 / (seen - i) as f64;
+        let ended = reached < floor + KEYUP_ALONE_OVER_DB
+            || (end..=seen).any(|k| db[k] < floor + KEYUP_ALONE_OVER_DB);
         db[i] > floor + KEYUP_ALONE_OVER_DB
             && db[i] >= loudest - KEYUP_ALONE_UNDER_DB
-            && ending.any(|k| db[k] < floor + KEYUP_ALONE_OVER_DB)
+            && ended
             && drop >= least
             && drop >= 2.0 * before
             && after.all(|k| db[k] < db[i] - KEYUP_STAYS_DOWN_DB)

@@ -651,31 +651,44 @@ mod tests {
         }
     }
 
-    /// Trimmed so soon, the file holds less than 20 dB of these dampers' fall.
+    /// Trimmed so soon, the file holds as little as 20 dB of these dampers' fall, and where
+    /// it opens on a moment of hiss it ends well over that floor.
     #[test]
     fn a_slowly_damped_note_trimmed_tight_keeps_its_release() {
         let rate = 35_002;
         let up = 2.0;
-        for (ms, tail) in [(100.0, 0.1), (150.0, 0.1), (200.0, 0.15), (264.0, 0.15)] {
-            let hiss = take(rate, up + tail, &[], -110.0);
+        let trims = [
+            (0.0, 100.0, 0.1),
+            (0.0, 150.0, 0.1),
+            (0.0, 200.0, 0.15),
+            (0.0, 264.0, 0.15),
+            (0.05, 150.0, 0.15),
+            (0.05, 264.0, 0.15),
+            (0.05, 264.0, 0.25),
+        ];
+        for (lead, ms, tail) in trims {
+            let hiss = take(rate, lead + up + tail, &[], -90.0);
             let x: Vec<f64> = (hiss.iter().enumerate())
                 .map(|(i, n)| {
-                    let t = i as f64 / f64::from(rate);
+                    let t = i as f64 / f64::from(rate) - lead;
+                    if t < 0.0 {
+                        return *n;
+                    }
                     let db = -12.0 - 6.0 * t - (t - up).max(0.0) * 40_000.0 / ms;
                     n + 10f64.powf(db / 20.0) * (std::f64::consts::TAU * 261.6 * t).sin()
                 })
                 .collect();
             let plan = plan(&x, rate, &one_note());
             let [planned] = plan.hits.as_slice() else {
-                panic!("40 dB in {ms} ms: {:?}", plan.hits);
+                panic!("{lead} s, 40 dB in {ms} ms: {:?}", plan.hits);
             };
             let Fate::Kept { cuts, .. } = &planned.fate else {
-                panic!("40 dB in {ms} ms: {:?}", planned.fate);
+                panic!("{lead} s, 40 dB in {ms} ms: {:?}", planned.fate);
             };
             let keyup = cuts.keyup.map(|at| at as f64 * detect::FRAME);
             assert!(
-                keyup.is_some_and(|at| (at - up).abs() < 0.05) && cuts.release.is_some(),
-                "40 dB in {ms} ms, trimmed {tail} s after: {cuts:?}"
+                keyup.is_some_and(|at| (at - lead - up).abs() < 0.05) && cuts.release.is_some(),
+                "{lead} s of lead-in, 40 dB in {ms} ms, trimmed {tail} s after: {cuts:?}"
             );
         }
     }
