@@ -56,7 +56,7 @@ pub struct SynthPerformance {
     /// ⚠️ What the panel shows for 0 has not been read.
     #[bits(87..=93)]
     pub extern_cc_number1: RangedU8<127>,
-    /// Whether the bank, program and controller values are sent when the program loads.
+    /// The Extern menu's Send on load switch.
     #[bits(94..=94)]
     pub extern_send_on_load: bool,
     /// The bank select LSB, plus one: 6 sends 5. A new program holds 0.

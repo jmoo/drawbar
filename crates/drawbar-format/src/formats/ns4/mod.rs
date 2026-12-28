@@ -13,17 +13,13 @@
 //!
 //! A field's type says what kind of control it is, and no more. A knob is a `Level` or
 //! a `Time`, so a caller knows to draw a dial and which unit to label it with. A fixed
-//! list is a [`Selector`](crate::components::Selector), so a caller knows to draw
-//! positions. None of these types names a position: no specimen says which index is
-//! `LP24`, so a filter type stays a number. Give a field a `sparse_enum!` once its
-//! table is known, and not before.
+//! list whose positions were read off an instrument is an enumeration that names them,
+//! such as [`FilterTypeStage4`](crate::components::FilterTypeStage4). A list nobody has
+//! read is a [`Selector`](crate::components::Selector), which stays a number. Give a
+//! field a `sparse_enum!` once its table is known, and not before.
 //!
-//! Three exceptions rest on specimen evidence, and each says so at its definition: the
-//! octave shift reads as two's complement
-//! ([`OctaveShiftNibble`](crate::components::OctaveShiftNibble)), the keyboard zone holds
-//! the Stage 3's pictures ([`KbZoneStage4`](crate::components::KbZoneStage4)), and the arpeggiator's
-//! three `u32` rows read as sixteen two-bit steps
-//! ([`ArpPattern`](crate::components::ArpPattern)).
+//! The arpeggiator's three `u32` rows read as sixteen two-bit steps
+//! ([`ArpPattern`](crate::components::ArpPattern)), which rests on specimen evidence.
 //!
 //! The settings (`.ns4t`) are a container-verified stub.
 //!
@@ -45,15 +41,19 @@
 //! file viewer. Its notation is 1-based file bytes with bits numbered 1..=8 from the
 //! MSB, which matches this crate's bit numbering after the 44-byte container header.
 //!
-//! Every control a Stage 4 answers to over MIDI has been set on an instrument and read
-//! back, on all layers and all six effect chains, and each landed in the field declared
-//! for it. The focus fields, the outputs, the auxiliary keyboard, the Extern menu and
-//! the filter group are not in ns4decode's tables and come from the same readings, as
-//! do the value names.
+//! The controls a Stage 4 answers to over MIDI have been set on an instrument and read
+//! back, on all layers and all six effect chains, and each moved only bits that declared
+//! fields hold. The focus fields, the outputs, the auxiliary keyboard, the Extern menu and the
+//! filter group are not in ns4decode's tables and come from the same readings, as do the
+//! value names.
 //!
-//! ⚠️ Not set on an instrument, and resting on the tables alone: every morph sibling,
-//! the program transpose, the split crossfades and the master-clock switches. Their
-//! placements are reported by public documentation; not confirmed on hardware.
+//! ⚠️ The synth's vibrato names are not settled: the control listed as vibrato amount
+//! moves `vibrato_rate`, and the one listed as vibrato rate moves `vibrato_amount`.
+//!
+//! ⚠️ Every other placement rests on the tables alone. Among them are the morph siblings,
+//! the program transpose, the split crossfades, the master-clock switches, the amp drive,
+//! the oscillator envelope amount and the arpeggiator's pattern. Reported by public
+//! documentation; not confirmed on hardware.
 //!
 //! The value tables ns4decode also publishes are not used here.
 

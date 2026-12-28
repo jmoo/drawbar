@@ -1,7 +1,7 @@
 //! The Stage 4 program body (`.ns4p`, `.ns4l`): 824 bytes, every parameter placed.
 //!
 //! All three sections and the globals that route them. The [module docs](super) cover
-//! placements, naming and provenance; values are raw.
+//! placements, naming and provenance.
 
 use super::fx::FxChain;
 use super::organ_layers::OrganLayer;
@@ -21,8 +21,11 @@ pub use super::program_panel::PANEL;
 
 pub const FORMAT: &str = "ns4p";
 /// Schema versions whose field offsets have been validated, stored ×100. Specimens
-/// hold 3.13; ns4decode reports the same offsets back to 3.04 and changes only how
-/// three values are interpreted, which this decode does not do.
+/// hold 3.13; ns4decode reports the same offsets back to 3.04.
+///
+/// ⚠️ It also reports that the organ's vibrato and chorus type, the synth's oscillator
+/// type and the vibrato delay read differently in older versions. The names here are
+/// those of 3.13, whatever version the file holds.
 pub const KNOWN_VERSIONS: &[u32] = &[304, 305, 306, 307, 308, 309, 310, 311, 312, 313];
 pub const BODY_LEN: usize = 824;
 
@@ -156,8 +159,10 @@ pub struct Program {
     pub rotary_speaker_stop_enabled: bool,
     #[bits(515..=515)]
     pub rotary_speaker_slow_fast: RotorSpeed,
-    /// ⚠️ Seven bits, holding knob-spaced values in specimens (`0, 21, 42, 59, 75, 89,
-    /// 91`), not a six-way index. How they map onto the panel's C1-V3 is unknown.
+    /// Set over MIDI, V1, C1, V2, C2, V3 and C3 store 0, 16, 32, 48, 64 and 80.
+    /// Confirmed on hardware.
+    ///
+    /// ⚠️ Not a six-way index: specimens also hold values between those, up to 91.
     #[bits(522..=528)]
     pub organ_vib_chorus_type: Level,
     #[bits(1480..=1480)]

@@ -5,7 +5,8 @@
 //! layers share, and one per piano and synth layer), and the presets hold theirs, so
 //! this declaration is placed twelve times across the Stage 4 formats.
 //!
-//! Values are raw, as everywhere in [the Stage 4 modules](super).
+//! [The Stage 4 modules](super) say which placements and names were read off an
+//! instrument.
 
 use crate::components::{
     AmpEqStage4, CompressorResponse, DelayCharacter, DelayEffectStage4, DelayFilterStage4,
@@ -93,9 +94,10 @@ pub struct FxChain {
     pub delay_tempo_master_clock_enabled: bool,
     #[bits(234..=240)]
     pub delay_tempo: Time,
-    /// The low half of the delay tempo, below `delay_tempo`'s seven bits.
+    /// The low half of the delay tempo, below `delay_tempo`'s seven bits. Inferred from
+    /// specimens; not confirmed on hardware.
     ///
-    /// ⚠️ MIDI sets only `delay_tempo` and leaves this 0; the panel knob sets both.
+    /// ⚠️ MIDI sets only `delay_tempo` and leaves this as it was.
     #[bits(241..=247)]
     pub delay_tempo_fine: RangedU8<127>,
     #[bits(248..=255)]
