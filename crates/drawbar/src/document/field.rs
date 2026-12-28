@@ -1028,6 +1028,14 @@ fn named_caption(ui: &mut egui::Ui, path: &str, edited: bool, note: &str) {
 /// Each note is a fact about the encoding, not a description of the widget.
 fn note(field: &Field) -> &'static str {
     match field.spec.control {
+        // A slot that stores its sign has an exact center.
+        ControlKind::Bipolar(_)
+            if (field.spec.legal)()
+                .iter()
+                .any(|value| value.starts_with('-')) =>
+        {
+            ""
+        }
         // Inferred from specimens; not confirmed on hardware.
         ControlKind::Bipolar(_) => {
             "center is the slot midpoint: accurate at the ends, approximate between"
@@ -1863,6 +1871,32 @@ mod tests {
         );
         assert_eq!(scale(Unit::Hertz), Some("Hz scale"));
         assert_eq!(scale(Unit::Panel10), None);
+    }
+
+    /// The Stage 4 stores an equalizer band's sign, so its dial reads the stored number and
+    /// its center needs no caveat. The Electro 5's center is inferred.
+    #[test]
+    fn a_band_that_stores_its_sign_is_a_dial_centered_on_zero() {
+        let (stage4, _) = apply(
+            &Fresh::Stage4Program.bytes().unwrap(),
+            &[("organ_fx.amp_sim_eq_mid".to_string(), "-60".to_string())],
+        )
+        .unwrap();
+        fn band<'a>(fields: &'a [Field], path: &str) -> &'a Field {
+            fields.iter().find(|field| field.path == path).unwrap()
+        }
+        let cut = band(&stage4, "organ_fx.amp_sim_eq_mid");
+        assert!(matches!(cut.spec.control, ControlKind::Bipolar(_)));
+        let (min, max) = contiguous(&(cut.spec.legal)()).unwrap();
+        let value = cut.value.parse().unwrap();
+        assert_eq!(
+            reading(Unit::None, true, value, min, max).as_deref(),
+            Some("-60")
+        );
+        assert_eq!(note(cut), "");
+
+        let (_, electro5) = electro5();
+        assert_ne!(note(band(&electro5, "effects_panel.equalizer_bass")), "");
     }
 
     /// A morph slot's neutral value comes from the library's constant for its width, so

@@ -364,7 +364,10 @@ impl Display for FieldError {
                     // Too wide to have named values; the stored bits are its only
                     // spelling.
                     0 => write!(f, " (accepts the stored bits, decimal or 0x…)"),
-                    n if n > 12 => write!(f, " (accepts {} .. {})", legal[0], legal[n - 1]),
+                    n if n > 12 => {
+                        let (low, high) = legal_ends(legal);
+                        write!(f, " (accepts {low} .. {high})")
+                    }
                     _ => write!(f, " (accepts {})", legal.join(", ")),
                 }
             }
@@ -420,6 +423,27 @@ pub fn legal_values<T: Packed + Debug>(width: u32) -> Vec<String> {
         }
     }
     seen
+}
+
+/// The two ends of a list from [`legal_values`]: the lowest and highest number, or the
+/// first and last value where any is not a number. Both are empty for an empty list.
+///
+/// ⚠️ A signed field stores its negative half last, so the ends of the list itself are
+/// not the ends of its range.
+pub fn legal_ends(legal: &[String]) -> (&str, &str) {
+    let number = |value: &&String| value.parse::<i64>().ok();
+    let ends = if legal.iter().all(|value| number(&value).is_some()) {
+        (
+            legal.iter().min_by_key(number),
+            legal.iter().max_by_key(number),
+        )
+    } else {
+        (legal.first(), legal.last())
+    };
+    (
+        ends.0.map_or("", String::as_str),
+        ends.1.map_or("", String::as_str),
+    )
 }
 
 /// Parse a field's value out of the way the field prints it.
@@ -650,7 +674,7 @@ pub(crate) fn fields(specs: Vec<FieldSpec>, values: Vec<FieldValue>) -> Vec<Fiel
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::MorphTarget;
+    use crate::components::{EqBandStage4, MorphTarget};
     use crate::formats::ne5::{Level, Transpose};
 
     /// A unit or library carried as a const generic code comes back as itself.
@@ -785,5 +809,13 @@ mod tests {
             legal: (0..128).map(|n| n.to_string()).collect(),
         };
         assert!(long.to_string().contains("accepts 0 .. 127"), "{long}");
+    }
+
+    /// A signed field stores its negative half last, and its range still reads low to high.
+    #[test]
+    fn a_signed_range_reads_from_its_lowest_value_to_its_highest() {
+        let given = "64";
+        let err = parse_field::<EqBandStage4>("eq_mid", 7, given).unwrap_err();
+        assert!(err.to_string().contains("accepts -64 .. 63"), "{err}");
     }
 }

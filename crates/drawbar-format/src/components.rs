@@ -555,10 +555,9 @@ impl PartialEq<u8> for Drawbar {
 
 /// A four-bit octave shift stored in two's complement, as the Stage 4 stores it.
 ///
-/// Inferred from specimens; not confirmed on hardware. Over the Stage 4 factory programs
-/// the slot holds only 0, 1, 2, 14 and 15: a distribution centered on zero with the
-/// negative side wrapping. The Stage 2 and 3 center on a stored 7 and 6 and use
-/// [`OctaveShift`] aliases.
+/// Confirmed on hardware: driven over MIDI, a Stage 4 stores 10 at the lowest setting, 0
+/// at the middle and 6 at the highest. The Stage 2 and 3 center on a stored 7 and 6 and
+/// use [`OctaveShift`] aliases.
 #[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OctaveShiftNibble {
     /// The signed reading, -8..=7.
@@ -1351,7 +1350,7 @@ sparse_enum!(
     /// zone slots hold only values inside this table, with `oooo` dominating, so all
     /// three sections share it. Inferred from specimens; not confirmed on hardware.
     ///
-    /// ⚠️ The Stage 4 stores the last zone alone differently: see [`KbZoneStage4`].
+    /// ⚠️ The Stage 4 numbers the same pictures differently: see [`KbZoneStage4`].
     KbZone4, 4, {
         0 => V0, "o---";
         1 => V1, "-o--";
@@ -1369,7 +1368,7 @@ sparse_enum!(
 sparse_enum!(
     /// Which of the four keyboard zones a layer occupies, as the Stage 4 stores it.
     ///
-    /// Read off a Stage 4's panel with all three split points on. ⚠️ The numbering is the
+    /// Confirmed on hardware, with all three split points on. ⚠️ The numbering is the
     /// Stage 4's own: only 0 and 1 agree with [`KbZone4`].
     ///
     /// ⚠️ A split point that is off merges the zones either side of it, so one picture
@@ -1426,7 +1425,7 @@ sparse_enum!(
 sparse_enum!(
     /// A Stage 4 split point, the note the upper zone starts on: one of eleven, C2 to C7.
     ///
-    /// As a Stage 4's panel shows them, but 9, which follows from the notes either side.
+    /// Confirmed on hardware, but for 9, which follows from the notes either side.
     /// ⚠️ This is not [`SplitNote`]: the Stage 4 has one more position, and stores the same
     /// note one higher.
     SplitNote4, 4, {
@@ -1551,8 +1550,8 @@ sparse_enum!(
     }
 );
 
-// Stage 4 value tables. Stored values are as a Stage 4 stored them for each panel
-// position; names are as its panel or manual gives them.
+// Stage 4 value tables. Names are as the panel or the manual gives them.
+// Confirmed on hardware, except where a table says otherwise.
 
 sparse_enum!(
     /// The organ model.
@@ -1805,8 +1804,8 @@ sparse_enum!(
     OutputBusStage4, 2, {
         0 => Main, "Main";
         1 => SubI, "Sub I";
-        2 => SubIi, "Sub II";
-        3 => SubIii, "Sub III";
+        2 => SubII, "Sub II";
+        3 => SubIII, "Sub III";
     }
 );
 
@@ -1875,8 +1874,10 @@ sparse_enum!(
     }
 );
 
-/// A Stage 4 equalizer band: seven bits in two's complement, `-60..=60` on the panel's
-/// range with 0 flat.
+/// A Stage 4 equalizer band: seven bits in two's complement, with 0 flat.
+///
+/// The instrument stores `-60..=60`. Confirmed on hardware. ⚠️ The slot holds
+/// `-64..=63`, and a value past 60 is kept and accepted, not clamped.
 ///
 /// ⚠️ Not [`EqBand`]: a flat band stores 0 here, not 64, and a cut stores 68..=127.
 #[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1895,7 +1896,7 @@ impl EqBandStage4 {
 impl Packed for EqBandStage4 {
     const MAX_BITS: u32 = 7;
     const DECODE_BITS: u32 = 7;
-    const CONTROL: ControlKind = ControlKind::Shift(Unit::None);
+    const CONTROL: ControlKind = ControlKind::Bipolar(Unit::None);
     type Error = ::core::convert::Infallible;
 
     fn from_bits(bits: u64) -> Result<Self, Self::Error> {
@@ -2051,6 +2052,29 @@ mod tests {
         assert_eq!(
             <SampleRef as Packed>::CONTROL,
             ControlKind::Reference(Library::Sample)
+        );
+    }
+
+    /// The seven bits are two's complement, so a cut is stored above a boost.
+    #[test]
+    fn a_stage4_equalizer_band_is_signed_around_zero() {
+        let stored = [
+            (0, 0),
+            (1, 1),
+            (60, 60),
+            (63, 63),
+            (64, -64),
+            (68, -60),
+            (127, -1),
+        ];
+        for (bits, steps) in stored {
+            let band = EqBandStage4::from_bits(bits).unwrap();
+            assert_eq!(band.steps(), steps, "stored {bits}");
+            assert_eq!(band.to_bits(), bits, "stored {bits}");
+        }
+        assert_eq!(
+            <EqBandStage4 as Packed>::CONTROL,
+            ControlKind::Bipolar(Unit::None)
         );
     }
 
