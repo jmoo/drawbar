@@ -133,10 +133,10 @@ each layer below the loudest, kept between 50 and 100: two layers are 0 and 50,
 three are 0, 25 and 50, and four are 0, 20, 40 and 60. In format 5 they take a fifth
 of these values.
 
-The layers `prep` sorts hits into by level are 0 and 40 for two, 0, 20 and 70 for
-three, 0, 22, 50 and 85 for four, 0, 12, 30, 55 and 85 for five, and evenly 0 to 100
-for more. It writes them as `v` names, for format 6. A format 5 build takes a `v` name
-as given too, and refuses a value over 40.
+The layers `prep` makes are 0 and 40 for two, 0, 20 and 70 for three, 0, 22, 50 and
+85 for four, 0, 12, 30, 55 and 85 for five, and evenly 0 to 100 for more. It writes
+them as `v` names, for format 6. A format 5 build takes a `v` name as given too, and
+refuses a value over 40.
 
 A format 6 library trims in tenths of a decibel and can also boost a stroke, by up
 to about 10.8 dB together with the instrument gain. A format 5 library trims in
