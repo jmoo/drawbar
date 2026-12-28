@@ -355,15 +355,16 @@ struct Resolver<'r> {
     empty: &'r BTreeSet<RelPath>,
 }
 
-/// The directories at and under `dir` that hold `files`, `dir`, and `empty`,
-/// deepest first: those a move of every one of `files` and `empty` out of `dir`
-/// leaves to remove.
+/// `dir`, `empty` and the directories under `dir` that hold one of them or one of
+/// `files`, deepest first: those a move of every one of `files` and `empty` out of
+/// `dir` leaves to remove.
 fn emptied(files: &[&RelPath], empty: BTreeSet<RelPath>, dir: &RelPath) -> Vec<RelPath> {
     let mut dirs: Vec<RelPath> = files
         .iter()
-        .flat_map(|path| std::iter::successors(path.parent(), RelPath::parent))
-        .filter(|parent| parent.starts_with(dir))
+        .filter_map(|path| path.parent())
         .chain(empty)
+        .flat_map(|path| std::iter::successors(Some(path), RelPath::parent))
+        .filter(|parent| parent.starts_with(dir))
         .chain([dir.clone()])
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -641,9 +642,7 @@ impl Resolver<'_> {
         // The steps before this one make and remove directories after `empty` was listed.
         for step in &self.plan.steps {
             match step {
-                EffectStep::MakeDir { path } => {
-                    empty.extend(std::iter::successors(Some(path.clone()), RelPath::parent));
-                }
+                EffectStep::MakeDir { path } => drop(empty.insert(path.clone())),
                 EffectStep::RemoveDir { path } => drop(empty.remove(path)),
                 _ => {}
             }

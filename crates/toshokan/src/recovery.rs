@@ -620,12 +620,9 @@ impl Orphaned<'_> {
             }
             Settlement::RolledBack => {
                 // Directory steps do not count toward progress, so a removal after the
-                // last move done may have run: its directory is made again, unless a
-                // file now stands in its way.
-                let obstructed = self.obstructed;
-                let removed = steps[progress.done..].iter().rev().filter(|step| {
-                    matches!(step, EffectStep::RemoveDir { path } if !obstructed.contains(path))
-                });
+                // last move done may have run: its directory is made again too.
+                let removed = steps[progress.done..].iter().rev();
+                let removed = removed.filter(|step| matches!(step, EffectStep::RemoveDir { .. }));
                 for step in removed.chain(steps[..progress.done].iter().rev()) {
                     self.undo(step)?;
                 }
@@ -685,6 +682,7 @@ impl Orphaned<'_> {
             }
             EffectStep::Rename { from, to } => return self.rename(to, from),
             EffectStep::MakeDir { .. } => {}
+            EffectStep::RemoveDir { path } if self.obstructed.contains(path) => {}
             EffectStep::RemoveDir { path } => self
                 .plan
                 .steps
