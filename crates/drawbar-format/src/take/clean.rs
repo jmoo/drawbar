@@ -1,5 +1,7 @@
 //! A stroke with the take's noise taken out: hum under and around the note, and the
-//! hiss above it as the note dies.
+//! hiss above it as the note dies. Where a take has no hum, what lies under its note
+//! (a piano's hammer knock, an action's thump) is left as recorded, so every stroke of
+//! a set keeps it alike whether or not hiss was found.
 //!
 //! A take's noise is measured once, as [`Noise`]; each stroke is then cleaned by its
 //! own pitch. The build cleans every stroke of a take this way, and Detect searches for
@@ -78,7 +80,7 @@ impl Noise {
     }
 
     /// Whether any hum or hiss was found. Where none was, a stroke is cleaned of
-    /// nothing: it comes through as recorded, not high-passed under its note.
+    /// nothing: it comes through as recorded.
     pub fn found(&self) -> bool {
         self.hum.is_some() || self.hiss.is_some()
     }
@@ -133,15 +135,14 @@ impl Noise {
             return (channels.into_iter()).map(|x| x[skip..].to_vec()).collect();
         }
         let at = from as f64 / f64::from(self.rate);
-        let highpass = crate::take::filter::highpass(4, 0.7 * f0, self.rate);
+        // Only hum is taken out under the note. Hiss there is masked by the note, and a
+        // high-pass for it alone took the knock from the strokes of takes whose quiet
+        // stretch happened to be long enough to measure, and left it on the rest.
         let channels: Vec<Vec<f64>> = channels
-            .iter()
-            .map(|x| {
-                let y = match &self.hum {
-                    Some(hum) => hum.under(x, self.rate, at, f0),
-                    None => crate::take::filter::run(&highpass, x),
-                };
-                y[skip..].to_vec()
+            .into_iter()
+            .map(|x| match &self.hum {
+                Some(hum) => hum.under(&x, self.rate, at, f0)[skip..].to_vec(),
+                None => x[skip..].to_vec(),
             })
             .collect();
         match &self.hiss {
@@ -384,6 +385,40 @@ mod tests {
         assert_eq!(
             noise.stroke_mono(&x, rate as usize, 100, f0),
             x[rate as usize..][..100]
+        );
+    }
+
+    /// A take with hiss and no hum keeps what lies under its note: a knock at half the
+    /// fundamental comes through the strike as recorded, as it does on a take where no
+    /// noise was found.
+    #[test]
+    fn a_take_with_hiss_and_no_hum_keeps_the_knock_under_its_note() {
+        let rate = 35_002;
+        let f0 = 1046.5;
+        let floor = hiss(rate as usize * 2, -90.0);
+        let noise = Noise::measured(rate, None, &floor, &Envelope::of(&floor, rate));
+        assert!(noise.found() && noise.hum.is_none());
+        let len = rate as usize;
+        let x: Vec<f64> = (0..len)
+            .map(|i| {
+                let t = i as f64 / f64::from(rate);
+                let knock = (2.0 * PI * 0.5 * f0 * t).sin() * 0.2 * (-t / 0.02).exp();
+                let note = (2.0 * PI * f0 * t).sin() * 0.3 * (-t / 0.5).exp();
+                knock + note
+            })
+            .collect();
+        let y = noise.stroke_mono(&x, 0, len, f0);
+        let under = |v: &[f64]| {
+            v[..rate as usize / 20]
+                .iter()
+                .enumerate()
+                .map(|(i, s)| s * (2.0 * PI * 0.5 * f0 * i as f64 / f64::from(rate)).sin())
+                .sum::<f64>()
+        };
+        let kept = under(&y) / under(&x);
+        assert!(
+            (kept - 1.0).abs() < 0.02,
+            "the knock under the note: {kept}"
         );
     }
 
