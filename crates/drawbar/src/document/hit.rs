@@ -608,6 +608,19 @@ pub fn noted(hit: Hit, text: &str) -> Result<Hit, String> {
     nameable((root, hit.1)).ok_or_else(bad)
 }
 
+/// What `hit` becomes with the note and layer boxes' `naming`, each as typed where it is
+/// typed: one name, so a note and a layer that each clash alone may be changed together.
+pub fn typed(hit: Hit, naming: &[Option<String>; 2]) -> Result<Hit, String> {
+    let noted_hit = match &naming[0] {
+        Some(text) => noted(hit, text)?,
+        None => hit,
+    };
+    match &naming[1] {
+        Some(text) => layered(noted_hit, text),
+        None => Ok(noted_hit),
+    }
+}
+
 /// What `hit` becomes with the layer `text`, as the layer box reads it: a number such as
 /// 00, of `hit`'s layer kind unless one `v` or `l` before it names the kind.
 pub fn layered(hit: Hit, text: &str) -> Result<Hit, String> {
@@ -906,8 +919,9 @@ pub fn ui(
 
     ui.horizontal_wrapped(|ui| {
         ui.label(crate::panel::caps("Hit"));
-        // The note and layer boxes: the sample is renamed when one is left, unless by
-        // Escape.
+        // The note and layer boxes, read as one name: the sample is renamed when one is
+        // left with a name that is free, unless by Escape. A name refused stays typed in
+        // both, so the other part can be changed to free it.
         let free = |to: Hit| {
             let taken = to != hit && marks.regions.iter().any(|mark| mark.hit == Some(to));
             if taken {
@@ -919,29 +933,25 @@ pub fn ui(
             }
         };
         let mut why_refused = None;
-        type Reads = fn(Hit, &str) -> Result<Hit, String>;
-        let boxes: [(&str, String, f32, &str, Reads); 2] = [
-            (
-                "Note",
-                drawbar_format::note::name(hit.0),
-                40.0,
-                NOTE_HINT,
-                noted,
-            ),
+        let boxes: [(&str, String, f32, &str); 2] = [
+            ("Note", drawbar_format::note::name(hit.0), 40.0, NOTE_HINT),
             (
                 "Layer",
                 format!("{:02}", take::layer_number(hit.1)),
                 28.0,
                 LAYER_HINT,
-                layered,
             ),
         ];
-        for ((caption, shown, width, hint, reads), typing) in
-            boxes.into_iter().zip(&mut close.naming)
-        {
+        for (at, (caption, shown, width, hint)) in boxes.into_iter().enumerate() {
             ui.label(caption);
-            let mut text = typing.clone().unwrap_or(shown);
-            let refused = reads(hit, &text).and_then(free).is_err();
+            let mut text = close.naming[at].clone().unwrap_or(shown);
+            // The name both boxes spell, with this one as typed.
+            let spelled = |text: &str| {
+                let mut naming = close.naming.clone();
+                naming[at] = Some(text.to_string());
+                typed(hit, &naming).and_then(free)
+            };
+            let refused = close.naming[at].is_some() && spelled(&text).is_err();
             let mut edit = egui::TextEdit::singleline(&mut text)
                 .font(egui::TextStyle::Monospace)
                 .desired_width(width);
@@ -951,25 +961,30 @@ pub fn ui(
             let response = ui.add(edit);
             // ⚠️ Read after the box takes this frame's keys: Enter typed with the last
             // character commits that character too.
-            let read = reads(hit, &text).and_then(free);
+            let read = spelled(&text);
             let response = match &read {
                 Ok(_) => response.on_hover_text(hint),
                 Err(why) => response.on_hover_text(why),
             };
-            if let (true, Err(why)) = (typing.is_some(), &read) {
-                why_refused = Some(why.clone());
-            }
             if response.has_focus() {
-                *typing = Some(text);
+                close.naming[at] = Some(text);
+            }
+            if let (Some(_), Err(why)) = (&close.naming[at], &read) {
+                why_refused = Some(why.clone());
             }
             if response.lost_focus() {
                 let escaped = ui.input(|input| input.key_pressed(egui::Key::Escape));
-                if let (false, Ok(to)) = (escaped, read) {
-                    if to != hit {
-                        wanted = Some(Wanted::Rename(to));
+                match (escaped, read) {
+                    (true, _) => close.naming = Default::default(),
+                    (false, Ok(to)) => {
+                        if to != hit {
+                            wanted = Some(Wanted::Rename(to));
+                        }
+                        close.naming = Default::default();
                     }
+                    // Left typed, so the other box can free the name.
+                    (false, Err(_)) => {}
                 }
-                *typing = None;
             }
         }
         // Said beside the boxes, not only on hover, so a name that is refused says why.
@@ -1293,6 +1308,29 @@ mod tests {
         );
         assert!(layered(hit, "A2").is_err());
         assert!(layered(hit, "").is_err());
+    }
+
+    /// The two boxes spell one name, so a note and a layer that each clash on their own
+    /// can be changed together: C4 v00 to A7 v80 though A7 v00 and C4 v80 are taken.
+    #[test]
+    fn the_note_and_layer_boxes_are_read_as_one_name() {
+        let hit = (60, LayerTag::Value(0));
+        let typed_as = |note: Option<&str>, layer: Option<&str>| {
+            typed(hit, &[note.map(str::to_string), layer.map(str::to_string)])
+        };
+        assert_eq!(typed_as(None, None), Ok(hit));
+        assert_eq!(typed_as(Some("A7"), None), Ok((105, LayerTag::Value(0))));
+        assert_eq!(typed_as(None, Some("80")), Ok((60, LayerTag::Value(80))));
+        assert_eq!(
+            typed_as(Some("A7"), Some("80")),
+            Ok((105, LayerTag::Value(80)))
+        );
+        assert_eq!(
+            typed_as(Some("A7"), Some("l04")),
+            Ok((105, LayerTag::Index(4)))
+        );
+        assert!(typed_as(Some("H9"), Some("80")).is_err());
+        assert!(typed_as(Some("A7"), Some("x")).is_err());
     }
 
     #[test]

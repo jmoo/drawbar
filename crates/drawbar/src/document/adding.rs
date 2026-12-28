@@ -113,17 +113,21 @@ fn frames_of(audio: &Audio) -> usize {
 /// start of the next stroke the take marks.
 #[cfg(test)]
 pub fn hit(audio: &Audio, marked: &Marked, place: u32) -> Added {
-    hit_named(audio, marked, place, None, false)
+    hit_named(audio, marked, place, None, None, false)
 }
 
 /// As [`hit`], where its pitch is not read named by `note`, the note found for the
-/// recording it is in, before the nearest root the take marks. In a recording of
-/// `one_note` its key-up is found as Detect finds one there: only where a damper fell.
+/// recording it is in, before the nearest root the take marks. Where the recording's
+/// own name states an attack, `named`, and the take marks none of it yet, the hit is
+/// that note and layer whatever its pitch and loudness, as Detect names it. In a
+/// recording of `one_note` its key-up is found as Detect finds one there: only where a
+/// damper fell.
 pub fn hit_named(
     audio: &Audio,
     marked: &Marked,
     place: u32,
     note: Option<u8>,
+    named: Option<Hit>,
     one_note: bool,
 ) -> Added {
     let rate = f64::from(audio.rate.max(1));
@@ -219,10 +223,13 @@ pub fn hit_named(
         .or(note)
         .or_else(|| nearest_root(marked, onset as u32))
         .unwrap_or(MIDDLE_C);
-    let hit = (
-        root,
-        layer(audio, marked, root, peak_db(audio, onset, secs(0.1))),
-    );
+    let named = named.filter(|stroke| !marked.regions.iter().any(|mark| mark.hit == Some(*stroke)));
+    let hit = named.unwrap_or_else(|| {
+        (
+            root,
+            layer(audio, marked, root, peak_db(audio, onset, secs(0.1))),
+        )
+    });
     Added {
         hit,
         label: attack_label(hit),
@@ -665,13 +672,13 @@ mod tests {
             samples,
         };
         let marked = Marked::default();
-        let alone = hit_named(&audio, &marked, RATE, None, true);
+        let alone = hit_named(&audio, &marked, RATE, None, None, true);
         assert_eq!(alone.attack.end - alone.attack.start, RATE * 3, "{alone:?}");
         assert_eq!(alone.release, None);
-        let in_a_take = hit_named(&audio, &marked, RATE, None, false);
+        let in_a_take = hit_named(&audio, &marked, RATE, None, None, false);
         assert!(in_a_take.release.is_some(), "{in_a_take:?}");
         let rung = take(0.5);
-        let damped = hit_named(&rung, &marked, RATE, None, true);
+        let damped = hit_named(&rung, &marked, RATE, None, None, true);
         assert!(
             damped.release.is_some(),
             "the damper's fall at 3 s: {damped:?}"
@@ -727,8 +734,26 @@ mod tests {
         let alone = hit(&audio, &Marked::default(), RATE);
         assert_eq!(alone.hit.0, MIDDLE_C);
         // ⚠️ The note found for its recording names it before its neighbour does.
-        let found = hit_named(&audio, &marked, RATE, Some(42), false);
+        let found = hit_named(&audio, &marked, RATE, Some(42), None, false);
         assert_eq!(found.hit.0, 42, "named by its own recording's note");
+    }
+
+    /// A hit added to a recording whose name states an attack is that note and layer,
+    /// whatever its pitch says, as Detect names it; once the take marks that attack, a
+    /// further hit is named as before.
+    #[test]
+    fn a_hit_added_to_a_recording_named_as_a_stroke_takes_its_name() {
+        let audio = take(0.5);
+        let named = Some((105, LayerTag::Index(4)));
+        let added = hit_named(&audio, &Marked::default(), RATE, None, named, true);
+        assert_eq!(added.hit, (105, LayerTag::Index(4)));
+        assert_eq!(added.label, attack_label((105, LayerTag::Index(4))));
+        let marked = Marked {
+            regions: vec![take::mark("105-b0-l04", 0..RATE / 2)],
+            ..Marked::default()
+        };
+        let again = hit_named(&audio, &marked, RATE * 2, None, named, true);
+        assert_ne!(again.hit, (105, LayerTag::Index(4)), "the name is taken");
     }
 
     /// A note whose layers are named by index takes the next index, not a value: the
