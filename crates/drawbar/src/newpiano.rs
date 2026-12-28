@@ -1557,7 +1557,7 @@ pub fn dialog(
         .show(ctx, |ui| {
             ui.set_width(crate::sheet::width(ui.ctx(), 680.0));
             crate::sheet::section(ui, |ui| {
-                crate::sheet::heading(ui, "New piano library", None);
+                crate::sheet::heading(ui, "Piano from recordings", None);
                 ui.horizontal(|ui| {
                     ui.label("Name");
                     ui.add(egui::TextEdit::singleline(&mut setup.name).desired_width(260.0));
