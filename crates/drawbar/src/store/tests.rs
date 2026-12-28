@@ -4237,6 +4237,77 @@ fn a_folder_holding_a_resting_piano_moves_and_renames() {
     );
 }
 
+impl Session {
+    /// Rename the file of `id` in drawbar, and wait until the disk has it.
+    fn rename_file(&mut self, id: u64, name: &str) {
+        let name = name.into();
+        self.bench
+            .act(vec![crate::browser::Act::RenameLocal { id, name }]);
+        self.sync();
+    }
+
+    /// The asset `id` rests in its file at `at`, which reads as `bytes`.
+    fn rests_at(&self, id: u64, at: &str, bytes: &[u8]) {
+        assert_eq!(self.path(id).as_deref(), Some(at));
+        let file = self.bench.workspace.get(id).unwrap().rests();
+        let read = file
+            .expect("it rests in its file")
+            .read(0..bytes.len() as u64);
+        assert!(read.expect(at) == bytes, "{at}: it reads where it went");
+    }
+}
+
+/// A tagged file is known by its entity, whose moves an undo names apart from those of
+/// files the library knows only by their paths.
+#[test]
+fn a_resting_file_reads_where_the_undo_of_its_rename_put_it() {
+    for tagged in [false, true] {
+        let root = Temp::new();
+        let (mut session, id, bytes) = resting_sample(&root);
+        if tagged {
+            session.tag(&[id], "Sunday");
+        }
+        session.rename_file(id, "Other.nsmp");
+        session.rests_at(id, "Other.nsmp", &bytes);
+        session.undo();
+        session.settle();
+        session.rests_at(id, "Zoned.nsmp", &bytes);
+        session.redo();
+        session.settle();
+        session.rests_at(id, "Other.nsmp", &bytes);
+    }
+}
+
+#[test]
+fn a_tagged_resting_file_reads_where_another_drawbar_renamed_it() {
+    let (root, other) = (Temp::new(), Temp::new());
+    let (mut session, id, bytes) = resting_sample(&root);
+    session.tag(&[id], "Sunday");
+    let mut theirs = Session::elsewhere(&root, &other);
+    let same = theirs.only();
+    theirs.rename_file(same, "Theirs.nsmp");
+    theirs.close();
+    session.refresh();
+    session.settle();
+    session.rests_at(id, "Theirs.nsmp", &bytes);
+}
+
+/// A scan names each move from where the library last wrote the file down, not from where
+/// the scan before found it.
+#[test]
+fn a_tagged_resting_file_moved_outside_again_and_back_reads_where_it_is() {
+    let root = Temp::new();
+    let (mut session, id, bytes) = resting_sample(&root);
+    session.tag(&[id], "Sunday");
+    let mut at = "Zoned.nsmp";
+    for to in ["Second.nsmp", "Third.nsmp", "Zoned.nsmp"] {
+        fs::rename(root.at(at), root.at(to)).unwrap();
+        session.refocus();
+        session.rests_at(id, to, &bytes);
+        at = to;
+    }
+}
+
 /// An edit of a sample instrument resting in its file is saved by copying the file
 /// through with the edited sections in place: the file then holds what a whole decode,
 /// the same edit and a whole write make, and the asset rests in it, holding nothing

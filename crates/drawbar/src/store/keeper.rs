@@ -635,7 +635,9 @@ impl<F: Fs> Keeper<F> {
                 }
             }
         }
-        let (seen, change) = shown::Seen::next(library.view(), self.shown.take());
+        let before = self.shown.take();
+        let anew = before.is_none();
+        let (seen, change, moves) = shown::Seen::next(library.view(), before);
         let pairs: Vec<Joined> = seen.joins().pairs().collect();
         // Not while this session's own change waits: committing would finish it unheard.
         let joining = writable
@@ -658,15 +660,20 @@ impl<F: Fs> Keeper<F> {
         // A join changes what waits, so the app is shown all of it again.
         let (seen, change) = match view.changed_since(seen.view()).entities.is_empty() {
             true => (seen, change),
-            false => shown::Seen::next(view.clone(), None),
+            false => {
+                let (seen, change, _) = shown::Seen::next(view.clone(), None);
+                (seen, change)
+            }
         };
         self.shown = Some(seen);
         let ambiguous = self.ambiguous(&refreshed.scan, &view);
         let library = self.library.as_ref().ok_or("the library is not open")?;
+        let viewed = viewed(library, change, refreshed, unfinishable);
         Ok(Viewed {
+            moves: if anew { viewed.moves } else { moves },
             ambiguous,
             joined,
-            ..viewed(library, change, refreshed, unfinishable)
+            ..viewed
         })
     }
 
@@ -2615,11 +2622,13 @@ fn committed_view<F: Fs>(
     shown: &mut Option<shown::Seen>,
     changes: Vec<toshokan::report::Change>,
 ) -> Viewed {
+    let (seen, change, moves) = shown::Seen::next(library.view(), shown.take());
+    *shown = Some(seen);
     Viewed {
-        shown: show(shown, library.view()),
+        shown: change,
         dirs: None,
         changes,
-        moves: Vec::new(),
+        moves,
         followed: None,
         unlisted: None,
         unfinished: None,
@@ -2998,14 +3007,6 @@ fn viewed<F: Fs>(
         ambiguous: Vec::new(),
         joined: Vec::new(),
     }
-}
-
-/// What `view` changed of what the app was last `shown`: everything where it was shown
-/// nothing yet.
-fn show(shown: &mut Option<shown::Seen>, view: View) -> Change {
-    let (seen, change) = shown::Seen::next(view, shown.take());
-    *shown = Some(seen);
-    change
 }
 
 fn relative(path: &LibPath) -> Option<RelPath> {

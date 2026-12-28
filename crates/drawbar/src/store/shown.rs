@@ -320,10 +320,12 @@ impl Seen {
     }
 
     /// `view` as the app is shown it next, after `before`, and what that changes: all of
-    /// it where there was none or the joins waited for differ. What was read of
+    /// it where there was none or the joins waited for differ. With them, the file of each
+    /// entity it finds at another path, from and to, and none where there was no `before`.
+    /// What was read of
     /// `before`'s entities is read again only for the entities that changed, and for
     /// the piano libraries that name one.
-    pub fn next(view: View, before: Option<Seen>) -> (Seen, Change) {
+    pub fn next(view: View, before: Option<Seen>) -> (Seen, Change, Vec<(LibPath, LibPath)>) {
         let Some(Seen {
             view: was,
             joins,
@@ -332,9 +334,10 @@ impl Seen {
         else {
             let now = Seen::of(view);
             let change = Change::Whole(Shown::seen(&now));
-            return (now, change);
+            return (now, change, Vec::new());
         };
         let changed = view.changed_since(&was);
+        let moves = moves(&was, &view, &changed);
         let (now, reached) = match changed.entities.is_empty() {
             true => {
                 let now = Seen {
@@ -354,7 +357,7 @@ impl Seen {
                         named,
                     };
                     let change = Change::Whole(Shown::seen(&now));
-                    return (now, change);
+                    return (now, change, moves);
                 }
                 let (named, reached) = named_after(&view, &now, was_named, &changed);
                 let now = Seen {
@@ -366,7 +369,7 @@ impl Seen {
             }
         };
         let change = Change::between(&now, &was, reached, changed);
-        (now, change)
+        (now, change, moves)
     }
 
     pub(super) fn view(&self) -> &View {
@@ -376,6 +379,18 @@ impl Seen {
     pub(super) fn joins(&self) -> &Joins {
         &self.joins
     }
+}
+
+/// The file of each entity `changed` that is at another path in `now` than in `was`, from
+/// and to.
+fn moves(was: &View, now: &View, changed: &Changed) -> Vec<(LibPath, LibPath)> {
+    let at = |view: &View, entity: EntityId| {
+        let path = view.entity(entity)?.file()?.path;
+        LibPath::parse(path.as_str())
+    };
+    let entities = changed.entities.iter();
+    let paths = entities.filter_map(|&entity| Some((at(was, entity)?, at(now, entity)?)));
+    paths.filter(|(from, to)| from != to).collect()
 }
 
 /// What a value of [`BUILT_FROM`] names: as stored, and the entity it shows as now.
@@ -933,7 +948,7 @@ mod tests {
         let view = reader.view();
         assert_eq!(view.resolve(c), Some(a));
         let mut shown = Shown::of(&before);
-        let (_, change) = Seen::next(view.clone(), Some(Seen::of(before.clone())));
+        let (_, change, _) = Seen::next(view.clone(), Some(Seen::of(before.clone())));
         shown.apply(change);
         assert_eq!(shown, Shown::of(&view));
         assert_eq!(shown.built_from[&grand][0].to, Some(a));
@@ -965,7 +980,7 @@ mod tests {
         let view = writer.view();
         assert!(view.changed_since(&before).entities.is_empty());
         let mut shown = Shown::of(&before);
-        let (_, change) = Seen::next(view.clone(), Some(Seen::of(before)));
+        let (_, change, _) = Seen::next(view.clone(), Some(Seen::of(before)));
         assert!(matches!(change, Change::Keys { .. }), "{change:?}");
         shown.apply(change);
         assert_eq!(shown, Shown::of(&view));
