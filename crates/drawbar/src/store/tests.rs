@@ -4255,6 +4255,12 @@ impl Session {
             .read(0..bytes.len() as u64);
         assert!(read.expect(at) == bytes, "{at}: it reads where it went");
     }
+
+    fn checked(&self, id: u64) {
+        let verify = self.bench.workspace.get(id).unwrap().verify();
+        let passed = matches!(verify, VerifyState::Checked);
+        assert!(passed, "{}", verify.detail());
+    }
 }
 
 /// A tagged file is known by its entity, whose moves an undo names apart from those of
@@ -4306,6 +4312,55 @@ fn a_tagged_resting_file_moved_outside_again_and_back_reads_where_it_is() {
         session.rests_at(id, to, &bytes);
         at = to;
     }
+}
+
+/// Two resting piano libraries, tagged, whose checks have not both answered: one check
+/// runs at a time, so the second waits.
+fn unchecked_pianos(root: &Temp) -> (Session, [u64; 2]) {
+    fs::create_dir(root.at("In")).unwrap();
+    for (at, blocks) in [("In/A.npno", 1), ("In/B.npno", 2)] {
+        fs::write(root.at(at), crate::testing::piano(blocks)).unwrap();
+    }
+    let mut session = Session::listed(root);
+    let ids = ["A.npno", "B.npno"].map(|name| session.named(name));
+    session.tag(&ids, "Sunday");
+    session.ask_all();
+    (session, ids)
+}
+
+/// Move both to the folder `to` outside drawbar, one by one: Windows moves a file being
+/// read, and not the folder it is in.
+fn carry_pianos(root: &Temp, from: &str, to: &str) {
+    fs::create_dir_all(root.at(to)).unwrap();
+    for name in ["A.npno", "B.npno"] {
+        let [from, to] = [from, to].map(|dir| root.at(&format!("{dir}/{name}")));
+        fs::rename(from, to).unwrap();
+    }
+}
+
+#[test]
+fn a_check_that_missed_a_file_moved_outside_runs_again_where_a_scan_finds_it() {
+    let root = Temp::new();
+    let (mut session, ids) = unchecked_pianos(&root);
+    carry_pianos(&root, "In", "Out");
+    session.read(&ids);
+    session.refocus();
+    session.read(&ids);
+    ids.iter().for_each(|id| session.checked(*id));
+}
+
+#[test]
+fn a_check_that_missed_a_file_drawbar_moves_runs_again_where_it_went() {
+    let root = Temp::new();
+    let (mut session, ids) = unchecked_pianos(&root);
+    carry_pianos(&root, "In", "Away");
+    session.read(&ids);
+    carry_pianos(&root, "Away", "In");
+    let folder = folder_at(&session, "In");
+    session.rename_folder(folder, "Out");
+    session.sync();
+    session.read(&ids);
+    ids.iter().for_each(|id| session.checked(*id));
 }
 
 /// An edit of a sample instrument resting in its file is saved by copying the file

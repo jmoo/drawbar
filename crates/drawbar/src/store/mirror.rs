@@ -1911,7 +1911,7 @@ impl Store {
             }
             Event::Moved { from, to, result } => match result {
                 _ if !self.answered_move(&from, &to) => {}
-                Ok(()) => {}
+                Ok(()) => workspace.landed_at(&to),
                 // The look the change's answer asks for finds where the files are.
                 Err(Failure::Unheard) => {}
                 Err(why) => {
@@ -2687,6 +2687,7 @@ impl Store {
             }
         }
         workspace.relocate(from, to);
+        workspace.landed_at(to);
     }
 
     /// Bring the workspace level with the files the view lists. Each file keeps the id it
