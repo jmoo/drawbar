@@ -2117,6 +2117,57 @@ mod tests {
         assert!(last.bottom() <= screen.y, "{last:?} is past the window");
     }
 
+    /// Tab moves down a long list a line at a time, and the list scrolls to keep the line
+    /// it reached in view.
+    #[test]
+    fn a_long_open_recent_scrolls_to_the_line_the_keyboard_reaches() {
+        let ctx = context();
+        let mut folders = Folders::default();
+        folders.libraries = (0..40)
+            .map(|n| crate::folders::Library {
+                root: format!("library {n:02}").into(),
+                name: format!("Library {n:02}"),
+                open: n == 0,
+            })
+            .collect();
+        let screen = egui::vec2(800.0, 400.0);
+        let frame = |events: Vec<egui::Event>| {
+            let output = testing::run(&ctx, testing::screen(screen, events), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    library_items(ui, &folders, Picking::Absent, &mut Vec::new());
+                });
+            });
+            testing::painted(&output)
+        };
+        let recent = testing::where_(&frame(Vec::new()), crate::menu::RECENT).center();
+        frame(testing::click(recent));
+        let reached = |said: &[testing::Word]| {
+            let line = ctx
+                .memory(|memory| memory.focused())
+                .and_then(|id| ctx.read_response(id))?;
+            let word = said
+                .iter()
+                .filter(|word| word.text.starts_with("Library "))
+                .find(|word| line.rect.contains(word.rect.center()))?;
+            word.clip
+                .contains_rect(word.rect)
+                .then(|| word.text.clone())
+        };
+        let mut lines = Vec::new();
+        for _ in 0..folders.libraries.len() + 5 {
+            frame(vec![testing::key(egui::Key::Tab)]);
+            let said = (0..40).fold(Vec::new(), |_, _| frame(Vec::new()));
+            lines.extend(reached(&said));
+        }
+        for library in &folders.libraries {
+            assert!(
+                lines.contains(&library.name),
+                "{} is out of view: {lines:?}",
+                library.name
+            );
+        }
+    }
+
     /// ⚠️ A row shows the sound's name without its format tag. The name the workspace
     /// holds keeps the tag; only the drawn text drops it.
     #[test]
@@ -2351,11 +2402,9 @@ mod tests {
     fn move_to_folder_from_a_low_row_shows_every_folder_in_the_window() {
         let mut bench = Bench::new();
         sounds(&mut bench, 40);
-        let shelves = ["Shelf", "Shelf/A", "Shelf/B"];
-        let boxed = LibPath::root().join("Shelf");
-        bench.browser.folders.add(boxed.clone());
-        for shelf in ["A", "B"] {
-            bench.browser.folders.add(boxed.join(shelf));
+        let shelves: Vec<String> = (0..16).map(|n| format!("Shelf {n:02}")).collect();
+        for shelf in &shelves {
+            bench.browser.folders.add(LibPath::root().join(shelf));
         }
         frame(&mut bench, on_screen(Vec::new()), None);
         let (output, _) = frame(&mut bench, on_screen(Vec::new()), None);
@@ -2393,7 +2442,9 @@ mod tests {
         for shelf in shelves {
             let line = menu.iter().find(|word| word.text == shelf);
             assert!(
-                line.is_some_and(|line| window.contains_rect(line.rect)),
+                line.is_some_and(
+                    |line| window.contains_rect(line.rect) && line.clip.contains_rect(line.rect)
+                ),
                 "{shelf}: {line:?}"
             );
         }

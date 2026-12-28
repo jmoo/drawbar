@@ -1190,9 +1190,23 @@ fn lists_close() -> egui::PopupCloseBehavior {
 /// [`MENU_FOOT`] at each end. egui moves a menu that fits up into the window.
 fn scrolled(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
     let tallest = ui.ctx().screen_rect().height() - 2.0 * MENU_FOOT;
+    // egui starts a popup at a fixed height, which the list would scroll at.
+    ui.set_max_height(tallest);
     egui::ScrollArea::vertical()
         .max_height(tallest)
-        .show(ui, contents);
+        .show(ui, |ui| {
+            contents(ui);
+            scroll_to_focus(ui);
+        });
+}
+
+/// Scroll to the line of `ui` the keyboard has just moved to, which egui leaves out of view.
+fn scroll_to_focus(ui: &egui::Ui) {
+    let focused = ui.memory(|memory| memory.focused());
+    let line = focused.and_then(|id| ui.ctx().read_response(id));
+    if let Some(line) = line.filter(|line| line.layer_id == ui.layer_id() && line.gained_focus()) {
+        line.scroll_to_me(None);
+    }
 }
 
 /// `response`'s context menu, at least [`CONTEXT`] wide.
