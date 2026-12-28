@@ -135,9 +135,8 @@ impl Noise {
             return (channels.into_iter()).map(|x| x[skip..].to_vec()).collect();
         }
         let at = from as f64 / f64::from(self.rate);
-        // Only hum is taken out under the note. Hiss there is masked by the note, and a
-        // high-pass for it alone took the knock from the strokes of takes whose quiet
-        // stretch happened to be long enough to measure, and left it on the rest.
+        // Hiss under the note is left: the note masks it, and a high-pass there takes the
+        // knock too.
         let channels: Vec<Vec<f64>> = channels
             .into_iter()
             .map(|x| match &self.hum {
@@ -389,8 +388,7 @@ mod tests {
     }
 
     /// A take with hiss and no hum keeps what lies under its note: a knock at half the
-    /// fundamental comes through the strike as recorded, as it does on a take where no
-    /// noise was found.
+    /// fundamental comes through the strike as recorded.
     #[test]
     fn a_take_with_hiss_and_no_hum_keeps_the_knock_under_its_note() {
         let rate = 35_002;

@@ -673,12 +673,12 @@ pub fn not_cleaned(why: &str) -> String {
 }
 
 /// What the card says under Clean audio where the take's `noise` was found: what
-/// cleaning takes out. Every take set to be cleaned says what happened to it.
+/// cleaning takes out.
 pub fn cleaned(noise: &Noise) -> &'static str {
     match (noise.hum.is_some(), noise.hiss.is_some()) {
         (true, true) => "hum taken out under the note, hiss above it as it dies",
         (true, false) => "hum taken out under the note",
-        (false, _) => "hiss taken out above the note as it dies; the sound under it kept",
+        (false, _) => "hiss taken out above the note as it dies",
     }
 }
 
@@ -850,7 +850,7 @@ mod tests {
         assert_eq!(audition.uncleaned(&audio, Some(Floor::OneNote)), None);
         assert_eq!(
             audition.caption(&audio, Some(Floor::OneNote)).as_deref(),
-            Some("hiss taken out above the note as it dies; the sound under it kept"),
+            Some("hiss taken out above the note as it dies"),
             "a cleaned take says so too"
         );
         assert_eq!(audition.caption(&audio, None), None);
