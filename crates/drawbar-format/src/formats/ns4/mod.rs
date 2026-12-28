@@ -11,12 +11,12 @@
 //! Every parameter placement in the program body and the three preset bodies.
 //! Bits no parameter claims survive a re-encode unchanged.
 //!
-//! A field's type says what kind of control it is, and no more. A knob is a `Level` or
-//! a `Time`, so a caller knows to draw a dial and which unit to label it with. A fixed
-//! list whose positions were read off an instrument is an enumeration that names them,
-//! such as [`FilterTypeStage4`](crate::components::FilterTypeStage4). A list nobody has
-//! read is a [`Selector`](crate::components::Selector), which stays a number. Give a
-//! field a `sparse_enum!` once its table is known, and not before.
+//! A field's type says what kind of control it is. A knob is a `Level` or a `Time`, so
+//! a caller knows to draw a dial and which unit to label it with. A fixed list whose
+//! positions were read off an instrument is an enumeration that names them, such as
+//! [`FilterTypeStage4`](crate::components::FilterTypeStage4). A list nobody has read is a
+//! [`Selector`](crate::components::Selector), which stays a number. Give a field a
+//! `sparse_enum!` once its table is known, and not before.
 //!
 //! The arpeggiator's three `u32` rows read as sixteen two-bit steps
 //! ([`ArpPattern`](crate::components::ArpPattern)), which rests on specimen evidence.
