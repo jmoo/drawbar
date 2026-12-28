@@ -273,7 +273,8 @@ impl Tabs {
                             activate = Some(spot);
                             // ⚠️ egui counts a double click by time alone, so its first
                             // click may have landed on another tab.
-                            let again = self.clicked.replace(spot) == Some(spot);
+                            let both = clicks_on(ui, label.rect) > 1;
+                            let again = self.clicked.replace(spot) == Some(spot) || both;
                             if let Spot::Document(id) = spot {
                                 if again && label.double_clicked() && face.renames {
                                     name = Some(Naming {
@@ -315,6 +316,19 @@ impl Tabs {
             }
         }
     }
+}
+
+/// How many times the primary button was let go over `rect` this frame.
+fn clicks_on(ui: &egui::Ui, rect: egui::Rect) -> usize {
+    let released = |event: &&egui::Event| {
+        matches!(event, egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            ..
+        } if rect.contains(*pos))
+    };
+    ui.input(|input| input.events.iter().filter(released).count())
 }
 
 /// The tab a drag was dropped on: the one under the pointer, or the tab at whichever end

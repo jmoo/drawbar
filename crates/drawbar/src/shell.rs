@@ -2754,9 +2754,10 @@ mod tests {
     fn a_name_typed_in_a_files_tab_renames_its_file() {
         let ctx = egui::Context::default();
         let (mut app, click, id) = on_a_files_tab(&ctx);
+        // Both clicks reach a slow frame at once.
+        let twice = [click.clone(), click].concat();
         for events in [
-            click.clone(),
-            click,
+            twice,
             Vec::new(),
             vec![egui::Event::Text("Gig".into())],
             vec![testing::key(egui::Key::Enter)],
