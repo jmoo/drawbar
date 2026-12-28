@@ -4274,10 +4274,16 @@ mod tests {
         retype(&mut open, "A3", egui::Key::Enter);
         assert_eq!(picked(&mut open), Some((60, Value(0))), "A3 v00 is taken");
         let said = open.words();
-        assert!(says(&mut open, "A3") && says(&mut open, refused), "{said:?}");
+        assert!(
+            says(&mut open, "A3") && says(&mut open, refused),
+            "{said:?}"
+        );
 
         click(&mut open, "C4 v80");
-        assert!(!says(&mut open, "A3") && !says(&mut open, refused), "another hit");
+        assert!(
+            !says(&mut open, "A3") && !says(&mut open, refused),
+            "another hit"
+        );
 
         click(&mut open, "C4 v00");
         click(&mut open, "C4");
@@ -4292,6 +4298,83 @@ mod tests {
         click(&mut open, "00");
         retype(&mut open, "80", egui::Key::Enter);
         assert_eq!(picked(&mut open), Some((57, Value(80))));
+    }
+
+    /// The hit editor shows a name typed and refused, or the hit's own: once the other
+    /// hit of that name is gone, or at Escape with neither box in use, the hit's own.
+    #[test]
+    fn a_refused_name_left_typed_is_never_shown_as_the_hit_s_own() {
+        use drawbar_format::formats::npno::encode::LayerTag::{Index, Value};
+        use drawbar_format::wav as prep;
+        let rate = 35_002;
+        let audio = prep::Audio {
+            rate,
+            channels: 1,
+            samples: vec![0.1; rate as usize * 40],
+        };
+        let bytes = prep::write(&audio, prep::Encoding::Int { bits: 24 }).unwrap();
+        let region = |at: u32, label: &str| prep::Region {
+            start: rate * at,
+            frames: rate * 5,
+            label: label.into(),
+        };
+        let marks = prep::Marks {
+            regions: vec![
+                region(1, "060-b0-v00"),
+                region(11, "060-b0-v40"),
+                region(21, "057-b0-v00"),
+                region(31, "062-b0-l00"),
+            ],
+            loops: Vec::new(),
+        };
+        let bytes = prep::with_marks(&bytes, &marks).unwrap();
+        let mut open = Open::file("Wurli take.wav", bytes);
+        open.twice();
+        let picked = |open: &mut Open| open.state().wav.as_ref().unwrap().view.picked;
+        let click = |open: &mut Open, word: &str| {
+            let said = open.painted(Vec::new());
+            open.frame(testing::click(testing::where_(&said, word).center()));
+            open.twice();
+        };
+        let retype = |open: &mut Open, typed: &str| {
+            let mut events = vec![testing::key(egui::Key::End)];
+            events.extend((0..3).map(|_| testing::key(egui::Key::Backspace)));
+            events.push(egui::Event::Text(typed.into()));
+            events.push(testing::key(egui::Key::Enter));
+            open.frame(events);
+            open.twice();
+        };
+        let says = |open: &mut Open, word: &str| open.words().iter().any(|said| said == word);
+
+        click(&mut open, "C4 v00");
+        click(&mut open, "C4");
+        retype(&mut open, "A3");
+        assert!(says(&mut open, "A3"));
+        open.frame(vec![testing::key(egui::Key::Escape)]);
+        open.twice();
+        assert!(says(&mut open, "C4") && !says(&mut open, "A3"), "Escape");
+
+        click(&mut open, "C4");
+        retype(&mut open, "A3");
+        assert!(says(&mut open, "A3"));
+        let gone = format!("{}057-b0-v00/hit", wav::DELETED);
+        open.document.docked.push((gone, String::new()));
+        open.twice();
+        open.twice();
+        assert!(
+            says(&mut open, "C4") && !says(&mut open, "A3"),
+            "A3 is free"
+        );
+        assert_eq!(picked(&mut open), Some((60, Value(0))));
+
+        // D4's layers are named by index, so a layer named by value is refused there.
+        click(&mut open, "C4");
+        retype(&mut open, "D4");
+        assert_eq!(picked(&mut open), Some((60, Value(0))));
+        assert!(says(&mut open, "D4"), "stays typed");
+        click(&mut open, "00");
+        retype(&mut open, "l01");
+        assert_eq!(picked(&mut open), Some((62, Index(1))));
     }
 
     /// A take shows its category, the kind it is heard and built as, kept across a gain,

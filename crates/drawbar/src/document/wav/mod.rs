@@ -521,7 +521,8 @@ pub struct State {
     /// session's recordings each by the note found in it or its name states, which
     /// a hit added there is named after when its own pitch is not read.
     pub(crate) found_notes: Vec<(std::ops::Range<u32>, u8)>,
-    /// The WAV's file name, which gives the note of a key-off that is the whole WAV.
+    /// The WAV's file name, which gives the note of a key-off that is the whole WAV, and
+    /// the note and layer of a hit added to it.
     name: String,
 }
 

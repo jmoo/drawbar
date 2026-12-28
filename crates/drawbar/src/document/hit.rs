@@ -621,6 +621,21 @@ pub fn typed(hit: Hit, naming: &[Option<String>; 2]) -> Result<Hit, String> {
     }
 }
 
+/// Whether renaming `hit` to `to` would give a note layers named both by index and by
+/// value, which the build refuses, where the layers it joins are all named the other way.
+fn mixes(marks: &Marked, hit: Hit, to: Hit) -> bool {
+    let indexed = |hit: Hit| matches!(hit.1, LayerTag::Index(_));
+    if (to.0, indexed(to)) == (hit.0, indexed(hit)) || !marks.attacks(hit) {
+        return false;
+    }
+    let mut joined = (marks.regions.iter())
+        .filter(|mark| mark.part == Part::Attack)
+        .filter_map(|mark| mark.hit)
+        .filter(|each| each.0 == to.0 && *each != hit)
+        .peekable();
+    joined.peek().is_some() && joined.all(|each| indexed(each) != indexed(to))
+}
+
 /// What `hit` becomes with the layer `text`, as the layer box reads it: a number such as
 /// 00, of `hit`'s layer kind unless one `v` or `l` before it names the kind.
 pub fn layered(hit: Hit, text: &str) -> Result<Hit, String> {
@@ -927,11 +942,19 @@ pub fn ui(
             if taken {
                 return Err(format!("the take already marks {}", take::named(to)));
             }
-            match elsewhere.iter().find(|(each, _)| *each == to && to != hit) {
-                Some((_, wav)) => Err(already(to, wav)),
-                None => Ok(to),
+            if let Some((_, wav)) = elsewhere.iter().find(|(each, _)| *each == to && to != hit) {
+                return Err(already(to, wav));
+            }
+            match mixes(marks, hit, to) {
+                true => Err(format!(
+                    "{} would mix l and v layers",
+                    drawbar_format::note::name(to.0)
+                )),
+                false => Ok(to),
             }
         };
+        // Whether either box is being typed in, though drawbar's window is behind another.
+        let mut in_use = false;
         let mut why_refused = None;
         let boxes: [(&str, String, f32, &str); 2] = [
             ("Note", drawbar_format::note::name(hit.0), 40.0, NOTE_HINT),
@@ -966,6 +989,7 @@ pub fn ui(
                 Ok(_) => response.on_hover_text(hint),
                 Err(why) => response.on_hover_text(why),
             };
+            in_use |= ui.memory(|memory| memory.has_focus(response.id)) || response.lost_focus();
             if response.has_focus() || response.lost_focus() {
                 close.naming[at] = Some(text);
             }
@@ -985,6 +1009,14 @@ pub fn ui(
                     // Left typed, so the other box can free the name.
                     (false, Err(_)) => {}
                 }
+            }
+        }
+        // A refused name left typed goes once it is free, as nothing takes it then and it
+        // would read as the hit's own, and at Escape.
+        if !in_use {
+            let escaped = ui.input(|input| input.key_pressed(egui::Key::Escape));
+            if escaped || typed(hit, &close.naming).and_then(free).is_ok() {
+                close.naming = Default::default();
             }
         }
         // Said beside the boxes, not only on hover, so a name that is refused says why.
