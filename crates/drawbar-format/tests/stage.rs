@@ -466,3 +466,93 @@ fn a_program_category_reads_the_whole_aux_id() {
         "0xffffffff is no category"
     );
 }
+
+/// A Stage 4 program with `value` stored in the bits `lo..=hi` and every other bit clear.
+fn stage4_storing(lo: usize, hi: usize, value: u64) -> ns4::Program {
+    let mut raw = [0u8; ns4::program::BODY_LEN];
+    for (from_end, bit) in (lo..=hi).rev().enumerate() {
+        raw[bit / 8] |= (((value >> from_end) & 1) as u8) << (7 - bit % 8);
+    }
+    let body = ns4::Program::try_from(raw).unwrap();
+    assert_eq!(<[u8; ns4::program::BODY_LEN]>::from(&body), raw);
+    body
+}
+
+/// Each zone picture as a Stage 4's panel lights it for the stored value.
+///
+/// Confirmed on hardware.
+#[test]
+fn a_stage4_zone_reads_as_the_panel_lights_it() {
+    let lit = [
+        "o---",
+        "-o--",
+        "oo--",
+        "-oo-",
+        "ooo-",
+        "oooo",
+        "-ooo",
+        "unknown (7)",
+        "--oo",
+        "--o-",
+        "---o",
+    ];
+    for (stored, picture) in lit.into_iter().enumerate() {
+        let body = stage4_storing(1584, 1587, stored as u64);
+        assert_eq!(body.piano_a.kb_zones.to_string(), picture, "{stored}");
+    }
+}
+
+/// A split point is one of eleven notes, alternating C and F from C2 to C7.
+///
+/// Confirmed on hardware, but for F6.
+#[test]
+fn a_stage4_split_point_runs_from_c2_to_c7() {
+    let notes = [
+        "C2", "F2", "C3", "F3", "C4", "F4", "C5", "F5", "C6", "F6", "C7",
+    ];
+    for (stored, note) in notes.into_iter().enumerate() {
+        let body = stage4_storing(44, 47, stored as u64);
+        assert_eq!(body.kb_zones_1_2_split_point.to_string(), note, "{stored}");
+    }
+}
+
+/// The settings a Stage 4's menus and panel store, each alone in an otherwise clear body.
+///
+/// Confirmed on hardware.
+#[test]
+fn stage4_panel_settings_sit_where_the_instrument_stores_them() {
+    type Read = fn(&ns4::Program) -> String;
+    let stored: [(usize, usize, u64, &str, Read); 14] = [
+        (77, 78, 2, "Synth", |p| p.fx_focus.to_string()),
+        (323, 324, 2, "Hard", |p| p.aux_kb_curve.to_string()),
+        (326, 327, 1, "Sub I", |p| p.organ_output.to_string()),
+        (328, 330, 5, "Auto", |p| p.rotary_speaker_output.to_string()),
+        (333, 335, 4, "Follow", |p| p.piano_b_output.to_string()),
+        (341, 343, 3, "Sub III", |p| p.synth_c_output.to_string()),
+        (506, 506, 1, "true", |p| p.aux_kb_organ_a.to_string()),
+        (1551, 1551, 1, "true", |p| p.aux_kb_piano_b.to_string()),
+        (2852, 2852, 1, "true", |p| {
+            p.synth_filter_group_enabled.to_string()
+        }),
+        (2857, 2857, 1, "true", |p| p.aux_kb_synth_b.to_string()),
+        (2973, 2974, 1, "Mono", |p| {
+            p.synth_a_performance.voice_mode.to_string()
+        }),
+        (2973, 2974, 2, "Legato", |p| {
+            p.synth_a_performance.voice_mode.to_string()
+        }),
+        (2999, 3006, 6, "6", |p| {
+            p.synth_a_performance.extern_bank_lsb.to_string()
+        }),
+        (1183, 1189, 68, "-60", |p| {
+            p.organ_fx.amp_sim_eq_mid.to_string()
+        }),
+    ];
+    for (lo, hi, bits, name, read) in stored {
+        assert_eq!(
+            read(&stage4_storing(lo, hi, bits)),
+            name,
+            "bits {lo}..={hi}"
+        );
+    }
+}
