@@ -6497,6 +6497,30 @@ fn an_edit_of_a_resting_sample_comes_back_as_an_edit() {
     assert_eq!(workspace.kept_edit(id).map(|(held, _)| held), Some(&edit));
 }
 
+/// An edit made of a sample instrument that rested in its file as the library opened, and
+/// one made after that edit came back, are each the edit a crash leaves.
+#[test]
+fn an_edit_of_a_sample_found_at_open_is_kept_each_time_it_changes() {
+    let root = Temp::new();
+    let (mut first, id, _) = resting_sample(&root);
+    let named = |name: &str| crate::rewrite::Edit::Sample(vec![("name".into(), name.into())]);
+    let hold = |session: &mut Session, id, name| {
+        let workspace = &mut session.bench.workspace;
+        workspace.hold_edit(id, Some(named(name)), Cause::User);
+        session.autosave();
+        let crashed = Temp::new();
+        copy_tree(&root.0, &crashed.0);
+        copy_tree(&root.local(), &crashed.local());
+        let (after, id, _) = resting_sample_again(&crashed);
+        let kept = after.bench.workspace.kept_edit(id);
+        assert_eq!(kept.map(|(edit, _)| edit), Some(&named(name)));
+    };
+    hold(&mut first, id, "Vibes");
+    first.close();
+    let (mut second, id, _) = resting_sample_again(&root);
+    hold(&mut second, id, "Marimba");
+}
+
 /// An unsaved edit of a take's marks comes back as the take, over the file read again,
 /// which still holds what it held.
 #[test]
