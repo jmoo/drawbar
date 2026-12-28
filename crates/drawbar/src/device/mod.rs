@@ -1663,7 +1663,7 @@ pub(crate) fn slot_name(class: ObjectClass, name: &str, held: Option<&str>) -> O
 }
 
 /// Whether a slot of `class` named `held` has the name of the asset called `name`.
-pub(crate) fn goes_by(class: ObjectClass, name: &str, held: &str) -> bool {
+fn goes_by(class: ObjectClass, name: &str, held: &str) -> bool {
     slot_name(class, name, Some(held)).as_deref() == Some(held)
 }
 
