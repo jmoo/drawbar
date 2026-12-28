@@ -463,6 +463,49 @@ mod tests {
         assert!(under < -20.0, "{under:.1} dB of the hum left");
     }
 
+    /// Hum with an even harmonic, 50 and 100 Hz, puts every other 10 ms frame 2 dB over
+    /// the one before it. Seconds of it after a one-note file's note has died are still a
+    /// rest: the hum is heard, and it and the knock under the note go.
+    #[test]
+    fn a_one_note_file_resting_on_uneven_hum_loses_the_hum_and_the_knock() {
+        let rate = 35_002;
+        let f0 = 1046.5;
+        let sine = |hz: f64, t: f64| (2.0 * PI * hz * t).sin();
+        let x: Vec<f64> = (hiss(rate as usize * 8, -75.0).iter().enumerate())
+            .map(|(i, n)| {
+                let t = i as f64 / f64::from(rate);
+                let note = 0.3 * 10f64.powf(-25.0 * t / 20.0) * sine(f0, t);
+                let knock = 0.1 * (-t / 0.05).exp() * sine(0.5 * f0, t);
+                let hum: f64 = [1.0, 2.0, 3.0, 5.0]
+                    .iter()
+                    .map(|k| 0.001 / k * sine(50.0 * k, t))
+                    .sum();
+                n + note + knock + hum
+            })
+            .collect();
+        let env = Envelope::read(&detect::highpassed(&x, rate), rate, Floor::OneNote);
+        assert!(env.rests(), "the hum after the note is its rest");
+        let noise = Noise::of(&x, rate, Floor::OneNote);
+        assert_eq!(noise.hum.as_ref().map(|hum| hum.mains), Some(50));
+        assert!(noise.hiss.is_some());
+        let y = noise.stroke_mono(&x, 0, x.len(), f0);
+        let level = |v: &[f64], hz: f64, from: f64, to: f64| {
+            let (mut re, mut im) = (0.0, 0.0);
+            for i in detect::samples(from, rate)..detect::samples(to, rate) {
+                let angle = 2.0 * PI * hz * i as f64 / f64::from(rate);
+                re += v[i] * angle.cos();
+                im += v[i] * angle.sin();
+            }
+            (re * re + im * im).sqrt()
+        };
+        let change = |hz: f64, from: f64, to: f64| {
+            20.0 * (level(&y, hz, from, to) / level(&x, hz, from, to)).log10()
+        };
+        let (hum, knock) = (change(50.0, 5.0, 6.0), change(0.5 * f0, 0.0, 0.05));
+        assert!(hum < -40.0, "50 Hz changed {hum:.1} dB");
+        assert!(knock < -8.0, "the knock changed {knock:.1} dB");
+    }
+
     /// Digital silence is no hiss to take out.
     #[test]
     fn a_take_whose_quiet_is_digital_silence_has_no_hiss() {

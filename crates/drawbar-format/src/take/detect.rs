@@ -218,6 +218,19 @@ impl Envelope {
             .collect()
     }
 
+    /// The levels of each two neighboring frames of `frames` together, but for those
+    /// with digital silence. A frame is half a cycle of 50 Hz, whose even harmonics put
+    /// every other frame of a steady hum over the one before: two together are level.
+    fn heard_in_pairs(&self, frames: std::ops::Range<usize>) -> Vec<f64> {
+        (self.db[frames].windows(2))
+            .filter(|pair| pair.iter().all(|&d| d > DIGITAL_SILENCE_DB))
+            .map(|pair| {
+                let power = |d: f64| 10f64.powf(d / 10.0);
+                10.0 * ((power(pair[0]) + power(pair[1])) / 2.0).log10()
+            })
+            .collect()
+    }
+
     /// The stretches its rest may be by level, quietest first, by the rule
     /// [`Envelope::read`] states. Medians, so a fade, a click or the filter's
     /// ringing into zero padding moves none of it.
@@ -236,7 +249,7 @@ impl Envelope {
         let halves: Vec<(usize, f64)> = (loudest_at..self.db.len().saturating_sub(span / 2))
             .step_by(step)
             .filter_map(|at| {
-                let heard = self.heard(at..at + span / 2);
+                let heard = self.heard_in_pairs(at..at + span / 2);
                 (!heard.is_empty()).then(|| (at, median(&heard)))
             })
             .collect();
@@ -248,17 +261,18 @@ impl Envelope {
         while from + span <= self.db.len() {
             let window = from..from + span;
             from += step;
+            let heard = self.heard(window.clone());
             let (first, second) = (
-                self.heard(window.start..window.start + span / 2),
-                self.heard(window.start + span / 2..window.end),
+                self.heard_in_pairs(window.start..window.start + span / 2),
+                self.heard_in_pairs(window.start + span / 2..window.end),
             );
-            if ((first.len() + second.len()) as f64) < HEARD_SHARE * span as f64
+            if (heard.len() as f64) < HEARD_SHARE * span as f64
                 || first.is_empty()
                 || second.is_empty()
             {
                 continue;
             }
-            let level = median(&self.heard(window.clone()));
+            let level = median(&heard);
             let flat = (median(&first) - median(&second)).abs() <= LEVEL_DB;
             if flat && level <= loudest - FALL_DB && !falls_after(&window, level) {
                 level_ones.push((level, window));

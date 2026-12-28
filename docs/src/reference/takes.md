@@ -18,7 +18,8 @@ first the loudest.
 A take's floor is the level a tenth of its 10 ms frames are under. A one-note file of
 a folder holds its note for most of its length, so its floor is read on its rest
 instead: of the half seconds after its loudest frame, the quietest by median whose
-halves lie within 1 dB of each other, at least 10 dB under the loudest, mostly not
+halves, read two frames together (a cycle of 50 Hz hum), lie within 1 dB of each
+other, at least 10 dB under the loudest, mostly not
 digital silence, and with nothing 6 dB quieter after it, so a fade, zero padding, a
 slow decay or a plateau of the release is not taken for it. Nor is a half second that
 still sounds the note: most of the note's first four harmonics peaking 6 dB over the
