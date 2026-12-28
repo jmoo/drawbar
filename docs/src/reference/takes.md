@@ -115,10 +115,10 @@ and C8.
 
 A release from a take plays at its recorded level under its own attack, the region
 of its root at its layer in the same WAV, both measured once cleaned. It is lifted by
-at most 12 dB toward 14 dB under the attack, so a quiet key-off stays quiet without
+at most 24 dB toward 14 dB under the attack, so a quiet key-off stays quiet without
 being lost. A release with no such attack, such as one in a WAV of its own, or one
 from a directory of WAVs, keeps its recorded level against the others like it. They
-share one trim, which puts the median of them 10.5 dB under their roots' loudest
+share one trim, which puts the median of them 5.5 dB under their roots' loudest
 attacks. Each recorded release counts once, not again where it is pitched to a root
 beyond the take.
 
