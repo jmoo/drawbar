@@ -4314,6 +4314,22 @@ fn a_tagged_resting_file_moved_outside_again_and_back_reads_where_it_is() {
     }
 }
 
+/// What was queued to be sent holds the file it was queued with.
+#[test]
+fn a_resting_file_another_drawbar_tagged_is_followed_where_it_was_moved_since() {
+    let (root, other) = (Temp::new(), Temp::new());
+    let (mut session, id, bytes) = resting_sample(&root);
+    let queued = session.bench.workspace.get(id).unwrap().rests().cloned();
+    let mut theirs = Session::elsewhere(&root, &other);
+    let same = theirs.only();
+    theirs.tag(&[same], "Theirs");
+    theirs.close();
+    fs::rename(root.at("Zoned.nsmp"), root.at("Moved.nsmp")).unwrap();
+    session.refocus();
+    let read = queued.unwrap().read(0..bytes.len() as u64);
+    assert!(read.expect("it reads where it went") == bytes);
+}
+
 /// Two resting piano libraries, tagged, whose checks have not both answered: one check
 /// runs at a time, so the second waits.
 fn unchecked_pianos(root: &Temp) -> (Session, [u64; 2]) {

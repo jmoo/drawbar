@@ -636,8 +636,20 @@ impl<F: Fs> Keeper<F> {
             }
         }
         let before = self.shown.take();
-        let anew = before.is_none();
-        let (seen, change, moves) = shown::Seen::next(library.view(), before);
+        // The view before names no path for an entity it did not have, and the scan does.
+        let known = |entity| {
+            let before = before.as_ref().and_then(|seen| seen.view().entity(entity));
+            before.is_some_and(|entity| entity.file().is_some())
+        };
+        let found = refreshed.scan.moved.iter();
+        let found = found.filter(|moved| !known(moved.entity));
+        let found = found.filter_map(|moved| {
+            let from = LibPath::parse(moved.from.as_str())?;
+            Some((from, LibPath::parse(moved.to.as_str())?))
+        });
+        let found: Vec<_> = found.collect();
+        let (seen, change, mut moves) = shown::Seen::next(library.view(), before);
+        moves.extend(found);
         let pairs: Vec<Joined> = seen.joins().pairs().collect();
         // Not while this session's own change waits: committing would finish it unheard.
         let joining = writable
@@ -668,12 +680,11 @@ impl<F: Fs> Keeper<F> {
         self.shown = Some(seen);
         let ambiguous = self.ambiguous(&refreshed.scan, &view);
         let library = self.library.as_ref().ok_or("the library is not open")?;
-        let viewed = viewed(library, change, refreshed, unfinishable);
         Ok(Viewed {
-            moves: if anew { viewed.moves } else { moves },
+            moves,
             ambiguous,
             joined,
-            ..viewed
+            ..viewed(library, change, refreshed, unfinishable)
         })
     }
 
@@ -2977,10 +2988,6 @@ fn viewed<F: Fs>(
     refreshed: Refreshed,
     unfinishable: Vec<Leftover>,
 ) -> Viewed {
-    let moves = refreshed.scan.moved.iter().filter_map(|moved| {
-        let from = LibPath::parse(moved.from.as_str())?;
-        Some((from, LibPath::parse(moved.to.as_str())?))
-    });
     let unlisted = refreshed.unlisted.iter();
     let unlisted = unlisted.filter_map(|dir| LibPath::parse(dir.as_str()));
     let theirs = refreshed.orphaned.into_iter().filter(|orphan| !orphan.ours);
@@ -2996,7 +3003,7 @@ fn viewed<F: Fs>(
         shown,
         unlisted: dirs.is_some().then(|| unlisted.collect()),
         dirs,
-        moves: moves.collect(),
+        moves: Vec::new(),
         changes: refreshed.changes,
         followed: None,
         unfinished: Some(theirs.chain(unfinishable).collect()),
