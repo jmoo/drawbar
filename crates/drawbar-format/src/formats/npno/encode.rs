@@ -57,16 +57,17 @@
 //! [`Version::V6`] library, and its layer value in a [`Version::V5`] one.
 //!
 //! A stroke's note-off fade sets how long a released note takes to fall 40 dB, on any
-//! key: 10 ms at 19, 21 ms at 26, about 29 to 40 ms (31.6 on average) at 32, 88 ms at
-//! 40, 264 ms at 50 and about 0.8 s at 60. Each fell in a straight line in decibels, but
-//! for a sudden drop of 9 to 10 dB partway down in some takes at 32, and of about 7 dB
-//! near the bottom at 19. Confirmed on hardware (Electro 5). A fade of 0 cuts it 40 dB
-//! within 10 ms. Confirmed on hardware. A built electric piano states a slower fade than
-//! most kinds. Chosen by ear on an Electro 7; not confirmed on other instruments. A
-//! built upright or Wurlitzer fades as its kind's vendor libraries do, longest in the
-//! bass. Inferred from specimens; not confirmed on hardware. A built grand fades longest
-//! in the bass too, slower than a vendor grand. Chosen by ear on an Electro 7, on a grand
-//! with no release strokes; not confirmed on other instruments.
+//! key: 26 ms at 28, 36 ms at 31, 114 ms at 41, 181 ms at 45, 203 ms at 46 and 321 ms at
+//! 50, each in a straight line in decibels. Confirmed on hardware (Electro 5). Those
+//! times lie on one line, 321 ms × 10^((fade − 50) / 20); on it a fade of 32 takes about
+//! 40 ms, 40 about 0.1 s and 60 about 1 s. Inferred from those points; not confirmed on
+//! hardware. A fade of 0 cuts a note 40 dB within 10 ms. Confirmed on hardware. A built
+//! electric piano states a slower fade than most kinds. Chosen by ear on an Electro 7;
+//! not confirmed on other instruments. A built upright or Wurlitzer fades as its kind's
+//! vendor libraries do, longest in the bass. Inferred from specimens; not confirmed on
+//! hardware. A built grand fades longest in the bass too, slower than a vendor grand.
+//! Chosen by ear on an Electro 7, on a grand with no release strokes; not confirmed on
+//! other instruments.
 //!
 //! # Loops
 //!
@@ -995,15 +996,16 @@ fn key_up_seconds(fade: u8) -> f64 {
     from * (to / from).powf(along)
 }
 
-/// Note-off fades, and the seconds a released note took to fall 40 dB under each: the
-/// mean of two takes, four at 32. Confirmed on hardware (Electro 5).
+/// Note-off fades, and the seconds a released note took to fall 40 dB under each, the
+/// same within 1 ms in every take. Confirmed on hardware (Electro 5). They lie on the
+/// line 321 ms × 10^((fade − 50) / 20).
 const KEY_UP_MEASURED: [(u8, f64); 6] = [
-    (19, 0.0102),
-    (26, 0.0211),
-    (32, 0.0316),
-    (40, 0.0882),
-    (50, 0.2639),
-    (60, 0.7941),
+    (28, 0.0255),
+    (31, 0.0360),
+    (41, 0.1140),
+    (45, 0.1807),
+    (46, 0.2028),
+    (50, 0.3212),
 ];
 
 /// The fade [`REC_NOTE_OFF`] states for a stroke of `bank` on `root` in an instrument of
@@ -1011,11 +1013,11 @@ const KEY_UP_MEASURED: [(u8, f64); 6] = [
 /// strokes. An attack or resonance stroke of an upright, a grand or a Wurlitzer states
 /// its kind's [`Kind::note_off_slope`] at its root. Most other kinds' state 32, which
 /// fades a released note without a click: Confirmed on hardware. An upright's and a
-/// grand's lowest keys state 50, a fall of 264 ms on an Electro 5. An electric piano's
+/// grand's lowest keys state 50, a fall of 321 ms on an Electro 5. An electric piano's
 /// states 40, a slower fade outside the range vendor electric pianos hold: Chosen by ear
-/// on an Electro 7; not confirmed on other instruments. On an Electro 5 it falls 40 dB in 88 ms. A release
-/// stroke states 60: Inferred from specimens; not confirmed on hardware. On an Electro 5
-/// it falls 40 dB in about 0.8 s.
+/// on an Electro 7; not confirmed on other instruments. A release stroke states 60:
+/// Inferred from specimens; not confirmed on hardware. By [`key_up_seconds`] an Electro 5
+/// takes about 0.1 s over a fall of 40 dB at 40, and about 1 s at 60.
 fn note_off_fade(bank: Bank, kind: Kind, root: u8) -> u8 {
     match (bank, kind.note_off_slope()) {
         (Bank::Release, _) => 60,
@@ -2770,18 +2772,17 @@ mod tests {
     }
 
     /// A key-up takes the time measured on an Electro 5 at each fade measured there, and
-    /// between two of them a time between theirs: 10.2, 21.1, 31.6, 88.2, 263.9 and 794.1
-    /// ms at 19, 26, 32, 40, 50 and 60.
+    /// between and beyond them a time within 2% of the line they lie on.
     #[test]
     fn a_key_up_falls_40_db_in_the_time_measured_for_its_fade() {
         let ms = |fade: u8| key_up_seconds(fade) * 1000.0;
         for (fade, measured) in [
-            (19, 10.2),
-            (26, 21.1),
-            (32, 31.6),
-            (40, 88.2),
-            (50, 263.9),
-            (60, 794.1),
+            (28, 25.5),
+            (31, 36.0),
+            (41, 114.0),
+            (45, 180.7),
+            (46, 202.8),
+            (50, 321.2),
         ] {
             assert!(
                 (ms(fade) - measured).abs() < 1e-9,
@@ -2791,19 +2792,25 @@ mod tests {
         }
         for fade in 19..60 {
             assert!(ms(fade) < ms(fade + 1), "{fade}: {} ms", ms(fade));
+            let line = 321.0 * 10f64.powf((f64::from(fade) - 50.0) / 20.0);
+            assert!(
+                (ms(fade) / line - 1.0).abs() < 0.02,
+                "{fade}: {} ms",
+                ms(fade)
+            );
         }
     }
 
-    /// A clavinet's note falls 40 dB in 31.6 ms at key-up on every key, an electric
-    /// piano's in 88.2 ms, and an upright's lowest in 263.9 ms.
+    /// A clavinet's note falls 40 dB in 40.4 ms at key-up on every key, an electric
+    /// piano's in 101.6 ms, and an upright's lowest in 321.2 ms.
     #[test]
     fn a_key_up_fades_at_the_rate_the_built_fade_states() {
         let ms = |kind: Kind, root: u8| 40_000.0 / Rules::new(Version::V6, kind).key_up_fade(root);
         for (kind, root, expected) in [
-            (Kind::Clavinet, 21, 31.6),
-            (Kind::Clavinet, 108, 31.6),
-            (Kind::ElectricPiano, 60, 88.2),
-            (Kind::Upright, 21, 263.9),
+            (Kind::Clavinet, 21, 40.4),
+            (Kind::Clavinet, 108, 40.4),
+            (Kind::ElectricPiano, 60, 101.6),
+            (Kind::Upright, 21, 321.2),
         ] {
             let got = ms(kind, root);
             assert!((got - expected).abs() < 0.1, "{kind:?} {root}: {got:.1} ms");

@@ -89,10 +89,10 @@ keys.
   set by the library kind and loop fade. Hand-built loops of the same layout
   also sustained on a Stage 4. Loops found and crossfaded as drawbar does now
   have not been played on hardware.
-- **Release.** A built note fell 40 dB within about 29 to 40 ms (31.6 on average)
-  of key-up at the fade most kinds are built with, 88 ms at an electric piano's,
-  and up to about a quarter-second at the slowest fade, in an upright's or a
-  grand's bass; a release faded over about 0.8 s. Uprights and Wurlitzers are
+- **Release.** At key-up, a built grand's lowest notes fell 40 dB in 321 ms, middle
+  C in 181 ms and C6 in 114 ms, the same in every take. Judging by those times,
+  the fade most kinds are built with takes about 40 ms, an electric piano's about
+  a tenth of a second, and a release's about a second. Uprights and Wurlitzers are
   built with the fades their kind's vendor libraries hold, longest in the bass,
   and grands with slower ones than a vendor grand's. Release playback followed
   the note's level at key-up, about 35 dB below it in the 6.x test. Releases in

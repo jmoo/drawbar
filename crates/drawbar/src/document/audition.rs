@@ -1101,7 +1101,7 @@ mod tests {
     }
 
     /// Key-up takes a note away at the rate the build states for its kind and root: 100 dB
-    /// at 40 dB in 31.6 ms is 79.0 ms for a clavinet, and in 263.9 ms is 659.8 ms for an
+    /// at 40 dB in 40.4 ms is 101.0 ms for a clavinet, and in 321.2 ms is 803.0 ms for an
     /// upright's lowest key.
     #[test]
     fn key_up_fades_at_the_rate_its_kind_and_root_are_built_with() {
@@ -1118,8 +1118,8 @@ mod tests {
             sounding.let_go(&held, RATE as usize / 10).len()
         };
         let ms = |frames: usize| frames as f64 * 1000.0 / f64::from(RATE);
-        assert!((ms(faded_for(encode::Kind::Clavinet, 60)) - 79.0).abs() < 0.5);
-        assert!((ms(faded_for(encode::Kind::Upright, 21)) - 659.8).abs() < 0.5);
+        assert!((ms(faded_for(encode::Kind::Clavinet, 60)) - 101.0).abs() < 0.5);
+        assert!((ms(faded_for(encode::Kind::Upright, 21)) - 803.0).abs() < 0.5);
     }
 
     /// A fade a file marks from outside its attack plays, from the attack's nearer end.
