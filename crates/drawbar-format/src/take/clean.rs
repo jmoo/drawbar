@@ -66,7 +66,8 @@ impl Noise {
         let quietest = hum::quietest(quiet);
         let from = (quietest.start * quiet.width).min(cleaned.len());
         let to = (quietest.end * quiet.width).min(cleaned.len());
-        let silent = cleaned[from..to].iter().all(|v| *v == 0.0);
+        // By level: the high-pass rings on into silence after a note.
+        let silent = (quiet.db[quietest].iter()).all(|&db| db <= detect::DIGITAL_SILENCE_DB);
         let hiss = (to - from >= HISS_N && !silent).then(|| {
             let frames = Stft::new().frames(&cleaned[from..to]);
             let mut mean = vec![0.0; HISS_N / 2 + 1];
@@ -466,13 +467,19 @@ mod tests {
     #[test]
     fn a_take_whose_quiet_is_digital_silence_has_no_hiss() {
         let rate = 35_002;
-        let x: Vec<f64> = (0..rate as usize * 4)
-            .map(|i| {
-                let t = i as f64 / f64::from(rate) - 1.0;
-                f64::from(u8::from(t > 0.0)) * (2.0 * PI * 261.6 * t).sin() * 0.3 * 10f64.powf(-t)
-            })
-            .collect();
-        assert!(!Noise::of(&x, rate, Floor::Take).found());
+        for before in [1.0, 0.2] {
+            let x: Vec<f64> = (0..rate as usize * 6)
+                .map(|i| {
+                    let t = i as f64 / f64::from(rate) - before;
+                    f64::from(u8::from((0.0..2.0).contains(&t)))
+                        * (2.0 * PI * 261.6 * t).sin()
+                        * 0.3
+                        * 10f64.powf(-t)
+                })
+                .collect();
+            let noise = Noise::of(&x, rate, Floor::Take);
+            assert!(!noise.found(), "silence {before} s before and on after");
+        }
     }
 
     /// Where the note stands over the hiss nothing changes; once it has died, the hiss
