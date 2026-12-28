@@ -196,12 +196,14 @@ impl Kind {
     /// How slowly this kind's attack strokes fade at key-up, as the note-off fade falls
     /// in a straight line from the first `(key, fade)` to the second, held past either:
     /// the larger, the longer a damper takes, longest in the bass. None for a kind with
-    /// one fade on every key. Inferred from vendor libraries of the kind (an upright, a
-    /// grand and a reed piano); not confirmed on hardware.
+    /// one fade on every key. Inferred from vendor libraries of the kind (an upright and a
+    /// reed piano); not confirmed on hardware. A grand's, 50 on its lowest roots to 38 at
+    /// its top, was chosen by ear on an Electro 7 for a grand built with no release
+    /// strokes: the 35 to 26 inferred before from a vendor grand cut its notes short.
     fn note_off_slope(self) -> Option<((u8, f64), (u8, f64))> {
         match self {
             Kind::Upright => Some(((22, 50.0), (108, 35.0))),
-            Kind::Grand => Some(((22, 35.0), (107, 26.0))),
+            Kind::Grand => Some(((22, 50.0), (107, 38.0))),
             Kind::Wurlitzer => Some(((31, 28.0), (79, 19.0))),
             _ => None,
         }
@@ -2861,6 +2863,14 @@ mod tests {
             ],
             "an electric piano's notes fade slower at key-up"
         );
+    }
+
+    /// A grand's attack fades at key-up slower than before: 50 on its lowest roots falling
+    /// to 38 at its top, 50 − 12 × 43/85 = 43.9 at F4.
+    #[test]
+    fn a_grand_s_attack_fades_slower_at_key_up_the_lower_its_root() {
+        let fade = |root| note_off_fade(Bank::Attack, Kind::Grand, root);
+        assert_eq!([21, 22, 65, 107, 108].map(fade), [50, 50, 44, 38, 38]);
     }
 
     /// The damper cut is flat over the lowest notes, falls straight to the highest key
