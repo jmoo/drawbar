@@ -114,7 +114,10 @@ pub(crate) fn staged_bytes(
 /// The flags an `edit` takes wherever it is reached from: the nouns, the file verb,
 /// and the accessor-backed editors under both.
 #[derive(clap::Args)]
-#[command(mut_arg("json", |json| json.requires("fields")))]
+#[command(mut_arg("json", |json| {
+    json.requires("fields")
+        .help("With `--fields`, print the list as JSON")
+}))]
 pub struct SetArgs {
     /// Set a field, repeatable. `--fields` lists the paths.
     #[arg(long = "set", value_name = "PATH=VALUE")]

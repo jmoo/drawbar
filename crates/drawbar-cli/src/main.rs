@@ -919,6 +919,25 @@ mod tests {
     }
 
     #[test]
+    fn edit_help_says_json_goes_with_fields() {
+        use clap::CommandFactory;
+
+        for path in [&["edit"][..], &["program", "edit"], &["sample", "edit"]] {
+            let mut command = &Cli::command();
+            for name in path {
+                command = command.find_subcommand(name).expect("a subcommand");
+            }
+            let help = command
+                .get_arguments()
+                .find(|arg| arg.get_id() == "json")
+                .and_then(|arg| arg.get_help())
+                .expect("--json has help")
+                .to_string();
+            assert!(help.contains("--fields"), "{path:?}: {help}");
+        }
+    }
+
+    #[test]
     fn json_is_refused_where_it_would_change_nothing() {
         use clap::error::ErrorKind;
 
