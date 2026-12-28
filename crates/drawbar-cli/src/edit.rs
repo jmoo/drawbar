@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use drawbar_format::cbin::Generation;
-use drawbar_format::fields::{legal_ends, ControlKind, Field, Registry, Unit};
+use drawbar_format::fields::{accepted, ControlKind, Field, Registry, Unit};
 use drawbar_format::{Entity, Live, Program, Settings, Song};
 use drawbar_usb::ObjectClass;
 
@@ -208,11 +208,7 @@ impl Registered<'_> {
         // and the current bits are already in the value column.
         let accepts = match (f.spec.legal)() {
             v if v.is_empty() => "stored bits, decimal or 0x…".to_string(),
-            v if v.len() > 12 => {
-                let (low, high) = legal_ends(&v);
-                format!("{low} .. {high}")
-            }
-            v => v.join(", "),
+            v => accepted(&v),
         };
         Row {
             path: f.path.clone(),

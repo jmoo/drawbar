@@ -364,11 +364,7 @@ impl Display for FieldError {
                     // Too wide to have named values; the stored bits are its only
                     // spelling.
                     0 => write!(f, " (accepts the stored bits, decimal or 0x…)"),
-                    n if n > 12 => {
-                        let (low, high) = legal_ends(legal);
-                        write!(f, " (accepts {low} .. {high})")
-                    }
-                    _ => write!(f, " (accepts {})", legal.join(", ")),
+                    _ => write!(f, " (accepts {})", accepted(legal)),
                 }
             }
         }
@@ -425,25 +421,34 @@ pub fn legal_values<T: Packed + Debug>(width: u32) -> Vec<String> {
     seen
 }
 
-/// The two ends of a list from [`legal_values`]: the lowest and highest number, or the
-/// first and last value where any is not a number. Both are empty for an empty list.
+/// The values in a list from [`legal_values`], as one line to show a person.
+///
+/// A short list is given whole. A long one is given as its lowest and highest number, or,
+/// for a table of names, as every name without the `unknown (n)` spellings, which
+/// [`parse_field`] still takes. Any other long list is given as its first and last value.
 ///
 /// ⚠️ A signed field stores its negative half last, so the ends of the list itself are
 /// not the ends of its range.
-pub fn legal_ends(legal: &[String]) -> (&str, &str) {
-    let number = |value: &&String| value.parse::<i64>().ok();
-    let ends = if legal.iter().all(|value| number(&value).is_some()) {
-        (
-            legal.iter().min_by_key(number),
-            legal.iter().max_by_key(number),
-        )
-    } else {
-        (legal.first(), legal.last())
-    };
-    (
-        ends.0.map_or("", String::as_str),
-        ends.1.map_or("", String::as_str),
-    )
+pub fn accepted(legal: &[String]) -> String {
+    let unnamed = |value: &&String| value.starts_with("unknown (");
+    let numbers: Option<Vec<i64>> = legal.iter().map(|value| value.parse().ok()).collect();
+    if legal.len() <= 12 {
+        return legal.join(", ");
+    }
+    if let Some((low, high)) =
+        numbers.and_then(|all| Some((*all.iter().min()?, *all.iter().max()?)))
+    {
+        return format!("{low} .. {high}");
+    }
+    if legal.iter().any(|value| unnamed(&value)) {
+        let named: Vec<&str> = legal
+            .iter()
+            .filter(|value| !unnamed(value))
+            .map(String::as_str)
+            .collect();
+        return named.join(", ");
+    }
+    format!("{} .. {}", legal[0], legal[legal.len() - 1])
 }
 
 /// Parse a field's value out of the way the field prints it.
@@ -674,7 +679,7 @@ pub(crate) fn fields(specs: Vec<FieldSpec>, values: Vec<FieldValue>) -> Vec<Fiel
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::{EqBandStage4, MorphTarget};
+    use crate::components::{EqBandStage4, MorphTarget, ReverbTypeStage4};
     use crate::formats::ne5::{Level, Transpose};
 
     /// A unit or library carried as a const generic code comes back as itself.
@@ -809,6 +814,17 @@ mod tests {
             legal: (0..128).map(|n| n.to_string()).collect(),
         };
         assert!(long.to_string().contains("accepts 0 .. 127"), "{long}");
+    }
+
+    /// A four-bit table reads every pattern, and a caller still learns each name from it.
+    #[test]
+    fn a_table_with_spare_patterns_lists_its_names() {
+        let err = parse_field::<ReverbTypeStage4>("reverb_type", 4, "3").unwrap_err();
+        let said = err.to_string();
+        for name in ["Spring", "StageChorale"] {
+            assert!(said.contains(name), "{said}");
+        }
+        assert!(!said.contains("unknown"), "{said}");
     }
 
     /// A signed field stores its negative half last, and its range still reads low to high.
