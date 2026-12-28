@@ -406,8 +406,8 @@ pub struct Recording {
     /// a stroke's level, before either was raised. A [`Version::V6`] library
     /// plays such a release at that balance with its attack, as [`release_under`] lifts
     /// it. Releases without it keep their levels against each other, at one trim that
-    /// puts the median of them 10.5 dB under their attacks. The value is ignored on other
-    /// strokes and in other libraries.
+    /// puts the median of them [`RELEASE_UNDER_ATTACK`] under their attacks. The value is
+    /// ignored on other strokes and in other libraries.
     pub under_attack: Option<f64>,
     /// Semitones its audio was pitched by from its recording, to play a root no recording
     /// holds: 0 where it plays its own. A pitched release adds no level of its own to
@@ -602,13 +602,13 @@ pub fn layer_values(
 /// [`Kind`] for each unit of layer value above the loudest's. A release stroke whose
 /// [`Recording::under_attack`] is known plays at that balance with its attack; the
 /// others keep their levels against each other, at one trim that puts the median of them
-/// 10.5 dB under their roots' loudest attack strokes. A recording's level is the most
-/// power any 10 ms of its first half second holds, on its louder channel. Where an attack
-/// or resonance stroke would need more boost than [`V6_MOST_BOOST`] leaves at the
-/// library's gain, every stroke is turned down by the shortfall, so the balance holds;
-/// a release just plays quieter, at the most boost there is. A recording silent over its
-/// first half second, or a release stroke whose root has no attack stroke, has nothing
-/// to be leveled against and is refused.
+/// [`RELEASE_UNDER_ATTACK`] under their roots' loudest attack strokes. A recording's level
+/// is the most power any 10 ms of its first half second holds, on its louder channel.
+/// Where an attack or resonance stroke would need more boost than [`V6_MOST_BOOST`] leaves
+/// at the library's gain, every stroke is turned down by the shortfall, so the balance
+/// holds; a release just plays quieter, at the most boost there is. A recording silent
+/// over its first half second, or a release stroke whose root has no attack stroke, has
+/// nothing to be leveled against and is refused.
 pub fn build(
     rules: &Rules,
     options: &Options,
@@ -1078,35 +1078,31 @@ fn layer_trim(bank: Bank, layer: u8) -> i16 {
 
 /// How far under their roots' loudest attack strokes the median of the [`Version::V6`]
 /// releases whose balance with their attack is not known is trimmed, in decibels. Chosen
-/// by ear on an Electro 7 with a toy piano's key-offs: at 10.5 they were hard to hear, at
-/// 0.5 too loud on short notes, at 5.5 right [user, 2026-12-14]. The keyboard plays a
-/// key-off at its trim only on a short note: its level follows the note's at key-up, so a
-/// long-held note's key-off is hardly heard (heard on an Electro 7, not measured). Not
-/// confirmed on other instruments. On an Electro 5, two such
-/// releases recorded 10 and 20 dB under their attacks, so trimmed to sit 5.5 and 15.5 dB
-/// under, played 9.0 and 18.8 dB under the attack at key-up: about 3.4 dB further under
-/// than their trims set. Confirmed on hardware (Electro 5). On an Electro 5 a release
-/// trimmed 18 dB under played about 35 dB under the note at key-up. Confirmed on
-/// hardware. Vendor 6.x libraries, whose release audio is as loud as their attacks',
-/// trim their releases about 9 dB over their attacks instead. Inferred from specimens;
-/// not confirmed on hardware.
+/// by ear on an Electro 7; not confirmed on other instruments.
+///
+/// ⚠️ A key-off plays at its trim only after a short note, since it follows the note's level
+/// at key-up ([`Library::release_level`]). On an Electro 5, two releases trimmed to sit 5.5
+/// and 15.5 dB under their attacks played 9.0 and 18.8 dB under the attack at key-up: about
+/// 3.4 dB further under than their trims set. Confirmed on hardware (Electro 5). On an
+/// Electro 5 a release trimmed 18 dB under played about 35 dB under the note at key-up.
+/// Confirmed on hardware. Vendor 6.x libraries, whose release audio is as loud as their
+/// attacks', trim their releases about 9 dB over their attacks instead. Inferred from
+/// specimens; not confirmed on hardware.
 pub const RELEASE_UNDER_ATTACK: f64 = 5.5;
 
-/// The most a release stroke's [`release_under`] lifts it over its recorded level, in
-/// decibels. Leveled all to one peak, quiet key-offs were lifted 25 to 40 dB and their
-/// noise came up with them. Confirmed on hardware. At 12, a Wurlitzer's key-offs recorded
-/// a median 41 dB under their notes played 29 dB under and were hardly heard, since the
-/// keyboard plays them under the note's level at key-up as well; 24 lifts that median to
-/// 17 dB under. Under test by ear [user, 2026-12-14].
-const RELEASE_LIFT: f64 = 24.0;
+/// The most [`release_under`] lifts a release stroke over its recorded level, in decibels.
+/// Chosen by ear on an Electro 7; not confirmed on other instruments. ⚠️ A lift raises the
+/// recording's noise too: quiet key-offs lifted 25 to 40 dB brought theirs up with them.
+/// Confirmed on hardware.
+pub const RELEASE_LIFT: f64 = 24.0;
 
 /// How near its attack [`release_under`] lifts a release stroke, in decibels under it.
-const RELEASE_NEAREST: f64 = 14.0;
+pub const RELEASE_NEAREST: f64 = 14.0;
 
 /// How far under its own attack a release recorded `recorded` decibels under it plays:
-/// lifted toward 14 dB under it by at most 24 dB. One recorded nearer than 14 dB keeps
-/// its level. Scaled with their attack alone, key-offs sat 35 to 57 dB
-/// down and could not be heard; up to about 49 dB under played fine. Confirmed on
+/// lifted toward [`RELEASE_NEAREST`] under it by at most [`RELEASE_LIFT`]. One recorded
+/// nearer than that keeps its level. Scaled with their attack alone, key-offs sat 35 to
+/// 57 dB down and could not be heard; up to about 49 dB under played fine. Confirmed on
 /// hardware.
 pub fn release_under(recorded: f64) -> f64 {
     recorded - (recorded - RELEASE_NEAREST).clamp(0.0, RELEASE_LIFT)
@@ -2350,7 +2346,7 @@ mod tests {
     /// the names a vendor version 6 library does, its trims in tenths of a decibel, and a
     /// threshold midway between each layer value and the next louder one's. Layers of
     /// one level are lifted 1.2 dB per 100 of layer value over the root's loudest, as a
-    /// grand's are, and a release of that level is trimmed 10.5 dB under the loudest.
+    /// grand's are, and a release of that level is trimmed 5.5 dB under the loudest.
     #[test]
     fn a_version_6_library_built_from_rules_states_its_own_scale() {
         let short = tone(6_000, 300.0, 1);
@@ -2474,7 +2470,7 @@ mod tests {
     }
 
     /// A release from a directory of WAVs, 40 dB under its attack, would need a trim of
-    /// 3 + 10.5 − 40 = −26.5 dB, more boost than the 5.8 dB left at +5.0 dB of gain. It
+    /// 3 + 5.5 − 40 = −31.5 dB, more boost than the 5.8 dB left at +5.0 dB of gain. It
     /// plays quieter, at the most boost there is, and the attack keeps its trim.
     #[test]
     fn a_directory_release_too_quiet_for_the_boost_left_plays_quieter_on_its_own() {
@@ -2512,17 +2508,16 @@ mod tests {
         ]
     }
 
-    /// One release far from the others does not move their trim. Four 20 dB under their
-    /// attacks and one 60 dB under share the median's, 3 + 5.5 − 20 = −11.5 dB, at the
-    /// most boost there is, −10.8 dB; nine 18 dB under and one at its attack's level share
-    /// 3 + 5.5 − 18 = −9.5 dB.
+    /// One release far from the others does not move their trim. Four 15 dB under their
+    /// attacks and one 60 dB under share 3 + 5.5 − 15 = −6.5 dB, the median's; nine 18 dB
+    /// under and one at its attack's level share 3 + 5.5 − 18 = −9.5 dB.
     #[test]
     fn an_outlying_release_does_not_move_the_shared_trim() {
-        let quiet: Vec<Recording> = [(60, 20.0), (62, 20.0), (64, 20.0), (65, 20.0), (67, 60.0)]
+        let quiet: Vec<Recording> = [(60, 15.0), (62, 15.0), (64, 15.0), (65, 15.0), (67, 60.0)]
             .into_iter()
             .flat_map(|(root, under)| under_its_attack(root, under))
             .collect();
-        assert_eq!(release_trims(&quiet), [-108; 5], "a near-silent one");
+        assert_eq!(release_trims(&quiet), [-65; 5], "a near-silent one");
         let loud: Vec<Recording> = (60..70)
             .flat_map(|root| under_its_attack(root, if root == 69 { 0.0 } else { 18.0 }))
             .collect();
@@ -2545,34 +2540,33 @@ mod tests {
         assert_eq!(release_trims(&recordings), [-15; 4]);
     }
 
-    /// A library whose only such release is pitched still sets the trim from it: 20 dB
-    /// under its attack, it is trimmed 3 + 5.5 − 20 = −11.5 dB, at the most boost there
-    /// is, −10.8 dB.
+    /// A library whose only such release is pitched still sets the trim from it: 15 dB
+    /// under its attack, it is trimmed 3 + 5.5 − 15 = −6.5 dB.
     #[test]
     fn a_pitched_release_alone_sets_the_shared_trim() {
-        let recordings = under_its_attack(60, 20.0).map(|recording| Recording {
+        let recordings = under_its_attack(60, 15.0).map(|recording| Recording {
             shift: -1,
             ..recording
         });
-        assert_eq!(release_trims(&recordings), [-108]);
+        assert_eq!(release_trims(&recordings), [-65]);
     }
 
     /// Releases in files of their own keep the levels they were recorded at against each
-    /// other: recorded 10 and 30 dB under equal attacks trimmed 3 dB, they share one trim,
-    /// 3 + 5.5 − 20 = −11.5 dB, held at the most boost there is, −10.8 dB, so they play
-    /// 2.2 and 22.2 dB under their attacks.
+    /// other: recorded 10 and 20 dB under equal attacks trimmed 3 dB, they share one trim,
+    /// 3 + 5.5 − 15 = −6.5 dB, so they play 0.5 and 10.5 dB under their attacks, 5.5 dB on
+    /// average.
     #[test]
     fn directory_releases_share_one_trim_over_their_recorded_levels() {
         let recordings = [
             one(60, Bank::Attack, 0, steady(7_962)),
             one(60, Bank::Release, 0, steady(2_518)),
             one(64, Bank::Attack, 0, steady(7_962)),
-            one(64, Bank::Release, 0, steady(252)),
+            one(64, Bank::Release, 0, steady(796)),
         ];
         assert_eq!(
             trims_at(Version::V6, Kind::Harpsichord, 0, &recordings),
-            [30, -108, 30, -108],
-            "3 dB on each attack, 3 + 5.5 − 20 on both releases, held at the most boost"
+            [30, -65, 30, -65],
+            "3 dB on each attack, 3 + 5.5 − 15 on both releases"
         );
     }
 
