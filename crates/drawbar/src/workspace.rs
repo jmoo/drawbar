@@ -4349,7 +4349,7 @@ impl Workspace {
 
     /// Hold `plan`, the plan a document holds of the piano library `id` held whole that its
     /// bytes do not hold yet, made over the body stamped `over`, or let it go with `None`.
-    /// The library's draft keeps it where that body is the one it was saved as.
+    /// The library's draft keeps it where that body is the one its file is known to hold.
     pub fn hold_plan(&mut self, id: u64, plan: Option<(crate::document::piano::Plan, u64)>) {
         let Some((plan, over)) = plan else {
             self.plans.remove(&id);
@@ -4497,13 +4497,14 @@ impl Workspace {
     }
 
     /// The plan held of a piano library held whole, and its stamp, where the library
-    /// holds it apart from its bytes and it is over the body the library was saved as.
+    /// holds it apart from its bytes and it is over the body its file is known to hold;
+    /// see [`Workspace::filed`].
     fn kept_plan(&self, id: u64) -> Option<(&Edit, u64)> {
         let planned = self.plans.get(&id)?;
-        let entity = self
-            .get(id)
+        self.get(id)
             .filter(|entity| entity.pending && entity.holds_body())?;
-        (planned.over == entity.saved.stamp).then_some((&planned.edit, planned.stamp))
+        let filed = self.filed(id)?.stamp;
+        (planned.over == filed).then_some((&planned.edit, planned.stamp))
     }
 
     /// The stamp of what a working copy keeps of an asset, which moves whenever it does:

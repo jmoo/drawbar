@@ -14075,3 +14075,31 @@ fn a_plan_over_a_piano_held_whole_comes_back_after_a_quit() {
     let plan = crate::rewrite::Edit::Piano(plan);
     assert_eq!(workspace.edit(id), Some(&plan), "the plan came back");
 }
+
+/// A plan over a piano library whose last save only memory holds is kept in the body that
+/// save made: the file holds an older one.
+#[test]
+fn a_plan_over_a_piano_saved_only_in_memory_keeps_the_saved_body() {
+    let (root, _) = newer_drawbar_wrote();
+    let filed = crate::testing::piano(1);
+    fs::write(root.at("Grand.npno"), &filed).unwrap();
+    let mut session = Session::open(&root);
+    assert!(session.store.read_only().is_some());
+    let grand = session.named("Grand.npno");
+    let saved = crate::testing::piano(2);
+    let Bench { workspace, log, .. } = &mut session.bench;
+    workspace.replace_bytes(grand, saved.clone(), Cause::User, log);
+    workspace.mark_saved(grand);
+    session.autosave();
+    let workspace = &mut session.bench.workspace;
+    let over = workspace.get(grand).unwrap().stamp;
+    let plan = crate::document::piano::Plan::trimmed("Trimmed", 60, 0);
+    workspace.hold_plan(grand, Some((plan, over)));
+    workspace.mark_pending(grand, true);
+    session.autosave();
+    session.close();
+
+    let again = Session::open(&root);
+    let grand = again.named("Grand.npno");
+    assert!(again.bytes(grand) == saved, "the saved body is kept");
+}
