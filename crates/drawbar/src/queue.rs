@@ -15,6 +15,7 @@ use crate::app::{bad, good, ui as ui_text, warn};
 use crate::bring::{Change, Row, Rows, Sheet, Way, DIFFERS};
 use crate::browser::{cell_ink, Act, Carried, Held, Item, Kind};
 use crate::device::{fit, Device, DeviceState, Fit};
+use crate::document::panel::{PIANO_ID, SAMPLE_ID};
 use crate::drawbar_widget;
 use crate::fields::fields_of;
 use crate::icon::{painted, sized, Glyph};
@@ -85,13 +86,16 @@ pub struct FieldDiff {
 impl FieldDiff {
     /// The field's label, then what this computer holds and what the keyboard holds, in words:
     /// a piano or sample by the name it goes by here or on the keyboard, and an id of 0 as
-    /// the dials.
+    /// the dials on an Electro 5 and as none on any other model.
     pub fn said(&self, workspace: &Workspace, device: &DeviceState) -> [String; 3] {
         let Some(class) = self.refers else {
             return [label(&self.path), self.here.clone(), self.there.clone()];
         };
         let named = |value: &String| match crate::document::library_id(value) {
-            Some(0) => "by the dials".to_string(),
+            Some(0) if [PIANO_ID, SAMPLE_ID].contains(&self.path.as_str()) => {
+                "by the dials".to_string()
+            }
+            Some(0) => "none".to_string(),
             Some(id) => plays::name_of((class, id), workspace, device).unwrap_or(value.clone()),
             None => value.clone(),
         };
@@ -2676,6 +2680,27 @@ mod tests {
             sample.map(|[_, here, _]| here.as_str()),
             Some(unnamed.as_str()),
             "an id nothing names stays as it is"
+        );
+    }
+
+    /// A Stage 3 stores a reference to nothing as 0x7FFF_FFFF.
+    #[test]
+    fn a_stage_3_reference_to_nothing_reads_as_none_in_a_diff() {
+        let Bench {
+            workspace, device, ..
+        } = Bench::new();
+        let bytes = Fresh::Stage3Synth.bytes().unwrap();
+        let playing = |stored: &str| {
+            let sets = [("synth_sample_id".into(), stored.into())];
+            crate::fields::apply(&bytes, &sets).unwrap().1
+        };
+        let Diff::Fields(fields) = compare(&playing("0x598a9e11"), &playing("0x7fffffff")) else {
+            panic!("two presets differ by field");
+        };
+        assert_eq!(fields.len(), 1);
+        assert_eq!(
+            fields[0].said(&workspace, &device.state),
+            ["Sample", "0xd98a9e12", "none"]
         );
     }
 

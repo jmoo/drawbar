@@ -28,7 +28,7 @@ mod header;
 pub(crate) use header::PASSES;
 mod hit;
 pub mod keys;
-mod panel;
+pub(crate) mod panel;
 pub(crate) mod piano;
 mod project;
 pub(crate) mod sample;
