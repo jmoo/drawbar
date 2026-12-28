@@ -491,10 +491,11 @@ mod tests {
         let y = noise.stroke_mono(&x, 0, x.len(), f0);
         let level = |v: &[f64], hz: f64, from: f64, to: f64| {
             let (mut re, mut im) = (0.0, 0.0);
-            for i in detect::samples(from, rate)..detect::samples(to, rate) {
+            let span = detect::samples(from, rate)..detect::samples(to, rate);
+            for (i, s) in v[span].iter().enumerate() {
                 let angle = 2.0 * PI * hz * i as f64 / f64::from(rate);
-                re += v[i] * angle.cos();
-                im += v[i] * angle.sin();
+                re += s * angle.cos();
+                im += s * angle.sin();
             }
             (re * re + im * im).sqrt()
         };
