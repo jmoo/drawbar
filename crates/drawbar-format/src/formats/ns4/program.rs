@@ -9,7 +9,7 @@ use super::piano_layers::PianoLayer;
 use super::synth_performance::SynthPerformance;
 use super::synth_voice::SynthVoice;
 use crate::cbin::Cbin;
-use crate::components::{Level, MorphTarget, Pan, RotorSpeed, Selector};
+use crate::components::{Level, MorphTarget, Pan, RotorSpeed, Selector, SplitNote4};
 use crate::error::Error;
 use crate::types::RangedU8;
 use std::io::{Read, Seek};
@@ -45,11 +45,11 @@ pub struct Program {
     #[bits(43..=43)]
     pub kb_zones_3_4_split_point_enabled: bool,
     #[bits(44..=47)]
-    pub kb_zones_1_2_split_point: Selector<4>,
+    pub kb_zones_1_2_split_point: SplitNote4,
     #[bits(48..=51)]
-    pub kb_zones_2_3_split_point: Selector<4>,
+    pub kb_zones_2_3_split_point: SplitNote4,
     #[bits(52..=55)]
-    pub kb_zones_3_4_split_point: Selector<4>,
+    pub kb_zones_3_4_split_point: SplitNote4,
     #[bits(56..=57)]
     pub kb_zones_1_2_split_point_xfade: Selector<2>,
     #[bits(58..=59)]
