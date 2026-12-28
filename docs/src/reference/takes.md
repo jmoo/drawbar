@@ -130,10 +130,13 @@ A layer value is 0 for the hardest strike and grows for softer ones, the opposit
 way to MIDI velocity. A name such as `v20` gives the value itself. In format 6,
 layers named `l00`, `l01`, … are spread evenly from 0 to a softest value of 20 for
 each layer below the loudest, kept between 50 and 100: two layers are 0 and 50,
-three are 0, 25 and 50, and four are 0, 20, 40 and 60. The layers `prep` sorts a
-take's hits into are 0 and 40 for two, 0, 20 and 70 for three, 0, 22, 50 and 85 for
-four, 0, 12, 30, 55 and 85 for five, and evenly 0 to 100 for more. Format 5 uses a
-fifth of each value.
+three are 0, 25 and 50, and four are 0, 20, 40 and 60. In format 5 they take a fifth
+of these values.
+
+The layers `prep` sorts hits into by level are 0 and 40 for two, 0, 20 and 70 for
+three, 0, 22, 50 and 85 for four, 0, 12, 30, 55 and 85 for five, and evenly 0 to 100
+for more. It writes them as `v` names, for format 6. A format 5 build takes a `v` name
+as given too, and refuses a value over 40.
 
 A format 6 library trims in tenths of a decibel and can also boost a stroke, by up
 to about 10.8 dB together with the instrument gain. A format 5 library trims in
@@ -151,10 +154,12 @@ the resampled audio.
 
 ### Which layer a key plays
 
-Each layer starts halfway between its value and the next louder layer's, rounded
-up, and a key plays the softest layer its velocity reaches. On an Electro 5, each
-row below gives, for one KBD Touch setting, the highest velocity that reaches each
-point of the layer scale. Confirmed on hardware; other instruments may differ.
+A velocity reaches a point on format 6's layer scale, where a format 5 value counts
+five times. In a library drawbar builds, each layer starts halfway between its value
+and the next louder layer's, rounded up, and a key plays the softest layer its
+velocity reaches. Each row below gives, for one KBD Touch setting, the highest
+velocity that reaches each point. [What is supported](../getting-started/support.md#piano-libraries) says
+which instrument the velocities are for.
 
 | KBD Touch / scale | 0 | 10 | 20 | 30 | 40 | 50 | 60 | 70 | 80 | 90 | 100 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -166,4 +171,4 @@ point of the layer scale. Confirmed on hardware; other instruments may differ.
 No velocity reaches past 200. Three layers at 0, 25 and 50 start at 13 and 38, so
 at KBD Touch 0 the loudest plays velocities 107 to 127, the middle 95 to 106, and
 the softest 1 to 94. The scale is not linear in velocity: the softest layer plays
-most of the keyboard's range.
+most of the velocity range.
