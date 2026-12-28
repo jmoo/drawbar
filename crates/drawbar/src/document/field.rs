@@ -1008,9 +1008,12 @@ fn named_caption(ui: &mut egui::Ui, path: &str, edited: bool, note: &str) {
                     .font(egui::FontId::proportional(LABEL))
                     .color(quiet),
             ));
-            if edited {
-                app::dot(ui, app::warn(ui.visuals()), DOT);
-            }
+            // The dot keeps its place while it is not lit, so an edit moves no cell.
+            let ink = match edited {
+                true => app::warn(ui.visuals()),
+                false => egui::Color32::TRANSPARENT,
+            };
+            app::dot(ui, ink, DOT);
         })
         .response;
     let hint = match note {
@@ -2391,6 +2394,37 @@ mod tests {
             dots("organ_a_volume", None),
             1,
             "with no lens, the parameter's"
+        );
+    }
+
+    #[test]
+    fn a_caption_holds_its_edited_dot_and_is_as_wide_without_it() {
+        let drawn = |edited: bool| -> (egui::Rect, Vec<egui::Rect>) {
+            let ctx = testing::context();
+            let mut caption = egui::Rect::NOTHING;
+            let output = testing::run(&ctx, headless(Vec::new()), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let drawn = ui.scope(|ui| named_caption(ui, "organ_a_volume", edited, ""));
+                    caption = drawn.response.rect;
+                });
+            });
+            let ink = crate::app::warn(&ctx.style().visuals);
+            let lit = testing::shapes(&output)
+                .into_iter()
+                .filter_map(|(shape, _)| match shape {
+                    egui::Shape::Circle(dot) if dot.fill == ink => Some(dot.visual_bounding_rect()),
+                    _ => None,
+                })
+                .collect();
+            (caption, lit)
+        };
+        let (edited, lit) = drawn(true);
+        let (unchanged, unlit) = drawn(false);
+        assert_eq!(edited.width(), unchanged.width());
+        assert_eq!(unlit, []);
+        assert!(
+            matches!(lit.as_slice(), [dot] if edited.contains_rect(*dot)),
+            "{lit:?} in {edited:?}"
         );
     }
 

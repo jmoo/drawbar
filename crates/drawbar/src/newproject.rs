@@ -13,7 +13,7 @@ use drawbar_format::formats::npno::encode::{
     build, parse_stroke_name, resample, sustain, Clash, Kind, LayerTag, Options, Recording, Rules,
     Stem,
 };
-use drawbar_format::formats::npno::{Bank, Version};
+use drawbar_format::formats::npno::{fitted_name, Bank, Version};
 use drawbar_format::formats::nsmp::codec::{Layout, SOURCE_RATE};
 use drawbar_format::formats::nsmp::zone::derive_top_notes;
 use drawbar_format::formats::nsmp::{encode, MAX_NAME_LEN};
@@ -86,6 +86,15 @@ impl Making {
             Making::Project => drawbar_format::formats::nsmpproj::FORMAT,
             Making::Instrument => Layout::V2.extension(),
             Making::Piano => drawbar_format::formats::npno::FORMAT,
+        }
+    }
+
+    /// Cut `name` to what the name field of what it makes holds.
+    fn fit(self, name: &mut String) {
+        match self {
+            Making::Project => {}
+            Making::Instrument => fits(name, MAX_NAME_LEN),
+            Making::Piano => *name = fitted_name(name),
         }
     }
 
@@ -425,8 +434,8 @@ fn stroke_defaults(path: &str) -> (u8, Bank, LayerTag) {
     ))
 }
 
-/// The starting name for a draft of these files: the first file's stem, truncated to fit
-/// an instrument's name field.
+/// The starting name for a draft of these files: the first file's stem, cut to fit the
+/// name field of what it makes.
 fn draft_name(making: Making, paths: &[String]) -> String {
     let first = paths.first().map(String::as_str).unwrap_or_default();
     let stem = first.rsplit_once('.').map_or(first, |(stem, _)| stem);
@@ -435,16 +444,12 @@ fn draft_name(making: Making, paths: &[String]) -> String {
         true => stem.rsplitn(4, '-').nth(3).unwrap_or_default(),
         false => stem,
     };
-    let stem = match stem.trim() {
-        "" => "Untitled",
-        stem => stem,
-    };
     let mut name = stem.to_string();
-    match making {
-        Making::Project | Making::Piano => {}
-        Making::Instrument => fits(&mut name, MAX_NAME_LEN),
+    making.fit(&mut name);
+    match name.trim() {
+        "" => "Untitled".to_string(),
+        name => name.to_string(),
     }
-    name
 }
 
 impl Draft {
@@ -531,13 +536,6 @@ impl Draft {
                         .to_string(),
                 ),
             };
-        }
-        if self.making == Making::Instrument && self.name.len() > MAX_NAME_LEN {
-            return Some(format!(
-                "the name is {} bytes, but an instrument's name field holds \
-                 {MAX_NAME_LEN}",
-                self.name.len()
-            ));
         }
         if self.takes.len() > MOST_ZONES {
             return Some(format!(
@@ -1174,7 +1172,24 @@ pub fn dialog(
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.label("Name");
-            ui.add(egui::TextEdit::singleline(&mut draft.name).desired_width(240.0));
+            let mut shown = egui::TextEdit::singleline(&mut draft.name)
+                .desired_width(240.0)
+                .show(ui);
+            let typed = draft.name.clone();
+            making.fit(&mut draft.name);
+            // A piano drops a refused character mid-name, so the cursor keeps only the
+            // letters before it that the fit kept.
+            if let Some(range) = shown.cursor_range.filter(|_| draft.name != typed) {
+                let kept = |at: egui::text::CCursor| {
+                    let mut before: String = typed.chars().take(at.index).collect();
+                    making.fit(&mut before);
+                    egui::text::CCursor::new(before.chars().count())
+                };
+                let range =
+                    egui::text::CCursorRange::two(kept(range.secondary), kept(range.primary));
+                shown.state.cursor.set_char_range(Some(range));
+                shown.state.store(ui.ctx(), shown.response.id);
+            }
             if making == Making::Piano {
                 ui.add_space(12.0);
                 ui.label(crate::document::audition::CATEGORY);
@@ -1596,20 +1611,122 @@ mod tests {
         assert_eq!(draft_name(Making::Instrument, &long).len(), MAX_NAME_LEN);
         assert!(draft_name(Making::Project, &long).len() > MAX_NAME_LEN);
 
-        let mut draft = Draft::plan(
+        let accented = [format!("{}.wav", "é".repeat(MAX_NAME_LEN))];
+        let cut = draft_name(Making::Instrument, &accented);
+        assert_eq!(
+            cut,
+            "é".repeat(MAX_NAME_LEN / 2),
+            "a whole letter at the end"
+        );
+        let spaced = [format!("{} tail.wav", "x".repeat(MAX_NAME_LEN - 1))];
+        let cut = draft_name(Making::Instrument, &spaced);
+        assert_eq!(cut, "x".repeat(MAX_NAME_LEN - 1), "a cut ending on a space");
+    }
+
+    /// The name the New dialog's Name box holds after each frame of `frames` reaches it,
+    /// with its cursor at the end of the name a WAV called `file` starts it on.
+    fn name_box_after(making: Making, file: &str, frames: Vec<Vec<egui::Event>>) -> String {
+        let ctx = crate::testing::context();
+        let mut workspace = Workspace::new(ctx.clone());
+        let (mut folders, mut log) = (Folders::default(), Log::default());
+        let bytes = wav(SOURCE_RATE, encode::MIN_FRAMES);
+        workspace.draft_from(making, vec![(file.to_string(), bytes)]);
+        let shown = workspace.draft_mut().unwrap().name.clone();
+        let mut frame = |events| {
+            let input = crate::testing::screen(egui::vec2(1280.0, 720.0), events);
+            crate::testing::run(&ctx, input, |ctx| {
+                dialog(ctx, &mut workspace, &mut folders, &mut log);
+            })
+        };
+        frame(Vec::new());
+        let said = crate::testing::painted(&frame(Vec::new()));
+        frame(crate::testing::click(
+            crate::testing::where_(&said, &shown).center(),
+        ));
+        frame(vec![crate::testing::key(egui::Key::End)]);
+        frames.into_iter().for_each(|events| {
+            frame(events);
+        });
+        workspace.draft_mut().unwrap().name.clone()
+    }
+
+    #[test]
+    fn a_typed_or_pasted_instrument_name_stops_at_what_its_field_holds() {
+        let long = "x".repeat(MAX_NAME_LEN);
+        let typed = name_box_after(
             Making::Instrument,
-            vec![(
-                "Marimba.wav".into(),
-                wav(
-                    SOURCE_RATE,
-                    drawbar_format::formats::nsmp::encode::MIN_FRAMES,
-                ),
-            )],
-        )
-        .unwrap();
-        draft.name = "x".repeat(MAX_NAME_LEN + 1);
-        let why = draft.refusal().expect("a name the field cannot hold");
-        assert!(why.contains(&MAX_NAME_LEN.to_string()), "{why}");
+            "Marimba.wav",
+            vec![vec![egui::Event::Text(long.clone())]],
+        );
+        assert_eq!(typed, format!("Marimba{}", "x".repeat(MAX_NAME_LEN - 7)));
+        let pasted = name_box_after(
+            Making::Instrument,
+            "Marimba.wav",
+            vec![vec![egui::Event::Paste(long.clone())]],
+        );
+        assert_eq!(pasted, typed);
+
+        let accented = name_box_after(
+            Making::Instrument,
+            "Marimba.wav",
+            vec![vec![egui::Event::Text("é".repeat(MAX_NAME_LEN))]],
+        );
+        assert_eq!(
+            accented,
+            format!("Marimba{}", "é".repeat((MAX_NAME_LEN - 7) / 2)),
+            "a multi-byte name is cut on a whole letter"
+        );
+
+        let project = name_box_after(
+            Making::Project,
+            "Marimba.wav",
+            vec![vec![egui::Event::Text(long.clone())]],
+        );
+        assert_eq!(
+            project,
+            format!("Marimba{long}"),
+            "a project's name has no field"
+        );
+    }
+
+    #[test]
+    fn a_refused_character_typed_inside_a_piano_name_leaves_the_cursor_where_it_was() {
+        let left = vec![crate::testing::key(egui::Key::ArrowLeft); 3];
+        let text = |typed: &str| vec![egui::Event::Text(typed.into())];
+        let typed = name_box_after(
+            Making::Piano,
+            "Grand.wav",
+            vec![left.clone(), text("ü"), text("x")],
+        );
+        assert_eq!(typed, "Grxand");
+        let paste = vec![egui::Event::Paste("#2".into())];
+        let pasted = name_box_after(Making::Piano, "Grand.wav", vec![left, paste, text("x")]);
+        assert_eq!(pasted, "Gr2xand");
+    }
+
+    #[test]
+    fn a_piano_library_s_name_keeps_to_what_its_field_holds() {
+        use drawbar_format::formats::npno::check_name;
+        let long = "Upright felt close mics, octave #2 down";
+        let opened = draft_name(Making::Piano, &[format!("{long}.wav")]);
+        assert_eq!(opened, "Upright felt close mics, octav");
+        assert_eq!(check_name(&opened), Ok(()));
+        let opens = |file: &str| draft_name(Making::Piano, &[file.to_string()]);
+        assert_eq!(opens("ü#.wav"), "Untitled");
+        assert_eq!(opens("ü ü.wav"), "Untitled");
+        assert_eq!(opens("Ü Grand.wav"), "Grand");
+        assert_eq!(opens("Flügel Ü.wav"), "Flgel");
+
+        let typed = name_box_after(
+            Making::Piano,
+            "Grand.wav",
+            vec![vec![egui::Event::Text(format!("Flügel #2 {long}"))]],
+        );
+        assert_eq!(
+            typed, "GrandFlgel 2 Upright felt clos",
+            "ü and # are dropped"
+        );
+        assert_eq!(check_name(&typed), Ok(()));
     }
 
     /// The project lands in a folder of its own, beside a copy of each WAV under a leaf

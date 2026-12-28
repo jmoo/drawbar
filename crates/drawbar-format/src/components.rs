@@ -1351,7 +1351,9 @@ sparse_enum!(
     /// zone slots hold only values inside this table, with `oooo` dominating, so all
     /// three sections share it. Inferred from specimens; not confirmed on hardware.
     ///
-    /// Unexplained: Stage 4 specimens reach stored value 10. It decodes as `Unknown(10)`
+    /// ⚠️ On a Stage 4 the table is not settled. A Stage 4 also stores 10, which its panel
+    /// shows as the last zone alone, the picture this table gives 3. Which of the two a
+    /// Stage 4 means by 3 is not known, so 10 stays unnamed: it decodes as `Unknown(10)`
     /// and is preserved.
     KbZone4, 4, {
         0 => V0, "o---";
@@ -1398,6 +1400,24 @@ sparse_enum!(
         7 => C6, "C6";
         8 => F6, "F6";
         9 => C7, "C7";
+    }
+);
+
+sparse_enum!(
+    /// A Stage 4 split point, the note the upper zone starts on.
+    ///
+    /// Values 1..=8 are as a Stage 4's panel shows them. The Stage 4 also stores 0 and
+    /// 9, which have not been read off a panel and decode as `Unknown`. ⚠️ This is not
+    /// [`SplitNote`]: the same note is stored one higher here.
+    SplitNote4, 4, {
+        1 => F2, "F2";
+        2 => C3, "C3";
+        3 => F3, "F3";
+        4 => C4, "C4";
+        5 => F4, "F4";
+        6 => C5, "C5";
+        7 => F5, "F5";
+        8 => C6, "C6";
     }
 );
 

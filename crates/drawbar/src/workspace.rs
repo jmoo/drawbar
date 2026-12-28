@@ -3792,6 +3792,12 @@ impl Workspace {
         }
     }
 
+    /// How many times [`Workspace::poll`] has run.
+    #[cfg(test)]
+    pub(crate) fn polls(&self) -> u64 {
+        self.frame
+    }
+
     /// Drain whatever the pickers finished with, fold in the checks, reads and decodes
     /// that have answered and start the next, and return the files picked to open, by
     /// name. Call once per frame.
@@ -5158,7 +5164,10 @@ pub(crate) fn as_type_0(bytes: &[u8]) -> Vec<u8> {
 /// queue, never to a thread, or the picker never resolves.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn spawn<F: std::future::Future<Output = ()> + Send + 'static>(future: F) {
-    std::thread::spawn(move || drawbar_usb::block_on(future));
+    std::thread::Builder::new()
+        .name("task".to_string())
+        .spawn(move || drawbar_usb::block_on(future))
+        .expect("failed to spawn thread");
 }
 
 #[cfg(target_arch = "wasm32")]

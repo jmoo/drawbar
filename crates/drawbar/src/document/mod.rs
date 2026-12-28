@@ -25,6 +25,7 @@ pub mod capability;
 pub mod controls;
 mod field;
 mod header;
+pub(crate) use header::PASSES;
 mod hit;
 pub mod keys;
 mod panel;
@@ -2651,6 +2652,80 @@ mod tests {
         open.set(&[("center_panel.split", "true")]);
         let said = open.twice();
         assert!(said.iter().any(|word| word == "2 pending"), "{said:?}");
+    }
+
+    /// Where the page under the header starts: the top of the first field's caption.
+    fn page_top(said: &[Word]) -> f32 {
+        testing::where_(said, "LOWER PLAYS").top()
+    }
+
+    /// A program in a folder whose long path leaves the header's left group little room,
+    /// with one field pending, drawn until its header has settled, and then a second
+    /// field changed and not yet drawn.
+    fn before_a_count_change(width: f32) -> (Open, f32) {
+        let mut open = Open::file(
+            "/Users/x/Music/Keyboards/Electro 5/Sunday Service/Africa-Split.ne5p",
+            Fresh::Program.bytes().unwrap(),
+        );
+        open.width = width;
+        open.set(&[("center_panel.gain", "96")]);
+        open.painted(Vec::new());
+        let top = page_top(&open.painted(Vec::new()));
+        open.set(&[("center_panel.split", "true")]);
+        (open, top)
+    }
+
+    /// A header whose words change starts again from its widest stage, and steps down
+    /// until its left group fits.
+    #[test]
+    fn a_header_settles_in_the_frame_its_pending_count_changes() {
+        let mut restaged = 0;
+        for width in (760..=1300).step_by(10) {
+            let (mut open, _) = before_a_count_change(width as f32);
+            let (output, _) = open.run(Vec::new());
+            restaged += usize::from(output.platform_output.num_completed_passes > 1);
+            assert!(
+                !output.platform_output.requested_discard(),
+                "at {width} wide the frame was shown while its header still asked for another"
+            );
+            let shown = page_top(&testing::painted(&output));
+            let next = page_top(&open.painted(Vec::new()));
+            assert_eq!(shown, next, "at {width} wide the page moved a frame later");
+        }
+        assert!(restaged > 0, "no width made the header draw twice");
+    }
+
+    /// A pass that is thrown away still reads the pointer, so it lays the page out where
+    /// the last frame did. A frame that runs out of passes shows that, and asks for the
+    /// next frame at once.
+    #[test]
+    fn a_header_still_settling_leaves_the_page_where_it_was() {
+        let mut unsettled = 0;
+        for width in (760..=1300).step_by(10) {
+            let (mut open, before) = before_a_count_change(width as f32);
+            open.ctx.options_mut(|options| {
+                options.max_passes = std::num::NonZeroUsize::new(2).unwrap();
+            });
+            let (output, _) = open.run(Vec::new());
+            let shown = page_top(&testing::painted(&output));
+            assert_eq!(shown, before, "at {width} wide the page moved");
+            if output.platform_output.requested_discard() {
+                unsettled += 1;
+                // egui hands a pass's repaint causes over when the next pass starts.
+                open.ctx
+                    .options_mut(|options| options.max_passes = 1.try_into().unwrap());
+                open.run(Vec::new());
+                let asked = open.ctx.repaint_causes();
+                assert!(
+                    asked.iter().any(|cause| cause.file.ends_with("header.rs")),
+                    "at {width} wide: {asked:?}"
+                );
+            }
+        }
+        assert!(
+            unsettled > 0,
+            "no width left the header unsettled after two passes"
+        );
     }
 
     /// A group is not in use when the file's state leaves its controls without effect.

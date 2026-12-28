@@ -41,7 +41,13 @@ profile=${DRAWBAR_NOTARY_PROFILE:-}
 tmp="$(mktemp -d)"
 mounted=""
 cleanup() {
-  [[ -z $mounted ]] || /usr/bin/hdiutil detach -quiet "$mounted" || /usr/bin/hdiutil detach -force -quiet "$mounted"
+  # ⚠️ Under errexit a command that fails here replaces the script's exit status.
+  set +e
+  if [[ -n $mounted ]] && ! /usr/bin/hdiutil detach -quiet "$mounted" &&
+    ! /usr/bin/hdiutil detach -force "$mounted"; then
+    echo "$mounted is still mounted, so $tmp is left in place" >&2
+    return
+  fi
   rm -rf "$tmp"
 }
 trap cleanup EXIT

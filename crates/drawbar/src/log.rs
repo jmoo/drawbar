@@ -401,6 +401,11 @@ impl Log {
         self.entries.len()
     }
 
+    /// How many entries this session has logged, cleared and dropped ones included.
+    pub fn logged(&self) -> u64 {
+        self.next
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
