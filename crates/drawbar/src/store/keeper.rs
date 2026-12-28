@@ -635,21 +635,8 @@ impl<F: Fs> Keeper<F> {
                 }
             }
         }
-        let before = self.shown.take();
-        // The view before names no path for an entity it did not have, and the scan does.
-        let known = |entity| {
-            let before = before.as_ref().and_then(|seen| seen.view().entity(entity));
-            before.is_some_and(|entity| entity.file().is_some())
-        };
-        let found = refreshed.scan.moved.iter();
-        let found = found.filter(|moved| !known(moved.entity));
-        let found = found.filter_map(|moved| {
-            let from = LibPath::parse(moved.from.as_str())?;
-            Some((from, LibPath::parse(moved.to.as_str())?))
-        });
-        let found: Vec<_> = found.collect();
-        let (seen, change, mut moves) = shown::Seen::next(library.view(), before);
-        moves.extend(found);
+        let (seen, change, moves) =
+            shown::Seen::next(library.view(), self.shown.take(), &refreshed.scan.moved);
         let pairs: Vec<Joined> = seen.joins().pairs().collect();
         // Not while this session's own change waits: committing would finish it unheard.
         let joining = writable
@@ -673,7 +660,7 @@ impl<F: Fs> Keeper<F> {
         let (seen, change) = match view.changed_since(seen.view()).entities.is_empty() {
             true => (seen, change),
             false => {
-                let (seen, change, _) = shown::Seen::next(view.clone(), None);
+                let (seen, change, _) = shown::Seen::next(view.clone(), None, &[]);
                 (seen, change)
             }
         };
@@ -2633,7 +2620,7 @@ fn committed_view<F: Fs>(
     shown: &mut Option<shown::Seen>,
     changes: Vec<toshokan::report::Change>,
 ) -> Viewed {
-    let (seen, change, moves) = shown::Seen::next(library.view(), shown.take());
+    let (seen, change, moves) = shown::Seen::next(library.view(), shown.take(), &[]);
     *shown = Some(seen);
     Viewed {
         shown: change,

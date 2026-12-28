@@ -4298,6 +4298,27 @@ fn a_tagged_resting_file_reads_where_another_drawbar_renamed_it() {
     session.rests_at(id, "Theirs.nsmp", &bytes);
 }
 
+/// The look at where the rename put the file fails once, as on a share that drops out, so
+/// the library does not know what is there until it scans again.
+#[test]
+fn a_tagged_resting_file_is_followed_where_the_look_after_its_rename_failed() {
+    use toshokan::{Io, Root};
+
+    let (root, other) = (Temp::new(), Temp::new());
+    let (mut session, id, bytes) = resting_sample(&root);
+    session.tag(&[id], "Sunday");
+    let mut theirs = Session::elsewhere(&root, &other);
+    let same = theirs.only();
+    theirs.rename_file(same, "Theirs.nsmp");
+    theirs.close();
+    session.store.fault(Fault::Refuse(
+        |io| matches!(io, Io::Stat { root: Root::Folder, path } if path.as_str() == "Theirs.nsmp"),
+    ));
+    session.refresh();
+    session.refocus();
+    session.rests_at(id, "Theirs.nsmp", &bytes);
+}
+
 /// A scan names each move from where the library last wrote the file down, not from where
 /// the scan before found it.
 #[test]
@@ -4328,6 +4349,82 @@ fn a_resting_file_another_drawbar_tagged_is_followed_where_it_was_moved_since() 
     session.refocus();
     let read = queued.unwrap().read(0..bytes.len() as u64);
     assert!(read.expect("it reads where it went") == bytes);
+}
+
+/// Two drawbars each tag a file at one path, neither seeing the other's tag, and the
+/// first one's file is found elsewhere. A third that has the second file resting there
+/// reads it there still, or where it was moved at the same time, whether it knew the
+/// first tag before, whose file is then either missing or taken for changed, or reads
+/// both at once.
+#[test]
+fn a_resting_file_is_not_followed_to_another_file_tagged_at_its_path() {
+    let cases = [(false, false), (true, false), (true, true)];
+    let cases = cases.map(|(knows, apart)| ["A", "D"].map(|to| (knows, apart, to)));
+    for (knows, apart, to) in cases.into_iter().flatten() {
+        let (root, away) = (Temp::new(), Temp::new());
+        let locals = [Temp::new(), Temp::new(), Temp::new()];
+        let (first, second) = (crate::testing::piano(1), crate::testing::piano(2));
+        fs::write(root.at("A.npno"), &first).unwrap();
+        let mut one = Session::elsewhere(&root, &locals[0]);
+        let a = one.only();
+        one.tag(&[a], "One");
+        one.close();
+        fs::rename(root.at("A.npno"), away.at("A.npno")).unwrap();
+        fs::write(root.at("A.npno"), &second).unwrap();
+        let read = |here: &mut Session| {
+            here.ask_all();
+            let id = here.named("A.npno");
+            let file = here.bench.workspace.get(id).unwrap().rests().cloned();
+            file.expect("it rests in its file")
+        };
+        let mut here = None;
+        if knows && !apart {
+            let mut session = Session::elsewhere(&root, &locals[2]);
+            here = Some((read(&mut session), session));
+        }
+        unseen(&root, || {
+            if !knows {
+                let mut session = Session::elsewhere(&root, &locals[2]);
+                here = Some((read(&mut session), session));
+            }
+            let mut two = Session::elsewhere(&root, &locals[1]);
+            let a = two.named("A.npno");
+            two.tag(&[a], "Two");
+            two.close();
+        });
+        if apart {
+            let mut session = Session::elsewhere(&root, &locals[2]);
+            here = Some((read(&mut session), session));
+        }
+        let (file, mut here) = here.unwrap();
+        let to = format!("{to}.npno");
+        fs::rename(root.at("A.npno"), root.at(&to)).unwrap();
+        fs::rename(away.at("A.npno"), root.at("C.npno")).unwrap();
+        here.refocus();
+        let what = format!("knows {knows}, apart {apart}, to {to}");
+        let read = file.read(0..second.len() as u64);
+        assert!(read.expect(&what) == second, "{what}");
+        here.ask_all();
+        let id = here.named(&to);
+        here.rests_at(id, &to, &second);
+        let id = here.named("C.npno");
+        here.rests_at(id, "C.npno", &first);
+    }
+}
+
+/// A file synced in two steps is gone in one scan and found in the next.
+#[test]
+fn a_tagged_resting_file_seen_missing_reads_where_it_is_found() {
+    let (root, away) = (Temp::new(), Temp::new());
+    let (mut session, id, bytes) = resting_sample(&root);
+    session.tag(&[id], "Sunday");
+    let queued = session.bench.workspace.get(id).unwrap().rests().cloned();
+    fs::rename(root.at("Zoned.nsmp"), away.at("Zoned.nsmp")).unwrap();
+    session.refocus();
+    fs::rename(away.at("Zoned.nsmp"), root.at("Moved.nsmp")).unwrap();
+    session.refocus();
+    let read = queued.unwrap().read(0..bytes.len() as u64);
+    assert!(read.expect("it reads where it was found") == bytes);
 }
 
 /// Two resting piano libraries, tagged, whose checks have not both answered: one check

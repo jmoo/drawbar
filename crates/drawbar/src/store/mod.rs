@@ -1089,9 +1089,8 @@ pub struct Viewed {
     pub dirs: Option<Vec<LibPath>>,
     /// What changed since the view before, and who changed it.
     pub changes: Vec<toshokan::report::Change>,
-    /// The file of each entity that is at another path than in the view before, from and
-    /// to, whatever moved it: this drawbar, another, or a scan that found it moved. Of an
-    /// entity the view before did not have, only a move the scan found.
+    /// Each file an entity shows at another path than the view before listed it at, from
+    /// and to, whatever moved it: this drawbar, another, or something outside.
     pub moves: Vec<(LibPath, LibPath)>,
     /// What this session's undo, redo or settling of an unfinished change did, which
     /// the workspace follows without a word: each tree it moved, then each file no

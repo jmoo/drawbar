@@ -6,8 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use toshokan::report::Joined;
-use toshokan::{Changed, EntityId, FileState, RelPath, View};
+use toshokan::report::{Joined, Moved};
+use toshokan::{Changed, EntityId, FileRef, FileState, RelPath, View};
 
 use super::keys::{self, Came, AGREED, BUILT_FROM, LINKS, ORIGIN, TAGS, TAG_NAMES, TAKEN_IN};
 use super::{Key, LibPath, Stat};
@@ -320,12 +320,15 @@ impl Seen {
     }
 
     /// `view` as the app is shown it next, after `before`, and what that changes: all of
-    /// it where there was none or the joins waited for differ. With them, the file of each
-    /// entity it finds at another path, from and to, and none where there was no `before`.
-    /// What was read of
-    /// `before`'s entities is read again only for the entities that changed, and for
-    /// the piano libraries that name one.
-    pub fn next(view: View, before: Option<Seen>) -> (Seen, Change, Vec<(LibPath, LibPath)>) {
+    /// it where there was none or the joins waited for differ. With them, where each file
+    /// went that an entity shows moved, from and to, given what a scan `found` moved. What
+    /// was read of `before`'s entities is read again only for the entities that changed,
+    /// and for the piano libraries that name one.
+    pub fn next(
+        view: View,
+        before: Option<Seen>,
+        found: &[Moved],
+    ) -> (Seen, Change, Vec<(LibPath, LibPath)>) {
         let Some(Seen {
             view: was,
             joins,
@@ -334,10 +337,13 @@ impl Seen {
         else {
             let now = Seen::of(view);
             let change = Change::Whole(Shown::seen(&now));
-            return (now, change, Vec::new());
+            let moves = found
+                .iter()
+                .filter_map(|moved| paths(&moved.from, &moved.to));
+            return (now, change, moves.collect());
         };
         let changed = view.changed_since(&was);
-        let moves = moves(&was, &view, &changed);
+        let moves = moves(&was, &view, &changed, found);
         let (now, reached) = match changed.entities.is_empty() {
             true => {
                 let now = Seen {
@@ -381,16 +387,35 @@ impl Seen {
     }
 }
 
-/// The file of each entity `changed` that is at another path in `now` than in `was`, from
-/// and to.
-fn moves(was: &View, now: &View, changed: &Changed) -> Vec<(LibPath, LibPath)> {
-    let at = |view: &View, entity: EntityId| {
-        let path = view.entity(entity)?.file()?.path;
-        LibPath::parse(path.as_str())
+/// Where the files `was` lists went, from and to, by the entities `changed` that are at
+/// another path in `now`. Where `was` has no file for an entity, `found` says where the
+/// entity was.
+///
+/// ⚠️ Several entities may name one path, so an entity's move may not be that of the file
+/// listed there. One to where that same file is listed now comes before any other from
+/// its path, and one from a path that lists the same file still is left out. What is
+/// listed says nothing of a file whose last look failed, which is where its entity says.
+fn moves(was: &View, now: &View, changed: &Changed, found: &[Moved]) -> Vec<(LibPath, LibPath)> {
+    let file = |view: &View, entity| view.entity(entity)?.file();
+    let moved = |&entity: &EntityId| {
+        let scanned = || found.iter().find(|moved| moved.entity == entity);
+        let from = file(was, entity).map(|file| file.path);
+        let from = from.or_else(|| Some(scanned()?.from.clone()))?;
+        let FileRef { path: to, state } = file(now, entity)?;
+        let listed = was.listed(&from);
+        let same = now.listed(&to) == listed;
+        let looked = state != FileState::Unscanned;
+        let stays = looked && listed.is_some() && now.listed(&from) == listed;
+        let paths = paths(&from, &to).filter(|(from, to)| from != to)?;
+        (same || !stays).then_some((same, paths))
     };
-    let entities = changed.entities.iter();
-    let paths = entities.filter_map(|&entity| Some((at(was, entity)?, at(now, entity)?)));
-    paths.filter(|(from, to)| from != to).collect()
+    let mut moves: Vec<_> = changed.entities.iter().filter_map(moved).collect();
+    moves.sort_by_key(|(same, _)| !same);
+    moves.into_iter().map(|(_, paths)| paths).collect()
+}
+
+fn paths(from: &RelPath, to: &RelPath) -> Option<(LibPath, LibPath)> {
+    Some((LibPath::parse(from.as_str())?, LibPath::parse(to.as_str())?))
 }
 
 /// What a value of [`BUILT_FROM`] names: as stored, and the entity it shows as now.
@@ -948,7 +973,7 @@ mod tests {
         let view = reader.view();
         assert_eq!(view.resolve(c), Some(a));
         let mut shown = Shown::of(&before);
-        let (_, change, _) = Seen::next(view.clone(), Some(Seen::of(before.clone())));
+        let (_, change, _) = Seen::next(view.clone(), Some(Seen::of(before.clone())), &[]);
         shown.apply(change);
         assert_eq!(shown, Shown::of(&view));
         assert_eq!(shown.built_from[&grand][0].to, Some(a));
@@ -980,7 +1005,7 @@ mod tests {
         let view = writer.view();
         assert!(view.changed_since(&before).entities.is_empty());
         let mut shown = Shown::of(&before);
-        let (_, change, _) = Seen::next(view.clone(), Some(Seen::of(before)));
+        let (_, change, _) = Seen::next(view.clone(), Some(Seen::of(before)), &[]);
         assert!(matches!(change, Change::Keys { .. }), "{change:?}");
         shown.apply(change);
         assert_eq!(shown, Shown::of(&view));
@@ -1039,5 +1064,31 @@ mod tests {
         let file = LibPath::parse("Grand.ne5p").unwrap();
         let files: Vec<&LibPath> = shown.files.values().map(|(path, _)| path).collect();
         assert_eq!(files, [&file]);
+    }
+
+    /// A file moved by copying it, which gives it a new time, is followed, as nothing is
+    /// left where it was.
+    #[test]
+    fn a_file_moved_by_a_copy_with_a_new_time_is_followed() {
+        let folder = Folder::new();
+        let mut writer = folder.writer(1);
+        let view = writer.view();
+        let (built, _) = entity_at(writer.intent("Tag"), &view, TAKE);
+        built.commit().unwrap();
+        let before = writer.view();
+        let [from, to] = [TAKE, "Moved.wav"].map(|path| RelPath::new(path).unwrap());
+        let (root, bytes) = (Root::Folder, b"take".to_vec());
+        let path = to.clone();
+        folder
+            .disk
+            .perform(Io::Create { root, path, bytes })
+            .unwrap();
+        let path = from.clone();
+        folder.disk.perform(Io::Remove { root, path }).unwrap();
+        let found = writer.rescan().unwrap().scan.moved;
+        let view = writer.view();
+        assert_ne!(view.listed(&to), before.listed(&from), "a new time");
+        let (_, _, moves) = Seen::next(view, Some(Seen::of(before)), &found);
+        assert_eq!(moves, [paths(&from, &to).unwrap()]);
     }
 }
