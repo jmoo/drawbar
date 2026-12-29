@@ -727,6 +727,7 @@ through_both!(
     a_rollback_of_a_move_and_a_save_leaves_a_file_put_where_a_folder_was,
     a_rollback_of_a_move_and_the_removal_of_its_old_name_puts_the_folder_back,
     a_move_whose_emptied_folders_a_file_replaced_meanwhile_is_committed,
+    an_unfinished_removal_of_a_folder_that_cannot_be_read_is_dismissed,
     a_folder_holding_an_empty_folder_moves_whole_though_the_commit_asks_to_remove_it,
     a_file_replaced_outside_by_an_empty_folder_refuses_its_trees_move_as_a_directory,
     a_folder_whose_listing_fails_moves_its_files_and_leaves_its_folders,
@@ -6228,6 +6229,35 @@ fn a_move_whose_emptied_folders_a_file_replaced_meanwhile_is_committed<F: Facade
     assert_eq!(read(&folder, "new/a.wav").as_deref(), Some(&b"a"[..]));
     assert_eq!(read(&folder, "old/e").as_deref(), Some(&b"theirs"[..]));
     create(&mut a, "after.wav", b"after");
+}
+
+fn an_unfinished_removal_of_a_folder_that_cannot_be_read_is_dismissed<F: Facade>() {
+    let folder = disk();
+    let clock = TestClock::at(1_000);
+    make_dirs(&folder, &["closed/e"]);
+    let probe = Probe::new(&machine(&folder));
+    let (mut theirs, _) = F::open(probe.clone(), env("a", 1, &clock)).unwrap();
+    theirs.rescan().unwrap();
+    create(&mut theirs, "song.npno", b"song");
+    fail(&probe, |io| matches!(io, Io::RemoveDir { .. }));
+    let stopped = theirs.commit("Remove", |i| i.remove_dir(&path("closed/e")));
+    heal(&probe);
+    assert!(stopped.is_err(), "{stopped:?}");
+    drop(theirs);
+    let probe = Probe::new(&machine(&folder));
+    let (mut ours, opened) = F::open(probe.clone(), env("b", 2, &clock)).unwrap();
+    let [orphan] = opened.orphaned.as_slice() else {
+        panic!("one orphan: {:?}", opened.orphaned);
+    };
+    fail(&probe, |io| {
+        io.root() == Root::Folder && io.path().starts_with(&path("closed/e"))
+    });
+    ours.settle(orphan.clone(), Settlement::Dismissed).unwrap();
+    heal(&probe);
+    drop(ours);
+    let (_, opened) = F::open(Probe::new(&machine(&folder)), env("c", 3, &clock)).unwrap();
+    assert_eq!(opened.orphaned, [], "the record is closed");
+    assert_eq!(library_dirs(&folder), ["closed", "closed/e"]);
 }
 
 fn a_folder_holding_an_empty_folder_moves_whole_though_the_commit_asks_to_remove_it<F: Facade>() {

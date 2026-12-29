@@ -545,13 +545,17 @@ impl Library {
                 let Some(theirs) = open else {
                     return Flow::Done(Err(Error::Refused(Refusal::Nothing)));
                 };
-                let reached = recovery::progress(
-                    &library.layout,
-                    orphan.record,
-                    &theirs,
-                    library.capabilities,
-                );
-                flow::run(reached).and_then(move |reached| {
+                // A dismissal changes no file, so what the record names may be out of reach.
+                let reached = match how {
+                    Settlement::Dismissed => ok(recovery::Reached::default()),
+                    Settlement::Finished | Settlement::RolledBack => flow::run(recovery::progress(
+                        &library.layout,
+                        orphan.record,
+                        &theirs,
+                        library.capabilities,
+                    )),
+                };
+                reached.and_then(move |reached| {
                     let plan = recovery::orphan_plan(
                         &library.layout,
                         &theirs,

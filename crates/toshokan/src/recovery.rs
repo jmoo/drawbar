@@ -433,8 +433,9 @@ pub(crate) fn glance<'a>(
     })
 }
 
-/// How far another writer's record got, as [`orphan_plan`] needs it.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// How far another writer's record got, as [`orphan_plan`] needs it. The default,
+/// that no step ran, is all a dismissal needs.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Reached {
     progress: Progress,
     /// The record's paths the folder holds, once what resuming removes is gone.

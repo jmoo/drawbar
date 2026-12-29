@@ -1503,7 +1503,7 @@ impl Observation {
 /// How far a record's steps got: the first `done`; a source the last of them
 /// left behind beside its destination with the same bytes; and the destination of
 /// the next, a copy of which was cut short.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Progress {
     pub done: usize,
     pub leftover: Option<RelPath>,
