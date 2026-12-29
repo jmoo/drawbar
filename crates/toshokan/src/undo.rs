@@ -396,8 +396,20 @@ fn reverse(intent: EntryHash, logged: &Logged, reversing: &Reversing) -> Result<
     // ⚠️ The log keeps trees, then directories, then files, whatever order the intent
     // made them in, so a directory the intent removed is made again before anything
     // moves back into it, and one it made is removed after everything moved out.
+    // One it made in a tree it moved is named as the move left it, so it is removed
+    // before the tree moves back.
+    let moved: Vec<&RelPath> = logged
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Tree { to, .. } => Some(to),
+            _ => None,
+        })
+        .collect();
+    let in_moved = |path: &RelPath| moved.iter().any(|to| path.starts_with(to) && path != *to);
     plan.files.sort_by_key(|change| match change {
         FileChange::MakeDir { .. } => 0,
+        FileChange::RemoveDir { path } if in_moved(path) => 0,
         FileChange::RemoveDir { .. } => 2,
         _ => 1,
     });

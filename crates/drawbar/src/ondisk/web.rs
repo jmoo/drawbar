@@ -51,6 +51,10 @@ struct Fetched {
 }
 
 impl OnDisk {
+    pub(super) fn at(&self) -> At<'_> {
+        At(self)
+    }
+
     /// Index the file `snapshot` was taken of, when it is a piano or sample instrument,
     /// fetching only the slices its index reads: of any other file, its first bytes.
     /// `None` as [`Index::read`] answers it.
@@ -119,20 +123,6 @@ impl Source {
             wasm_bindgen_futures::spawn_local(fetch(serial, range.clone(), self.fetched.clone()));
         }
         Err(Missing::error(range))
-    }
-
-    /// Fill `buf` with the bytes at `offset`, through the snapshot held when this read
-    /// runs: a move may have taken another since the last read.
-    pub(super) async fn read_into(
-        &self,
-        serial: u64,
-        offset: u64,
-        buf: &mut [u8],
-    ) -> io::Result<()> {
-        let snapshot = SNAPSHOTS
-            .with(|held| held.borrow().get(&serial).cloned())
-            .ok_or_else(gone)?;
-        slice_into(&snapshot, offset, buf).await
     }
 
     pub(super) fn whole(&self, _len: u64) -> io::Result<Vec<u8>> {
@@ -208,6 +198,20 @@ async fn stream(
         at = end;
     }
     Ok(())
+}
+
+/// A file read by position, for a send.
+pub(super) struct At<'a>(&'a OnDisk);
+
+impl At<'_> {
+    /// Fill `buf` with the bytes at `offset`, through the snapshot held when this read
+    /// runs: a move may have taken another since the last read.
+    pub(super) async fn read_into(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        let snapshot = SNAPSHOTS
+            .with(|held| held.borrow().get(&self.0.serial).cloned())
+            .ok_or_else(gone)?;
+        slice_into(&snapshot, offset, buf).await
+    }
 }
 
 fn gone() -> io::Error {

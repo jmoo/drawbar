@@ -635,7 +635,8 @@ impl<F: Fs> Keeper<F> {
                 }
             }
         }
-        let (seen, change) = shown::Seen::next(library.view(), self.shown.take());
+        let (seen, change, moves) =
+            shown::Seen::next(library.view(), self.shown.take(), &refreshed.scan.moved);
         let pairs: Vec<Joined> = seen.joins().pairs().collect();
         // Not while this session's own change waits: committing would finish it unheard.
         let joining = writable
@@ -658,12 +659,16 @@ impl<F: Fs> Keeper<F> {
         // A join changes what waits, so the app is shown all of it again.
         let (seen, change) = match view.changed_since(seen.view()).entities.is_empty() {
             true => (seen, change),
-            false => shown::Seen::next(view.clone(), None),
+            false => {
+                let (seen, change, _) = shown::Seen::next(view.clone(), None, &[]);
+                (seen, change)
+            }
         };
         self.shown = Some(seen);
         let ambiguous = self.ambiguous(&refreshed.scan, &view);
         let library = self.library.as_ref().ok_or("the library is not open")?;
         Ok(Viewed {
+            moves,
             ambiguous,
             joined,
             ..viewed(library, change, refreshed, unfinishable)
@@ -2615,11 +2620,13 @@ fn committed_view<F: Fs>(
     shown: &mut Option<shown::Seen>,
     changes: Vec<toshokan::report::Change>,
 ) -> Viewed {
+    let (seen, change, moves) = shown::Seen::next(library.view(), shown.take(), &[]);
+    *shown = Some(seen);
     Viewed {
-        shown: show(shown, library.view()),
+        shown: change,
         dirs: None,
         changes,
-        moves: Vec::new(),
+        moves,
         followed: None,
         unlisted: None,
         unfinished: None,
@@ -2968,10 +2975,6 @@ fn viewed<F: Fs>(
     refreshed: Refreshed,
     unfinishable: Vec<Leftover>,
 ) -> Viewed {
-    let moves = refreshed.scan.moved.iter().filter_map(|moved| {
-        let from = LibPath::parse(moved.from.as_str())?;
-        Some((from, LibPath::parse(moved.to.as_str())?))
-    });
     let unlisted = refreshed.unlisted.iter();
     let unlisted = unlisted.filter_map(|dir| LibPath::parse(dir.as_str()));
     let theirs = refreshed.orphaned.into_iter().filter(|orphan| !orphan.ours);
@@ -2987,7 +2990,7 @@ fn viewed<F: Fs>(
         shown,
         unlisted: dirs.is_some().then(|| unlisted.collect()),
         dirs,
-        moves: moves.collect(),
+        moves: Vec::new(),
         changes: refreshed.changes,
         followed: None,
         unfinished: Some(theirs.chain(unfinishable).collect()),
@@ -2998,14 +3001,6 @@ fn viewed<F: Fs>(
         ambiguous: Vec::new(),
         joined: Vec::new(),
     }
-}
-
-/// What `view` changed of what the app was last `shown`: everything where it was shown
-/// nothing yet.
-fn show(shown: &mut Option<shown::Seen>, view: View) -> Change {
-    let (seen, change) = shown::Seen::next(view, shown.take());
-    *shown = Some(seen);
-    change
 }
 
 fn relative(path: &LibPath) -> Option<RelPath> {
@@ -6133,8 +6128,7 @@ mod tests {
     }
 
     fn resting(root: &Temp, name: &str) -> Arc<OnDisk> {
-        let file = File::open(root.at(name)).unwrap();
-        Arc::new(OnDisk::open(file, None).unwrap().unwrap())
+        Arc::new(OnDisk::open(root.at(name), None).unwrap().unwrap())
     }
 
     /// A plan over a piano library of a vendor's size is saved through its file: each

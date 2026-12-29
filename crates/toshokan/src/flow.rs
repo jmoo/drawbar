@@ -214,13 +214,18 @@ pub(crate) fn read<'a>(root: Root, path: &RelPath, range: Range) -> Fallible<'a,
 
 /// A directory's entries; none when it does not exist.
 pub(crate) fn list<'a>(root: Root, dir: &RelPath) -> Fallible<'a, Vec<DirEntry>> {
+    list_there(root, dir).map_ok(Option::unwrap_or_default)
+}
+
+/// A directory's entries; `None` when it does not exist.
+pub(crate) fn list_there<'a>(root: Root, dir: &RelPath) -> Fallible<'a, Option<Vec<DirEntry>>> {
     let failed = Io::List {
         root,
         dir: dir.clone(),
     };
     attempt(failed.clone()).then(move |result| match result {
-        Ok(Reply::Listed(entries)) => ok(entries),
-        Err(IoError::NotFound) => ok(Vec::new()),
+        Ok(Reply::Listed(entries)) => ok(Some(entries)),
+        Err(IoError::NotFound) => ok(None),
         Err(error) => Flow::Done(Err(failed.failed(error))),
         Ok(_) => Flow::Done(Err(
             failed.failed(IoError::Other("the backend gave the wrong reply".into()))
@@ -424,6 +429,23 @@ fn make_missing<'a>(root: Root, dir: &RelPath) -> Fallible<'a, ()> {
         act(Io::MakeDir { root, path: dir })
             .and_then(move |()| each(named.into_iter(), move |parent| sync(root, &parent)))
     })
+}
+
+/// Whether a file stands at `dir` or where a directory holding it would be, which
+/// [`ensure_dir`] fails on.
+pub(crate) fn obstructed<'a>(root: Root, dir: &RelPath) -> Fallible<'a, bool> {
+    let mut chain: Vec<RelPath> =
+        std::iter::successors(Some(dir.clone()), RelPath::parent).collect();
+    chain.reverse();
+    fold(chain.into_iter(), None, move |found, path| match found {
+        Some(_) => ok(found),
+        None => stat(root, &path).map_ok(|meta| match meta.map(|meta| meta.kind) {
+            Some(Kind::Directory) => None,
+            Some(Kind::File) => Some(true),
+            None => Some(false),
+        }),
+    })
+    .map_ok(|found| found == Some(true))
 }
 
 /// A removal of something that may already be gone, without syncing.

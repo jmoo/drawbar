@@ -1,10 +1,11 @@
 //! An asset left in its file: a piano or sample instrument, which runs to hundreds of
 //! megabytes, is read by range through its index rather than held.
 //!
-//! The desktop reads the file by position, through a handle held open. The browser reads
-//! slices of the `File` the page took of it, and a slice answers only later: a read on
-//! the frame of a range not fetched yet answers [`io::ErrorKind::WouldBlock`] and fetches
-//! it, and a pass over the whole file runs as a task of its own.
+//! The desktop reads the file by position, through a handle opened for each read, or for
+//! the whole of a send. The browser reads slices of the `File` the page took of it, and a
+//! slice answers only later: a read on the frame of a range not fetched yet answers
+//! [`io::ErrorKind::WouldBlock`] and fetches it, and a pass over the whole file runs as a
+//! task of its own.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -29,13 +30,13 @@ mod web;
 #[cfg(unix)]
 pub use native::raise_open_files;
 #[cfg(not(target_arch = "wasm32"))]
-use native::Source;
+use native::{At, Source};
 #[cfg(target_arch = "wasm32")]
 pub use web::repaint_with;
 #[cfg(target_arch = "wasm32")]
-use web::Source;
-#[cfg(target_arch = "wasm32")]
 pub(crate) use web::{slice, sliced, Sliced};
+#[cfg(target_arch = "wasm32")]
+use web::{At, Source};
 
 /// Where each stroke or zone's audio sits in the file.
 #[derive(Debug)]
@@ -101,10 +102,12 @@ impl Index {
 
 /// A piano or sample instrument's file, left where it is, with its index.
 ///
-/// ⚠️ On the desktop the handle follows the file through a rename, and reads the
-/// contents it was indexed over until the file is replaced. A file rewritten in place
-/// under it reads as whatever is there now; a rescan notices the change and indexes the
-/// file again. In the browser a read of a file changed since it was indexed fails.
+/// ⚠️ On the desktop a read opens the file where the library last moved it, and fails
+/// where the file there has another length or modification time than the one indexed. One
+/// replaced or rewritten that keeps both reads as whatever is there now, and a rescan
+/// does not notice it either. A file moved outside drawbar reads as gone until a scan
+/// finds where it went. In the browser a read of a file changed since it was indexed
+/// fails.
 #[derive(Debug)]
 pub struct OnDisk {
     source: Source,
@@ -214,17 +217,24 @@ impl OnDisk {
         Ok(*self.crc.get_or_init(|| crc))
     }
 
+    /// The file as a send reads it.
+    pub fn send(&self) -> Sending<'_> {
+        Sending {
+            file: self,
+            at: self.at(),
+        }
+    }
+
     /// The identity the library knows the file at `path` by, or `None` for a path toshokan
     /// does not take, in a task that may wait for the browser's slices.
     pub async fn identity(&self, path: &LibPath) -> io::Result<Option<Identity>> {
         let Ok(path) = RelPath::new(path.as_str()) else {
             return Ok(None);
         };
+        let mut at = self.at();
         let read = async |range: toshokan::io::Range| {
             let mut bytes = vec![0; range.len as usize];
-            self.source
-                .read_into(self.serial, range.offset, &mut bytes)
-                .await?;
+            at.read_into(range.offset, &mut bytes).await?;
             Ok(bytes)
         };
         store::identity(&path, self.len, read).await.map(Some)
@@ -282,22 +292,31 @@ impl OnDisk {
     }
 }
 
-/// How a send reads the file: a transfer chunk at a time, by position through the handle
-/// on the desktop, and by slice through the snapshot in the browser.
-impl drawbar_usb::FileSource for &OnDisk {
+/// The file as a send reads it: a transfer chunk at a time, by position on the desktop,
+/// and by slice through the snapshot in the browser.
+///
+/// The desktop opens the file at the first read and holds it open until this is dropped,
+/// so a file saved over, moved or deleted meanwhile is sent as it was. ⚠️ Until then
+/// Windows refuses to move the folder it is in.
+pub struct Sending<'a> {
+    file: &'a OnDisk,
+    at: At<'a>,
+}
+
+impl drawbar_usb::FileSource for Sending<'_> {
     fn len(&self) -> u64 {
-        self.len
+        self.file.len
     }
 
     async fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         let range = offset
             ..offset
                 .checked_add(buf.len() as u64)
-                .filter(|end| *end <= self.len)
+                .filter(|end| *end <= self.file.len)
                 .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
         #[cfg(test)]
-        self.sending(range.clone())?;
-        self.source.read_into(self.serial, range.start, buf).await
+        self.file.sending(range.clone())?;
+        self.at.read_into(range.start, buf).await
     }
 }
 
@@ -699,6 +718,43 @@ mod tests {
         let mut other = bytes.clone();
         other[20] ^= 1;
         assert!(!file.holds(&other));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_resting_file_is_read_where_it_moved_and_not_once_it_is_replaced() {
+        use std::fs;
+
+        let dir = crate::testing::Temp::new();
+        let bytes = crate::testing::sample_bytes();
+        let len = bytes.len() as u64;
+        fs::create_dir(dir.at("Brass")).unwrap();
+        let file = crate::testing::on_disk(&dir, "Brass/Marimba.nsmp", &bytes);
+
+        fs::rename(dir.at("Brass"), dir.at("Horns")).expect("nothing holds the folder");
+        file.moved_to(dir.at("Horns/Marimba.nsmp"));
+        assert!(file.read(0..len).unwrap() == bytes);
+        assert!(file.whole().unwrap() == bytes);
+
+        let mut theirs = bytes.clone();
+        theirs[20] ^= 1;
+        fs::write(dir.at("Theirs.nsmp"), &theirs).unwrap();
+        let stamped = fs::File::options().write(true).open(dir.at("Theirs.nsmp"));
+        let then = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
+        stamped.and_then(|f| f.set_modified(then)).unwrap();
+        fs::rename(dir.at("Theirs.nsmp"), dir.at("Horns/Marimba.nsmp")).unwrap();
+        let mut whole = Vec::new();
+        let reads = [
+            file.read(0..len).map(drop),
+            file.whole().map(drop),
+            file.reader().read_to_end(&mut whole).map(drop),
+        ];
+        for (read, how) in reads.into_iter().zip(["a range", "whole", "a reader"]) {
+            match read {
+                Ok(()) => panic!("{how}: a file written since reads"),
+                Err(e) => assert!(crate::rewrite::is_changed(&e), "{how}: {e}"),
+            }
+        }
     }
 
     /// The pass takes the CRC-32 of the whole file, of a type-1 file and a type-0 one,
