@@ -1106,6 +1106,13 @@ fn send_linking<T: Transport + Recorded>(
         }
         None => ui.note(format!("{} is empty; writing {what}", shown(at))),
     }
+    // A name the slot already has is one it takes.
+    let held = existing.as_ref().map(|info| info.name.as_str());
+    let named = match name.filter(|name| !name.is_empty() && held != Some(*name)) {
+        Some(name) => Some(given(ui, class, name)?),
+        None => name.map(str::to_string),
+    };
+    let name = named.as_deref();
     // The write carries the slot's name, so say it up front, and say when the
     // instrument will discard it.
     match name.filter(|n| !n.is_empty()) {
@@ -1719,6 +1726,25 @@ pub fn delete(
     Ok(())
 }
 
+/// The name a slot of `class` holds after being given `name`, saying so where the two
+/// differ. An error where the slot can be given nothing of it.
+fn given(ui: &Ui, class: ObjectClass, name: &str) -> Result<String, String> {
+    let given = class.slot_name(name).ok_or_else(|| {
+        format!(
+            "a {} cannot be named {name:?}: a name needs an English letter or a number",
+            noun(class)
+        )
+    })?;
+    if given != name {
+        ui.warn(format!(
+            "the instrument keeps up to {} letters, numbers, spaces and hyphens, so \
+             {name:?} becomes {given:?}",
+            drawbar_usb::wire::SLOT_NAME_LEN
+        ));
+    }
+    Ok(given)
+}
+
 /// Rename the object in a slot. Destructive; requires confirmation.
 pub fn rename(
     ui: &Ui,
@@ -1728,6 +1754,8 @@ pub fn rename(
     confirmed: bool,
 ) -> Result<(), String> {
     let (mut device, class) = open_instrument(class)?;
+    // After the open: a class given by its number is known only from the instrument.
+    let name = given(ui, class, &name)?;
     let old = peek(&mut device, class, at)?;
     ui.note(format!(
         "renaming {} from {:?} to {:?}",
@@ -3547,6 +3575,16 @@ mod tests {
                 let (_, name, _) = open_put(&path).expect("an intact file opens");
                 assert_eq!(name, slot, "{rescue}");
             }
+        }
+
+        /// ⚠️ A slot given a name it cannot hold reads as empty.
+        #[test]
+        fn a_slot_is_given_only_a_name_it_can_hold() {
+            let given = |name| given(&Ui::piped(), ObjectClass::Program, name);
+            assert_eq!(given("J.Bach").as_deref(), Ok("J-Bach"));
+            assert_eq!(given("Warm Pad").as_deref(), Ok("Warm Pad"));
+            let refused = given("...").unwrap_err();
+            assert!(refused.contains("cannot be named"), "{refused}");
         }
 
         /// A damaged file is refused before the device is opened, by its path.

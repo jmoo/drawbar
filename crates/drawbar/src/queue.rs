@@ -50,7 +50,7 @@ impl Queued {
         let Occupancy::Held(occupant) = &self.replaces else {
             return None;
         };
-        let given = crate::device::slot_label(name)?;
+        let given = crate::device::slot_name(self.class, name, Some(&occupant.name))?;
         let renamed = self.class.names_its_slots() && given != occupant.name;
         renamed.then_some((occupant.name.as_str(), given))
     }
