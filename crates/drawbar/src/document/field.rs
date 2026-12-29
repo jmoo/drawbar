@@ -1090,18 +1090,20 @@ fn is_neutral(slot: &Field) -> bool {
 
 /// The width of a cell, set by the control it holds.
 fn width(field: &Field, legal: &[String]) -> f32 {
+    const PICKER: f32 = 156.0;
     match field.spec.control {
         ControlKind::Toggle => 84.0,
-        ControlKind::Selector => 156.0,
-        ControlKind::Shift(_) => 100.0,
+        ControlKind::Selector => PICKER,
         ControlKind::Drawbar { bars: 1, .. } => 44.0,
         ControlKind::Drawbar { .. } => 220.0,
         ControlKind::Pattern { steps, .. } => (f32::from(steps) * 13.0).max(110.0),
         ControlKind::Reference(_) => 176.0,
         _ if legal.is_empty() => 168.0,
+        _ if dialed(field, legal).is_none() => PICKER,
+        ControlKind::Shift(_) => 100.0,
         ControlKind::Knob(_) | ControlKind::Bipolar(_) => 78.0,
         ControlKind::Morph { .. } | ControlKind::Number => match legal.len() <= MENU_MAX {
-            true => 156.0,
+            true => PICKER,
             false => 78.0,
         },
     }
@@ -1237,10 +1239,9 @@ fn turned(
     centered: bool,
     rows: &[&Field],
 ) -> Option<String> {
-    let Some((min, max)) = contiguous(legal) else {
+    let Some((value, min, max)) = dialed(field, legal) else {
         return plain(ui, field, legal);
     };
-    let value: i64 = field.value.trim_start_matches('+').parse().ok()?;
     let mut moved = None;
     // The panel reading goes beside the dial and the stored number under it: the first
     // is what the user sets, the second what the file holds.
@@ -1350,10 +1351,9 @@ fn clocked(field: &Field, rows: &[&Field]) -> Option<String> {
 
 /// A signed offset, stepped by one and stopped at the ends of its range.
 fn shift(ui: &mut egui::Ui, field: &Field, legal: &[String], unit: Unit) -> Option<String> {
-    let Some((min, max)) = contiguous(legal) else {
+    let Some((value, min, max)) = dialed(field, legal) else {
         return plain(ui, field, legal);
     };
-    let value: i64 = field.value.trim_start_matches('+').parse().ok()?;
     let word = match unit {
         Unit::Semitones => "st",
         Unit::Octaves => "oct",
@@ -1639,14 +1639,16 @@ fn reference(
 }
 
 /// The unclassified default: a menu over a short list, a knob over a long run.
+///
+/// A long list that is no range is a menu of the values with a meaning, and of the one the
+/// field holds.
 fn plain(ui: &mut egui::Ui, field: &Field, legal: &[String]) -> Option<String> {
     if legal.len() <= MENU_MAX && !legal.is_empty() {
         return selector(ui, field, legal);
     }
-    let Some((min, max)) = contiguous(legal) else {
-        return selector(ui, field, legal);
+    let Some((value, min, max)) = dialed(field, legal) else {
+        return selector(ui, field, &named(legal));
     };
-    let value: i64 = field.value.trim_start_matches('+').parse().ok()?;
     knob::ui(ui, &field.path, value, min, max)
 }
 
@@ -1811,19 +1813,38 @@ fn unit_word(unit: Unit) -> &'static str {
     }
 }
 
-/// The range a legal-value list covers, when every value is an integer and none is
-/// missing.
+/// The values of a list that have a meaning, without the `unknown (n)` spellings.
+fn named(legal: &[String]) -> Vec<String> {
+    legal
+        .iter()
+        .filter(|value| strings::unrecognized(value).is_none())
+        .cloned()
+        .collect()
+}
+
+/// The range a legal-value list covers, when every value with a meaning is an integer and
+/// none is missing.
 ///
 /// ⚠️ A set with gaps cannot be a knob's range: the knob would stop on values the field
 /// refuses.
 fn contiguous(legal: &[String]) -> Option<(i64, i64)> {
     let mut values = Vec::with_capacity(legal.len());
-    for value in legal {
+    for value in named(legal) {
         values.push(value.trim_start_matches('+').parse::<i64>().ok()?);
     }
     let min = *values.iter().min()?;
     let max = *values.iter().max()?;
     (max.checked_sub(min)? + 1 == values.len() as i64 && min < max).then_some((min, max))
+}
+
+/// The number a field holds and the range it turns through: value, least, most.
+///
+/// `None` for a list that is not a range, and for a field holding a position outside its
+/// range, which no dial can point at.
+fn dialed(field: &Field, legal: &[String]) -> Option<(i64, i64, i64)> {
+    let (min, max) = contiguous(legal)?;
+    let value = field.value.trim_start_matches('+').parse().ok()?;
+    Some((value, min, max))
 }
 
 #[cfg(test)]
@@ -1852,6 +1873,8 @@ mod tests {
         assert_eq!(contiguous(&["Organ".into(), "Piano".into()]), None);
         // A run of one value is not a range.
         assert_eq!(contiguous(&["3".into()]), None);
+        let spare = ["0", "1", "unknown (2)", "-1"].map(String::from);
+        assert_eq!(contiguous(&spare), Some((-1, 1)));
     }
 
     /// A Panel10 knob reads on the panel's `0..10` scale; a unit whose curve is not
@@ -1882,6 +1905,16 @@ mod tests {
             &[("organ_fx.amp_sim_eq_mid".to_string(), "-60".to_string())],
         )
         .unwrap();
+        let drawn = |fields: &[Field], path: &str| {
+            let field = band(fields, path);
+            let legal = (field.spec.legal)();
+            (dialed(field, &legal), width(field, &legal))
+        };
+        assert_eq!(drawn(&stage4, "synth_a_pan"), (Some((0, -30, 30)), 78.0));
+        let set = [("synth_a_pan".to_string(), "unknown (31)".to_string())];
+        let (past, _) = apply(&Fresh::Stage4Program.bytes().unwrap(), &set).unwrap();
+        assert_eq!(drawn(&past, "synth_a_pan"), (None, 156.0));
+
         fn band<'a>(fields: &'a [Field], path: &str) -> &'a Field {
             fields.iter().find(|field| field.path == path).unwrap()
         }

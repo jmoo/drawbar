@@ -706,7 +706,9 @@ mod tests {
             hover(field, &table, false, false)
         };
         let mid = said("organ_fx.amp_sim_eq_mid");
-        assert!(mid.ends_with("accepts -64 .. 63"), "{mid}");
+        assert!(mid.ends_with("accepts -60 .. 60"), "{mid}");
+        let pan = said("synth_a_pan");
+        assert!(pan.ends_with("accepts -30 .. 30"), "{pan}");
         let reverb = said("organ_fx.reverb_type");
         assert!(reverb.contains("Spring, "), "{reverb}");
         assert!(reverb.ends_with("Cathedral Chorale"), "{reverb}");

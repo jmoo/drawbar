@@ -9,7 +9,7 @@ use super::fx::FxChain;
 use super::synth_performance::SynthPerformance;
 use super::synth_voice::SynthVoice;
 use crate::cbin::Cbin;
-use crate::components::{Level, MorphTarget, Pan};
+use crate::components::{Level, MorphTarget, PanStage4};
 use crate::error::Error;
 use std::io::{Read, Seek};
 
@@ -66,11 +66,11 @@ pub struct SynthPreset {
     #[bits(135..=142)]
     pub synth_c_volume_ctrl_pedal: MorphTarget,
     #[bits(143..=148)]
-    pub synth_a_pan: Pan,
+    pub synth_a_pan: PanStage4,
     #[bits(174..=179)]
-    pub synth_b_pan: Pan,
+    pub synth_b_pan: PanStage4,
     #[bits(205..=210)]
-    pub synth_c_pan: Pan,
+    pub synth_c_pan: PanStage4,
 
     #[at(36..83)]
     pub synth_a_performance: SynthPerformance,

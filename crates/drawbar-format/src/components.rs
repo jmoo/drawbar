@@ -24,8 +24,8 @@ pub type Transpose<const OFFSET: u8, const MIN: i8, const MAX: i8> = RangedI8<OF
 /// A continuous knob: a stored `0..=MAX` read in the unit whose code is `UNIT`.
 ///
 /// `MAX` also fixes the slot's width. Name the type through its aliases: [`Level`] and
-/// [`Level6`] on the panel's own `0..10`, and [`Time`], [`Frequency`], [`Rate`] and
-/// [`Pan`] in their units. `Display` prints the panel reading only on `0..10`, where the
+/// [`Level6`] on the panel's own `0..10`, and [`Time`], [`Frequency`] and [`Rate`] in
+/// their units. `Display` prints the panel reading only on `0..10`, where the
 /// transform is known. The other units read over a curve no manual publishes, so those
 /// print the stored byte. The unit still lets an interface label the control and pick a
 /// taper without its own table of field names.
@@ -166,21 +166,10 @@ pub type Frequency = KnobOf<127, { Unit::Hertz.code() }>;
 /// answers alone.
 pub type Rate = KnobOf<127, { Unit::Hertz.code() }>;
 
-/// A stereo position in a six-bit slot.
-///
-/// ⚠️ The mapping is not established. Over the Stage 4 factory programs the slot's
-/// most common value is 0, where a center-encoded pan would show the mid-scale 32. So
-/// this makes no claim about where center sits, prints the stored value, and records
-/// only that the control is a pan. Inferred from specimens; not confirmed on
-/// hardware.
-pub type Pan = KnobOf<63, { Unit::Pan.code() }>;
-
 /// A pitch offset in semitones.
 ///
-/// The Stage 4's coarse oscillator pitch holds 0, 7, 12, 24 and 40 (unison, a
-/// fifth, an octave, two octaves), which identifies the unit. Inferred from
-/// specimens; not confirmed on hardware. The Stage 3 manual gives the same control
-/// as "semitone steps, ranging from 0 to 48".
+/// The Stage 3 manual gives its synth pitch as "semitone steps, ranging from 0 to 48".
+/// ⚠️ The Stage 4's is signed: see [`PitchCoarseStage4`].
 #[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Interval {
     inner: u8,
@@ -1927,60 +1916,120 @@ sparse_enum!(@labeled
     }
 );
 
-/// A Stage 4 equalizer band: seven bits in two's complement, with 0 flat.
+/// A Stage 4 control with a center: `BITS` bits in two's complement, 0 at the center, and
+/// `LIMIT` steps either side of it, in the unit whose code is `UNIT`.
 ///
-/// The instrument stores `-60..=60`. Confirmed on hardware. ⚠️ The slot holds
-/// `-64..=63`, and a value past 60 is kept and accepted, not clamped.
+/// Name the type through its aliases: [`EqBandStage4`], [`PanStage4`],
+/// [`PitchCoarseStage4`] and [`PitchFineStage4`]. The limits are what a Stage 4 stores at
+/// the two ends of each control. Confirmed on hardware.
 ///
-/// ⚠️ Not [`EqBand`]: a flat band stores 0 here, not 64, and a cut stores 68..=127.
+/// ⚠️ The slot holds more than the control reaches. A stored value past `LIMIT` reads as
+/// `unknown (raw)` and is kept.
 #[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct EqBandStage4 {
-    /// The signed reading, -64..=63.
+pub struct SignedStage4<const BITS: u32, const LIMIT: i8, const UNIT: u8> {
     inner: i8,
 }
 
-impl EqBandStage4 {
-    /// The band's setting in stored steps: negative cuts, positive boosts.
+impl<const BITS: u32, const LIMIT: i8, const UNIT: u8> SignedStage4<BITS, LIMIT, UNIT> {
+    const VALID: () = assert!(
+        BITS > 1 && BITS < 8 && LIMIT > 0 && (LIMIT as u32) < 1 << (BITS - 1),
+        "the limit must fit the slot"
+    );
+
+    /// The furthest the control goes either side of its center.
+    pub const LIMIT: i8 = {
+        let () = Self::VALID;
+        LIMIT
+    };
+
+    /// `steps` from the center, `-LIMIT..=LIMIT`. Anything past that is refused.
+    pub fn new(steps: i8) -> Result<Self, ParseError> {
+        let set = Self { inner: steps };
+        match set.is_unknown() {
+            true => Err(ParseError::OutOfBounds {
+                value: format!("{steps}"),
+                bound: format!("-{LIMIT}..={LIMIT}"),
+            }),
+            false => Ok(set),
+        }
+    }
+
+    /// The setting in stored steps from the center. ⚠️ Past `±LIMIT` where [`is_unknown`](Self::is_unknown).
     pub fn steps(&self) -> i8 {
         self.inner
     }
+
+    /// Whether the stored value is past the control's ends.
+    pub fn is_unknown(&self) -> bool {
+        !(-Self::LIMIT..=Self::LIMIT).contains(&self.inner)
+    }
 }
 
-impl Packed for EqBandStage4 {
-    const MAX_BITS: u32 = 7;
-    const DECODE_BITS: u32 = 7;
-    const CONTROL: ControlKind = ControlKind::Bipolar(Unit::None);
+impl<const BITS: u32, const LIMIT: i8, const UNIT: u8> Packed for SignedStage4<BITS, LIMIT, UNIT> {
+    const MAX_BITS: u32 = {
+        let () = Self::VALID;
+        BITS
+    };
+    const DECODE_BITS: u32 = BITS;
+    /// A pitch in semitones is stepped; every other control is a dial.
+    const CONTROL: ControlKind = match Unit::expect_code(UNIT) {
+        Unit::Semitones => ControlKind::Shift(Unit::Semitones),
+        unit => ControlKind::Bipolar(unit),
+    };
     type Error = ::core::convert::Infallible;
 
     fn from_bits(bits: u64) -> Result<Self, Self::Error> {
-        let raw = (bits & 0x7f) as i8;
-        Ok(EqBandStage4 {
-            inner: if raw >= 64 { raw - 127 - 1 } else { raw },
+        let above = i8::BITS - BITS;
+        Ok(Self {
+            inner: ((bits as u8) << above) as i8 >> above,
         })
     }
 
     fn to_bits(&self) -> u64 {
-        (self.inner as u8 & 0x7f) as u64
+        u64::from(self.inner as u8) & ((1 << BITS) - 1)
     }
 }
 
-impl Debug for EqBandStage4 {
+impl<const BITS: u32, const LIMIT: i8, const UNIT: u8> Debug for SignedStage4<BITS, LIMIT, UNIT> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.inner)
+        match self.is_unknown() {
+            true => write!(f, "unknown ({})", self.to_bits()),
+            false => write!(f, "{}", self.inner),
+        }
     }
 }
 
-impl Display for EqBandStage4 {
+impl<const BITS: u32, const LIMIT: i8, const UNIT: u8> Display for SignedStage4<BITS, LIMIT, UNIT> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "{:+}", self.inner)
+        match self.is_unknown() {
+            true => Debug::fmt(self, f),
+            false => write!(f, "{:+}", self.inner),
+        }
     }
 }
 
-impl PartialEq<i8> for EqBandStage4 {
+impl<const BITS: u32, const LIMIT: i8, const UNIT: u8> PartialEq<i8>
+    for SignedStage4<BITS, LIMIT, UNIT>
+{
     fn eq(&self, other: &i8) -> bool {
         self.inner == *other
     }
 }
+
+/// A Stage 4 equalizer band, with 0 flat.
+///
+/// ⚠️ Not [`EqBand`]: a flat band stores 0 here, not 64, and a cut stores 68..=127.
+pub type EqBandStage4 = SignedStage4<7, 60, { Unit::None.code() }>;
+
+/// A Stage 4 stereo position. MIDI pan 0, which is left, stores -30 and 127 stores 30.
+/// ⚠️ How the panel words the steps has not been read.
+pub type PanStage4 = SignedStage4<6, 30, { Unit::Pan.code() }>;
+
+/// A Stage 4 oscillator's coarse pitch, in semitones.
+pub type PitchCoarseStage4 = SignedStage4<6, 24, { Unit::Semitones.code() }>;
+
+/// A Stage 4 oscillator's fine pitch.
+pub type PitchFineStage4 = SignedStage4<7, 50, { Unit::None.code() }>;
 
 #[cfg(test)]
 mod tests {
@@ -2160,27 +2209,31 @@ mod tests {
         );
     }
 
-    /// The seven bits are two's complement, so a cut is stored above a boost.
+    /// The bits are two's complement, so the negative half stores above the positive.
     #[test]
-    fn a_stage4_equalizer_band_is_signed_around_zero() {
-        let stored = [
-            (0, 0),
-            (1, 1),
-            (60, 60),
-            (63, 63),
-            (64, -64),
-            (68, -60),
-            (127, -1),
-        ];
-        for (bits, steps) in stored {
-            let band = EqBandStage4::from_bits(bits).unwrap();
-            assert_eq!(band.steps(), steps, "stored {bits}");
-            assert_eq!(band.to_bits(), bits, "stored {bits}");
+    fn a_stage4_control_with_a_center_is_signed_around_zero() {
+        for (bits, steps) in [(0, 0), (1, 1), (30, 30), (34, -30), (63, -1)] {
+            let pan = PanStage4::from_bits(bits).unwrap();
+            assert_eq!(pan, PanStage4::new(steps).unwrap(), "stored {bits}");
+            assert_eq!((pan.steps(), pan.to_bits()), (steps, bits));
         }
-        assert_eq!(
-            <EqBandStage4 as Packed>::CONTROL,
-            ControlKind::Bipolar(Unit::None)
-        );
+        for (bits, steps) in [(60, 60), (68, -60), (127, -1)] {
+            let band = EqBandStage4::from_bits(bits).unwrap();
+            assert_eq!((band.steps(), band.to_bits()), (steps, bits));
+        }
+    }
+
+    /// A stored value past the control's ends survives, and no caller can ask for one.
+    #[test]
+    fn a_stage4_control_with_a_center_stops_at_its_ends() {
+        for bits in [31, 32, 33] {
+            let pan = PanStage4::from_bits(bits).unwrap();
+            assert!(pan.is_unknown());
+            assert_eq!(pan.to_string(), format!("unknown ({bits})"));
+            assert_eq!(pan.to_bits(), bits);
+        }
+        assert!(PanStage4::new(31).is_err());
+        assert!(PanStage4::new(i8::MIN).is_err());
     }
 
     /// A unit's code carries it through a const generic and must decode back to the same

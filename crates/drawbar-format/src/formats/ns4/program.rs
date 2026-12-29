@@ -11,7 +11,7 @@ use super::synth_voice::SynthVoice;
 use crate::cbin::Cbin;
 use crate::components::{
     AuxKbCurveStage4, FxFocusStage4, Level, MorphTarget, OutputBusFollowStage4,
-    OutputBusRotaryStage4, OutputBusStage4, Pan, RotorSpeed, Selector, SplitNote4,
+    OutputBusRotaryStage4, OutputBusStage4, PanStage4, RotorSpeed, Selector, SplitNote4,
 };
 use crate::error::Error;
 use crate::types::RangedU8;
@@ -234,11 +234,11 @@ pub struct Program {
     #[bits(2751..=2758)]
     pub synth_c_volume_ctrl_pedal: MorphTarget,
     #[bits(2759..=2764)]
-    pub synth_a_pan: Pan,
+    pub synth_a_pan: PanStage4,
     #[bits(2790..=2795)]
-    pub synth_b_pan: Pan,
+    pub synth_b_pan: PanStage4,
     #[bits(2821..=2826)]
-    pub synth_c_pan: Pan,
+    pub synth_c_pan: PanStage4,
     /// Whether the three synth layers share one filter. Switching it on copies one
     /// layer's filter settings onto the others.
     #[bits(2852..=2852)]

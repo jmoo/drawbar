@@ -424,29 +424,28 @@ pub fn legal_values<T: Packed + Debug>(width: u32) -> Vec<String> {
 
 /// The values in a list from [`legal_values`], as one line to show a person.
 ///
-/// A short list is given whole. A long one is given as its lowest and highest number, or,
-/// for a table of names, as every name without the `unknown (n)` spellings, which
-/// [`parse_field`] still takes. Any other long list is given as its first and last value.
+/// A short list is given whole. A long one is given without the `unknown (n)` spellings,
+/// which [`parse_field`] still takes: numbers as the lowest and the highest, a table of
+/// names as every name, and any other list as its first and last value.
 ///
 /// ⚠️ A signed field stores its negative half last, so the ends of the list itself are
 /// not the ends of its range.
 pub fn accepted(legal: &[String]) -> String {
-    let unnamed = |value: &&String| value.starts_with("unknown (");
-    let numbers: Option<Vec<i64>> = legal.iter().map(|value| value.parse().ok()).collect();
     if legal.len() <= 12 {
         return legal.join(", ");
     }
+    let named: Vec<&str> = legal
+        .iter()
+        .map(String::as_str)
+        .filter(|value| !value.starts_with("unknown ("))
+        .collect();
+    let numbers: Option<Vec<i64>> = named.iter().map(|value| value.parse().ok()).collect();
     if let Some((low, high)) =
         numbers.and_then(|all| Some((*all.iter().min()?, *all.iter().max()?)))
     {
         return format!("{low} .. {high}");
     }
-    if legal.iter().any(|value| unnamed(&value)) {
-        let named: Vec<&str> = legal
-            .iter()
-            .filter(|value| !unnamed(value))
-            .map(String::as_str)
-            .collect();
+    if named.len() < legal.len() {
         return named.join(", ");
     }
     format!("{} .. {}", legal[0], legal[legal.len() - 1])
@@ -831,8 +830,8 @@ mod tests {
     /// A signed field stores its negative half last, and its range still reads low to high.
     #[test]
     fn a_signed_range_reads_from_its_lowest_value_to_its_highest() {
-        let given = "64";
+        let given = "61";
         let err = parse_field::<EqBandStage4>("eq_mid", 7, given).unwrap_err();
-        assert!(err.to_string().contains("accepts -64 .. 63"), "{err}");
+        assert!(err.to_string().contains("accepts -60 .. 60"), "{err}");
     }
 }

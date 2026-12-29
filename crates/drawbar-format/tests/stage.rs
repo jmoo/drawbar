@@ -7,7 +7,7 @@
 
 use drawbar_format::cbin::{Cbin, Header};
 use drawbar_format::components::{KbZoneStage4, ProgramCategory};
-use drawbar_format::fields::{ControlKind, Field, FieldSpec, Registry, Unit};
+use drawbar_format::fields::{accepted, ControlKind, Field, FieldSpec, Registry, Unit};
 use drawbar_format::formats::{ns2, ns3, ns4};
 use drawbar_format::layout::{BodyLayout, LayoutField};
 use drawbar_format::{Entity, Live, OrganPreset, PianoPreset, Program, Synth};
@@ -646,6 +646,12 @@ fn field_at(registry: &dyn Registry, path: &str) -> Field {
         .unwrap_or_else(|| panic!("no field {path}"))
 }
 
+/// The stored bits of the field at `path`.
+fn stored_at(registry: &dyn Registry, path: &str) -> u64 {
+    let values = registry.field_values();
+    values.iter().find(|v| v.name == path).unwrap().bits
+}
+
 /// What each Stage 4 list offers, in stored order, in the words the panel and the manual
 /// use. A path is matched by its end, so one row covers every layer and chain.
 const STAGE4_WORDS: [(&str, &str); 35] = [
@@ -761,5 +767,59 @@ fn every_stage4_list_is_shown_and_set_in_the_panels_words() {
         ("synth_a_voice.analog_type_knob_1", "FmHarmonic"),
     ] {
         assert!(registry.set_field(path, code).is_err(), "{path} = {code}");
+    }
+}
+
+/// A control with a center reads either side of 0, over the range the instrument stores.
+/// A stored value past it is kept, and is not offered as a setting.
+///
+/// Confirmed on hardware.
+#[test]
+fn a_stage4_control_with_a_center_reads_either_side_of_zero() {
+    let shift = ControlKind::Shift(Unit::Semitones);
+    for (path, limit, lowest, width, control) in [
+        ("synth_a_pan", 30, 34, 6, ControlKind::Bipolar(Unit::Pan)),
+        ("synth_c_pan", 30, 34, 6, ControlKind::Bipolar(Unit::Pan)),
+        ("synth_a_voice.pitch_coarse", 24, 40, 6, shift),
+        (
+            "synth_b_voice.pitch_fine",
+            50,
+            78,
+            7,
+            ControlKind::Bipolar(Unit::None),
+        ),
+        (
+            "organ_fx.amp_sim_eq_mid",
+            60,
+            68,
+            7,
+            ControlKind::Bipolar(Unit::None),
+        ),
+    ] {
+        let mut entity = stage4_entity([0; ns4::program::BODY_LEN], 313);
+        let registry = entity.registry_mut().unwrap();
+        let spec = field_at(registry, path).spec;
+        assert_eq!((spec.width, spec.control), (width, control), "{path}");
+        assert_eq!(
+            accepted(&(spec.legal)()),
+            format!("-{limit} .. {limit}"),
+            "{path}"
+        );
+        for (value, stored) in [(0, 0), (limit, limit as u64), (-limit, lowest)] {
+            registry.set_field(path, &value.to_string()).unwrap();
+            assert_eq!(stored_at(registry, path), stored, "{path} = {value}");
+            assert_eq!(field_at(registry, path).value, value.to_string(), "{path}");
+        }
+        let past = (limit + 1).to_string();
+        let refused = registry.set_field(path, &past).unwrap_err().to_string();
+        assert!(
+            refused.contains(&format!("accepts -{limit} .. {limit}")),
+            "{refused}"
+        );
+
+        let kept = format!("unknown ({past})");
+        registry.set_field(path, &kept).unwrap();
+        assert_eq!(stored_at(registry, path), limit as u64 + 1, "{path}");
+        assert_eq!(field_at(registry, path).value, kept, "{path}");
     }
 }

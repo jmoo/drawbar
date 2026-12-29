@@ -1,8 +1,9 @@
 //! One synth layer's voice half: oscillator, filter, envelopes and LFO.
 
 use crate::components::{
-    EnvVelocityStage4, FilterTrackStage4, FilterTypeStage4, Frequency, Interval, Level, Level6,
-    LfoShapeStage4, LfoTargetStage4, MorphTarget, OscTypeStage4, Rate, Selector, Time,
+    EnvVelocityStage4, FilterTrackStage4, FilterTypeStage4, Frequency, Level, Level6,
+    LfoShapeStage4, LfoTargetStage4, MorphTarget, OscTypeStage4, PitchCoarseStage4,
+    PitchFineStage4, Rate, Selector, Time,
 };
 #[drawbar_bits_derive::bitbody(44)]
 pub struct SynthVoice {
@@ -21,9 +22,9 @@ pub struct SynthVoice {
     #[bits(40..=47)]
     pub osc_ctrl_ctrl_pedal: MorphTarget,
     #[bits(48..=54)]
-    pub pitch_fine: Level,
+    pub pitch_fine: PitchFineStage4,
     #[bits(55..=60)]
-    pub pitch_coarse: Interval,
+    pub pitch_coarse: PitchCoarseStage4,
     #[bits(63..=69)]
     pub osc_env_attack: Time,
     #[bits(70..=76)]
