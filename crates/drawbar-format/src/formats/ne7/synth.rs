@@ -72,11 +72,13 @@ pub struct SynthData {
     /// [`sample_id`](Self::sample_id) to resolve the dependency.
     // Confirmed on hardware for values 0 and 1; the width is inferred from specimens.
     #[bits(42..=53)]
+    #[read_only("sample_id names the sample at this position, and the two must agree")]
     pub sample_number: RangedU16<4095>,
     /// The sample (`.nsmp`) this program depends on: the
     /// [`library_id`](crate::components::library_id) of its name.
     // Confirmed on hardware.
     #[bits(54..=85)]
+    #[read_only("sample_number is this sample's position, and the two must agree")]
     pub sample_id: SampleRef,
     // Confirmed on hardware for the low bit; the other two are inferred from specimens.
     #[bits(89..=91)]

@@ -220,6 +220,7 @@ impl Registered<'_> {
         // A field too wide to enumerate lists no values: it takes its stored bits,
         // and the current bits are already in the value column.
         let accepts = match (f.spec.legal)() {
+            _ if f.spec.read_only.is_some() => "read only".into(),
             v if v.is_empty() => "stored bits, decimal or 0x…".into(),
             v => Accepts::OneOf(v),
         };
@@ -467,6 +468,25 @@ pub(crate) mod tests {
         };
         assert_eq!(accepts("organ_fx.amp_sim_eq_treb"), "-60 .. 60");
         assert_eq!(accepts("piano.octave_shift"), "-6 .. 6");
+    }
+
+    #[test]
+    fn a_read_only_field_is_listed_as_one_and_refuses_a_set() {
+        use drawbar_format::formats::ne7::fresh;
+        let at = fresh::ProgramLocation::new(0, 0).unwrap();
+        let mut program = Entity::Program(Program::Electro7(fresh::program(at)));
+        let mut editor = editor(&mut program).unwrap();
+        for path in [
+            "piano.model_id",
+            "synth_data.sample_id",
+            "synth_data.sample_number",
+        ] {
+            let rows = editor.rows().unwrap();
+            let row = rows.iter().find(|row| row.path == path).unwrap();
+            assert_eq!(row.accepts.to_string(), "read only", "{path}");
+            let why = editor.set(path, "1").unwrap_err();
+            assert!(why.contains("is read only"), "{why}");
+        }
     }
 
     /// A wrong-format target points to the noun whose `edit` reads it, or to the file

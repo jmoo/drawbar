@@ -957,6 +957,7 @@ pub struct Identity {
     pub format: &'static str,
 }
 
+/// Registries that set a field and nothing else. `ne7::Program` implements its own.
 macro_rules! registry_bodies {
     ($($body:ty),* $(,)?) => {$(
         impl fields::Registry for Cbin<$body> {
@@ -976,7 +977,6 @@ macro_rules! registry_bodies {
 registry_bodies!(
     ne5::Program,
     ne5::Settings,
-    ne7::Program,
     ne7::Settings,
     ns2::Program,
     ns3::Program,

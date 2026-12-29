@@ -93,13 +93,16 @@ fn parse(bytes: &[u8]) -> Result<Entity, String> {
 
 /// Sets each registry field of the entity in `bytes` to a value it does not hold,
 /// writes the file, and reads it back. The field must read back the new value and
-/// no other field may change. A field too wide to enumerate is skipped. `Ok` for
+/// no other field may change. A read-only field and one too wide to enumerate are skipped. `Ok` for
 /// an entity with no registry.
 pub fn each_field_moves_alone(bytes: &[u8]) -> Result<(), String> {
     let Some(baseline) = fields(&parse(bytes)?) else {
         return Ok(());
     };
     for field in &baseline {
+        if field.spec.read_only.is_some() {
+            continue;
+        }
         let Some(value) = (field.spec.legal)().into_iter().find(|v| *v != field.value) else {
             continue;
         };

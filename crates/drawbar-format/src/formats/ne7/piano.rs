@@ -24,6 +24,9 @@ pub struct PianoHeader {
     /// which no field claims; the instrument rewrites this id when that position moves.
     /// Confirmed on hardware.
     #[bits(36..=67)]
+    #[read_only(
+        "the piano's position in the library is stored beside it, and no field holds that"
+    )]
     pub model_id: PianoRef,
     // Confirmed on hardware.
     #[bits(68..=68)]

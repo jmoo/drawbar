@@ -179,9 +179,16 @@ impl Advanced {
     }
 
     /// The editable column. Clicking a value opens a box, which commits when it loses
-    /// focus and stays open with the typed text while the library refuses it.
+    /// focus and stays open with the typed text while the library refuses it. A read-only
+    /// value is plain text.
     fn writes(&mut self, ui: &mut egui::Ui, field: &Field, sets: &mut Sets) {
         let width = COLUMNS[4].1;
+        if field.spec.read_only.is_some() {
+            let font = egui::FontId::monospace(MONO);
+            let ink = app::caption(ui.visuals());
+            cell(ui, &field.value, egui::vec2(width, ROW), font, ink);
+            return;
+        }
         if self.cell.path != field.path {
             let drawn = held(ui, &field.value, width);
             if drawn.on_hover_text("click to type a value").clicked() {
@@ -366,7 +373,7 @@ impl Table<'_> {
 }
 
 /// What a row says under the pointer: what the field is, the value it was saved as when
-/// Writes holds another, and what Writes accepts.
+/// Writes holds another, and what Writes accepts or why it takes nothing.
 fn hover(field: &Field, table: &Table<'_>, hidden: bool, labeled: bool) -> String {
     let what = match labeled {
         true => strings::label(&field.path),
@@ -383,6 +390,9 @@ fn hover(field: &Field, table: &Table<'_>, hidden: bool, labeled: bool) -> Strin
         true => format!(" · changed, saved as {}", table.raw(&field.path)),
         false => String::new(),
     };
+    if let Some(why) = field.spec.read_only {
+        return format!("{what}{hidden}{saved} · read only: {why}");
+    }
     let accepts = match (field.spec.legal)() {
         legal if legal.is_empty() => "its stored bits, as spelled".to_string(),
         legal if legal.len() > 12 => {
@@ -709,6 +719,65 @@ mod tests {
             .unwrap();
         let said = hover(treble, &table, false, false);
         assert!(said.ends_with("accepts -60 .. 60"), "{said}");
+    }
+
+    #[test]
+    fn a_read_only_row_says_why_and_opens_no_box() {
+        use crate::testing;
+        let bytes = Fresh::Electro7Program.bytes().unwrap();
+        let fields = crate::fields::apply(&bytes, &[]).unwrap().0;
+        let named = |path: &str| fields.iter().find(|field| field.path == path).unwrap();
+        let click = |field: &Field| {
+            let ctx = testing::context();
+            let mut advanced = Advanced::default();
+            let mut sets = Sets::new();
+            let mut frame = |events: Vec<egui::Event>| {
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                testing::run(&ctx, input, |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| advanced.writes(ui, field, &mut sets));
+                })
+            };
+            let output = frame(vec![]);
+            let at = testing::rects(&output)
+                .into_iter()
+                .map(|drawn| drawn.rect)
+                .find(|rect| (rect.width() - COLUMNS[4].1).abs() < 1.0)
+                .map_or(egui::pos2(20.0, 20.0), |rect| rect.center());
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(at), press(true)]);
+            frame(vec![press(false)]);
+            advanced.editing().map(str::to_string)
+        };
+        assert_eq!(
+            click(named("synth_data.mode")).as_deref(),
+            Some("synth_data.mode"),
+            "a click opens a field that can be set"
+        );
+        let table = Table {
+            fields: &fields,
+            saved: &fields,
+            changed: &[],
+            doc: None,
+        };
+        for path in [
+            "piano.model_id",
+            "synth_data.sample_id",
+            "synth_data.sample_number",
+        ] {
+            assert_eq!(click(named(path)), None, "{path}");
+            let said = hover(named(path), &table, false, false);
+            assert!(said.contains("read only"), "{said}");
+            assert!(!said.contains("accepts"), "{said}");
+        }
     }
 
     #[test]

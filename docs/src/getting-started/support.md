@@ -10,7 +10,7 @@ tables below to check your file, your USB connection and your browser separately
 |---|---|
 | Electro 5 programs, live slots, songs and settings | View, edit and transfer. Tested on the Electro 5. |
 | Stage 2, 3 and 4 programs and live slots, and Stage 3 and 4 presets | View and edit. Support comes from documentation and specimen files. These edits have yet to be tested on the instruments. |
-| Electro 7 programs, live slots and settings | View and edit in the app, where programs and live slots are laid out like the panel, or with `drawbar-cli inspect` and `drawbar-cli edit`. Start a new one from **New** in the app; a new program or live slot has every section off and every control at zero, and new settings are nearly all at zero. Most controls were placed by measuring one Electro 7 at OS 1.14; the rest come from specimen files. Most values show as stored numbers, and most selectors' positions have no names yet. Programs, new ones included, have been edited and sent to an Electro 7. Sending a live slot fails for now, and new settings are untested on the instrument. |
+| Electro 7 programs, live slots and settings | View and edit in the app, where programs and live slots are laid out like the panel, or with `drawbar-cli inspect` and `drawbar-cli edit`. Start a new one from **New** in the app; a new program has every section off and almost every control at zero, with the pitch stick on and bending two semitones, and new settings are nearly all at zero. New live slots are not offered while the instrument refuses them. Where the program shares its delay, compressor or reverb amount between the sections, changing one section's changes all three, as on the instrument. The piano and sample a program plays are shown but cannot be changed. Most controls were placed by measuring one Electro 7 at OS 1.14; the rest come from specimen files. Most values show as stored numbers, and most selectors' positions have no names yet. Programs, new ones included, have been edited and sent to an Electro 7. Sending a live slot fails for now, and new settings are untested on the instrument. |
 | Sample instruments (`.nsmp`, `.nsmp3`, `.nsmp4`) | Edit zones and transfer. The app builds v2 files from WAVs or Sample Editor projects. V2 playback has been tested. Files encoded as v3 or v4 have not been played on an instrument. |
 | Piano libraries (`.npno`) | Trim, rename, tune, map keys and build from WAVs, including loops. The CLI can also split libraries. [Hardware playback results](#piano-libraries) |
 | Electro 5 program and song bundles (`.ne5pbundle`, `.ne5tbundle`) | Import and export uncompressed bundles in the form Nord Sound Manager writes. Sound Manager opens drawbar's bundles and sends them to the instrument. Bundles from the instrument match those made by drawbar-cli. Sending a drawbar-built piano or sample *inside* a bundle remains untested. |
@@ -31,7 +31,8 @@ Notes stay on the computer.
 
 Windows builds pass the protocol tests and have written to an Electro 7.
 Writing to a model other than the Electro 5 follows what the Electro 5 does and
-is mostly untried, so the app and the CLI warn before every such write.
+is mostly untried, so the app and the CLI warn before such a write. They do not
+warn for programs, settings and pianos sent to an Electro 7.
 
 Another model's folders show what it keeps in them: the Stage 4's organ, piano
 and synth presets get folders of their own. A storage folder drawbar doesn't

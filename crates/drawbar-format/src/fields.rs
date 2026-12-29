@@ -53,6 +53,8 @@ pub struct FieldSpec {
     /// Which panel control this field is, from its type's
     /// [`CONTROL`](crate::bits::Packed::CONTROL).
     pub control: ControlKind,
+    /// Why `set_field` refuses this field, or `None` where it takes a value.
+    pub read_only: Option<&'static str>,
 }
 
 impl FieldSpec {
@@ -346,6 +348,11 @@ pub enum FieldError {
         given: String,
         legal: Vec<String>,
     },
+    /// The field is listed and read but takes no value.
+    ReadOnly {
+        field: &'static str,
+        why: &'static str,
+    },
 }
 
 impl Display for FieldError {
@@ -354,6 +361,7 @@ impl Display for FieldError {
             FieldError::UnknownField { panel, name } => {
                 write!(f, "{panel} has no field {name:?}")
             }
+            FieldError::ReadOnly { field, why } => write!(f, "{field} is read only: {why}"),
             FieldError::BadValue {
                 field,
                 given,
@@ -385,15 +393,19 @@ impl std::error::Error for FieldError {}
 /// [`Entity::registry`](crate::Entity::registry) returns one. A body joins
 /// by being declared there, and every consumer then sees it.
 pub trait Registry {
-    /// Every settable field, described under its full path.
+    /// Every registered field, described under its full path. One with a
+    /// [`read_only`](FieldSpec::read_only) reason refuses [`Self::set_field`].
     fn fields(&self) -> Vec<Field>;
     /// Every registered field's current value, in declaration order.
     fn field_values(&self) -> Vec<FieldValue>;
     /// Set one field by its full path.
+    ///
+    /// Where the instrument keeps copies of a field equal, the copies are set too: see
+    /// [`ne7::Program`](crate::formats::ne7::Program).
     fn set_field(&mut self, path: &str, value: &str) -> Result<(), FieldError>;
 }
 
-/// One settable field of a body, addressed the way `--set` addresses it.
+/// One registered field of a body, addressed the way `--set` addresses it.
 pub struct Field {
     /// The field's full registry path, e.g. `center_panel.transpose`.
     pub path: String,
@@ -533,6 +545,7 @@ pub(crate) enum Registered<B: 'static> {
         lo: u32,
         hi: u32,
         control: ControlKind,
+        read_only: Option<&'static str>,
         legal: fn() -> Vec<String>,
         value: fn(&B) -> (u64, String),
         set: fn(&mut B, &'static str, u32, &str) -> Result<(), FieldError>,
@@ -607,6 +620,7 @@ pub(crate) fn field_specs<B>(table: &[Registered<B>]) -> Vec<FieldSpec> {
                 lo,
                 hi,
                 control,
+                read_only,
                 legal,
                 ..
             } => out.push(FieldSpec {
@@ -615,6 +629,7 @@ pub(crate) fn field_specs<B>(table: &[Registered<B>]) -> Vec<FieldSpec> {
                 width: hi - lo + 1,
                 legal: *legal,
                 control: *control,
+                read_only: *read_only,
             }),
             Registered::Nested { name, specs, .. } => {
                 out.extend(specs().into_iter().map(|mut s| {
@@ -642,10 +657,18 @@ pub(crate) fn set_field<B>(
         match (entry, split) {
             (
                 Registered::Leaf {
-                    name, lo, hi, set, ..
+                    name,
+                    lo,
+                    hi,
+                    read_only,
+                    set,
+                    ..
                 },
                 None,
             ) if *name == path => {
+                if let Some(why) = read_only {
+                    return Err(FieldError::ReadOnly { field: name, why });
+                }
                 return set(body, name, hi - lo + 1, value);
             }
             (Registered::Nested { name, set, .. }, Some((head, rest))) if *name == head => {
@@ -722,6 +745,7 @@ mod tests {
             width: 8,
             legal: || Vec::new(),
             control: <MorphTarget as Packed>::CONTROL.morphing("drawbar_1"),
+            read_only: None,
         };
         assert_eq!(
             spec("organ_a.drawbar_1_wheel").morph_parent().as_deref(),

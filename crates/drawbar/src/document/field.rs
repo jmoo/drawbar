@@ -1112,6 +1112,8 @@ fn control(
     named: Option<&str>,
 ) -> Option<String> {
     match field.spec.control {
+        ControlKind::Reference(library) => reference(ui, field, library, named),
+        _ if field.spec.read_only.is_some() => stated(ui, field),
         ControlKind::Drawbar { bars: 1, rank, .. } => bar(ui, field, rank),
         ControlKind::Drawbar { order, .. } => packed(ui, field, order),
         ControlKind::Pattern {
@@ -1119,7 +1121,6 @@ fn control(
             bits_per_step,
             order,
         } => pattern(ui, field, steps, bits_per_step, order),
-        ControlKind::Reference(library) => reference(ui, field, library, named),
         // A field too wide to enumerate lists no legal values, so its stored bits are the
         // only spelling.
         _ if legal.is_empty() => wide(ui, field),
@@ -1130,6 +1131,19 @@ fn control(
         ControlKind::Shift(unit) => shift(ui, field, legal, unit),
         ControlKind::Morph { .. } | ControlKind::Number => plain(ui, field, legal),
     }
+}
+
+/// The value of a field that takes none, beside the eye that marks it read-only.
+fn stated(ui: &mut egui::Ui, field: &Field) -> Option<String> {
+    let drawn = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        icon(ui, Glyph::Eye, 11.0, app::caption(ui.visuals()));
+        ui.label(egui::RichText::new(&field.value).font(egui::FontId::monospace(11.0)));
+    });
+    if let Some(why) = field.spec.read_only {
+        drawn.response.on_hover_text(format!("read only: {why}"));
+    }
+    None
 }
 
 /// A lamp and the word for its state.
@@ -2058,6 +2072,46 @@ mod tests {
                 .count();
             assert_eq!(registers, 1, "{set}");
         }
+    }
+
+    /// The sample's position is drawn as text where a field that takes a value draws a
+    /// knob, and dragging across it sets nothing.
+    #[test]
+    fn a_read_only_number_is_text_a_drag_does_not_move() {
+        let (_, fields) = electro7(&[]);
+        let drag = |path: &str| {
+            let field = fields.iter().find(|field| field.path == path).unwrap();
+            let ctx = testing::context();
+            let mut moved = None;
+            let mut frame = |events: Vec<egui::Event>| {
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                testing::run(&ctx, input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let legal = (field.spec.legal)();
+                        moved = control(ui, field, &legal, &[], None).or(moved.take());
+                    });
+                });
+            };
+            let at = egui::pos2(26.0, 26.0);
+            frame(vec![]);
+            frame(vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            frame(vec![egui::Event::PointerMoved(at - egui::vec2(0.0, 40.0))]);
+            frame(vec![egui::Event::PointerMoved(at - egui::vec2(0.0, 80.0))]);
+            moved
+        };
+        assert!(drag("synth_data.vibrato_amount").is_some(), "a knob turns");
+        assert_eq!(drag("synth_data.sample_number"), None);
     }
 
     /// Every control the Electro 5 view offers comes from the library's layout, and a
