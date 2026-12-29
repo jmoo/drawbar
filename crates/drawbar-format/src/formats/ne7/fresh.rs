@@ -3,12 +3,12 @@
 //! A new body holds the version an instrument at OS 1.14 writes, each chunk's length
 //! byte, the few bits every file read holds set, and zero everywhere else: in a program
 //! every section is off and every control is at its stored zero. It is not a factory
-//! program. Not
-//! confirmed on hardware: no instrument has been sent one.
+//! program. An Electro 7 takes a new program. A new live slot and new settings: not
+//! confirmed on hardware.
 //!
-//! ⚠️ Zero is also written to unclaimed bits that no file read holds at zero, among them
-//! the split width and the synth preset number. What the instrument makes of that is
-//! unknown. The split point is left at F2, its lowest position.
+//! ⚠️ The piano and sample ids and two unclaimed runs of the synth's data are zero here
+//! and in no file read. What the instrument makes of that is unknown. The split point is
+//! left at F2, its lowest position.
 
 use super::program::{self, Program};
 use super::settings::{self, Settings};

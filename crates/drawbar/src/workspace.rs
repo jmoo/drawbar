@@ -1538,6 +1538,9 @@ impl Fresh {
             Fresh::Electro7Program | Fresh::Electro7Live => {
                 Some("Every section off and every control at zero. Not a factory program.")
             }
+            Fresh::Electro7Settings => {
+                Some("Almost every setting at zero. Not the factory settings.")
+            }
             _ => self
                 .zeroed()
                 .then_some("Every control at zero. Not a factory program."),
