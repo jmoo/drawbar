@@ -1606,7 +1606,8 @@ pub(crate) fn bound_for(entity: &LocalEntity, state: &DeviceState, queue: &Queue
 /// Where Send to… first puts an asset: a slot its header or origin names that a walk has
 /// read, unless it is the slot the asset is linked to or another asset waits for it, or
 /// else the first free slot of its folder. A new asset's header holds the address it was
-/// made with, not one it came from, so the first free slot comes before that one.
+/// made with, not one it came from, so that one comes last: where the whole folder has been
+/// read and holds no free slot.
 pub(crate) fn first_pick(entity: &LocalEntity, state: &DeviceState, queue: &Queue) -> Bound {
     let linked = crate::device::slot_of(state, entity);
     let named = Kind::of(entity).home().and_then(|class| {
@@ -1622,7 +1623,7 @@ pub(crate) fn first_pick(entity: &LocalEntity, state: &DeviceState, queue: &Queu
     });
     let came_from = named.filter(|_| !matches!(entity.origin, Origin::Fresh));
     match (bound_at(entity, state, queue, came_from), named) {
-        (Bound::Full(_), Some((class, at))) => Bound::At(class, at),
+        (Bound::Full(_), Some((class, at))) if state.read_whole(class) => Bound::At(class, at),
         (bound, _) => bound,
     }
 }
@@ -4423,6 +4424,8 @@ mod tests {
         ] {
             let mut bench = Bench::new();
             bench.device.pretend_partitions(&crate::device::ELECTRO5);
+            let slots = held.len() as u32;
+            bench.device.pretend_geometry(class, &[("1", slots)]);
             bench.device.pretend_scanned(class, 1, held);
             let id = bench.workspace.create(fresh, &mut bench.log).unwrap();
             poll(&mut bench);
@@ -4431,6 +4434,15 @@ mod tests {
                 first_pick(entity, &bench.device.state, &bench.queue),
                 Bound::At(class, Location::from_user(1, 1)),
                 "{fresh:?}"
+            );
+
+            bench
+                .device
+                .pretend_geometry(class, &[("1", slots), ("2", slots)]);
+            assert_eq!(
+                first_pick(entity, &bench.device.state, &bench.queue),
+                Bound::Full(class),
+                "{fresh:?}: the second bank is unread and may have a free slot"
             );
         }
     }
