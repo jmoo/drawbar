@@ -9,12 +9,15 @@ use super::fx::FxChain;
 use super::synth_performance::SynthPerformance;
 use super::synth_voice::SynthVoice;
 use crate::cbin::Cbin;
-use crate::components::{Level, MorphTarget, Pan};
+use crate::components::{Level, MorphTarget, PanStage4};
 use crate::error::Error;
 use std::io::{Read, Seek};
 
 pub const FORMAT: &str = "ns4y";
 /// Stored ×100. ns4decode was tested from 2.03.
+///
+/// ⚠️ An oscillator type is named in every version. Specimens hold 2.08; whether an older
+/// preset reads it differently, as an older program does, is not known.
 pub const KNOWN_VERSIONS: &[u32] = &[203, 204, 205, 206, 207, 208];
 pub const BODY_LEN: usize = 497;
 
@@ -22,8 +25,11 @@ pub const BODY_LEN: usize = 497;
 ///
 /// Reads and writes byte-exactly. A read verifies the container checksum, gates
 /// on [`KNOWN_VERSIONS`], and range-checks every field; unclaimed bits survive a
-/// re-encode. Placements are derived from ns4decode's published tables, and values
-/// are raw. Inferred from specimens; not confirmed on hardware.
+/// re-encode. Placements are derived from ns4decode's published tables. Inferred from
+/// specimens; not confirmed on hardware.
+///
+/// A field reads as the same field of a [`Program`](super::Program) does: a list whose
+/// positions are known reads as their names, and one nobody has read stays a number.
 #[drawbar_bits_derive::bitbody(497)]
 pub struct SynthPreset {
     #[bits(42..=42)]
@@ -63,11 +69,11 @@ pub struct SynthPreset {
     #[bits(135..=142)]
     pub synth_c_volume_ctrl_pedal: MorphTarget,
     #[bits(143..=148)]
-    pub synth_a_pan: Pan,
+    pub synth_a_pan: PanStage4,
     #[bits(174..=179)]
-    pub synth_b_pan: Pan,
+    pub synth_b_pan: PanStage4,
     #[bits(205..=210)]
-    pub synth_c_pan: Pan,
+    pub synth_c_pan: PanStage4,
 
     #[at(36..83)]
     pub synth_a_performance: SynthPerformance,

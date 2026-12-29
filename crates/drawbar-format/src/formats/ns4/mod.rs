@@ -11,19 +11,15 @@
 //! Every parameter placement in the program body and the three preset bodies.
 //! Bits no parameter claims survive a re-encode unchanged.
 //!
-//! A field's type says what kind of control it is, and no more. A knob is a `Level` or
-//! a `Time`, so a caller knows to draw a dial and which unit to label it with. A fixed
-//! list is a [`Selector`](crate::components::Selector), so a caller knows to draw
-//! positions. None of these types names a position: no specimen says which index is
-//! `LP24`, so a filter type stays a number. Give a field a `sparse_enum!` once its
-//! table is known, and not before.
+//! A field's type says what kind of control it is. A knob is a `Level` or a `Time`, so
+//! a caller knows to draw a dial and which unit to label it with. A fixed list whose
+//! positions were read off an instrument is an enumeration that names them, such as
+//! [`FilterTypeStage4`](crate::components::FilterTypeStage4). A list nobody has read is a
+//! [`Selector`](crate::components::Selector), which stays a number. Give a field a
+//! `sparse_enum!` once its table is known, and not before.
 //!
-//! Three exceptions rest on specimen evidence, and each says so at its definition: the
-//! octave shift reads as two's complement
-//! ([`OctaveShiftNibble`](crate::components::OctaveShiftNibble)), the keyboard zone holds
-//! the Stage 3's table ([`KbZone4`](crate::components::KbZone4)), and the arpeggiator's
-//! three `u32` rows read as sixteen two-bit steps
-//! ([`ArpPattern`](crate::components::ArpPattern)).
+//! The arpeggiator's three `u32` rows read as sixteen two-bit steps
+//! ([`ArpPattern`](crate::components::ArpPattern)), which rests on specimen evidence.
 //!
 //! The settings (`.ns4t`) are a container-verified stub.
 //!
@@ -40,16 +36,26 @@
 //!
 //! # Provenance
 //!
-//! Every placement is derived from the offset tables published by
+//! Most placements are derived from the offset tables published by
 //! [ns4decode](https://ns4decode.netlify.app) (MIT, © 2024 Randy), a Stage 4
-//! file viewer. Reported by public documentation; not confirmed on hardware. Its
-//! notation is 1-based file bytes with bits numbered 1..=8 from the MSB, which matches
-//! this crate's bit numbering after the 44-byte container header.
+//! file viewer. Its notation is 1-based file bytes with bits numbered 1..=8 from the
+//! MSB, which matches this crate's bit numbering after the 44-byte container header.
 //!
-//! The mapping is checked against specimens: the tables place five parameters inside
-//! the header (the tag, version, bank, slot and checksum) and one, `version_echo`, in
-//! the first bytes of the body, and all six agree with the container's own parse on
-//! every Stage 4 specimen. The value tables ns4decode also publishes are not used here.
+//! The controls a Stage 4 answers to over MIDI have been set on an instrument and read
+//! back, on all layers and all six effect chains, and each moved only bits that declared
+//! fields hold. The focus fields, the outputs, the auxiliary keyboard, the Extern menu
+//! and the filter group are not in ns4decode's tables and come from such readings, as do
+//! the value names.
+//!
+//! ⚠️ The synth's vibrato names are not settled: the control listed as vibrato amount
+//! moves `vibrato_rate`, and the one listed as vibrato rate moves `vibrato_amount`.
+//!
+//! ⚠️ A placement no reading moved rests on the tables alone. Among them are the morph
+//! siblings, the program transpose, the split crossfades, the master-clock switches, the
+//! amp drive, the oscillator envelope amount and the arpeggiator's pattern. Reported by
+//! public documentation; not confirmed on hardware.
+//!
+//! The value tables ns4decode also publishes are not used here.
 
 use super::raw::raw_format;
 

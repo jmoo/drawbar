@@ -926,14 +926,13 @@ fn ns4_note(ui: &Ui) {
         ui,
         4,
         "note",
-        ui.dim("every parameter decodes; values are raw, use --raw to read them"),
+        ui.dim("every parameter decodes; use --raw to read them"),
     ));
 }
 
 /// The Stage 4 program-wide globals.
 ///
-/// Only parameters with a known meaning are shown. The rest decode to the stored
-/// number, which is noise in a summary, so they are left to `--raw`.
+/// The parameters of the sections are left to `--raw`.
 fn ns4_globals(ui: &Ui, p: &Cbin<drawbar_format::formats::ns4::Program>) {
     ns4_head(ui, &p.header);
 

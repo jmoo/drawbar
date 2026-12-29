@@ -452,6 +452,12 @@ fn vocabulary(path: &str) -> Option<Vocabulary> {
         "effects_panel.equalizer_part" => EQ_PART,
         "piano_panel.category" => PIANO_CATEGORY,
         "organ_panel.b3_perc_speed" => PERC_SPEED,
+        // Undotted, but a program's fields and not a settings menu's.
+        "aux_kb_curve"
+        | "rotary_speaker_output"
+        | "piano_b_output"
+        | "synth_b_output"
+        | "synth_c_output" => return None,
         // The settings menus share one vocabulary: the wording is per value, and no two
         // settings spell the same variant differently.
         _ if !path.contains('.') => SETTINGS_WORDS,
@@ -640,6 +646,39 @@ mod tests {
         assert_eq!(listed(&["Vox", "Farfisa", "Pipe"]), "Vox, Farfisa and Pipe");
         let owned = ["soft layer".to_string(), "release samples".to_string()];
         assert_eq!(listed(&owned), "soft layer and release samples");
+    }
+
+    /// A Stage 4 program's own fields have undotted paths, as a settings field does.
+    #[test]
+    fn a_program_wide_field_does_not_borrow_the_settings_words() {
+        for (path, value) in [
+            ("aux_kb_curve", "Medium"),
+            ("rotary_speaker_output", "Auto"),
+            ("piano_b_output", "Auto"),
+            ("synth_b_output", "Auto"),
+            ("synth_c_output", "Auto"),
+        ] {
+            assert_eq!(value_label(path, value), value, "{path}");
+        }
+        assert_eq!(value_label("rotor_speed", "Medium"), "medium");
+    }
+
+    /// The library spells a Stage 4 list in the panel's words, and the app shows them as
+    /// they are.
+    #[test]
+    fn a_stage4_programs_lists_are_worded_as_the_panel_words_them() {
+        let bytes = crate::workspace::Fresh::Stage4Program.bytes().unwrap();
+        let (fields, _) = crate::fields::apply(&bytes, &[]).unwrap();
+        for field in &fields {
+            if field.spec.control != drawbar_format::fields::ControlKind::Selector {
+                continue;
+            }
+            for value in (field.spec.legal)() {
+                if unrecognized(&value).is_none() {
+                    assert_eq!(value_label(&field.path, &value), value, "{}", field.path);
+                }
+            }
+        }
     }
 
     #[test]

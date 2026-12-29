@@ -4,7 +4,7 @@
 //! something read from the instrument, what the instrument says about the slot it came
 //! from.
 
-use drawbar_format::fields::Field;
+use drawbar_format::fields::{accepted, Field};
 use drawbar_usb::{Location, ObjectClass};
 use eframe::egui;
 
@@ -385,8 +385,7 @@ fn hover(field: &Field, table: &Table<'_>, hidden: bool, labeled: bool) -> Strin
     };
     let accepts = match (field.spec.legal)() {
         legal if legal.is_empty() => "its stored bits, as spelled".to_string(),
-        legal if legal.len() > 12 => format!("{} .. {}", legal[0], legal[legal.len() - 1]),
-        legal => legal.join(", "),
+        legal => accepted(&legal),
     };
     format!("{what}{hidden}{saved} · accepts {accepts}")
 }
@@ -688,6 +687,31 @@ mod tests {
         assert!(gain.contains(&format!("saved as {was}")), "{gain}");
         let split = hover(field("center_panel.split"), &table, false, true);
         assert!(!split.contains("saved as"), "{split}");
+    }
+
+    /// A signed field stores its negative half last, and a four-bit table has patterns
+    /// without a name. The tooltip gives the range and the names all the same.
+    #[test]
+    fn a_long_list_of_values_says_its_range_or_its_names() {
+        let bytes = Fresh::Stage4Program.bytes().unwrap();
+        let (fields, _) = crate::fields::apply(&bytes, &[]).unwrap();
+        let table = Table {
+            fields: &fields,
+            saved: &fields,
+            changed: &[],
+            doc: None,
+        };
+        let said = |path: &str| {
+            let field = fields.iter().find(|field| field.path == path).unwrap();
+            hover(field, &table, false, false)
+        };
+        let mid = said("organ_fx.amp_sim_eq_mid");
+        assert!(mid.ends_with("accepts -60 .. 60"), "{mid}");
+        let pan = said("synth_a_pan");
+        assert!(pan.ends_with("accepts -30 .. 30"), "{pan}");
+        let reverb = said("organ_fx.reverb_type");
+        assert!(reverb.contains("Spring, "), "{reverb}");
+        assert!(reverb.ends_with("Cathedral Chorale"), "{reverb}");
     }
 
     #[test]
