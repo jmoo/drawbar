@@ -511,7 +511,7 @@ impl Document {
             // ⚠️ A view's tab looks like a local document; the banner is the only
             // visible sign that its bytes still belong to the instrument.
             if viewing {
-                wants.keep = viewing_banner(ui, entity);
+                wants.keep = viewing_banner(ui, asset.entity, self.edits(asset));
             }
             if let Some(why) = self.open.as_ref().and_then(|open| open.error.as_ref()) {
                 ui.label(egui::RichText::new(why).color(crate::app::bad(ui.visuals())));
@@ -1335,6 +1335,20 @@ impl Document {
             .unwrap_or_default()
     }
 
+    /// Whether anything on this document's pages changes its bytes. A sample or a piano
+    /// library can decode and still hold a body its editor cannot read.
+    fn edits(&self, asset: Asset<'_>) -> bool {
+        match asset.shape {
+            Shape::Sample => matches!(
+                self.sample_snapshot(asset.entity),
+                Some(Ok(held)) if held.max_name_len.is_some() || held.zones_editable
+            ),
+            Shape::Piano => self.piano.reads(),
+            Shape::Fields | Shape::SetList | Shape::Project | Shape::Text | Shape::Wav => true,
+            Shape::Verbatim | Shape::Undecoded => false,
+        }
+    }
+
     /// What a sample instrument's document shows: its decode, or the index of the file
     /// it rests in.
     fn sample_snapshot(&self, entity: &LocalEntity) -> Option<Result<sample::Snapshot, String>> {
@@ -1632,8 +1646,8 @@ fn refused(played: Result<(), String>, log: &mut Log, what: &str) {
 }
 
 /// The banner over a view of an instrument slot, which is not stored on this computer.
-/// Returns whether the user chose to keep it.
-fn viewing_banner(ui: &mut egui::Ui, entity: &LocalEntity) -> bool {
+/// `edits` is whether its pages can change it. Returns whether the user chose to keep it.
+fn viewing_banner(ui: &mut egui::Ui, entity: &LocalEntity, edits: bool) -> bool {
     let Some(where_) = entity
         .origin
         .slot()
@@ -1649,13 +1663,11 @@ fn viewing_banner(ui: &mut egui::Ui, entity: &LocalEntity) -> bool {
                     .strong()
                     .small(),
             );
-            ui.label(
-                egui::RichText::new(
-                    "Edits and Send back work from here; it is not on this computer.",
-                )
-                .small()
-                .weak(),
-            );
+            let said = match edits {
+                true => "Edits and Send back work from here; it is not on this computer.",
+                false => "drawbar cannot edit it, and it is not on this computer.",
+            };
+            ui.label(egui::RichText::new(said).small().weak());
             keep = ui
                 .small_button("Keep on this computer")
                 .on_hover_text("put it in the list, where it stays after this tab closes")
@@ -3719,6 +3731,102 @@ mod tests {
             said.iter().any(|word| word.contains("did not decode")),
             "the record is all these bytes have: {said:?}"
         );
+    }
+
+    /// What a view of a slot holding `bytes` paints, and its shape.
+    fn viewed(name: &str, class: ObjectClass, bytes: Vec<u8>) -> (Shape, Vec<String>) {
+        let mut open = Open::empty();
+        open.id = open.workspace.view(
+            name.into(),
+            Origin::Device {
+                class,
+                at: Location { bank: 0, slot: 1 },
+            },
+            bytes,
+            &mut open.log,
+        );
+        (shape(open.entity()), open.twice())
+    }
+
+    const EDITS: &str = "Edits and Send back work from here; it is not on this computer.";
+    const NO_EDITS: &str = "drawbar cannot edit it, and it is not on this computer.";
+
+    /// A view of a slot this app cannot edit offers no edits on its banner, whether its
+    /// bytes did not decode, only the container did, or its editor cannot read the body.
+    #[test]
+    fn a_view_of_a_slot_this_app_cannot_edit_offers_no_edits() {
+        let song = fields::blank::stage3_song();
+        for (name, class, bytes, expected) in [
+            (
+                "Preset.ne7r",
+                ObjectClass::SynthPreset,
+                junk_bytes(),
+                Shape::Undecoded,
+            ),
+            ("Song.ns3s", ObjectClass::SetList, song, Shape::Verbatim),
+            (
+                "Marimba.nsmp",
+                ObjectClass::Sample,
+                unmapped_sample_bytes(),
+                Shape::Sample,
+            ),
+            (
+                "Grand.npno",
+                ObjectClass::Piano,
+                unread_piano_bytes(),
+                Shape::Piano,
+            ),
+        ] {
+            let (held, said) = viewed(name, class, bytes);
+            assert_eq!(held, expected, "{name}");
+            let whose = format!(
+                "Viewing {} on the instrument.",
+                strings::place(class, Location { bank: 0, slot: 1 })
+            );
+            assert!(said.contains(&whose), "{name} says whose it is: {said:?}");
+            assert!(said.iter().any(|word| word == NO_EDITS), "{name}: {said:?}");
+            assert!(!said.iter().any(|word| word == EDITS), "{name}: {said:?}");
+        }
+    }
+
+    #[test]
+    fn a_view_of_a_slot_this_app_can_edit_offers_edits() {
+        for (name, class, bytes) in [
+            (
+                "Africa.ne5p",
+                ObjectClass::Program,
+                Fresh::Program.bytes().unwrap(),
+            ),
+            (
+                "Marimba.nsmp",
+                ObjectClass::Sample,
+                crate::testing::sample_bytes(),
+            ),
+            ("Grand.npno", ObjectClass::Piano, piano_bytes()),
+        ] {
+            let (_, said) = viewed(name, class, bytes);
+            assert!(said.iter().any(|word| word == EDITS), "{name}: {said:?}");
+        }
+    }
+
+    /// A sample whose `map` section is of a version no zone layout is known for.
+    fn unmapped_sample_bytes() -> Vec<u8> {
+        use drawbar_format::formats::nsmp::section;
+        let bytes = crate::testing::sample_bytes();
+        let mut entity = drawbar_format::from_stream(&mut std::io::Cursor::new(bytes)).unwrap();
+        let drawbar_format::Entity::Sample(drawbar_format::Sample::V2(sample)) = &mut entity else {
+            panic!("the stand-in sample is a v2 instrument");
+        };
+        section::find_mut(&mut sample.body.sections, section::MAP)
+            .unwrap()
+            .version = u8::MAX;
+        drawbar_format::to_bytes(&entity).unwrap()
+    }
+
+    /// A piano library whose container is sound and whose body holds no library.
+    fn unread_piano_bytes() -> Vec<u8> {
+        let piano = drawbar_format::formats::npno::Piano::new();
+        drawbar_format::to_bytes(&drawbar_format::Entity::Piano(piano)).unwrap()
     }
 
     /// Bytes that are neither a format this app reads nor a note.
