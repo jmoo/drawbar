@@ -19,7 +19,7 @@ use super::counted::{Counted, Signs};
 use super::exec::{self, Fs};
 use super::keeper::{self, Keeper};
 use super::{keys, names};
-use super::{Cmd, Event, Fingerprint, LibPath, Stat};
+use super::{Cmd, Event, Fingerprint, Stat};
 use crate::ondisk::OnDisk;
 
 /// The folder the default library is, inside drawbar's own data.
@@ -694,18 +694,11 @@ impl Fs for Disk {
         let file = File::open(self.locate(path)?)?;
         Ok(OnDisk::open(file, known.and_then(|print| print.crc))?.map(Arc::new))
     }
-
-    async fn identity(&self, path: &LibPath) -> io::Result<Option<toshokan::Identity>> {
-        let Ok(relative) = toshokan::RelPath::new(path.as_str()) else {
-            return Ok(None);
-        };
-        let mut file = File::open(self.locate(path.as_str())?)?;
-        super::keys::identity_of(&relative, &mut file).map(Some)
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::LibPath;
     use super::*;
     use crate::testing::Temp;
 
