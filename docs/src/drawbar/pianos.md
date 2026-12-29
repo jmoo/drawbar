@@ -30,7 +30,7 @@ warning such as `Won't fit · 70 MB over`.
 | The full keyboard | **Pedal resonance**, **Release samples** or a velocity layer |
 
 Saving, exporting or queuing a piano can write the cuts into its file. To
-discard trial cuts, choose **Revert** before any of those.
+discard trial cuts, choose **File ▸ Revert** before any of those.
 
 ![The demo piano drawbar-tine with no instrument connected, cropped to its Key map and Trim to fit. Three roots span the keys. Below, the Loudest layer and Keys switches sit beside the meter of what is kept.](../assets/piano-key-map-light.png#gh-light-mode-only)
 ![The demo piano drawbar-tine with no instrument connected, cropped to its Key map and Trim to fit. Three roots span the keys. Below, the Loudest layer and Keys switches sit beside the meter of what is kept.](../assets/piano-key-map-dark.png#gh-dark-mode-only)

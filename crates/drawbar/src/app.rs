@@ -1028,6 +1028,23 @@ impl DrawbarApp {
         self.browser.folders.libraries = self.recent.offered(default.as_deref(), open.as_deref());
     }
 
+    /// Whether the recent libraries hold one [`Self::forget_recent`] would forget.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn recent_to_forget(&self) -> bool {
+        let default = crate::store::default_root();
+        let open = self.store.as_ref().map(|store| store.root().to_path_buf());
+        self.recent
+            .holds_others(open.as_deref(), default.as_deref())
+    }
+
+    /// Forget every recent library but the open one. Each folder stays where it is.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn forget_recent(&mut self) {
+        let open = self.store.as_ref().map(|store| store.root().to_path_buf());
+        self.recent.keep_only(open.as_deref());
+        self.opened();
+    }
+
     /// Put the library just opened first among the recent ones.
     #[cfg(target_arch = "wasm32")]
     fn opened(&mut self) {
@@ -1414,11 +1431,13 @@ impl eframe::App for DrawbarApp {
         }
 
         // Before the panels, so an editor open this frame still has focus when Escape is
-        // handled. A hit's name being typed takes Escape for itself, and so does an overlay:
-        // the activity log, the zoom popover, or any modal up last frame, which an Escape
-        // this frame has already closed.
-        let naming = (self.tabs.active()).is_some_and(|id| self.document.names_hit(id));
-        if !naming && !crate::menu::covered(ctx) && !self.shell.log_open && !self.shell.zoom_open {
+        // handled. A hit's or a tab's name being typed takes Escape for itself, and so does
+        // an overlay: the activity log, the zoom popover, or any modal up last frame, which
+        // an Escape this frame has already closed.
+        let naming = self.tabs.naming()
+            || (self.tabs.active()).is_some_and(|id| self.document.names_hit(id));
+        let overlaid = crate::menu::covered(ctx) || self.shell.log_open || self.shell.zoom_open;
+        if !overlaid && !naming {
             self.browser.let_go(ctx);
         }
 
@@ -2467,6 +2486,43 @@ mod tests {
         let mut app = DrawbarApp::with_library(&cc, Some(Store::start(backend)));
         until_open(&ctx, &mut app);
         (ctx, app)
+    }
+
+    /// Open recent ▸ Clear forgets every recent library but the open one, and leaves each
+    /// folder where it is. It is offered only while there is one to forget.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn clearing_open_recent_forgets_all_but_the_open_library() {
+        use crate::menu::Command;
+
+        let (root, elsewhere) = (crate::testing::Temp::new(), crate::testing::Temp::new());
+        let (ctx, mut app) = opened_over(&root);
+        let open = app.store.as_ref().expect("a library").root().to_path_buf();
+        let offered = |app: &DrawbarApp| app.offer(Command::ForgetRecent).is_some();
+        assert!(!offered(&app), "the open library is all there is to keep");
+
+        app.recent.opened(&elsewhere.0);
+        app.opened();
+        let listed = |app: &DrawbarApp| -> Vec<std::path::PathBuf> {
+            let libraries = &app.browser.folders.libraries;
+            libraries
+                .iter()
+                .map(|library| library.root.clone())
+                .collect()
+        };
+        assert!(listed(&app).contains(&elsewhere.0), "{:?}", listed(&app));
+        assert!(app
+            .offer(Command::ForgetRecent)
+            .is_some_and(|offer| offer.enabled));
+
+        let mut window = eframe::Frame::_new_kittest();
+        let mut acts = Vec::new();
+        app.run(&ctx, &mut window, Command::ForgetRecent, &mut acts);
+        let now = listed(&app);
+        assert_eq!(now.first(), Some(&open), "the open library stays: {now:?}");
+        assert!(!now.contains(&elsewhere.0), "{now:?}");
+        assert!(!offered(&app), "nothing is left to forget");
+        assert!(elsewhere.0.is_dir() && open.is_dir(), "both folders stay");
     }
 
     /// A frame may be drawn as often as a document header asks, and however often it is

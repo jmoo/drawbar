@@ -19,6 +19,9 @@ asked. If you granted access for one visit only, drawbar starts in browser
 storage next time; pick your folder from **Open recent** to grant access again.
 [Browsers that can open a folder](../getting-started/support.md#the-library-in-the-browser).
 
+In the desktop app, **File ▸ Open recent ▸ Clear** forgets the other folders you
+opened; the folders stay where they are.
+
 Unsaved edits are picked up next time only if the folder stays where it is.
 Save your edits before you move or rename the folder.
 

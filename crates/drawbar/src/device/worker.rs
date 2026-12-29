@@ -19,7 +19,7 @@ use eframe::egui;
 
 use super::scratch::{Kept, Scratch};
 use super::{
-    slot_label, DeviceCmd, DeviceEvent, Expect, Fetched, Outgoing, Partition, Payload, Purpose,
+    slot_name, DeviceCmd, DeviceEvent, Expect, Fetched, Outgoing, Partition, Payload, Purpose,
 };
 use crate::link::Print;
 use crate::strings::shown;
@@ -556,8 +556,9 @@ async fn put<T: Transport>(
     }
     // Confirmed on hardware.
     // Library slots take their name from `BEGIN_WRITE`; buffer classes discard it.
-    let write_name = slot_label(what)
-        .or_else(|| existing.as_ref().map(|info| info.name.clone()))
+    let held = existing.as_ref().map(|info| info.name.as_str());
+    let write_name = slot_name(class, what, held)
+        .or_else(|| held.map(str::to_string))
         .unwrap_or_default();
 
     // Nothing is deleted until the backup is in hand.
@@ -2320,6 +2321,33 @@ mod wire_tests {
             .filter(|event| matches!(event, DeviceEvent::Sent { .. }))
             .count();
         assert_eq!(sent, 2, "each item was reported sent");
+    }
+
+    /// A slot given a name it cannot hold reads as empty, whatever it holds.
+    #[test]
+    fn a_program_is_written_under_a_name_its_slot_can_hold() {
+        fn written(file: &str, held: Option<&'static str>) -> String {
+            let at = Location { bank: 0, slot: 2 };
+            let slots: Vec<_> = held.map(|held| (at, held)).into_iter().collect();
+            let mut puppet = Puppet::stocked(&[("Bank 1", 50)], &slots);
+            let put = DeviceCmd::Put {
+                id: 1,
+                class: ObjectClass::Program,
+                at,
+                name: file.into(),
+                payload: Payload::Bytes(a_program()),
+                expect: held.map_or(Expect::Vacant, |held| holds(held, 121)),
+            };
+            drive(&mut puppet, put);
+            written_name(&puppet)
+        }
+        assert_eq!(written("Bass 2.0.ne5p", None), "Bass 2-0");
+        assert_eq!(written("Grand (2).ne5p", None), "Grand 2");
+        assert_eq!(written("\u{97f3}.ne5p", None), "", "listed, with no name");
+        assert_eq!(written("\u{97f3}.ne5p", Some("Africa")), "Africa");
+        let long = "Longer than sixteen";
+        assert_eq!(written(long, Some("Africa")), "Longer than sixt");
+        assert_eq!(written(long, Some(long)), long, "a name it already has");
     }
 
     #[test]
