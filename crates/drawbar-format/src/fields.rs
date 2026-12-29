@@ -364,7 +364,10 @@ impl Display for FieldError {
                     // Too wide to have named values; the stored bits are its only
                     // spelling.
                     0 => write!(f, " (accepts the stored bits, decimal or 0x…)"),
-                    n if n > 12 => write!(f, " (accepts {} .. {})", legal[0], legal[n - 1]),
+                    n if n > 12 => {
+                        let (first, last) = ends(legal);
+                        write!(f, " (accepts {first} .. {last})")
+                    }
                     _ => write!(f, " (accepts {})", legal.join(", ")),
                 }
             }
@@ -402,6 +405,28 @@ pub struct Field {
     /// field too wide to have named values, where the rendering is a list and the
     /// spelling is the stored bits.
     pub display: String,
+}
+
+/// The ends of a list of legal values: the smallest and largest where every value is a
+/// whole number, or else the first and last stored. A signed value's stored order starts at
+/// zero and ends at -1.
+///
+/// # Panics
+///
+/// If `legal` is empty.
+pub fn ends(legal: &[String]) -> (&str, &str) {
+    let number = |value: &&String| value.parse::<i64>().ok();
+    let ends = match legal.iter().all(|value| number(&value).is_some()) {
+        true => (
+            legal.iter().min_by_key(number),
+            legal.iter().max_by_key(number),
+        ),
+        false => (legal.first(), legal.last()),
+    };
+    match ends {
+        (Some(first), Some(last)) => (first, last),
+        _ => panic!("no legal values to take the ends of"),
+    }
 }
 
 /// Every value of `T` that fits a field `width` bits wide, in stored order, taken from
@@ -762,6 +787,18 @@ mod tests {
     }
 
     /// A wide numeric field enumerates, so `--fields` can still say what it takes.
+    #[test]
+    fn a_signed_fields_accepted_values_run_from_its_lowest_to_its_highest() {
+        use crate::formats::ne7::fx::EqGain;
+        let refused = parse_field::<EqGain>("treble", 7, "61").unwrap_err();
+        assert!(
+            refused.to_string().ends_with("(accepts -60 .. 60)"),
+            "{refused}"
+        );
+        let named: Vec<String> = ["b", "a"].map(String::from).into();
+        assert_eq!(ends(&named), ("b", "a"));
+    }
+
     #[test]
     fn legal_values_come_from_the_type() {
         assert_eq!(legal_values::<bool>(1), vec!["false", "true"]);
