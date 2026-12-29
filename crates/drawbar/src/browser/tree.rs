@@ -2124,10 +2124,9 @@ mod tests {
         testing::where_(&said, "Library 00");
     }
 
-    /// Tab moves down a long list a line at a time, and the list scrolls to keep the line
-    /// it reached in view.
-    #[test]
-    fn a_long_open_recent_scrolls_to_the_line_the_keyboard_reaches() {
+    /// The libraries whose whole line is in view when the keyboard reaches it, pressing
+    /// `keys` in turn in an open Open recent of 40 libraries.
+    fn lines_in_view(keys: &[egui::Key]) -> Vec<String> {
         let ctx = context();
         let mut folders = Folders::default();
         folders.libraries = (0..40)
@@ -2152,27 +2151,52 @@ mod tests {
             let line = ctx
                 .memory(|memory| memory.focused())
                 .and_then(|id| ctx.read_response(id))?;
-            let word = said
+            let mut inside = said
                 .iter()
                 .filter(|word| word.text.starts_with("Library "))
-                .find(|word| line.rect.contains(word.rect.center()))?;
+                .filter(|word| line.rect.contains(word.rect.center()));
+            let word = inside.next()?;
+            if inside.next().is_some() {
+                // Tab also stops on the menu itself, around every line.
+                return None;
+            }
             word.clip
-                .contains_rect(word.rect)
+                .expand(0.5)
+                .contains_rect(line.rect)
                 .then(|| word.text.clone())
         };
-        let mut lines = Vec::new();
-        for _ in 0..folders.libraries.len() + 5 {
-            frame(vec![testing::key(egui::Key::Tab)]);
-            let said = (0..40).fold(Vec::new(), |_, _| frame(Vec::new()));
-            lines.extend(reached(&said));
+        keys.iter()
+            .filter_map(|key| {
+                frame(vec![testing::key(*key)]);
+                let said = (0..40).fold(Vec::new(), |_, _| frame(Vec::new()));
+                reached(&said)
+            })
+            .collect()
+    }
+
+    /// Tab moves down a long list a line at a time, and the list scrolls to keep the line
+    /// it reached in view.
+    #[test]
+    fn a_long_open_recent_scrolls_to_the_line_the_keyboard_reaches() {
+        let lines = lines_in_view(&[egui::Key::Tab; 45]);
+        for n in 0..40 {
+            let name = format!("Library {n:02}");
+            assert!(lines.contains(&name), "{name} is out of view: {lines:?}");
         }
-        for library in &folders.libraries {
-            assert!(
-                lines.contains(&library.name),
-                "{} is out of view: {lines:?}",
-                library.name
-            );
-        }
+    }
+
+    /// The arrow keys move along a long list a line at a time, and the list scrolls to
+    /// keep the line they reached in view, down to its last line and back up.
+    #[test]
+    fn a_long_open_recent_scrolls_to_the_line_an_arrow_key_reaches() {
+        use egui::Key::{ArrowDown, ArrowUp, Tab};
+        // The first three stops are the button, the menu and its list.
+        let keys = [vec![Tab; 4], vec![ArrowDown; 39], vec![ArrowUp; 39]].concat();
+        let expected: Vec<_> = (0..40)
+            .chain((0..39).rev())
+            .map(|n| format!("Library {n:02}"))
+            .collect();
+        assert_eq!(lines_in_view(&keys), expected);
     }
 
     /// ⚠️ A row shows the sound's name without its format tag. The name the workspace

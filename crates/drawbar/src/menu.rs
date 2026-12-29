@@ -1208,10 +1208,20 @@ fn scrolled(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
 }
 
 /// Scroll to the line of `ui` the keyboard has just moved to, which egui leaves out of view.
+///
+/// ⚠️ `Response::gained_focus` is never true of a line an arrow key reached: egui moves
+/// that focus at the end of a pass, and the next pass takes it for the one before.
 fn scroll_to_focus(ui: &egui::Ui) {
     let focused = ui.memory(|memory| memory.focused());
+    let last = ui.data_mut(|data| {
+        let last = data.get_temp_mut_or_default::<Option<egui::Id>>(ui.id().with("focused"));
+        std::mem::replace(last, focused)
+    });
+    if focused == last {
+        return;
+    }
     let line = focused.and_then(|id| ui.ctx().read_response(id));
-    if let Some(line) = line.filter(|line| line.layer_id == ui.layer_id() && line.gained_focus()) {
+    if let Some(line) = line.filter(|line| line.layer_id == ui.layer_id()) {
         line.scroll_to_me(None);
     }
 }
