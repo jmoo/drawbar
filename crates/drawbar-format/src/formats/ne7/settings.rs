@@ -20,6 +20,8 @@ pub const FORMAT: &str = "ne7t";
 /// Schema versions whose field offsets have been validated, stored ×100.
 pub const KNOWN_VERSIONS: &[u32] = &[301];
 pub const BODY_LEN: usize = 212;
+/// Each chunk's payload length, in body order. A file with any other is refused.
+pub(super) const CHUNKS: [u8; 2] = [3, 203];
 
 /// Half-step global transposition. The panel offers `-6..=6` and shows 0 as Off.
 pub type GlobalTranspose = TwosComplement<4, { Unit::Semitones.code() }, -8, 7>;
@@ -36,7 +38,8 @@ pub type MidiChannel = RangedU8<31>;
 /// The 212-byte settings body.
 ///
 /// Reads and writes byte-exactly. A read verifies the container checksum, gates on
-/// [`KNOWN_VERSIONS`], and range-checks every field; unclaimed bits survive a re-encode.
+/// [`KNOWN_VERSIONS`], refuses a chunk whose length byte is not the layout's, and
+/// range-checks every field; unclaimed bits survive a re-encode.
 /// Changing one setting on the panel moves only the bits its field claims. Confirmed on
 /// hardware.
 #[drawbar_bits_derive::bitbody(212)]
@@ -176,7 +179,7 @@ pub struct Settings {
 }
 
 pub fn read_from(reader: &mut (impl Read + Seek)) -> Result<Cbin<Settings>, Error> {
-    crate::formats::read_known(reader, FORMAT, KNOWN_VERSIONS)
+    super::read_chunked(reader, FORMAT, KNOWN_VERSIONS, &CHUNKS)
 }
 
 #[cfg(test)]

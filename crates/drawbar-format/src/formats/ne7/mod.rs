@@ -17,9 +17,11 @@
 //! field claims survive a re-encode unchanged.
 
 use crate::bits::Packed;
-use crate::error::ParseError;
+use crate::cbin::{Body, Cbin};
+use crate::error::{Error, ParseError};
 use crate::fields::{ControlKind, Unit};
 use std::fmt::{self, Debug, Display, Formatter};
+use std::io::{Read, Seek};
 
 pub mod fresh;
 pub mod fx;
@@ -47,8 +49,35 @@ pub mod live {
     pub const BODY_LEN: usize = program::BODY_LEN;
 
     pub fn read_from(reader: &mut (impl Read + Seek)) -> Result<Cbin<Program>, Error> {
-        crate::formats::read_known(reader, FORMAT, program::KNOWN_VERSIONS)
+        super::read_chunked(reader, FORMAT, program::KNOWN_VERSIONS, &program::CHUNKS)
     }
+}
+
+/// [`read_known`](crate::formats::read_known), refusing a body whose chunks are not the
+/// `chunks` payload lengths its fields are placed by.
+fn read_chunked<B: Body, const N: usize>(
+    reader: &mut (impl Read + Seek),
+    format: &'static str,
+    supported: &'static [u32],
+    chunks: &[u8],
+) -> Result<Cbin<B>, Error>
+where
+    for<'a> [u8; N]: From<&'a B>,
+{
+    let file: Cbin<B> = crate::formats::read_known(reader, format, supported)?;
+    let raw: [u8; N] = (&file.body).into();
+    let mut at = size_of::<u32>();
+    for &len in chunks {
+        if raw[at] != len {
+            return Err(ParseError::AssertFail(format!(
+                "{format}: the chunk at body byte {at} is {} bytes long, not {len}",
+                raw[at],
+            ))
+            .into());
+        }
+        at += 1 + usize::from(len);
+    }
+    Ok(file)
 }
 
 /// A signed value stored in `BITS`-bit two's complement, reading in `UNIT` and bounded by

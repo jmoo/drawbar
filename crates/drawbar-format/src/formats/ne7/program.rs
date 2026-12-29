@@ -16,11 +16,14 @@ pub const FORMAT: &str = "ne7p";
 /// an instrument at OS 1.14 reports, 1.10 what the vendor's librarian exports.
 pub const KNOWN_VERSIONS: &[u32] = &[107, 110];
 pub const BODY_LEN: usize = 336;
+/// Each chunk's payload length, in body order. A file with any other is refused.
+pub(super) const CHUNKS: [u8; 12] = [32, 16, 40, 11, 11, 16, 16, 16, 40, 16, 66, 40];
 
 /// The 336-byte program body.
 ///
 /// Reads and writes byte-exactly. A read verifies the container checksum, gates on
-/// [`KNOWN_VERSIONS`], and range-checks every field; unclaimed bits survive a re-encode.
+/// [`KNOWN_VERSIONS`], refuses a chunk whose length byte is not the layout's, and
+/// range-checks every field; unclaimed bits survive a re-encode.
 #[drawbar_bits_derive::bitbody(336)]
 pub struct Program {
     /// The header's schema version again. ⚠️ Keep it equal to the header's: an
@@ -56,5 +59,5 @@ pub struct Program {
 }
 
 pub fn read_from(reader: &mut (impl Read + Seek)) -> Result<Cbin<Program>, Error> {
-    crate::formats::read_known(reader, FORMAT, KNOWN_VERSIONS)
+    super::read_chunked(reader, FORMAT, KNOWN_VERSIONS, &CHUNKS)
 }

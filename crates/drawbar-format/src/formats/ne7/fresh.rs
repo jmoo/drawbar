@@ -29,16 +29,12 @@ pub const SETTINGS_VERSION: u32 = 301;
 pub type ProgramLocation = RangedU16Pair<20, 25>;
 pub type LiveLocation = RangedU16Pair<1, 5>;
 
-/// Each chunk's payload length, in body order.
-const PROGRAM_CHUNKS: [u8; 12] = [32, 16, 40, 11, 11, 16, 16, 16, 40, 16, 66, 40];
-const SETTINGS_CHUNKS: [u8; 2] = [3, 203];
-
 // Unexplained: every program and live slot read holds these bits set, and no control
 // moved them.
 const PROGRAM_SET_BITS: [usize; 3] = [55, 335, 2114];
 
 const PROGRAM_RAW: [u8; program::BODY_LEN] = {
-    let mut raw = chunked(PROGRAM_VERSION, &PROGRAM_CHUNKS);
+    let mut raw = chunked(PROGRAM_VERSION, &program::CHUNKS);
     let mut at = 0;
     while at < PROGRAM_SET_BITS.len() {
         let bit = PROGRAM_SET_BITS[at];
@@ -47,7 +43,7 @@ const PROGRAM_RAW: [u8; program::BODY_LEN] = {
     }
     raw
 };
-const SETTINGS_RAW: [u8; settings::BODY_LEN] = chunked(SETTINGS_VERSION, &SETTINGS_CHUNKS);
+const SETTINGS_RAW: [u8; settings::BODY_LEN] = chunked(SETTINGS_VERSION, &settings::CHUNKS);
 
 /// A new program addressed to `location`.
 pub fn program(location: ProgramLocation) -> Cbin<Program> {
@@ -114,6 +110,7 @@ const fn chunked<const N: usize>(version: u32, chunks: &[u8]) -> [u8; N] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::{Error, ParseError};
     use crate::layout::BodyLayout;
     use crate::{Entity, Live};
     use std::io::Cursor;
@@ -175,7 +172,7 @@ mod tests {
             .iter()
             .filter(|field| field.nested.is_some())
             .collect();
-        assert_eq!(chunks.len(), PROGRAM_CHUNKS.len());
+        assert_eq!(chunks.len(), program::CHUNKS.len());
         for chunk in chunks {
             let (first, len) = (
                 chunk.lo as usize / 8,
@@ -197,6 +194,44 @@ mod tests {
             [4, 6, 37, 41, 54, 95, 107, 119, 136, 153, 170, 211, 228, 264, 295]
         );
         assert_eq!((raw[6], raw[41], raw[264]), (0x01, 0x01, 0x20));
+    }
+
+    /// Every length byte in turn, on a file whose checksum is right for what it holds.
+    #[test]
+    fn a_body_whose_chunk_lengths_are_not_the_layouts_is_refused() {
+        fn length_bytes(chunks: &[u8]) -> Vec<usize> {
+            (0..chunks.len())
+                .map(|nth| {
+                    4 + nth
+                        + chunks[..nth]
+                            .iter()
+                            .map(|&len| usize::from(len))
+                            .sum::<usize>()
+                })
+                .collect()
+        }
+        for (new, chunks) in [
+            (
+                bytes(&program(ProgramLocation::new(0, 0).unwrap())),
+                &program::CHUNKS[..],
+            ),
+            (
+                bytes(&live(LiveLocation::new(0, 0).unwrap())),
+                &program::CHUNKS[..],
+            ),
+            (bytes(&settings()), &settings::CHUNKS[..]),
+        ] {
+            for at in length_bytes(chunks) {
+                let mut file = crate::cbin::read_raw(&mut Cursor::new(&new)).unwrap();
+                file.body.0[at] ^= 1;
+                let read = crate::from_stream(&mut Cursor::new(&bytes(&file)));
+                assert!(
+                    matches!(read, Err(Error::Parse(ParseError::AssertFail(_)))),
+                    "{:?} with byte {at} changed: {read:?}",
+                    file.header.tag,
+                );
+            }
+        }
     }
 
     #[test]

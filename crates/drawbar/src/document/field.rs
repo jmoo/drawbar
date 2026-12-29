@@ -2006,15 +2006,14 @@ mod tests {
         assert!(offerable("some_other_field", "Unknown"));
     }
 
-    /// An Electro 7 program with `sets` applied to an all-zero body, as a file reads it.
+    /// A new Electro 7 program with `sets` applied, as a file reads it.
     fn electro7(sets: &[(&str, &str)]) -> (drawbar_format::Entity, Vec<Field>) {
         use drawbar_format::cbin::{Cbin, Header};
         use drawbar_format::formats::ne7::program;
 
-        let body = program::Program::try_from([0u8; program::BODY_LEN]).expect("zero decodes");
         let entity = Entity::Program(Program::Electro7(Cbin {
             header: Header::new(program::FORMAT, (0, 0), program::KNOWN_VERSIONS[0]),
-            body,
+            body: program::Program::default(),
         }));
         let bytes = drawbar_format::to_bytes(&entity).unwrap();
         let sets: Vec<(String, String)> = sets
