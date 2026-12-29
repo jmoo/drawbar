@@ -403,9 +403,7 @@ impl toshokan::Names for Volume {
 /// What only the desktop, which reads a volume's names itself, needs.
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop {
-    use toshokan::{Identify, Identity, RelPath};
-
-    use super::{swapped, Contents, Volume};
+    use super::{swapped, Volume};
 
     impl Volume {
         /// How the volume holding `folder` compares names, as a look at it, which
@@ -451,25 +449,7 @@ mod desktop {
             (twin != name).then_some((dir, twin))
         })
     }
-
-    /// The identity of the library file at `path`, which `file` opens.
-    pub fn identity_of(path: &RelPath, file: &mut std::fs::File) -> std::io::Result<Identity> {
-        use std::io::{Read as _, Seek as _, SeekFrom};
-
-        let len = file.metadata()?.len();
-        let mut digest = Contents.digest(path, len);
-        for range in Contents.ranges(path, len) {
-            file.seek(SeekFrom::Start(range.offset))?;
-            let mut part = Vec::new();
-            file.by_ref().take(range.len).read_to_end(&mut part)?;
-            digest.update(&part);
-        }
-        Ok(digest.finish())
-    }
 }
-
-#[cfg(not(target_arch = "wasm32"))]
-pub use desktop::*;
 
 #[cfg(test)]
 mod tests {
@@ -837,19 +817,6 @@ mod tests {
         assert_eq!(
             desktop::probed(&dir.0),
             Some((dir.0.clone(), "PROBE".to_string()))
-        );
-    }
-
-    #[test]
-    fn an_identity_read_from_a_file_is_the_one_of_its_bytes() {
-        let dir = crate::testing::Temp::new();
-        let bytes = crate::testing::wav_bytes();
-        std::fs::write(dir.at("a.wav"), &bytes).unwrap();
-        let mut file = std::fs::File::open(dir.at("a.wav")).unwrap();
-        let path = at("a.wav");
-        assert_eq!(
-            identity_of(&path, &mut file).unwrap(),
-            identity("a.wav", &bytes)
         );
     }
 

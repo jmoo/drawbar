@@ -116,6 +116,7 @@ pub use exec::{opens, too_much, MOST_BYTES};
 pub use ids::Key;
 pub use keys::identity_of_bytes;
 pub use mirror::{Outcome, Pass, Refusal, Store, Why, Written};
+pub(crate) use storage::identity;
 
 use std::sync::Arc;
 
