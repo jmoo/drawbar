@@ -1188,7 +1188,7 @@ fn tags(
     };
     card(ui, head, |ui| {
         let add = tonal_button(ui, Some(Glyph::Plus), "Add tag");
-        egui::Popup::menu(&add).show(|ui| tag_items(ui, labels, picked, acts));
+        crate::menu::list_popup(&add, |ui| tag_items(ui, labels, picked, acts));
         if wearing.is_empty() {
             return;
         }
@@ -2495,6 +2495,56 @@ mod tests {
         }
         frame(testing::click(testing::where_(&said, item).center()));
         (acts, sunday)
+    }
+
+    /// Add tag, with more tags than the window has room for, scrolls to its last tag.
+    #[test]
+    fn a_long_add_tag_scrolls_to_its_last_tag() {
+        let ctx = context();
+        crate::icon::install(&ctx);
+        let mut labels = Tags::default();
+        for n in 0..60 {
+            labels.make(&format!("Tag {n:02}")).unwrap();
+        }
+        let screen = egui::vec2(800.0, 400.0);
+        let mut acts = Vec::new();
+        let mut frame = |events: Vec<egui::Event>| {
+            let output = testing::run(&ctx, testing::screen(screen, events), |ctx| {
+                egui::SidePanel::right("inspector")
+                    .exact_width(crate::shell::INSPECTOR)
+                    .show(ctx, |panel| {
+                        tags(
+                            panel,
+                            &[7],
+                            &wearing(&[7], &labels),
+                            &labels,
+                            None,
+                            &mut acts,
+                        )
+                    });
+            });
+            testing::painted(&output)
+                .into_iter()
+                .filter(|word| word.clip.intersects(word.rect))
+                .collect::<Vec<_>>()
+        };
+        let add = testing::where_(&frame(Vec::new()), "Add tag").center();
+        frame(testing::click(add));
+        let said = (0..3).fold(Vec::new(), |_, _| frame(Vec::new()));
+        let first = testing::where_(&said, "Tag 00");
+        assert!(!said.iter().any(|word| word.text == "Tag 59"), "all 60 fit");
+
+        frame(vec![
+            egui::Event::PointerMoved(first.center()),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -10_000.0),
+                modifiers: egui::Modifiers::default(),
+            },
+        ]);
+        let said = (0..10).fold(Vec::new(), |_, _| frame(Vec::new()));
+        let last = testing::where_(&said, "Tag 59");
+        assert!(last.bottom() <= screen.y, "{last:?} is past the window");
     }
 
     #[test]

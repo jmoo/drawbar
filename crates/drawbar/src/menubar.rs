@@ -36,7 +36,8 @@ pub struct MenuBar {
     picked: Receiver<MenuId>,
 }
 
-/// The recent libraries' submenu, whose lines come and go with the list.
+/// The recent libraries' submenu, whose lines come and go with the list above a rule and
+/// Clear.
 struct Recent {
     submenu: Option<Submenu>,
     lines: Vec<(CheckMenuItem, Command)>,
@@ -172,10 +173,10 @@ impl Recent {
         for (item, _) in self.lines.drain(..) {
             let _ = submenu.remove(&item);
         }
-        for (command, offer) in now {
+        for (at, (command, offer)) in now.into_iter().enumerate() {
             let checked = offer.checked.unwrap_or(false);
             let item = CheckMenuItem::new(&offer.label, offer.enabled, checked, None);
-            append(submenu, &item);
+            let _ = submenu.insert(&item, at);
             self.lines.push((item, command));
         }
         submenu.set_enabled(!self.lines.is_empty());
@@ -210,6 +211,9 @@ fn fill(submenu: &Submenu, entries: &[Entry], lines: &mut Vec<Line>, recent: &mu
             }
             Entry::Recent => {
                 let child = Submenu::new(RECENT, false);
+                append(&child, &PredefinedMenuItem::separator());
+                let resting = label(Command::ForgetRecent);
+                append(&child, &plain(lines, Command::ForgetRecent, &resting));
                 append(submenu, &child);
                 recent.submenu = Some(child);
             }
@@ -273,7 +277,6 @@ fn accelerator(command: Command) -> Option<KeyAccelerator> {
         egui::Key::L => "l",
         egui::Key::O => "o",
         egui::Key::Q => "q",
-        egui::Key::R => "r",
         egui::Key::S => "s",
         egui::Key::W => "w",
         egui::Key::Z => "z",
