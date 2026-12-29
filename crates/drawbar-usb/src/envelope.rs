@@ -151,10 +151,10 @@ pub fn is_rescue(name: &str) -> bool {
 
 /// Wrap a wire body in a `CBIN` header, producing the bytes of a `.ne5p`-style file.
 ///
-/// `format` and `version` are the tag and schema version the device reported for the
-/// slot in `0x1e` object info. `version` is per format tag, so passing a program's 4
-/// for a set list writes a header `drawbar-format` will refuse to read.
-pub fn wrap(format: &str, at: Location, version: u32, body: &[u8]) -> Result<Vec<u8>> {
+/// `format`, `version`, and `aux` are the tag, schema version, and aux word the device
+/// reported for the slot in `0x1e` object info. `version` is per format tag, so passing
+/// a program's 4 for a set list writes a header `drawbar-format` will refuse to read.
+pub fn wrap(format: &str, at: Location, version: u32, aux: u32, body: &[u8]) -> Result<Vec<u8>> {
     if format.len() != 4 {
         return Err(Error::Envelope(format!(
             "format tag {format:?} is not 4 characters"
@@ -162,7 +162,10 @@ pub fn wrap(format: &str, at: Location, version: u32, body: &[u8]) -> Result<Vec
     }
 
     let file = Cbin {
-        header: Header::new(format, slot(at)?, version),
+        header: Header {
+            aux,
+            ..Header::new(format, slot(at)?, version)
+        },
         body: RawBody(body.to_vec()),
     };
     let mut out = Cursor::new(Vec::new());
@@ -292,10 +295,10 @@ pub async fn verify(file: &mut impl FileSource) -> Result<Header> {
     Ok(open(file, crate::op::WRITE_CHUNK).await?.header)
 }
 
-/// The header [`wrap`] would put ahead of a body whose CRC-32 is `body_crc32`, for a body
-/// written apart from it.
-pub(crate) fn header(format: &str, at: Location, version: u32, body_crc32: u32) -> Result<Vec<u8>> {
-    let mut head = wrap(format, at, version, &[])?;
+/// The header [`wrap`] would put ahead of the body `info` describes, whose CRC-32 is
+/// `body_crc32`, for a body written apart from it.
+pub(crate) fn header(info: &ProgramInfo, at: Location, body_crc32: u32) -> Result<Vec<u8>> {
+    let mut head = wrap(&info.format, at, info.version, info.aux, &[])?;
     let stored = Generation::V1
         .checksum_range(head.len())
         .ok_or_else(|| Error::Envelope("a type-1 header has no room for its checksum".into()))?;
@@ -400,7 +403,7 @@ mod tests {
         let body = hex(BODY);
         let file = [hex(HEADER), body.clone()].concat();
         // Bank 8 slot 14 on the instrument; 7 and 13 on the wire.
-        let built = wrap("ne5p", Location::from_user(8, 14), 4, &body).unwrap();
+        let built = wrap("ne5p", Location::from_user(8, 14), 4, u32::MAX, &body).unwrap();
         assert_eq!(built, file, "rebuilt header differs from the real file");
     }
 
@@ -410,7 +413,7 @@ mod tests {
     fn wrap_writes_the_version_it_is_given() {
         let body = hex(BODY);
         for version in [0u32, 1, 4, 540] {
-            let file = wrap("ne5t", Location::from_user(1, 1), version, &body).unwrap();
+            let file = wrap("ne5t", Location::from_user(1, 1), version, u32::MAX, &body).unwrap();
             assert_eq!(
                 u32::from_le_bytes(file[0x14..0x18].try_into().unwrap()),
                 version
@@ -419,9 +422,19 @@ mod tests {
     }
 
     #[test]
+    fn wrap_writes_the_aux_word_it_is_given() {
+        let at = Location::from_user(1, 1);
+        for aux in [0x2a_u32, 0x000c_0001, u32::MAX] {
+            let file = wrap("nsmp", at, 200, aux, &[1]).unwrap();
+            assert_eq!(file[0x10..0x14], aux.to_le_bytes());
+            assert_eq!(unwrap(&file).unwrap().header.aux, aux);
+        }
+    }
+
+    #[test]
     fn unwrap_is_the_inverse() {
         let body = hex(BODY);
-        let file = wrap("ne5p", Location::from_user(8, 14), 4, &body).unwrap();
+        let file = wrap("ne5p", Location::from_user(8, 14), 4, u32::MAX, &body).unwrap();
         let got = unwrap(&file).unwrap();
         assert_eq!(tag(&got.header), "ne5p");
         assert_eq!(location(&got.header), Location::from_user(8, 14));
@@ -549,6 +562,7 @@ mod tests {
             version: 4,
             crc32: None,
             modified: None,
+            aux: u32::MAX,
             name: name.into(),
         }
     }
@@ -671,7 +685,7 @@ mod tests {
     #[test]
     fn unwrap_rejects_a_corrupted_body() {
         let body = hex(BODY);
-        let mut file = wrap("ne5p", Location::from_user(8, 14), 4, &body).unwrap();
+        let mut file = wrap("ne5p", Location::from_user(8, 14), 4, u32::MAX, &body).unwrap();
         *file.last_mut().unwrap() ^= 0xFF;
         assert!(
             unwrap(&file).is_err(),
@@ -705,7 +719,7 @@ mod tests {
             slot: 0,
         };
         assert!(matches!(
-            wrap("ne5p", at, 4, &[1]),
+            wrap("ne5p", at, 4, u32::MAX, &[1]),
             Err(Error::InvalidArgument(_))
         ));
     }

@@ -111,8 +111,9 @@ fn main() {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs() as u32;
-        let begin =
-            op::begin_write_args(at, payload.len(), &tag, stamp, &info.name).expect("begin args");
+        let aux = info.aux;
+        let begin = op::begin_write_args(at, payload.len(), &tag, stamp, aux, &info.name)
+            .expect("begin args");
 
         let reply = s
             .probe(Service::Program, 10, cmd::BEGIN_WRITE, &begin, LIMIT)

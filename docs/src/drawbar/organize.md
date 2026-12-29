@@ -44,7 +44,7 @@ Get back a lost edit or file, or settle changes drawbar kept apart.
 Already have your files arranged in a folder?
 [Open that folder as your library](folders.md#opening-another-folder) and work on
 them where they are. **New** also offers blank sounds by instrument family. Some
-start with every control at zero.
+start with every control, or almost every one, at zero.
 
 ## Tag sounds
 

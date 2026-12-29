@@ -173,6 +173,23 @@ mod tests {
         assert!(err.contains("0 .. 127"), "{err}");
     }
 
+    #[test]
+    fn an_edit_to_a_shared_electro_7_effect_writes_three_equal_copies() {
+        let bytes = Fresh::Electro7Program.bytes().unwrap();
+        let sets = [
+            ("global.delay_global_enabled".into(), "true".into()),
+            ("synth_fx.delay_mix".into(), "77".into()),
+        ];
+        let (_, edited) = apply(&bytes, &sets).unwrap();
+        let mixes: Vec<String> = decoded(&edited)
+            .unwrap()
+            .into_iter()
+            .filter(|field| field.path.ends_with("_fx.delay_mix"))
+            .map(|field| field.value)
+            .collect();
+        assert_eq!(mixes, ["77"; 3]);
+    }
+
     /// One refused half of a two-field control must not leave the other half applied.
     #[test]
     fn a_refusal_anywhere_in_a_batch_applies_none_of_it() {

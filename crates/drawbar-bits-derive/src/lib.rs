@@ -61,6 +61,10 @@
 //! `#[morphs(x)]` binds a slot to the registered leaf `x` whatever the slot is called.
 //! It names a registered leaf of the same body or fails to compile.
 //!
+//! `#[read_only("why")]` keeps a registered leaf listed and readable while `set_field`
+//! refuses it, for a value that means something only beside another one. The reason
+//! follows "is read only: " in the refusal. The Rust field itself stays assignable.
+//!
 //! Only usable inside `drawbar-format`: generated code names `crate::bits`,
 //! `crate::cbin`, `crate::error`, `crate::layout` and `crate::fields`.
 
@@ -68,7 +72,7 @@ use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::spanned::Spanned;
-use syn::{Expr, ExprRange, Ident, ItemStruct, Lit, LitInt, RangeLimits};
+use syn::{Expr, ExprRange, Ident, ItemStruct, Lit, LitInt, LitStr, RangeLimits};
 
 /// A leaf's `LO..=HI` bit placement.
 struct Bits {
@@ -270,10 +274,11 @@ fn trailing_ordinal(field: &str) -> Option<u8> {
 }
 
 /// What a field's own attributes say about its control, where the name would say the
-/// wrong thing: `#[morphs(x)]`.
+/// wrong thing: `#[morphs(x)]`. Also why `set_field` refuses it: `#[read_only("why")]`.
 #[derive(Debug, Default)]
 struct Refinement {
     morphs: Option<String>,
+    read_only: Option<String>,
 }
 
 /// The refinements declared on `field`, each checked against the body: a parent must be
@@ -293,6 +298,12 @@ fn refinement(field: &syn::Field, registered: &[&str]) -> syn::Result<Refinement
                 ));
             }
             out.morphs = Some(parent.to_string());
+        }
+        if attr.path().is_ident("read_only") {
+            if out.read_only.is_some() {
+                return Err(syn::Error::new_spanned(attr, "a field is read only once"));
+            }
+            out.read_only = Some(attr.parse_args::<LitStr>()?.value());
         }
     }
     Ok(out)
@@ -446,7 +457,7 @@ fn common_field(
     });
 
     let kept = field.attrs.iter().filter(|attr| {
-        !["bits", "at", "morphs"]
+        !["bits", "at", "morphs", "read_only"]
             .iter()
             .any(|own| attr.path().is_ident(own))
     });
@@ -564,6 +575,10 @@ fn leaf_field(
     if let Some(rank) = trailing_ordinal(&path) {
         control = quote! { #control.ranked(#rank) };
     }
+    let read_only = match &refinement.read_only {
+        Some(why) => quote! { ::core::option::Option::Some(#why) },
+        None => quote! { ::core::option::Option::None },
+    };
     generated.registry.push(quote! {
         crate::fields::Registered::Leaf {
             name: #path,
@@ -571,6 +586,7 @@ fn leaf_field(
             lo: #lo,
             hi: #hi,
             control: #control,
+            read_only: #read_only,
             legal: crate::fields::legal_of::<#ty, #width>,
             value: |body| crate::fields::value_of(&body.#ident),
             set: |body, name, width, value| {
@@ -614,7 +630,7 @@ fn generate_fields(
         common_field(&mut generated, field, placement, &ty_str);
         let refinement = refinement(field, &registered)?;
         let registered_leaf = !placement.nested && matches!(field.vis, syn::Visibility::Public(_));
-        if !registered_leaf && refinement.morphs.is_some() {
+        if !registered_leaf && (refinement.morphs.is_some() || refinement.read_only.is_some()) {
             return Err(syn::Error::new_spanned(
                 field,
                 "a refinement belongs on a registered (pub) leaf: a nested body registers a \
@@ -912,6 +928,18 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("not a registered leaf"));
+    }
+
+    #[test]
+    fn a_read_only_leaf_gives_one_reason() {
+        let held = refinement(
+            &field(quote! { #[read_only("it follows x")] pub y: u8 }),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(held.read_only.as_deref(), Some("it follows x"));
+        let bare = refinement(&field(quote! { #[read_only] pub y: u8 }), &[]);
+        assert!(bare.is_err(), "a refusal needs a reason");
     }
 
     #[test]
