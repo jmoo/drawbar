@@ -1460,7 +1460,9 @@ fn refuse(what: impl Into<String>) -> Error {
 /// attack stroke, and otherwise the lowest root the key sits no more than a semitone
 /// above. A key more than a semitone above the highest root is left uncovered.
 ///
-/// Inferred from specimens; not confirmed on hardware.
+/// That root may have no attack stroke, and an Electro 5 plays nothing at a key routed
+/// to one. Confirmed on hardware: an Electro 5 played each key at the pitch this map
+/// gives. No other model was tried.
 fn key_map(roots: &BTreeSet<u8>, attacks: &BTreeSet<u8>) -> [u8; NOTES] {
     let mut map = [UNCOVERED; NOTES];
     for (key, slot) in map.iter_mut().enumerate() {
