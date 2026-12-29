@@ -1603,12 +1603,16 @@ pub(crate) fn bound_for(entity: &LocalEntity, state: &DeviceState, queue: &Queue
     bound_at(entity, state, queue, crate::device::owed(state, entity))
 }
 
-/// Where Send to… first puts an asset: a slot its header or origin names that a walk has
+/// Where Send to… first puts an asset: the slot it already waits for, or else a slot its
+/// header or origin names that a walk has
 /// read, unless it is the slot the asset is linked to or another asset waits for it, or
 /// else the first free slot of its folder. A new asset's header holds the address it was
 /// made with, not one it came from, so that one comes last: where the whole folder has been
 /// read and holds no free slot.
 pub(crate) fn first_pick(entity: &LocalEntity, state: &DeviceState, queue: &Queue) -> Bound {
+    if let Some(held) = queue.entry(entity.id) {
+        return Bound::At(held.class, held.at);
+    }
     let linked = crate::device::slot_of(state, entity);
     let named = Kind::of(entity).home().and_then(|class| {
         crate::device::named_slots(entity, class)
@@ -4413,6 +4417,34 @@ mod tests {
             first_pick(entity, &bench.device.state, &bench.queue),
             Bound::At(class, Location::from_user(1, 2))
         );
+    }
+
+    #[test]
+    fn repeating_send_to_leaves_a_queued_file_where_it_waits() {
+        let mut bench = Bench::new();
+        let class = ObjectClass::Program;
+        bench.device.pretend_partitions(&crate::device::ELECTRO5);
+        bench.device.pretend_geometry(class, &[("1", 2)]);
+        bench.device.pretend_scanned(class, 1, &["Main", ""]);
+        let id = bench
+            .workspace
+            .create(Fresh::Program, &mut bench.log)
+            .unwrap();
+        poll(&mut bench);
+        for press in ["first", "second", "third"] {
+            send_to(
+                &bench.workspace,
+                &mut bench.device,
+                &mut bench.queue,
+                &mut bench.log,
+                id,
+            );
+            assert_eq!(
+                bench.queue.entry(id).map(|held| held.at),
+                Some(Location::from_user(1, 2)),
+                "{press} time"
+            );
+        }
     }
 
     #[test]
