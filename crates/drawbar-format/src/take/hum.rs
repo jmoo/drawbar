@@ -39,8 +39,9 @@ pub enum NoHum {
     NoQuiet,
     /// No harmonic stands 20 dB out of the hiss.
     None,
-    /// Hum, but no stretch of the take where its frequency could be read.
-    Untracked,
+    /// Hum of this mains, 50 or 60, but no stretch of the take where its frequency could
+    /// be read.
+    Untracked(u32),
 }
 
 impl std::fmt::Display for NoHum {
@@ -48,7 +49,7 @@ impl std::fmt::Display for NoHum {
         f.write_str(match self {
             NoHum::NoQuiet => "no quiet stretch of 1 s to measure hum on",
             NoHum::None => "no hum found",
-            NoHum::Untracked => "hum found, but its frequency could not be tracked",
+            NoHum::Untracked(_) => "hum found, but its frequency could not be tracked",
         })
     }
 }
@@ -157,7 +158,7 @@ pub fn find(x: &[f64], rate: u32, env: &Envelope) -> Result<Hum, NoHum> {
     let block = detect::samples(TRACK_SECONDS, rate);
     let blocks = x.len().saturating_sub(1) / block.max(1);
     if blocks == 0 {
-        return Err(NoHum::Untracked);
+        return Err(NoHum::Untracked(mains));
     }
     let nf = block_points(rate);
     let plan = fft::Plan::new(nf);
@@ -203,7 +204,7 @@ pub fn find(x: &[f64], rate: u32, env: &Envelope) -> Result<Hum, NoHum> {
     .flatten()
     .collect();
     if track.is_empty() {
-        return Err(NoHum::Untracked);
+        return Err(NoHum::Untracked(mains));
     }
     Ok(Hum {
         mains,
@@ -218,8 +219,8 @@ impl Hum {
     pub fn heard(found: &Result<Hum, NoHum>) -> Option<Hum> {
         match found {
             Ok(hum) => Some(hum.clone()),
-            Err(NoHum::Untracked) => Some(Hum {
-                mains: 50,
+            Err(NoHum::Untracked(mains)) => Some(Hum {
+                mains: *mains,
                 harmonics: Vec::new(),
                 track: Vec::new(),
             }),
@@ -431,6 +432,23 @@ mod tests {
             rest: None,
         };
         assert_eq!(quietest(&short), 10..310);
+    }
+
+    /// Hum in a file too short to track is still of the mains it was measured on.
+    #[test]
+    fn hum_that_cannot_be_tracked_keeps_its_mains() {
+        let rate = 35_002;
+        for mains in [50, 60] {
+            let mut x = take(rate, 3.5, &[], -90.0);
+            for (i, v) in x.iter_mut().enumerate() {
+                let t = i as f64 / f64::from(rate);
+                *v += 0.001 * (2.0 * std::f64::consts::PI * f64::from(3 * mains) * t).sin();
+            }
+            let found = find(&x, rate, &Envelope::of(&x, rate));
+            let hum = Hum::heard(&found).expect("hum");
+            assert!(hum.track.is_empty(), "too short to track");
+            assert_eq!(hum.mains, mains);
+        }
     }
 
     #[test]
