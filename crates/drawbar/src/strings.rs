@@ -395,6 +395,14 @@ const PERC_SPEED: Vocabulary = &[
     ("Soft", "soft"),
 ];
 
+const PERC_HARMONIC: Vocabulary = &[("Second", "2nd"), ("Third", "3rd")];
+
+const ANALOG_WAVE: Vocabulary = &[
+    ("Pulse10", "Pulse 10"),
+    ("Pulse33", "Pulse 33"),
+    ("SuperSaw", "Super Saw"),
+];
+
 const SETTINGS_WORDS: Vocabulary = &[
     ("Auto", "auto"),
     ("Bass30Horn70", "30 / 70"),
@@ -457,6 +465,10 @@ fn vocabulary(path: &str) -> Option<Vocabulary> {
         "effects_panel.equalizer_part" => EQ_PART,
         "piano_panel.category" => PIANO_CATEGORY,
         "organ_panel.b3_perc_speed" => PERC_SPEED,
+        "organ_drawbars_1.percussion_harmonic" | "organ_drawbars_2.percussion_harmonic" => {
+            PERC_HARMONIC
+        }
+        "synth_data.analog_a_waveform" | "synth_data.analog_b_waveform" => ANALOG_WAVE,
         // The settings menus share one vocabulary: the wording is per value, and no two
         // settings spell the same variant differently.
         _ if !path.contains('.') => SETTINGS_WORDS,
@@ -718,6 +730,14 @@ mod tests {
         assert_eq!(value_label("ctrl_pedal_type", "YamahaFc7"), "Yamaha FC-7");
         assert_eq!(value_label("organ_panel.b3_vib", "C1"), "C1");
         assert_eq!(value_label("center_panel.gain", "96"), "96");
+        assert_eq!(
+            value_label("organ_drawbars_2.percussion_harmonic", "Third"),
+            "3rd"
+        );
+        assert_eq!(
+            value_label("synth_data.analog_b_waveform", "Pulse10"),
+            "Pulse 10"
+        );
     }
 
     #[test]

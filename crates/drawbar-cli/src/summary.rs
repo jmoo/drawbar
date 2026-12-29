@@ -1021,10 +1021,9 @@ fn transpose(enabled: bool, t: drawbar_format::components::StageTranspose) -> St
     }
 }
 
-// The Electro 7 printout, shared by programs and live slots, and its settings. Values
-// are the stored numbers: a selector prints its stored position, because what each
-// position is called on the panel has not been established, and a knob prints with
-// `{:?}`, the stored number without a panel reading.
+// The Electro 7 printout, shared by programs and live slots, and its settings. A selector
+// whose positions have no names prints its stored position, and a knob prints with `{:?}`,
+// the stored number without a panel reading.
 
 /// The panel printout. `at` is the header's own `(bank, slot)`.
 fn ne7_panels(ui: &Ui, at: (u16, u16), p: &ne7::Program) {
@@ -1072,7 +1071,12 @@ fn ne7_on_off(ui: &Ui, on: bool) -> String {
 
 fn ne7_sections(ui: &Ui, p: &ne7::Program) -> Vec<String> {
     let (organ, piano, synth) = (&p.organ, &p.piano, &p.synth);
+    let split = match p.global.split_enabled {
+        true => p.global.split_point.to_string(),
+        false => ui.dim("off"),
+    };
     vec![
+        field(ui, 4, "split", split),
         field(
             ui,
             4,
@@ -1187,7 +1191,7 @@ fn ne7_drawbar_set(
     .map(|bar| bar.raw());
     let perc = if set.percussion_enabled {
         format!(
-            "{} {:?}  {} {:?}  {} {:?}",
+            "{} {}  {} {}  {} {}",
             ui.dim("harmonic"),
             set.percussion_harmonic,
             ui.dim("decay"),
@@ -1316,7 +1320,7 @@ fn ne7_synth(ui: &Ui, p: &ne7::Program) -> Vec<String> {
             4,
             "analog",
             format!(
-                "{} {:?}  {} {:?}  {} {}  {} {:?}  {} {}",
+                "{} {}  {} {}  {} {}  {} {:?}  {} {}",
                 ui.dim("a wave"),
                 s.analog_a_waveform,
                 ui.dim("b wave"),
@@ -1765,7 +1769,7 @@ mod ne7_tests {
     fn a_selector_prints_its_stored_position_not_a_name() {
         // Organ enabled, model position 5, level 127.
         let p = program(&[(38, 0b1101_1111), (39, 0b1110_0000)]);
-        let organ = &ne7_sections(&Ui::piped(), &p)[0];
+        let organ = &ne7_sections(&Ui::piped(), &p)[1];
         assert!(organ.contains("on   model 5  level 127"), "{organ}");
     }
 
@@ -1773,7 +1777,7 @@ mod ne7_tests {
     fn a_section_that_is_off_says_so_and_leaves_its_effects_out() {
         let p = program(&[]);
         let ui = Ui::piped();
-        assert!(ne7_sections(&ui, &p)[1].starts_with("    piano:     off  level 0"));
+        assert!(ne7_sections(&ui, &p)[2].starts_with("    piano:     off  level 0"));
         assert!(
             ne7_effects(&ui, &p)
                 .iter()
@@ -1793,8 +1797,42 @@ mod ne7_tests {
     }
 
     #[test]
+    fn a_split_prints_its_note_only_while_it_is_on() {
+        // The split switch is body bit 40 and the point bits 41..=44; 3 is C4.
+        let split = |byte| ne7_sections(&Ui::piped(), &program(&[(5, byte)]))[0].clone();
+        assert_eq!(split(0b1001_1000), "    split:     C4");
+        assert_eq!(split(0b0001_1000), "    split:     off");
+    }
+
+    #[test]
+    fn a_named_position_prints_as_the_panel_spells_it() {
+        // Drawbar set 1: percussion on at bit 45 of its chunk, harmonic 3rd at bit 46.
+        let p = program(&[(119 + 5, 0b0000_0110)]);
+        let set = ne7_drawbar_set(
+            &Ui::piped(),
+            "set 1",
+            &p.organ_drawbars_1,
+            &p.organ_octaves_1,
+        );
+        assert!(
+            set.ends_with("perc harmonic 3rd  decay Slow  volume Normal"),
+            "{set}"
+        );
+        // Oscillator A at body bits 1913..=1915, B at 1933..=1935: both at position 5.
+        let p = program(&[(239, 0b0101_0000), (241, 0b0000_0101)]);
+        let analog = ne7_synth(&Ui::piped(), &p)
+            .into_iter()
+            .find(|line| line.contains("a wave"))
+            .unwrap();
+        assert!(
+            analog.contains("a wave Super Saw  b wave Pulse 10"),
+            "{analog}"
+        );
+    }
+
+    #[test]
     fn an_absent_dependency_prints_none() {
-        let line = &ne7_sections(&Ui::piped(), &program(&[]))[3];
+        let line = &ne7_sections(&Ui::piped(), &program(&[]))[4];
         assert_eq!(line, "    depends:   piano none  sample none");
     }
 
