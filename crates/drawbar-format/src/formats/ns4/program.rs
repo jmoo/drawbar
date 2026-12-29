@@ -8,12 +8,14 @@ use super::organ_layers::OrganLayer;
 use super::piano_layers::PianoLayer;
 use super::synth_performance::SynthPerformance;
 use super::synth_voice::SynthVoice;
+use crate::bits::Packed;
 use crate::cbin::Cbin;
 use crate::components::{
-    AuxKbCurveStage4, FxFocusStage4, Level, MorphTarget, OutputBusFollowStage4,
+    AuxKbCurveStage4, FxFocusStage4, Level, MorphTarget, OscTypeStage4, OutputBusFollowStage4,
     OutputBusRotaryStage4, OutputBusStage4, PanStage4, RotorSpeed, Selector, SplitNote4,
 };
 use crate::error::Error;
+use crate::fields::{legal_of, parse_field, Field, FieldError, FieldValue, Registry};
 use crate::types::RangedU8;
 use std::io::{Read, Seek};
 
@@ -24,10 +26,14 @@ pub const FORMAT: &str = "ns4p";
 /// hold 3.13; ns4decode reports the same offsets back to 3.04.
 ///
 /// ⚠️ It also reports that the organ's vibrato and chorus type, the synth's oscillator
-/// type and the vibrato delay read differently in older versions. The names here are
-/// those of 3.13, whatever version the file holds.
+/// type and the vibrato delay read differently in older versions. The oscillator type is
+/// the only one of them with names, and those are 3.13's: the field registry of an older
+/// file gives and takes its stored number. ⚠️ The typed field, and so `Debug`, names it in
+/// every version.
 pub const KNOWN_VERSIONS: &[u32] = &[304, 305, 306, 307, 308, 309, 310, 311, 312, 313];
 pub const BODY_LEN: usize = 824;
+/// The version whose oscillator types the names are for.
+const OSC_TYPE_VERSION: u32 = 313;
 
 /// The 824-byte program body: all three sections and the globals that route them.
 ///
@@ -296,6 +302,53 @@ impl Program {
     pub fn version_echo(&self) -> u32 {
         let [a, b, c, d, ..] = self.raw;
         u32::from_be_bytes([a, b, c, d])
+    }
+}
+
+/// How a file older than [`OSC_TYPE_VERSION`] spells its oscillator types.
+type StoredOscType = Selector<2>;
+
+/// Whether `path` holds an oscillator type that a file of `version` has no name for.
+fn unnamed_osc_type(version: u32, path: &str) -> bool {
+    version < OSC_TYPE_VERSION && path.ends_with("_voice.analog_type_knob_1")
+}
+
+/// The body's registry, with an oscillator type as its stored number in a file older than
+/// 3.13.
+impl Registry for Cbin<Program> {
+    fn fields(&self) -> Vec<Field> {
+        let values = self.field_values();
+        let mut fields = self.body.fields();
+        for (field, stored) in fields.iter_mut().zip(values) {
+            if unnamed_osc_type(self.header.version, &field.path) {
+                field.spec.legal = legal_of::<StoredOscType, { StoredOscType::MAX_BITS }>;
+                field.value = stored.value.clone();
+                field.display = stored.value;
+            }
+        }
+        fields
+    }
+
+    fn field_values(&self) -> Vec<FieldValue> {
+        let mut values = self.body.field_values();
+        for value in &mut values {
+            if unnamed_osc_type(self.header.version, &value.name) {
+                value.value = value.bits.to_string();
+            }
+        }
+        values
+    }
+
+    fn set_field(&mut self, path: &str, value: &str) -> Result<(), FieldError> {
+        if !unnamed_osc_type(self.header.version, path) {
+            return self.body.set_field(path, value);
+        }
+        let width = StoredOscType::MAX_BITS;
+        let stored: StoredOscType = parse_field("analog_type_knob_1", width, value)?;
+        match OscTypeStage4::from_bits(stored.to_bits()) {
+            Ok(named) => self.body.set_field(path, &named.to_string()),
+            Err(never) => match never {},
+        }
     }
 }
 

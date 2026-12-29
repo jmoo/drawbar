@@ -863,3 +863,30 @@ fn a_stage4_extern_number_reads_as_the_menu_shows_it() {
         }
     }
 }
+
+/// The oscillator type's names are those of version 3.13. An older program holds the
+/// stored number, and takes no name.
+#[test]
+fn a_stage4_program_older_than_3_13_does_not_name_its_oscillator_type() {
+    for layer in ["a", "b", "c"] {
+        let path = format!("synth_{layer}_voice.analog_type_knob_1");
+        let mut entity = stage4_entity([0; ns4::program::BODY_LEN], 304);
+        let registry = entity.registry_mut().unwrap();
+        assert!(registry.set_field(&path, "FM Harmonic").is_err(), "{path}");
+        registry.set_field(&path, "1").unwrap();
+        let field = field_at(registry, &path);
+        assert_eq!((field.value.as_str(), field.display.as_str()), ("1", "1"));
+        assert_eq!((field.spec.legal)(), ["0", "1", "2", "3"]);
+        let values = registry.field_values();
+        let value = values.iter().find(|v| v.name == path).unwrap();
+        assert_eq!((value.bits, value.value.as_str()), (1, "1"));
+
+        let bytes = drawbar_format::to_bytes(&entity).unwrap();
+        let mut named = stage4_entity([0; ns4::program::BODY_LEN], 313);
+        let registry = named.registry_mut().unwrap();
+        assert!(registry.set_field(&path, "1").is_err(), "{path}");
+        registry.set_field(&path, "FM Harmonic").unwrap();
+        let newer = drawbar_format::to_bytes(&named).unwrap();
+        assert_eq!(bytes[44..], newer[44..], "{path}: both store 1");
+    }
+}

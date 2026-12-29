@@ -15,6 +15,9 @@ use std::io::{Read, Seek};
 
 pub const FORMAT: &str = "ns4y";
 /// Stored ×100. ns4decode was tested from 2.03.
+///
+/// ⚠️ An oscillator type is named in every version. Specimens hold 2.08; whether an older
+/// preset reads it differently, as an older program does, is not known.
 pub const KNOWN_VERSIONS: &[u32] = &[203, 204, 205, 206, 207, 208];
 pub const BODY_LEN: usize = 497;
 
