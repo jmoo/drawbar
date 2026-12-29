@@ -597,6 +597,18 @@ fn moved_out(steps: &[EffectStep], path: &RelPath) -> bool {
     })
 }
 
+/// Whether the directory `path`, which step `i` of `steps` removes, was in the
+/// folder before the steps or came there with a move among the first `done`: not
+/// where the last step before `i` to put something at or above it made a
+/// directory, or is a move not done.
+fn was_there(steps: &[EffectStep], i: usize, done: usize, path: &RelPath) -> bool {
+    let put = |step: &EffectStep| step.put().is_some_and(|put| path.starts_with(put));
+    match steps[..i].iter().rposition(put) {
+        Some(at) => at < done && !matches!(steps[at], EffectStep::MakeDir { .. }),
+        None => true,
+    }
+}
+
 impl Orphaned<'_> {
     fn plan(
         mut self,
@@ -634,6 +646,8 @@ impl Orphaned<'_> {
                 // last move done may have run: its directory is made again too.
                 for (i, step) in steps.iter().enumerate().rev() {
                     match step {
+                        EffectStep::RemoveDir { path }
+                            if !was_there(steps, i, progress.done, path) => {}
                         // Moving back what was at or above it brings it back, and fails
                         // where a directory stands there.
                         EffectStep::RemoveDir { path }

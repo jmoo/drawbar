@@ -285,10 +285,11 @@ pub struct Applied {
 /// `env`'s names, are refused, as is a directory made at or under a path a step
 /// puts something at.
 ///
-/// A tree moved by per-file renames moves the files `bindings` knows of, the
-/// directories of `empty` under it and those an earlier change makes there, but
-/// none an earlier change removes; a directory left behind holding anything else
-/// stays.
+/// A tree moved by per-file renames moves the files `bindings` knows of and the
+/// directories of `empty` under it; a directory left behind holding anything else
+/// stays. A directory made or removed under a tree a later change moves is made or
+/// removed right after the move, at its place under the tree's new name, and its
+/// [`DirEnd`] names it there.
 pub fn resolve(
     changes: &[FileChange],
     bindings: &Bindings,
@@ -304,23 +305,27 @@ pub fn resolve(
         },
         touched: Vec::new(),
         removed: Vec::new(),
+        carried: Vec::new(),
+        after: BTreeSet::new(),
         claimed: BTreeSet::new(),
         layout,
         bindings,
         empty,
     };
-    for change in changes {
-        resolver.change(change, capabilities, env)?;
+    for (i, change) in changes.iter().enumerate() {
+        resolver.change(change, &changes[i + 1..], capabilities, env)?;
     }
-    let put: Vec<&RelPath> = resolver
-        .plan
-        .steps
-        .iter()
-        .filter_map(EffectStep::put)
-        .collect();
+    let steps = resolver.plan.steps.iter();
+    let put: Vec<&RelPath> = steps.filter_map(EffectStep::put).collect();
     for path in &resolver.removed {
         if put.iter().any(|put| put.starts_with(path) && *put != path) {
             return Err(invalid(Invalid::NotEmpty(path.clone())));
+        }
+    }
+    for removed in resolver.carried.iter().filter(|dir| !dir.made) {
+        let mut made = resolver.carried.iter().filter(|dir| dir.made);
+        if made.any(|dir| below(env, &dir.path, &removed.path)) {
+            return Err(invalid(Invalid::NotEmpty(removed.path.clone())));
         }
     }
     let key = |path: &RelPath| env.names.key(path.as_str());
@@ -331,10 +336,14 @@ pub fn resolve(
         .filter_map(EffectStep::put)
         .map(key)
         .collect();
-    for step in steps {
+    for (i, step) in steps.iter().enumerate() {
         let EffectStep::MakeDir { path } = step else {
             continue;
         };
+        // Made in a tree already at its new name, which no other effect touches.
+        if resolver.after.contains(&i) {
+            continue;
+        }
         if moved.iter().any(|put| within(&key(path), put)) {
             return Err(invalid(Invalid::Overlapping(path.clone())));
         }
@@ -349,10 +358,21 @@ struct Resolver<'r> {
     /// Each directory a [`FileChange::RemoveDir`] removes, which no step of the intent
     /// may put anything in, before or after.
     removed: Vec<RelPath>,
+    /// Each directory made or removed under a tree a later change moves, in order.
+    carried: Vec<CarriedDir>,
+    /// The steps that make or remove one of `carried`, by index.
+    after: BTreeSet<usize>,
     claimed: BTreeSet<EntityId>,
     layout: &'r Layout,
     bindings: &'r Bindings,
     empty: &'r BTreeSet<RelPath>,
+}
+
+/// A directory made, where `made`, or removed, before the tree it is under moves:
+/// `path` is its name before the move.
+struct CarriedDir {
+    path: RelPath,
+    made: bool,
 }
 
 /// `dir`, `empty` and the directories under `dir` that hold one of them or one of
@@ -386,6 +406,12 @@ fn within(path: &str, dir: &str) -> bool {
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
+/// Whether `path` is under `dir`, and not `dir` itself, by `env`'s names.
+fn below(env: &Env, path: &RelPath, dir: &RelPath) -> bool {
+    let (path, dir) = (env.names.key(path.as_str()), env.names.key(dir.as_str()));
+    path != dir && within(&path, &dir)
+}
+
 fn invalid(invalid: Invalid) -> Refusal {
     Refusal::Invalid(invalid)
 }
@@ -394,6 +420,7 @@ impl Resolver<'_> {
     fn change(
         &mut self,
         change: &FileChange,
+        later: &[FileChange],
         capabilities: Capabilities,
         env: &mut Env,
     ) -> std::result::Result<(), Refusal> {
@@ -446,8 +473,7 @@ impl Resolver<'_> {
             FileChange::MakeDir { path } => {
                 let path = self.library(path)?;
                 self.check(&path, Expect::Absent);
-                self.step(EffectStep::MakeDir { path: path.clone() });
-                self.end_dir(path, true);
+                self.dir(path, true, later, env);
             }
             FileChange::RemoveDir { path } => {
                 let path = self.library(path)?;
@@ -467,8 +493,7 @@ impl Resolver<'_> {
                     return Err(invalid(Invalid::NotEmpty(path)));
                 }
                 self.removed.push(path.clone());
-                self.step(EffectStep::RemoveDir { path: path.clone() });
-                self.end_dir(path, false);
+                self.dir(path, false, later, env);
             }
             FileChange::MoveBack { from, to, held } => {
                 for (path, expect) in held {
@@ -585,11 +610,65 @@ impl Resolver<'_> {
             true => self.move_tree_aside(&from, &to, env)?,
             false => {
                 self.check(&to, Expect::Absent);
+                // Undo could not tell a directory made there from one the tree brought.
+                let made = self.plan.steps.iter().find_map(|step| match step {
+                    EffectStep::MakeDir { path } if below(env, path, &to) => Some(path.clone()),
+                    _ => None,
+                });
+                if let Some(path) = made {
+                    return Err(invalid(Invalid::Overlapping(path)));
+                }
                 self.move_tree(&from, &to, rename_dir)?;
             }
         }
-        self.end_tree(from, to);
+        self.end_tree(from.clone(), to.clone());
+        self.carry(&from, &to, env);
         Ok(())
+    }
+
+    /// Makes or removes the directory `path`, once the change of `later` that moves
+    /// a tree above it did, where one does.
+    fn dir(&mut self, path: RelPath, made: bool, later: &[FileChange], env: &Env) {
+        let moves = later.iter().any(|change| match change {
+            FileChange::MoveTree { from, .. } | FileChange::MoveBack { from, .. } => {
+                below(env, &path, from)
+            }
+            _ => false,
+        });
+        match moves {
+            true => self.carried.push(CarriedDir { path, made }),
+            false => self.step_dir(path, made, env),
+        }
+    }
+
+    /// Makes and removes the directories of `carried` that were under `from`, which
+    /// is now at `to`, each at its new name.
+    fn carry(&mut self, from: &RelPath, to: &RelPath, env: &Env) {
+        let depth = from.components().count();
+        let under = self.carried.iter();
+        let under = under.filter(|dir| below(env, &dir.path, from));
+        let moved: Vec<(RelPath, bool)> = under
+            .map(|dir| {
+                // The volume may spell `from` otherwise than the change did.
+                let names = dir.path.components().skip(depth);
+                let path = names.fold(to.clone(), |at, name| {
+                    at.join(name).expect("a component of a path is a name")
+                });
+                (path, dir.made)
+            })
+            .collect();
+        for (path, made) in moved {
+            self.after.insert(self.plan.steps.len());
+            self.step_dir(path, made, env);
+        }
+    }
+
+    fn step_dir(&mut self, path: RelPath, made: bool, env: &Env) {
+        self.step(match made {
+            true => EffectStep::MakeDir { path: path.clone() },
+            false => EffectStep::RemoveDir { path: path.clone() },
+        });
+        self.end_dir(path, made, env);
     }
 
     fn move_tree(
@@ -638,16 +717,10 @@ impl Resolver<'_> {
         let listed = |dir: &RelPath| {
             std::iter::successors(Some(dir.clone()), RelPath::parent).any(|at| files.contains(&at))
         };
-        let mut empty: BTreeSet<RelPath> = under.cloned().collect();
-        // The steps before this one make and remove directories after `empty` was listed.
-        for step in &self.plan.steps {
-            match step {
-                EffectStep::MakeDir { path } => drop(empty.insert(path.clone())),
-                EffectStep::RemoveDir { path } => drop(empty.remove(path)),
-                _ => {}
-            }
-        }
-        empty.retain(|dir| dir.starts_with(from) && dir != from && !listed(dir));
+        let empty: BTreeSet<RelPath> = under
+            .filter(|dir| dir.starts_with(from) && *dir != from && !listed(dir))
+            .cloned()
+            .collect();
         if rename_dir {
             self.step(EffectStep::Rename {
                 from: from.clone(),
@@ -836,7 +909,22 @@ impl Resolver<'_> {
         self.plan.steps.push(step);
     }
 
-    fn end_dir(&mut self, path: RelPath, made: bool) {
+    /// Ends a step that makes or removes `path`. A directory the intent makes and
+    /// then removes has no end: nothing was there before, and nothing is after. Nor
+    /// has one removed from where a tree was before the intent moved it, as the move
+    /// took it.
+    fn end_dir(&mut self, path: RelPath, made: bool, env: &Env) {
+        if !made {
+            let ends = self.plan.dirs.len();
+            let dirs = &mut self.plan.dirs;
+            dirs.retain(|end| !(end.made && end.path == path));
+            let key = env.names.key(path.as_str());
+            let mut trees = self.plan.trees.iter();
+            let taken = trees.any(|tree| within(&key, &env.names.key(tree.from.as_str())));
+            if dirs.len() < ends || taken {
+                return;
+            }
+        }
         let done_after = self.plan.steps.len();
         self.plan.dirs.push(DirEnd {
             path,

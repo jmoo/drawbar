@@ -413,8 +413,12 @@ file the library knows but those its earlier changes move out; anything else in
 it keeps it, and the removal is then not logged. Neither touches a path, so one
 intent can make a directory and move files into it, or move them out and remove
 it; a directory made where another of its changes puts something, or under such
-a path, refuses it. Each logs a `dir` op as the folder shows it afterwards. When
-settling one of this writer's unfinished effects at step 4 fails, the commit
+a path, refuses it. Each logs a `dir` op as the folder shows it afterwards,
+except that a directory the intent makes and then removes logs none, and neither
+does one removed from where a tree was before an earlier change moved it. A
+directory made or removed under a tree a later change moves is made or removed
+right after the move, at its place under the tree's new name, and its `dir` op
+names it there. When settling one of this writer's unfinished effects at step 4 fails, the commit
 fails before its own intent is tried.
 
 Otherwise a commit whose entries are durable succeeds, whatever fails after
@@ -541,8 +545,7 @@ a trash, `to_trash`; a rename, `rename`, refused when something is at the
 destination; restoring a trash item over a file, `to_trash` then `from_trash`. A
 directory moves by one `rename` where the backend renames directories, otherwise
 by a `make_dir` of its new name and of each directory under it that holds nothing
-when the commit lists the tree, with those an earlier step of the commit makes
-there and without those one removes, one `rename` per file the last scan saw, then
+when the commit lists the tree, one `rename` per file the last scan saw, then
 `remove_dir` of each directory it emptied and of its old name, deepest first. A
 `to_trash` whose path holds nothing when it runs is skipped, as there is nothing to
 keep, and a `place` or `rename` makes the directories its destination needs, so a
@@ -741,7 +744,8 @@ steps, skipping a `to_trash` whose path holds nothing, and logs the facts the
 record planned and its file ops with the record's `replaces`; to roll back, it
 reverses the done ones, skipping a file it would trash that is not there, and
 makes again each directory a later step removes, unless a file now stands in its
-way or reversing a step before the removal moves a directory back there; to
+way, reversing a step before the removal moves a directory back there, or the
+directory was there only by a `make_dir` of the record or a move not done; to
 dismiss, it changes no file.
 Finishing or rolling back is refused, and changes nothing, where a step would
 move what the folder no longer holds. Finishing checks each `to_trash` source
@@ -806,7 +810,9 @@ for another writer's.
 An intent's file changes are undone in the reverse of the order it made them,
 except that a directory it removed is made again before anything else, and one it
 made is removed after everything else: the log keeps tree moves, then directories,
-then files, whatever order the intent made them in.
+then files, whatever order the intent made them in. One it made under a tree's
+new name is removed before the tree moves back. Where a file the library knows is
+in it since, the undo is refused.
 
 An undo or redo is refused, naming the writer and entry, where a write made since
 changed the same thing: a register no longer holds only what the intent

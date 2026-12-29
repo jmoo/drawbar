@@ -1397,3 +1397,38 @@ fn where_renames_may_replace_a_file_made_at_a_destination_after_the_checks_is_ke
     assert_eq!(sorted(d).user, user(&[("d/n", b"theirs")]));
     assert_eq!(sorted(d).staged, [b"mine".to_vec()]);
 }
+
+#[test]
+fn where_names_fold_case_a_folder_removed_by_another_spelling_is_removed_from_the_moved_tree() {
+    let caps = Capabilities {
+        rename_dir: false,
+        ..Capabilities::ALL
+    };
+    let mut bindings = bound(&[]);
+    bindings.unbound = [path("old/a.wav")].into_iter().collect();
+    for removed in ["old/sub", "OLD/sub"] {
+        let changes = [
+            FileChange::RemoveDir {
+                path: path(removed),
+            },
+            FileChange::MoveTree {
+                from: path("old"),
+                to: path("new"),
+            },
+        ];
+        let mut env = env(1);
+        env.names = Box::new(Folding);
+        let empty = BTreeSet::from([path("old/Sub")]);
+        let plan =
+            effects::resolve(&changes, &bindings, &empty, &layout(), caps, &mut env).unwrap();
+        let last = EffectStep::RemoveDir {
+            path: path("new/sub"),
+        };
+        assert_eq!(
+            plan.steps.last(),
+            Some(&last),
+            "{removed}: {:?}",
+            plan.steps
+        );
+    }
+}
