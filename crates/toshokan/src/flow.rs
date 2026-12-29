@@ -719,38 +719,43 @@ pub(crate) struct Observed {
 }
 
 /// What is at each of `paths`: nothing, or a file and its identity, the identities
-/// read together. A directory is an error.
+/// read together. Each file is read at the first path of its pair and identified as
+/// the file at the second. A directory is an error.
 pub(crate) fn observe_all<'a>(
     root: Root,
-    paths: Vec<RelPath>,
+    paths: Vec<(RelPath, RelPath)>,
     identify: &Rc<dyn Identify>,
 ) -> Fallible<'a, Vec<Option<Observed>>> {
     let identify = Rc::clone(identify);
-    fold(paths.into_iter(), Vec::new(), move |mut found, path| {
-        stat(root, &path).and_then(move |meta| match meta {
-            Some(Meta {
-                kind: Kind::Directory,
-                ..
-            }) => Flow::Done(Err(Error::Io {
-                root,
-                path,
-                error: IoError::IsDirectory,
-            })),
-            meta => {
-                found.push((path, meta));
-                ok(found)
-            }
-        })
-    })
+    fold(
+        paths.into_iter(),
+        Vec::new(),
+        move |mut found, (path, named)| {
+            stat(root, &path).and_then(move |meta| match meta {
+                Some(Meta {
+                    kind: Kind::Directory,
+                    ..
+                }) => Flow::Done(Err(Error::Io {
+                    root,
+                    path,
+                    error: IoError::IsDirectory,
+                })),
+                meta => {
+                    found.push((path, named, meta));
+                    ok(found)
+                }
+            })
+        },
+    )
     .and_then(move |found| {
-        let files = found
-            .iter()
-            .filter_map(|(path, meta)| Some((path.clone(), meta.as_ref()?.len)));
+        let files = found.iter().filter_map(|(path, named, meta)| {
+            Some((path.clone(), named.clone(), meta.as_ref()?.len))
+        });
         identities(root, files.collect(), &identify).map_ok(move |identities| {
             let mut identities = identities.into_iter();
             found
                 .into_iter()
-                .map(|(_, meta)| {
+                .map(|(_, _, meta)| {
                     let meta = meta?;
                     let identity = identities.next().expect("an identity for each file")?;
                     Some(Observed {
@@ -764,15 +769,19 @@ pub(crate) fn observe_all<'a>(
     })
 }
 
-/// The identity of each file of `files`, given its length; `None` for a file no
-/// longer there.
+/// The identity of each file of `files`, read at its first path, identified as the
+/// file at its second, given its length; `None` for a file no longer there.
 pub(crate) fn identities<'a>(
     root: Root,
-    files: Vec<(RelPath, u64)>,
+    files: Vec<(RelPath, RelPath, u64)>,
     identify: &Rc<dyn Identify>,
 ) -> Fallible<'a, Vec<Option<Identity>>> {
     each_identity(root, files, identify).and_then(|each| Flow::Done(each.into_iter().collect()))
 }
+
+/// A file read at the first path and identified as the file at the second, its
+/// length, and the ranges its identity is computed from.
+type Planned = (RelPath, RelPath, u64, Vec<Range>);
 
 /// As [`identities`], with the error of each file that could not be read in its
 /// place. Files whose ranges come to at most [`CHUNK`] bytes are read together;
@@ -780,27 +789,28 @@ pub(crate) fn identities<'a>(
 /// once.
 pub(crate) fn each_identity<'a>(
     root: Root,
-    files: Vec<(RelPath, u64)>,
+    files: Vec<(RelPath, RelPath, u64)>,
     identify: &Rc<dyn Identify>,
 ) -> Fallible<'a, Vec<Result<Option<Identity>>>> {
-    let mut groups: Vec<Vec<(RelPath, u64, Vec<Range>)>> = Vec::new();
+    let mut groups: Vec<Vec<Planned>> = Vec::new();
     let mut small = true;
-    for (path, len) in files {
-        let ranges = identify.ranges(&path, len);
+    for (path, named, len) in files {
+        let ranges = identify.ranges(&named, len);
         let size: u64 = ranges.iter().map(|range| range.len).sum();
         let fits = size <= CHUNK;
         match groups.last_mut() {
-            Some(group) if fits && small => group.push((path, len, ranges)),
-            _ => groups.push(vec![(path, len, ranges)]),
+            Some(group) if fits && small => group.push((path, named, len, ranges)),
+            _ => groups.push(vec![(path, named, len, ranges)]),
         }
         small = fits;
     }
     let identify = Rc::clone(identify);
     fold(groups.into_iter(), Vec::new(), move |mut all, group| {
         let read = match group.as_slice() {
-            [(_, _, ranges)] if ranges.iter().map(|range| range.len).sum::<u64>() > CHUNK => {
-                let (path, len, ranges) = group.into_iter().next().expect("one file");
-                streamed(root, path, len, ranges, Rc::clone(&identify)).map_ok(|one| vec![one])
+            [(_, _, _, ranges)] if ranges.iter().map(|range| range.len).sum::<u64>() > CHUNK => {
+                let (path, named, len, ranges) = group.into_iter().next().expect("one file");
+                streamed(root, path, &named, len, ranges, Rc::clone(&identify))
+                    .map_ok(|one| vec![one])
             }
             _ => together(root, group, Rc::clone(&identify)),
         };
@@ -814,18 +824,18 @@ pub(crate) fn each_identity<'a>(
 /// The identities of `files`, every range of every file read in one batch.
 fn together<'a>(
     root: Root,
-    files: Vec<(RelPath, u64, Vec<Range>)>,
+    files: Vec<Planned>,
     identify: Rc<dyn Identify>,
 ) -> Fallible<'a, Vec<Result<Option<Identity>>>> {
     let reads = files
         .iter()
-        .flat_map(|(path, _, ranges)| ranges.iter().map(move |range| (path.clone(), *range)));
+        .flat_map(|(path, _, _, ranges)| ranges.iter().map(move |range| (path.clone(), *range)));
     read_each(root, reads.collect()).map_ok(move |parts| {
         let mut parts = parts.into_iter();
         files
             .into_iter()
-            .map(|(path, len, ranges)| {
-                let mut digest = Ok(Some(identify.digest(&path, len)));
+            .map(|(_, named, len, ranges)| {
+                let mut digest = Ok(Some(identify.digest(&named, len)));
                 for part in parts.by_ref().take(ranges.len()) {
                     digest = match (digest, part) {
                         (Ok(Some(mut digest)), Ok(Some(part))) => {
@@ -842,10 +852,12 @@ fn together<'a>(
     })
 }
 
-/// The identity of one file, its ranges read a [`CHUNK`] at a time.
+/// The identity of one file as the file at `named`, its ranges read at `path` a
+/// [`CHUNK`] at a time.
 fn streamed<'a>(
     root: Root,
     path: RelPath,
+    named: &RelPath,
     len: u64,
     ranges: Vec<Range>,
     identify: Rc<dyn Identify>,
@@ -860,7 +872,7 @@ fn streamed<'a>(
             })
         })
         .collect();
-    let digest = Ok(Some(identify.digest(&path, len)));
+    let digest = Ok(Some(identify.digest(named, len)));
     fold(pieces.into_iter(), digest, move |digest, piece| {
         let Ok(Some(mut digest)) = digest else {
             return ok(digest);
@@ -953,7 +965,8 @@ mod tests {
         blocking::run(&mut disk.clone(), flow.task())
     }
 
-    /// Reads every byte of a file, as an identity of the whole contents does.
+    /// Reads every byte of a file, and tells files apart by their names as well as their
+    /// contents.
     struct Whole;
 
     impl Identify for Whole {
@@ -961,11 +974,31 @@ mod tests {
             vec![Range { offset: 0, len }]
         }
 
-        fn digest(&self, _: &RelPath, len: u64) -> Box<dyn crate::env::Digest> {
+        fn digest(&self, path: &RelPath, len: u64) -> Box<dyn crate::env::Digest> {
             let mut hasher = blake3::Hasher::new();
+            hasher.update(path.as_str().as_bytes());
             hasher.update(&len.to_be_bytes());
             Box::new(crate::env::Blake3(hasher))
         }
+    }
+
+    #[test]
+    fn a_file_read_a_chunk_at_a_time_is_identified_as_the_file_it_is_named() {
+        let disk = MemDisk::new();
+        let large: Vec<u8> = (0..(2 * CHUNK + 5)).map(|n| n as u8).collect();
+        disk.perform(Io::Create {
+            root: Root::Folder,
+            path: path("item"),
+            bytes: large.clone(),
+        })
+        .unwrap();
+        let identify: Rc<dyn Identify> = Rc::new(Whole);
+        let files = vec![(path("item"), path("big.sum"), large.len() as u64)];
+        let found = run(&disk, identities(Root::Folder, files, &identify));
+        assert_eq!(
+            found.unwrap(),
+            [Some(Whole.of_bytes(&path("big.sum"), &large))]
+        );
     }
 
     #[test]
@@ -987,6 +1020,10 @@ mod tests {
             (path("gone"), 3),
             (path("b"), 4),
         ];
+        let files = files
+            .into_iter()
+            .map(|(at, len)| (at.clone(), at, len))
+            .collect();
         let mut task = run_in_place(identities(Root::Folder, files, &identify).task());
         let (mut result, mut asked) = (None, Vec::new());
         let found = loop {
@@ -1050,6 +1087,10 @@ mod tests {
             (path("a"), 5),
             (path("big"), large.len() as u64),
         ];
+        let files = files
+            .into_iter()
+            .map(|(at, len)| (at.clone(), at, len))
+            .collect();
         let unreadable = |at: &RelPath| *at == path("x") || *at == path("big");
         let mut task = run_in_place(each_identity(Root::Folder, files, &identify).task());
         let mut result = None;

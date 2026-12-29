@@ -208,13 +208,18 @@ async fn read(tab: &mut Tab, at: &str) -> Result<Vec<u8>, Failure> {
     };
     let (_, found) = read[0].clone();
     let found = found?;
-    if let Some(bytes) = found.bytes {
-        return Ok(bytes);
-    }
-    let resting = found.file.expect("read whole, or left resting");
-    let snapshot = resting.snapshot().expect("a resting file has its snapshot");
-    let buffer = JsFuture::from(snapshot.array_buffer()).await.unwrap();
-    Ok(Uint8Array::new(&buffer).to_vec())
+    let bytes = match (found.bytes, found.file) {
+        (Some(bytes), _) => bytes,
+        (None, resting) => {
+            let resting = resting.expect("read whole, or left resting");
+            let snapshot = resting.snapshot().expect("a resting file has its snapshot");
+            let buffer = JsFuture::from(snapshot.array_buffer()).await.unwrap();
+            Uint8Array::new(&buffer).to_vec()
+        }
+    };
+    let known = Some(drawbar_identity(at, &bytes));
+    assert_eq!(found.identity, known, "a draft of {at} can be made over it");
+    Ok(bytes)
 }
 
 /// Open, list, read, tag, save, copy in, rewrite a resting sample by its pieces, move,
@@ -263,6 +268,8 @@ async fn the_whole_workflow_in(root: Root) {
         .await;
     committed(&copied);
     let pad = found(&copied);
+    let known = Some(drawbar_identity("pad.nsmp", SAMPLE));
+    assert_eq!(pad.identity, known, "a draft of it can be made as it lands");
     let resting = pad.file.clone().expect("a sample rests in its file");
     let index = nsmp::Index::read_from(&mut Cursor::new(SAMPLE)).unwrap();
     let mut outline = index.outline().clone();

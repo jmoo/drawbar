@@ -29,8 +29,9 @@ The instrument has a folder for each kind of sound it holds, such as
 **7:4** means bank 7, slot 4, as on the panel. The **Keyboard** tab shows the
 same slots bank by bank, empty ones included.
 
-To refresh the listing after changes on the keyboard, choose **Instrument ▸
-Read everything**. A folder drawbar doesn't recognize is listed but read-only.
+Sync reads the whole instrument again before it compares. To read one folder
+again, right-click it and choose **Read this folder again**. A folder drawbar
+doesn't recognize is listed but read-only.
 
 ## Work with a slot
 
@@ -46,6 +47,11 @@ choose them.
 | **Delete…** | Removes the sound after you confirm. There is no undo. | At once |
 | Drag onto another slot in the same folder | Swaps the two slots | At once |
 
+Renaming a slot you opened, on its tab or in the name box above it, renames the
+slot at once. If the slot holds something else by then, or the keyboard is
+unplugged, only the open copy is renamed. An opened sample, piano or live slot is
+always renamed on this computer only.
+
 Everything else waits until you [sync](sending.md#sync). That includes a sound
 dragged from **This computer** onto a slot, and a saved change to a file linked
 to a slot.
@@ -58,6 +64,10 @@ with a name in parentheses, such as `drawbar-rescued-1-4 (Grand).npno`, gives th
 slot that name. The instrument keeps one sample or piano of each name in a
 folder, so if the name is already in use, the file goes on Sync to replace that
 slot. Rename your file first to keep both.
+
+A program or song on the instrument has a name of up to 16 letters, numbers,
+spaces and hyphens. When you send or rename one, drawbar swaps anything else for
+a hyphen or leaves it out, so `J.Bach` becomes `J-Bach`.
 
 Samples and pianos cannot be renamed or duplicated on the instrument. Copy one
 to this computer, rename the copy and send it.
