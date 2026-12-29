@@ -733,7 +733,7 @@ through_both!(
     a_folder_whose_listing_fails_moves_its_files_and_leaves_its_folders,
     a_folder_made_in_the_commit_that_moves_its_folder_moves_with_it,
     a_folder_removed_in_the_commit_that_moves_its_folder_is_not_made_again,
-    a_move_whose_entry_lists_the_folders_it_emptied_is_undone_and_redone_whole,
+    a_move_whose_commit_also_removes_the_folders_it_emptied_is_undone_and_redone_whole,
     folders_changed_in_the_commit_that_moves_them_undo_and_redo_whole,
     folders_changed_in_the_commit_that_moves_them_survive_a_stop_at_any_write,
     undoing_a_folder_made_and_moved_is_refused_once_it_holds_a_file,
@@ -5965,7 +5965,7 @@ fn a_folder_removed_in_the_commit_that_moves_its_folder_is_not_made_again<F: Fac
     assert_eq!(library_dirs(&folder), ["new", "new/kept"]);
 }
 
-fn a_move_whose_entry_lists_the_folders_it_emptied_is_undone_and_redone_whole<F: Facade>() {
+fn a_move_whose_commit_also_removes_the_folders_it_emptied_is_undone_and_redone_whole<F: Facade>() {
     let file_by_file = Capabilities {
         rename_dir: false,
         ..FOLDER.get()
