@@ -165,29 +165,38 @@ impl Advanced {
         for ((text, font, ink), (_, width)) in cells.into_iter().zip(COLUMNS) {
             cell(&mut row, text, egui::vec2(width, ROW), font, ink);
         }
-        self.writes(&mut row, field, sets);
+        let text = self.writes(&mut row, field, sets);
         if let Some((glyph, tint)) = flag(changed, hidden, labeled, &visuals) {
             icon(&mut row, glyph, 11.0, tint);
         }
 
         // ⚠️ Asked only of the row under the pointer. Enumerating a field walks every
         // bit pattern it can hold, and a body has hundreds of fields in one table.
-        if !response.hovered() {
-            return;
+        for under in [Some(response), text].into_iter().flatten() {
+            if under.hovered() {
+                under.on_hover_text(hover(field, table, hidden, labeled));
+            }
         }
-        response.on_hover_text(hover(field, table, hidden, labeled));
     }
 
     /// The editable column. Clicking a value opens a box, which commits when it loses
     /// focus and stays open with the typed text while the library refuses it. A read-only
     /// value is plain text.
-    fn writes(&mut self, ui: &mut egui::Ui, field: &Field, sets: &mut Sets) {
+    ///
+    /// Returns the read-only text, which covers the row under it and so needs the row's
+    /// hover text for itself.
+    fn writes(
+        &mut self,
+        ui: &mut egui::Ui,
+        field: &Field,
+        sets: &mut Sets,
+    ) -> Option<egui::Response> {
         let width = COLUMNS[4].1;
         if field.spec.read_only.is_some() {
             let font = egui::FontId::monospace(MONO);
             let ink = app::caption(ui.visuals());
-            cell(ui, &field.value, egui::vec2(width, ROW), font, ink);
-            return;
+            let size = egui::vec2(width, ROW);
+            return Some(cell(ui, &field.value, size, font, ink));
         }
         if self.cell.path != field.path {
             let drawn = held(ui, &field.value, width);
@@ -199,7 +208,7 @@ impl Advanced {
                     error: None,
                 };
             }
-            return;
+            return None;
         }
 
         let response = ui.add_sized(
@@ -231,7 +240,7 @@ impl Advanced {
         // ⚠️ Keys are read only when this cell loses focus. Read from the window, an Enter
         // pressed anywhere would resubmit every open cell, a refused one included.
         if !response.lost_focus() {
-            return;
+            return None;
         }
         let (escaped, entered) = ui.input(|i| {
             (
@@ -241,19 +250,20 @@ impl Advanced {
         });
         if escaped {
             self.cell = Cell::default();
-            return;
+            return None;
         }
         // Losing focus while a refusal shows keeps the cell open, since the typed value is
         // the only copy of what the operator meant. Enter tries again.
         if self.cell.error.is_some() && !entered {
-            return;
+            return None;
         }
         let typed = self.cell.text.trim().to_string();
         if typed == field.value {
             self.cell = Cell::default();
-            return;
+            return None;
         }
         sets.push((field.path.clone(), typed));
+        None
     }
 
     fn matches(&self, field: &Field) -> bool {
@@ -379,12 +389,16 @@ fn hover(field: &Field, table: &Table<'_>, hidden: bool, labeled: bool) -> Strin
         true => strings::label(&field.path),
         false => "no label in this app's table yet".to_string(),
     };
-    let hidden = match hidden {
-        true => {
+    let hidden = match (hidden, field.spec.read_only) {
+        (true, None) => {
             " · hidden from Basic: unused in this file's state, or placed nowhere; stored, \
                  valid and writable"
         }
-        false => "",
+        (true, Some(_)) => {
+            " · hidden from Basic: unused in this file's state, or placed nowhere; stored \
+                 and valid"
+        }
+        (false, _) => "",
     };
     let saved = match table.changed.contains(&field.path) {
         true => format!(" · changed, saved as {}", table.raw(&field.path)),
@@ -400,8 +414,15 @@ fn hover(field: &Field, table: &Table<'_>, hidden: bool, labeled: bool) -> Strin
     format!("{what}{hidden}{saved} · accepts {accepts}")
 }
 
-/// One cell, drawn at its column's width and left-aligned under its heading.
-fn cell(ui: &mut egui::Ui, text: &str, size: egui::Vec2, font: egui::FontId, ink: egui::Color32) {
+/// One cell, drawn at its column's width and left-aligned under its heading. Returns the
+/// text's own response.
+fn cell(
+    ui: &mut egui::Ui,
+    text: &str,
+    size: egui::Vec2,
+    font: egui::FontId,
+    ink: egui::Color32,
+) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let mut cell = ui.new_child(
         egui::UiBuilder::new()
@@ -412,7 +433,7 @@ fn cell(ui: &mut egui::Ui, text: &str, size: egui::Vec2, font: egui::FontId, ink
         egui::Label::new(egui::RichText::new(text).font(font).color(ink))
             .truncate()
             .halign(egui::Align::LEFT),
-    );
+    )
 }
 
 /// A record block: one row per fact, the label in its own column and the value with the
@@ -795,9 +816,80 @@ mod tests {
             "synth_data.sample_number",
         ] {
             assert_eq!(click(named(path)), None, "{path}");
-            let said = hover(named(path), &table, false, false);
-            assert!(said.contains("read only"), "{said}");
-            assert!(!said.contains("accepts"), "{said}");
+            for hidden in [false, true] {
+                let said = hover(named(path), &table, hidden, false);
+                assert!(said.contains("read only"), "{said}");
+                assert!(!said.contains("accepts"), "{said}");
+                assert!(!said.contains("writable"), "{said}");
+                assert_eq!(said.contains("hidden from Basic"), hidden, "{said}");
+            }
+        }
+        let said = hover(named("synth_data.mode"), &table, true, false);
+        assert!(said.contains("stored, valid and writable"), "{said}");
+    }
+
+    /// What the pointer reads resting on each column of the row at `path`, at the left of
+    /// the cell where its text is, and then on the blank after the last one.
+    fn rested(path: &str) -> [String; 6] {
+        use crate::testing;
+        let bytes = Fresh::Electro7Program.bytes().unwrap();
+        let fields = crate::fields::apply(&bytes, &[]).unwrap().0;
+        let field = fields.iter().find(|field| field.path == path).unwrap();
+        let table = Table {
+            fields: &fields,
+            saved: &fields,
+            changed: &[],
+            doc: None,
+        };
+        std::array::from_fn(|column| {
+            let ctx = testing::context();
+            ctx.all_styles_mut(|style| style.interaction.tooltip_delay = 0.0);
+            let mut advanced = Advanced::default();
+            let mut sets = Sets::new();
+            let drawn = std::cell::Cell::new(egui::Rect::NOTHING);
+            let mut frame = |events: Vec<egui::Event>| {
+                let input = testing::screen(egui::vec2(1400.0, 400.0), events);
+                testing::run(&ctx, input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let size = egui::vec2(ui.available_width(), ROW);
+                        drawn.set(egui::Rect::from_min_size(ui.cursor().min, size));
+                        advanced.row(ui, field, &table, &mut sets);
+                    });
+                })
+            };
+            let before = testing::words(&frame(vec![]));
+            let row = drawn.get();
+            let left: f32 = COLUMNS[..column.min(5)].iter().map(|(_, w)| w + 10.0).sum();
+            let at = egui::pos2(row.left() + PAD + left + 8.0, row.center().y);
+            let at = if column == 5 {
+                egui::pos2(row.right() - 4.0, at.y)
+            } else {
+                at
+            };
+            frame(vec![egui::Event::PointerMoved(at)]);
+            for _ in 0..4 {
+                frame(vec![]);
+            }
+            let after = testing::words(&frame(vec![]));
+            after[before.len()..].join(" ")
+        })
+    }
+
+    #[test]
+    fn a_read_only_value_says_why_under_the_pointer() {
+        const WRITES: usize = 4;
+        const BLANK: usize = 5;
+        let editable = rested("synth_data.mode");
+        assert_eq!(editable[WRITES], "click to type a value");
+        assert!(editable[BLANK].contains("accepts"), "{editable:?}");
+        for path in [
+            "piano.model_id",
+            "synth_data.sample_id",
+            "synth_data.sample_number",
+        ] {
+            let said = rested(path);
+            assert!(said[WRITES].contains("read only: "), "{path}: {said:?}");
+            assert_eq!(said[WRITES], said[BLANK], "{path}");
         }
     }
 
