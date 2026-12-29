@@ -1294,10 +1294,14 @@ fn ne7_synth(ui: &Ui, p: &ne7::Program) -> Vec<String> {
             4,
             "pitch stick",
             format!(
-                "{}  {} {:?}  {} {}",
+                "{}  {} {}{}  {} {}",
                 yn(p.synth.pitch_stick_enabled),
                 ui.dim("bend range"),
                 p.synth.pitch_bend_range,
+                match p.synth.pitch_bend_range.is_unknown() {
+                    true => "",
+                    false => " semitones",
+                },
                 ui.dim("level on wheel"),
                 yn(p.synth.level_on_wheel_enabled),
             ),
@@ -1801,6 +1805,24 @@ mod ne7_tests {
         let split = |byte| ne7_sections(&Ui::piped(), &program(&[(5, byte)]))[0].clone();
         assert_eq!(split(0b1001_1000), "    split:     C4");
         assert_eq!(split(0b0001_1000), "    split:     off");
+    }
+
+    #[test]
+    fn a_bend_range_prints_in_semitones() {
+        // The synth header starts at body byte 211: the stick at bit 25, the range at 26.
+        let stick = |byte| {
+            ne7_synth(&Ui::piped(), &program(&[(214, byte)]))
+                .into_iter()
+                .find(|line| line.contains("pitch stick"))
+                .unwrap()
+        };
+        let line = stick(0b0100_0100);
+        assert!(line.contains("yes  bend range 2 semitones"), "{line}");
+        let line = stick(0b0110_0100);
+        assert!(line.contains("yes  bend range -24/+2 semitones"), "{line}");
+        let line = stick(0b0110_1000);
+        assert!(line.contains("yes  bend range unknown (10)"), "{line}");
+        assert!(!line.contains("semitones"), "{line}");
     }
 
     #[test]

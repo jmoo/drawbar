@@ -1654,6 +1654,26 @@ sparse_enum!(
     }
 );
 
+sparse_enum!(@labeled
+    /// How far an Electro 7's pitch stick bends the synth, in semitones. One number is the
+    /// reach both ways; a pair is the reach down and the reach up.
+    ///
+    /// ⚠️ Only 2 and 12 were read against their stored values. The rest are the manual's
+    /// list of ranges, counted in order.
+    PitchBendRangeElectro7, 4, {
+        0 => One, "1";
+        1 => Two, "2";
+        2 => Three, "3";
+        3 => Four, "4";
+        4 => Five, "5";
+        5 => Seven, "7";
+        6 => Ten, "10";
+        7 => Twelve, "12";
+        8 => Down12Up2, "-12/+2";
+        9 => Down24Up2, "-24/+2";
+    }
+);
+
 // Stage 4 value tables. Names are as the panel or the manual gives them.
 // Confirmed on hardware, except where a table says otherwise.
 

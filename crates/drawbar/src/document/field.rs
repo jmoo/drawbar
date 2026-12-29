@@ -2113,6 +2113,17 @@ mod tests {
         (decoded, fields)
     }
 
+    #[test]
+    fn an_electro7_bend_range_is_picked_in_semitones() {
+        let (_, fields) = electro7(&[("synth.enabled", "true")]);
+        let range = fields
+            .iter()
+            .find(|field| field.path == "synth.pitch_bend_range")
+            .unwrap();
+        assert_eq!(strings::value_label(&range.path, &range.value), "2");
+        assert_eq!(strings::label(&range.path), "Pitch bend range (semitones)");
+    }
+
     /// The Electro 7 view is the library's layout: a section folds away while its switch
     /// is off, and each drawbar set draws as one register.
     #[test]

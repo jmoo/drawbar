@@ -155,7 +155,13 @@ const FIELDS: &[(Section, &[(&str, &str)])] = &[
             ("piano_panel.touch", "Touch"),
         ],
     ),
-    (Section::Synth, &[("synth.enabled", "Synth enabled")]),
+    (
+        Section::Synth,
+        &[
+            ("synth.enabled", "Synth enabled"),
+            ("synth.pitch_bend_range", "Pitch bend range (semitones)"),
+        ],
+    ),
     (
         Section::Sample,
         &[

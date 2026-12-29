@@ -15,7 +15,7 @@ use super::program::{self, Program};
 use super::settings::{self, Settings};
 use crate::bits::Packed;
 use crate::cbin::{Cbin, Header};
-use crate::components::Selector;
+use crate::components::{PitchBendRangeElectro7, Selector};
 use crate::types::RangedU16Pair;
 
 /// The version a new program or live slot states, in its header and in its echo.
@@ -33,10 +33,6 @@ pub type LiveLocation = RangedU16Pair<1, 5>;
 // Unexplained: every program and live slot read holds these bits set, and no control
 // moved them.
 const PROGRAM_SET_BITS: [usize; 3] = [55, 335, 2114];
-
-/// The position of two semitones either way in the panel's list of bend ranges.
-/// Confirmed on hardware.
-const PITCH_BEND_TWO_SEMITONES: u8 = 1;
 
 const PROGRAM_RAW: [u8; program::BODY_LEN] = {
     let mut raw = chunked(PROGRAM_VERSION, &program::CHUNKS);
@@ -79,9 +75,7 @@ impl Default for Program {
     fn default() -> Program {
         let mut program = Program::try_from(PROGRAM_RAW).expect("every program field decodes zero");
         program.synth.pitch_stick_enabled = true;
-        program.synth.pitch_bend_range = PITCH_BEND_TWO_SEMITONES
-            .try_into()
-            .expect("the panel lists ten ranges");
+        program.synth.pitch_bend_range = PitchBendRangeElectro7::Two;
         program
     }
 }
@@ -209,12 +203,11 @@ mod tests {
         assert_eq!(raw[214], 0b0_1_0001_00, "the pitch stick and its range");
     }
 
-    /// Position 1 in the panel's list of ranges is two semitones.
     #[test]
     fn a_new_program_has_the_pitch_stick_on_and_bending_two_semitones() {
         let body = Program::default();
         assert!(body.synth.pitch_stick_enabled);
-        assert_eq!(body.synth.pitch_bend_range, 1);
+        assert_eq!(body.synth.pitch_bend_range.to_string(), "2");
     }
 
     /// Every length byte in turn, on a file whose checksum is right for what it holds.

@@ -2,7 +2,8 @@
 
 use super::{OctaveShift, TwosComplement};
 use crate::components::{
-    AnalogWaveAElectro7, AnalogWaveBElectro7, Frequency, Level, Rate, SampleRef, Selector, Time,
+    AnalogWaveAElectro7, AnalogWaveBElectro7, Frequency, Level, PitchBendRangeElectro7, Rate,
+    SampleRef, Selector, Time,
 };
 use crate::fields::Unit;
 use crate::types::{RangedU16, RangedU8};
@@ -31,11 +32,10 @@ pub struct SynthHeader {
     // Confirmed on hardware by comparing stored programs.
     #[bits(25..=25)]
     pub pitch_stick_enabled: bool,
-    /// The position in the panel's list of ten ranges, counting from 0. Confirmed on
-    /// hardware at positions 1 and 7 by comparing stored programs; the other positions are
-    /// inferred from the list's order.
+    /// In semitones. Confirmed on hardware at 2 and 12 by comparing stored programs; the
+    /// other ranges are inferred from the order the manual lists them in.
     #[bits(26..=29)]
-    pub pitch_bend_range: RangedU8<9>,
+    pub pitch_bend_range: PitchBendRangeElectro7,
 }
 
 /// The synth's 67-byte data chunk.
@@ -210,16 +210,33 @@ mod tests {
     fn the_pitch_stick_switch_and_bend_range_follow_the_sustain_switch() {
         let synth = header(|raw| raw[3] = 0b0_1_0111_00);
         assert!(synth.pitch_stick_enabled);
-        assert_eq!(synth.pitch_bend_range, 7);
+        assert_eq!(synth.pitch_bend_range.to_string(), "12");
         assert!(!header(|raw| raw[3] = 0b0_0_0001_00).pitch_stick_enabled);
     }
 
     #[test]
-    fn a_bend_range_past_the_tenth_position_is_refused() {
-        let mut raw = [0u8; 17];
-        raw[0] = 0x10;
-        raw[3] = 0b0_0_1010_00;
-        assert!(SynthHeader::try_from(raw).is_err());
+    fn the_bend_range_reads_and_sets_in_semitones_and_keeps_every_stored_position() {
+        let semitones = ["1", "2", "3", "4", "5", "7", "10", "12", "-12/+2", "-24/+2"];
+        for stored in 0u8..16 {
+            let synth = header(|raw| raw[3] = stored << 2);
+            let raw: [u8; 17] = (&synth).into();
+            assert_eq!(raw[3], stored << 2);
+            let value = synth
+                .fields()
+                .into_iter()
+                .find(|field| field.path == "pitch_bend_range")
+                .unwrap()
+                .value;
+            match semitones.get(usize::from(stored)) {
+                Some(named) => assert_eq!(value, *named),
+                None => assert_eq!(value, format!("unknown ({stored})")),
+            }
+            let mut set = header(|_| ());
+            set.set_field("pitch_bend_range", &value).unwrap();
+            let raw: [u8; 17] = (&set).into();
+            assert_eq!(raw[3], stored << 2, "{value}");
+        }
+        assert!(header(|_| ()).set_field("pitch_bend_range", "6").is_err());
     }
 
     #[test]
