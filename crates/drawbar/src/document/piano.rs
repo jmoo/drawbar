@@ -1260,6 +1260,16 @@ impl State {
         }
     }
 
+    /// This document's plan of a library held whole, while it has yet to reach the working
+    /// bytes, and the [`LocalEntity::stamp`] of the body it edits.
+    pub fn unlaid(&self, entity: &LocalEntity) -> Option<(&Plan, u64)> {
+        let plan = self.plan(entity).filter(|_| self.pending(entity))?;
+        match plan.against {
+            Mark::Held(over) => Some((plan, over)),
+            Mark::Unmarked | Mark::Resting(_) => None,
+        }
+    }
+
     fn facts(&self) -> Option<&Facts> {
         self.open.as_ref()?.facts.as_ref().ok()
     }

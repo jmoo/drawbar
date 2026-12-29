@@ -704,12 +704,17 @@ impl Document {
         }
     }
 
-    /// Tell the workspace whether this document holds a pending plan, and return whether
-    /// that changed.
+    /// Tell the workspace whether this document holds a pending plan, and which plan of a
+    /// library held whole, and return whether the first changed.
     ///
-    /// The plan lives here, but the unsaved state is read from the asset; see
-    /// [`LocalEntity::is_unsaved`]. Call this wherever a plan is committed or laid out.
+    /// The plan lives here, but the unsaved state is read from the asset, and its draft is
+    /// kept from the workspace; see [`LocalEntity::is_unsaved`]. Call this wherever a plan
+    /// is committed or laid out.
     fn note_pending(&self, id: u64, workspace: &mut Workspace) -> bool {
+        let unlaid = workspace
+            .get(id)
+            .and_then(|entity| self.piano.unlaid(entity));
+        workspace.hold_plan(id, unlaid.map(|(plan, over)| (plan.unmarked(), over)));
         workspace.mark_pending(id, self.pends(id, workspace))
     }
 
@@ -4805,19 +4810,7 @@ mod tests {
         /// A library holding "Test Piano.npno", saved from [`piano_bytes`] held in memory.
         fn with_a_held_piano() -> (Open, Library) {
             let mut open = Open::empty();
-            let root = testing::Temp::new();
-            let store = crate::store::Store::start(testing::backend(&open.ctx, &root));
-            let browser = crate::browser::Browser::default();
-            let mut library = Library {
-                store,
-                browser,
-                timeline: crate::timeline::Timeline::default(),
-                root,
-            };
-            assert!(library.next(&mut open), "the library opens");
-            while library.store.listing() || library.store.scanning() {
-                assert!(library.next(&mut open), "the listing answers");
-            }
+            let mut library = Library::opened(&mut open, testing::Temp::new());
             open.id = open.workspace.ingest(
                 "Test Piano.npno".into(),
                 Origin::File("Test Piano.npno".into()),
@@ -4828,6 +4821,59 @@ mod tests {
             library.sync(&mut open);
             assert!(library.file() == piano_bytes());
             assert!(open.entity().rests().is_none(), "held in memory");
+            (open, library)
+        }
+
+        /// The library at `root`, opened in `open` and listed.
+        fn opened(open: &mut Open, root: testing::Temp) -> Library {
+            let store = crate::store::Store::start(testing::backend(&open.ctx, &root));
+            let mut library = Library {
+                store,
+                browser: crate::browser::Browser::default(),
+                timeline: crate::timeline::Timeline::default(),
+                root,
+            };
+            assert!(library.next(open), "the library opens");
+            while library.store.listing() || library.store.scanning() {
+                assert!(library.next(open), "the listing answers");
+            }
+            library
+        }
+
+        /// Quit, and open the library again in a new window with its one file read and
+        /// open.
+        fn reopened(self, mut open: Open) -> (Open, Library) {
+            let Library {
+                mut store,
+                mut browser,
+                mut timeline,
+                root,
+            } = self;
+            let (workspace, log) = (&mut open.workspace, &mut open.log);
+            store.close(workspace, &mut browser, &open.queue, &mut timeline, log);
+            drop(store);
+            let mut open = Open::empty();
+            let mut library = Library::opened(&mut open, root);
+            open.id = open
+                .workspace
+                .listed()
+                .next()
+                .expect("the file is listed")
+                .id;
+            open.workspace.hurry(open.id);
+            loop {
+                let (workspace, log) = (&mut open.workspace, &mut open.log);
+                library
+                    .store
+                    .ask(workspace, &library.browser, &open.queue, log);
+                while open.workspace.asking() {
+                    assert!(library.next(&mut open), "the read answers");
+                }
+                if !open.workspace.wants() {
+                    break;
+                }
+            }
+            open.workspace.settle_files(&mut open.log);
             (open, library)
         }
 
@@ -4958,6 +5004,26 @@ mod tests {
     #[test]
     fn keeping_mine_after_a_change_outside_saves_a_laid_out_piano_plan() {
         keeping_mine_after_a_change_outside_saves_my_piano_plan(true);
+    }
+
+    /// A plan over a piano library held whole that nothing has laid out yet is kept as
+    /// its draft, and is the library's edit again after a quit.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_pending_plan_over_a_held_piano_comes_back_after_a_quit() {
+        let (mut open, mut library) = Library::with_a_held_piano();
+        rename_with_an_x(&mut open);
+        library.sync(&mut open);
+
+        let (mut open, _library) = library.reopened(open);
+        open.twice();
+        assert!(open.entity().is_unsaved());
+        let (renamed, _) = open.document.piano.renaming(open.entity());
+        assert_eq!(
+            renamed.as_deref(),
+            Some("XTest Piano"),
+            "the plan came back"
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]
