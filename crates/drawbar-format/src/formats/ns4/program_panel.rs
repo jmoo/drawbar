@@ -992,14 +992,7 @@ mod tests {
         }
 
         assert_eq!(named(&resolved.sections), PANEL.named(&specs));
-        assert_eq!(
-            resolved
-                .leftovers
-                .iter()
-                .map(|field| field.path.as_str())
-                .collect::<Vec<_>>(),
-            ["version_echo"]
-        );
+        assert!(resolved.leftovers.is_empty());
     }
 
     /// A nested group's resolved relevance carries its parent's, so a caller drawing the

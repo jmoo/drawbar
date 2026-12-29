@@ -556,3 +556,26 @@ fn stage4_panel_settings_sit_where_the_instrument_stores_them() {
         );
     }
 }
+
+/// A Stage 4 program of version `version` holding `raw`, as a caller of the registry gets it.
+fn stage4_entity(raw: [u8; ns4::program::BODY_LEN], version: u32) -> Entity {
+    Entity::Program(Program::Stage4(Cbin {
+        header: Header::new(ns4::program::FORMAT, (0, 0), version),
+        body: ns4::Program::try_from(raw).unwrap(),
+    }))
+}
+
+/// The body opens with the header's version word. An edit that reached it would leave a
+/// file whose two version words disagree.
+#[test]
+fn no_edit_reaches_a_stage4_programs_version_echo() {
+    let mut raw = [0u8; ns4::program::BODY_LEN];
+    raw[..4].copy_from_slice(&313u32.to_be_bytes());
+    assert_eq!(ns4::Program::try_from(raw).unwrap().version_echo(), 313);
+    let mut entity = stage4_entity(raw, 313);
+    let before = drawbar_format::to_bytes(&entity).unwrap();
+    let registry = entity.registry_mut().unwrap();
+    assert!(registry.set_field("version_echo", "57").is_err());
+    assert!(registry.fields().iter().all(|f| f.path != "version_echo"));
+    assert_eq!(drawbar_format::to_bytes(&entity).unwrap(), before);
+}

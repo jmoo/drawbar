@@ -40,9 +40,6 @@ pub const BODY_LEN: usize = 824;
 /// program banks and location 0..=63 on current exports. A read does not validate it.
 #[drawbar_bits_derive::bitbody(824)]
 pub struct Program {
-    /// The header's version word again, whole.
-    #[bits(0..=31)]
-    pub version_echo: u32,
     #[bits(40..=40)]
     pub split_enabled: bool,
     #[bits(41..=41)]
@@ -289,6 +286,17 @@ pub struct Program {
     pub synth_b_fx: FxChain,
     #[at(770..822)]
     pub synth_c_fx: FxChain,
+}
+
+impl Program {
+    /// The header's version word, as the body repeats it in its first four bytes. Equal to
+    /// the header's own in every specimen; a read does not check that.
+    ///
+    /// ⚠️ No field claims these bytes, so an edit cannot make the two disagree.
+    pub fn version_echo(&self) -> u32 {
+        let [a, b, c, d, ..] = self.raw;
+        u32::from_be_bytes([a, b, c, d])
+    }
 }
 
 pub fn read_from(reader: &mut (impl Read + Seek)) -> Result<Cbin<Program>, Error> {

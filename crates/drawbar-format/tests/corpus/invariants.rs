@@ -277,9 +277,9 @@ fn stage4_program(
 fn version_echo(_: &[u8], entity: &Entity) -> Result<(), String> {
     let p = stage4_program(entity)?;
     ensure!(
-        p.version_echo == p.header.version,
+        p.version_echo() == p.header.version,
         "echo {} of header version {}",
-        p.version_echo,
+        p.version_echo(),
         p.header.version
     );
     Ok(())
