@@ -22,8 +22,11 @@ pub const BODY_LEN: usize = 497;
 ///
 /// Reads and writes byte-exactly. A read verifies the container checksum, gates
 /// on [`KNOWN_VERSIONS`], and range-checks every field; unclaimed bits survive a
-/// re-encode. Placements are derived from ns4decode's published tables, and values
-/// are raw. Inferred from specimens; not confirmed on hardware.
+/// re-encode. Placements are derived from ns4decode's published tables. Inferred from
+/// specimens; not confirmed on hardware.
+///
+/// A field reads as the same field of a [`Program`](super::Program) does: a list whose
+/// positions are known reads as their names, and one nobody has read stays a number.
 #[drawbar_bits_derive::bitbody(497)]
 pub struct SynthPreset {
     #[bits(42..=42)]

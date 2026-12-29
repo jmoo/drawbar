@@ -622,3 +622,18 @@ fn a_stage4_output_offers_only_what_its_own_menu_has() {
     assert!(!legal.contains(&"Follow".to_string()), "{legal:?}");
     assert_eq!(legal[5], "Auto");
 }
+
+/// The fine delay tempo is the low seven bits of the byte whose high bit ends the coarse
+/// one.
+#[test]
+fn a_stage4_fine_delay_tempo_shares_its_byte_with_the_coarse_one() {
+    let mut raw = [0u8; 52];
+    raw[30] = 0x80;
+    let mut chain = ns4::FxChain::try_from(raw).unwrap();
+    assert_eq!(chain.delay_tempo.as_u8(), 1);
+    assert_eq!(chain.delay_tempo_fine.as_u8(), 0);
+    chain.set_field("delay_tempo_fine", "127").unwrap();
+    assert_eq!(chain.delay_tempo.as_u8(), 1);
+    raw[30] = 0xff;
+    assert_eq!(<[u8; 52]>::from(&chain), raw);
+}
