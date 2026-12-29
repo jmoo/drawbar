@@ -726,6 +726,7 @@ through_both!(
     a_rollback_leaves_a_file_put_where_a_folder_it_would_make_again_was,
     a_rollback_of_a_move_and_a_save_leaves_a_file_put_where_a_folder_was,
     a_rollback_of_a_move_and_the_removal_of_its_old_name_puts_the_folder_back,
+    a_move_whose_emptied_folders_a_file_replaced_meanwhile_is_committed,
     a_folder_holding_an_empty_folder_moves_whole_though_the_commit_asks_to_remove_it,
     a_file_replaced_outside_by_an_empty_folder_refuses_its_trees_move_as_a_directory,
     a_folder_whose_listing_fails_moves_its_files_and_leaves_its_folders,
@@ -6189,6 +6190,44 @@ fn a_rollback_of_a_move_and_the_removal_of_its_old_name_puts_the_folder_back<F: 
         );
         create(&mut ours, "after.wav", b"after");
     }
+}
+
+fn a_move_whose_emptied_folders_a_file_replaced_meanwhile_is_committed<F: Facade>() {
+    let file_by_file = Capabilities {
+        rename_dir: false,
+        ..FOLDER.get()
+    };
+    let folder = MemDisk::with_capabilities(file_by_file, Capabilities::ALL);
+    let clock = TestClock::at(1_000);
+    put(&folder, "old/a.wav", b"a");
+    make_dirs(&folder, &["old/e/deep"]);
+    let probe = Probe::new(&machine(&folder));
+    let (mut a, _) = F::open(probe.clone(), env("a", 1, &clock)).unwrap();
+    a.rescan().unwrap();
+    let replaced = Rc::new(Cell::new(false));
+    let (outside, done) = (folder.clone(), Rc::clone(&replaced));
+    // Another program puts a file at `old/e` just before the move removes what is under it.
+    fail(&probe, move |io| {
+        let removes = matches!(io, Io::RemoveDir { path, .. } if path.as_str() == "old/e/deep");
+        if removes && !done.replace(true) {
+            for gone in ["old/e/deep", "old/e"] {
+                let gone = Io::RemoveDir {
+                    root: Root::Folder,
+                    path: path(gone),
+                };
+                outside.perform(gone).unwrap();
+            }
+            put(&outside, "old/e", b"theirs");
+        }
+        false
+    });
+    let moved = a.commit("Rename", |i| i.move_tree(&path("old"), &path("new")));
+    heal(&probe);
+    assert!(replaced.get(), "the file was put there during the move");
+    assert_eq!(moved.unwrap().left, [path("old")]);
+    assert_eq!(read(&folder, "new/a.wav").as_deref(), Some(&b"a"[..]));
+    assert_eq!(read(&folder, "old/e").as_deref(), Some(&b"theirs"[..]));
+    create(&mut a, "after.wav", b"after");
 }
 
 fn a_folder_holding_an_empty_folder_moves_whole_though_the_commit_asks_to_remove_it<F: Facade>() {

@@ -1374,14 +1374,22 @@ fn account<'a>(
                 dirs.into_iter(),
                 (Vec::new(), Vec::new()),
                 |(mut shown, mut left), (path, made)| {
-                    flow::stat(Root::Folder, &path).map_ok(move |meta| {
-                        let there = meta.is_some_and(|meta| meta.kind == Kind::Directory);
+                    flow::stat(Root::Folder, &path).then(move |meta| {
+                        let there = match meta {
+                            Ok(meta) => meta.is_some_and(|meta| meta.kind == Kind::Directory),
+                            // A file put where a directory above it was.
+                            Err(crate::Error::Io {
+                                error: IoError::NotDirectory,
+                                ..
+                            }) => false,
+                            Err(error) => return Flow::Done(Err(error)),
+                        };
                         match (made, there) {
                             (Some(made), _) if made == there => shown.push((path, made)),
                             (_, true) => left.push(path),
                             (_, false) => {}
                         }
-                        (shown, left)
+                        ok((shown, left))
                     })
                 },
             )
