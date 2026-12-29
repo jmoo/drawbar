@@ -349,9 +349,8 @@ pub struct Store {
     /// read: the key it is kept under, what it holds, whether its file changed since the
     /// draft was made, and the clock it was kept at.
     restoring: BTreeMap<u64, (Key, Draft, Since, u64)>,
-    /// The keys of drafts put back under a key the asset no longer goes by, and of the
-    /// older of two drafts of one asset, each let go of once this instance keeps the
-    /// edit itself.
+    /// The keys of drafts put back, and of the older of two drafts of one asset, each let
+    /// go of once this instance keeps the edit itself or nothing is unsaved.
     superseded: BTreeMap<u64, Vec<Key>>,
     /// The instrument attached, as [`super::Slot::instrument`] names it.
     instrument: Option<String>,
@@ -1067,11 +1066,9 @@ impl Store {
         if !entity.is_unsaved() {
             return self.send(Cmd::Discard(key));
         }
-        // This instance keeps the edit by the key the asset goes by now, and then lets
-        // go of the draft it came from, where that is another.
-        if self.ids.key(id) != Some(&key) {
-            self.superseded.entry(id).or_default().push(key);
-        }
+        // The draft it came from goes once this instance keeps the edit by the key the
+        // asset goes by now, or the edit is saved or reverted.
+        self.superseded.entry(id).or_default().push(key);
         match changed {
             true => conflict(id, workspace, browser, log),
             false => log.say(format!(

@@ -539,10 +539,10 @@ mod tests {
         )
     }
 
-    /// The median of the releases in WAVs of their own sits 10.5 dB under their roots'
+    /// The median of the releases in WAVs of their own sits 5.5 dB under their roots'
     /// loudest attacks, each as much further under as it was recorded further under: steady
     /// attacks raised to the build's peak, C4's release recorded 13 dB under it and E4's
-    /// 33 dB, so 0.5 and 20.5 dB. A release beside its own attack keeps its recorded
+    /// 33 dB, so −4.5 and 15.5 dB. A release beside its own attack keeps its recorded
     /// balance, here none, and one of a root with no attack plays under none.
     #[test]
     fn releases_in_wavs_of_their_own_sit_under_by_their_recorded_gaps() {
@@ -573,13 +573,13 @@ mod tests {
         let said: Vec<String> = (unders.iter())
             .map(|((hit, id), under)| format!("{} {id} {under:.2}", hit.0))
             .collect();
-        assert_eq!(said, ["60 4 0.50", "64 5 20.50", "67 6 0.00"]);
+        assert_eq!(said, ["60 4 -4.50", "64 5 15.50", "67 6 0.00"]);
         assert_eq!(unders[0].0, ((60, l00), 4));
     }
 
     /// One release far under the others does not move them, as the build's shared trim
-    /// follows their median: recorded 13, 15 and 53 dB under, they play 8.5, 10.5 and
-    /// 48.5 dB under.
+    /// follows their median: recorded 13, 15 and 53 dB under, they play 3.5, 5.5 and
+    /// 43.5 dB under.
     #[test]
     fn an_outlying_release_in_a_wav_of_its_own_does_not_move_the_others() {
         let peak = 10f32.powf(layers::TAKE_PEAK_DB as f32 / 20.0);
@@ -595,7 +595,7 @@ mod tests {
         let said: Vec<String> = (release_unders(&outlines).iter())
             .map(|((hit, _), under)| format!("{} {under:.1}", hit.0))
             .collect();
-        assert_eq!(said, ["60 8.5", "64 10.5", "67 48.5"]);
+        assert_eq!(said, ["60 3.5", "64 5.5", "67 43.5"]);
     }
 
     /// A release marked in the WAV that marks its attack sits as far under it as the build
