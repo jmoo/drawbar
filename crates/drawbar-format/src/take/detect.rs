@@ -273,8 +273,9 @@ impl Envelope {
                 continue;
             }
             let level = median(&heard);
+            let paired = median(&self.heard_in_pairs(window.clone()));
             let flat = (median(&first) - median(&second)).abs() <= LEVEL_DB;
-            if flat && level <= loudest - FALL_DB && !falls_after(&window, level) {
+            if flat && level <= loudest - FALL_DB && !falls_after(&window, paired) {
                 level_ones.push((level, window));
             }
         }
@@ -835,6 +836,20 @@ pub(crate) mod tests {
         let found = hits(&x, rate, &Envelope::of(&x, rate));
         assert_eq!(found.len(), 1, "{found:?}");
         assert!((found[0].onset as f64 * FRAME - 2.0).abs() <= 0.02);
+    }
+
+    /// Interference that jumps 40 dB from frame to frame is as level, two frames
+    /// together, as a rest, but the file falls further after it: its rest is the steady
+    /// hum that follows.
+    #[test]
+    fn a_rest_after_jumping_interference_is_still_the_rest() {
+        let mut env = Envelope::of(&[], 1000);
+        (env.width, env.floor) = (10, Floor::OneNote);
+        env.db = vec![-10.0; 100];
+        env.db.extend((0..150).flat_map(|_| [-50.0, -89.2]));
+        env.db.extend([-60.8; 800]);
+        let rest = env.rests_by_level().into_iter().next().expect("a rest");
+        assert!(rest.start >= 380, "{rest:?}");
     }
 
     #[test]
