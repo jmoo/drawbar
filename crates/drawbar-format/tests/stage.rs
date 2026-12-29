@@ -608,3 +608,17 @@ fn a_stage4_zone_is_shown_and_set_as_its_picture() {
         }
     }
 }
+
+/// Only the rotary speaker has an Auto output, and only a layer can follow another.
+#[test]
+fn a_stage4_output_offers_only_what_its_own_menu_has() {
+    let specs = ns4::Program::field_specs();
+    for layer in ["piano_b", "synth_b", "synth_c"] {
+        let legal = (spec(&specs, &format!("{layer}_output")).legal)();
+        assert!(!legal.contains(&"Auto".to_string()), "{layer}: {legal:?}");
+        assert_eq!(legal[4], "Follow", "{layer}");
+    }
+    let legal = (spec(&specs, "rotary_speaker_output").legal)();
+    assert!(!legal.contains(&"Follow".to_string()), "{legal:?}");
+    assert_eq!(legal[5], "Auto");
+}

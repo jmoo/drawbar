@@ -1856,16 +1856,26 @@ sparse_enum!(
 );
 
 sparse_enum!(
-    /// The output a layer B or C, or the rotary speaker, is routed to.
+    /// The output a layer B or C is routed to.
     ///
-    /// `Follow` is the arrow the panel shows for a layer that goes where layer A goes.
-    /// `Auto` is the rotary speaker's own setting.
+    /// `Follow` is the arrow the panel shows: the layer goes where another layer of its
+    /// section goes. ⚠️ Which layer synth C follows has not been read off an instrument.
     OutputBusFollowStage4, 3, {
         0 => Main, "Main";
         1 => SubI, "Sub I";
         2 => SubII, "Sub II";
         3 => SubIII, "Sub III";
         4 => Follow, "Follow";
+    }
+);
+
+sparse_enum!(
+    /// The output the rotary speaker is routed to.
+    OutputBusRotaryStage4, 3, {
+        0 => Main, "Main";
+        1 => SubI, "Sub I";
+        2 => SubII, "Sub II";
+        3 => SubIII, "Sub III";
         5 => Auto, "Auto";
     }
 );

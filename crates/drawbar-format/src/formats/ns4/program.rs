@@ -10,8 +10,8 @@ use super::synth_performance::SynthPerformance;
 use super::synth_voice::SynthVoice;
 use crate::cbin::Cbin;
 use crate::components::{
-    AuxKbCurveStage4, FxFocusStage4, Level, MorphTarget, OutputBusFollowStage4, OutputBusStage4,
-    Pan, RotorSpeed, Selector, SplitNote4,
+    AuxKbCurveStage4, FxFocusStage4, Level, MorphTarget, OutputBusFollowStage4,
+    OutputBusRotaryStage4, OutputBusStage4, Pan, RotorSpeed, Selector, SplitNote4,
 };
 use crate::error::Error;
 use crate::types::RangedU8;
@@ -93,7 +93,7 @@ pub struct Program {
     #[bits(326..=327)]
     pub organ_output: OutputBusStage4,
     #[bits(328..=330)]
-    pub rotary_speaker_output: OutputBusFollowStage4,
+    pub rotary_speaker_output: OutputBusRotaryStage4,
     #[bits(331..=332)]
     pub piano_a_output: OutputBusStage4,
     #[bits(333..=335)]
