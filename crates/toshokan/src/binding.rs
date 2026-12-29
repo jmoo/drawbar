@@ -645,7 +645,7 @@ pub(crate) fn empty_dirs<'a>(
         BTreeSet::new(),
         move |mut empty, tree| {
             holding(Rc::clone(&layout), tree).then(move |listed| {
-                if let Ok((_, found)) = listed {
+                if let Ok(Some((_, found))) = listed {
                     empty.extend(found);
                 }
                 ok(empty)
@@ -654,9 +654,16 @@ pub(crate) fn empty_dirs<'a>(
     )
 }
 
-/// Whether `dir` holds anything, and the directories under it that hold nothing.
-fn holding<'a>(layout: Rc<Layout>, dir: RelPath) -> flow::Fallible<'a, (bool, Vec<RelPath>)> {
-    flow::list(Root::Folder, &dir).and_then(move |entries| {
+/// Whether `dir` holds anything, and the directories under it that hold nothing;
+/// `None` when it is not there, as one gone since its parent was listed.
+fn holding<'a>(
+    layout: Rc<Layout>,
+    dir: RelPath,
+) -> flow::Fallible<'a, Option<(bool, Vec<RelPath>)>> {
+    flow::list_there(Root::Folder, &dir).and_then(move |entries| {
+        let Some(entries) = entries else {
+            return ok(None);
+        };
         let found = (false, Vec::new());
         fold(
             entries.into_iter(),
@@ -669,7 +676,10 @@ fn holding<'a>(layout: Rc<Layout>, dir: RelPath) -> flow::Fallible<'a, (bool, Ve
                     _ if !layout.holds(&path) => ok((true, empty)),
                     Kind::File => ok((true, empty)),
                     Kind::Directory => {
-                        holding(Rc::clone(&layout), path.clone()).map_ok(move |(holds, under)| {
+                        holding(Rc::clone(&layout), path.clone()).map_ok(move |listed| {
+                            let Some((holds, under)) = listed else {
+                                return (held, empty);
+                            };
                             if !holds {
                                 empty.push(path);
                             }
@@ -680,6 +690,7 @@ fn holding<'a>(layout: Rc<Layout>, dir: RelPath) -> flow::Fallible<'a, (bool, Ve
                 }
             },
         )
+        .map_ok(Some)
     })
 }
 

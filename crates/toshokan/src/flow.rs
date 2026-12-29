@@ -214,13 +214,18 @@ pub(crate) fn read<'a>(root: Root, path: &RelPath, range: Range) -> Fallible<'a,
 
 /// A directory's entries; none when it does not exist.
 pub(crate) fn list<'a>(root: Root, dir: &RelPath) -> Fallible<'a, Vec<DirEntry>> {
+    list_there(root, dir).map_ok(Option::unwrap_or_default)
+}
+
+/// A directory's entries; `None` when it does not exist.
+pub(crate) fn list_there<'a>(root: Root, dir: &RelPath) -> Fallible<'a, Option<Vec<DirEntry>>> {
     let failed = Io::List {
         root,
         dir: dir.clone(),
     };
     attempt(failed.clone()).then(move |result| match result {
-        Ok(Reply::Listed(entries)) => ok(entries),
-        Err(IoError::NotFound) => ok(Vec::new()),
+        Ok(Reply::Listed(entries)) => ok(Some(entries)),
+        Err(IoError::NotFound) => ok(None),
         Err(error) => Flow::Done(Err(failed.failed(error))),
         Ok(_) => Flow::Done(Err(
             failed.failed(IoError::Other("the backend gave the wrong reply".into()))
