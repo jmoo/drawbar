@@ -12,8 +12,8 @@ use std::sync::Arc;
 use drawbar_format::accept::{self, Slot};
 use drawbar_format::cbin::{Cbin, Generation, Header};
 use drawbar_format::formats::nsmp::{self, codec::Layout};
-use drawbar_format::formats::{ne5, ns2, ns3, ns4, nsmpproj};
-use drawbar_format::{Entity, OrganPreset, PianoPreset, Program, Synth};
+use drawbar_format::formats::{ne5, ne7, ns2, ns3, ns4, nsmpproj};
+use drawbar_format::{Entity, Live, OrganPreset, PianoPreset, Program, Settings, Synth};
 use drawbar_usb::{Location, ObjectClass};
 use eframe::egui;
 
@@ -1403,6 +1403,10 @@ pub enum Fresh {
     Live,
     SetList,
     Settings,
+    /// The Electro 7's three kinds, each built by `drawbar-format`'s constructor.
+    Electro7Program,
+    Electro7Live,
+    Electro7Settings,
     Stage2Program,
     Stage3Program,
     Stage3Synth,
@@ -1415,11 +1419,14 @@ pub enum Fresh {
 }
 
 impl Fresh {
-    pub const ALL: [Fresh; 12] = [
+    pub const ALL: [Fresh; 15] = [
         Fresh::Program,
         Fresh::Live,
         Fresh::SetList,
         Fresh::Settings,
+        Fresh::Electro7Program,
+        Fresh::Electro7Live,
+        Fresh::Electro7Settings,
         Fresh::Stage2Program,
         Fresh::Stage3Program,
         Fresh::Stage3Synth,
@@ -1431,13 +1438,19 @@ impl Fresh {
     ];
 
     /// The kinds no product family makes, which the New menu offers on their own.
-    /// Together with [`Fresh::FAMILIES`] this is every kind, each offered once.
+    /// Together with [`Fresh::FAMILIES`] this is every kind the menu offers, each once.
     pub const LOOSE: [Fresh; 1] = [Fresh::Text];
 
-    pub const FAMILIES: [Family; 4] = [
+    pub const FAMILIES: [Family; 5] = [
         Family {
             label: "Electro 5",
             kinds: &[Fresh::Program, Fresh::Live, Fresh::SetList, Fresh::Settings],
+        },
+        Family {
+            label: "Electro 7",
+            // `Fresh::Electro7Live` belongs here once an Electro 7 takes a live slot: it
+            // refuses every write of one.
+            kinds: &[Fresh::Electro7Program, Fresh::Electro7Settings],
         },
         Family {
             label: "Stage 2",
@@ -1461,12 +1474,14 @@ impl Fresh {
     /// What the kind is called inside its family's menu.
     pub fn label(self) -> &'static str {
         match self {
-            Fresh::Program | Fresh::Stage2Program | Fresh::Stage3Program | Fresh::Stage4Program => {
-                "Program"
-            }
-            Fresh::Live => "Live slot",
+            Fresh::Program
+            | Fresh::Electro7Program
+            | Fresh::Stage2Program
+            | Fresh::Stage3Program
+            | Fresh::Stage4Program => "Program",
+            Fresh::Live | Fresh::Electro7Live => "Live slot",
             Fresh::SetList => "Set list",
-            Fresh::Settings => "Settings",
+            Fresh::Settings | Fresh::Electro7Settings => "Settings",
             Fresh::Stage3Synth | Fresh::Stage4Synth => "Synth preset",
             Fresh::Stage4Organ => "Organ preset",
             Fresh::Stage4Piano => "Piano preset",
@@ -1480,6 +1495,9 @@ impl Fresh {
             Fresh::Live => ne5::live::FORMAT,
             Fresh::SetList => ne5::song::FORMAT,
             Fresh::Settings => ne5::settings::FORMAT,
+            Fresh::Electro7Program => ne7::program::FORMAT,
+            Fresh::Electro7Live => ne7::live::FORMAT,
+            Fresh::Electro7Settings => ne7::settings::FORMAT,
             Fresh::Stage2Program => ns2::program::FORMAT,
             Fresh::Stage3Program => ns3::program::FORMAT,
             Fresh::Stage3Synth => ns3::synth::FORMAT,
@@ -1491,12 +1509,19 @@ impl Fresh {
         }
     }
 
-    /// Whether this makes a zeroed body instead of a constructed object. An Electro 5
-    /// kind comes from `drawbar-format`'s constructor, and every Stage kind has every
-    /// control at zero.
+    /// Whether this makes a zeroed body instead of a constructed object. An Electro 5 or
+    /// Electro 7 kind comes from `drawbar-format`'s constructor, and every Stage kind has
+    /// every control at zero.
     pub fn zeroed(self) -> bool {
         match self {
-            Fresh::Program | Fresh::Live | Fresh::SetList | Fresh::Settings | Fresh::Text => false,
+            Fresh::Program
+            | Fresh::Live
+            | Fresh::SetList
+            | Fresh::Settings
+            | Fresh::Electro7Program
+            | Fresh::Electro7Live
+            | Fresh::Electro7Settings
+            | Fresh::Text => false,
             Fresh::Stage2Program
             | Fresh::Stage3Program
             | Fresh::Stage3Synth
@@ -1512,6 +1537,12 @@ impl Fresh {
     pub fn note(self) -> Option<&'static str> {
         match self {
             Fresh::Text => Some("A text file. It stays on this computer."),
+            Fresh::Electro7Program | Fresh::Electro7Live => {
+                Some("Every section off and almost every control at zero. Not a factory program.")
+            }
+            Fresh::Electro7Settings => {
+                Some("Almost every setting at zero. Not the factory settings.")
+            }
             _ => self
                 .zeroed()
                 .then_some("Every control at zero. Not a factory program."),
@@ -1533,6 +1564,15 @@ impl Fresh {
             Fresh::Live => electro5(Slot::Live)?,
             Fresh::SetList => electro5(Slot::SetList)?,
             Fresh::Settings => electro5(Slot::Settings)?,
+            Fresh::Electro7Program => {
+                let at = ne7::fresh::ProgramLocation::new(0, 0).map_err(|e| e.to_string())?;
+                Entity::Program(Program::Electro7(ne7::fresh::program(at)))
+            }
+            Fresh::Electro7Live => {
+                let at = ne7::fresh::LiveLocation::new(0, 0).map_err(|e| e.to_string())?;
+                Entity::Live(Live::Electro7(ne7::fresh::live(at)))
+            }
+            Fresh::Electro7Settings => Entity::Settings(Settings::Electro7(ne7::fresh::settings())),
             Fresh::Stage2Program => zeroed!(
                 ns2::Program,
                 ns2::program::BODY_LEN,
@@ -5914,16 +5954,20 @@ mod tests {
         );
     }
 
-    /// A kind on no menu cannot be found, and one on two is offered twice.
+    /// A kind on no menu cannot be found, and one on two is offered twice. The Electro 7's
+    /// live slot is held back on purpose.
     #[test]
-    fn every_kind_is_offered_exactly_once() {
+    fn every_kind_but_the_one_held_back_is_offered_exactly_once() {
         let mut seen: Vec<Fresh> = Fresh::FAMILIES
             .iter()
             .flat_map(|family| family.kinds.iter().copied())
             .chain(Fresh::LOOSE)
             .collect();
-        assert_eq!(seen.len(), Fresh::ALL.len());
+        assert_eq!(seen.len(), Fresh::ALL.len() - 1);
         for kind in Fresh::ALL {
+            if kind == Fresh::Electro7Live {
+                continue;
+            }
             let at = seen.iter().position(|held| *held == kind);
             seen.remove(at.unwrap_or_else(|| panic!("{kind:?} is on no menu")));
         }
@@ -5931,12 +5975,33 @@ mod tests {
     }
 
     #[test]
-    fn a_zeroed_body_says_that_it_is_one() {
+    fn a_new_file_that_is_mostly_zeros_says_so() {
         assert!(!Fresh::Program.zeroed() && Fresh::Program.note().is_none());
         for kind in Fresh::ALL.iter().filter(|kind| kind.zeroed()) {
             let note = kind.note().unwrap_or_else(|| panic!("{kind:?}"));
             assert!(note.contains("zero"), "{kind:?}: {note}");
         }
+        let electro7 = Fresh::FAMILIES
+            .iter()
+            .find(|family| family.label == "Electro 7")
+            .unwrap();
+        for kind in electro7.kinds {
+            let note = kind.note().unwrap_or_else(|| panic!("{kind:?}"));
+            let note = note.to_lowercase();
+            assert!(note.contains("almost every"), "{kind:?}: {note}");
+        }
+    }
+
+    #[test]
+    fn no_new_live_slot_is_offered_for_an_electro_7() {
+        let offered: Vec<Fresh> = Fresh::FAMILIES
+            .iter()
+            .flat_map(|family| family.kinds.iter().copied())
+            .collect();
+        assert!(!offered.contains(&Fresh::Electro7Live));
+        assert!(offered.contains(&Fresh::Electro7Program));
+        assert!(offered.contains(&Fresh::Electro7Settings));
+        assert!(offered.contains(&Fresh::Live), "an Electro 5 takes one");
     }
 
     /// Two tags the same would be two menu entries making the same file.

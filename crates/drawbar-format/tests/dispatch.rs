@@ -3,7 +3,7 @@
 //! through the container writer the library uses.
 
 use drawbar_format::cbin::{Cbin, Generation, Header, RawBody};
-use drawbar_format::formats::{ns3, ns4};
+use drawbar_format::formats::{ne7, ns3, ns4};
 use std::collections::BTreeSet;
 use std::io::Cursor;
 
@@ -11,12 +11,26 @@ use std::io::Cursor;
 mod format_table;
 use format_table::{formats, UNTABLED};
 
+/// A body the reader accepts under `tag`: zeros, or a new Electro 7 body, which carries the
+/// chunk lengths a read requires.
+fn body(tag: &str, len: usize) -> Vec<u8> {
+    match tag {
+        ne7::program::FORMAT | ne7::live::FORMAT => {
+            <[u8; ne7::program::BODY_LEN]>::from(&ne7::Program::default()).to_vec()
+        }
+        ne7::settings::FORMAT => {
+            <[u8; ne7::settings::BODY_LEN]>::from(&ne7::Settings::default()).to_vec()
+        }
+        _ => vec![0; len],
+    }
+}
+
 fn synthesize(tag: &str, body_len: usize, version: u32, generation: Generation) -> Vec<u8> {
     let mut header = Header::new(tag, (0, 0), version);
     header.generation = generation;
     let file = Cbin {
         header,
-        body: RawBody(vec![0u8; body_len]),
+        body: RawBody(body(tag, body_len)),
     };
     let mut out = Cursor::new(Vec::new());
     file.write_to(&mut out).unwrap();

@@ -402,7 +402,7 @@ fn inventory_propagates_a_refused_hello_rather_than_reporting_nothing() {
 #[test]
 fn write_stops_on_a_malformed_cleaning_reply_without_polling_again() {
     let at = drawbar_usb::Location { bank: 0, slot: 0 };
-    let file = drawbar_usb::envelope::wrap("ne5p", at, 4, &[1]).unwrap();
+    let file = drawbar_usb::envelope::wrap("ne5p", at, 4, u32::MAX, &[1]).unwrap();
     let mut transport = session_frames(
         ObjectClass::Sample,
         vec![
@@ -593,7 +593,7 @@ fn a_read_timeout_inside_a_chunked_read_releases_the_session() {
 fn a_write_the_device_does_not_accept_mid_transfer_ends_the_transaction() {
     let at = Location { bank: 2, slot: 5 };
     let body = vec![0x5a; CHUNK + 10];
-    let file = drawbar_usb::envelope::wrap("ne5p", at, 4, &body).unwrap();
+    let file = drawbar_usb::envelope::wrap("ne5p", at, 4, u32::MAX, &body).unwrap();
     let (name, stamp) = ("Stalled", 1_787_428_287);
     let mut unit = 1u32.to_be_bytes().to_vec();
     unit.resize(29, 0);
@@ -611,7 +611,7 @@ fn a_write_the_device_does_not_accept_mid_transfer_ends_the_transaction() {
         notify(ui::label("Downloading...").unwrap()),
         request(
             cmd::BEGIN_WRITE,
-            &op::begin_write_args(at, body.len(), b"ne5p", stamp, name).unwrap(),
+            &op::begin_write_args(at, body.len(), b"ne5p", stamp, u32::MAX, name).unwrap(),
         ),
         response(cmd::BEGIN_WRITE, &slot_args(at)),
         unaccepted(request(

@@ -53,6 +53,8 @@ pub struct FieldSpec {
     /// Which panel control this field is, from its type's
     /// [`CONTROL`](crate::bits::Packed::CONTROL).
     pub control: ControlKind,
+    /// Why `set_field` refuses this field, or `None` where it takes a value.
+    pub read_only: Option<&'static str>,
 }
 
 impl FieldSpec {
@@ -346,6 +348,11 @@ pub enum FieldError {
         given: String,
         legal: Vec<String>,
     },
+    /// The field is listed and read but takes no value.
+    ReadOnly {
+        field: &'static str,
+        why: &'static str,
+    },
 }
 
 impl Display for FieldError {
@@ -354,6 +361,7 @@ impl Display for FieldError {
             FieldError::UnknownField { panel, name } => {
                 write!(f, "{panel} has no field {name:?}")
             }
+            FieldError::ReadOnly { field, why } => write!(f, "{field} is read only: {why}"),
             FieldError::BadValue {
                 field,
                 given,
@@ -364,8 +372,7 @@ impl Display for FieldError {
                     // Too wide to have named values; the stored bits are its only
                     // spelling.
                     0 => write!(f, " (accepts the stored bits, decimal or 0x…)"),
-                    n if n > 12 => write!(f, " (accepts {} .. {})", legal[0], legal[n - 1]),
-                    _ => write!(f, " (accepts {})", legal.join(", ")),
+                    _ => write!(f, " (accepts {})", accepted(legal)),
                 }
             }
         }
@@ -382,15 +389,19 @@ impl std::error::Error for FieldError {}
 /// [`Entity::registry`](crate::Entity::registry) returns one. A body joins
 /// by being declared there, and every consumer then sees it.
 pub trait Registry {
-    /// Every settable field, described under its full path.
+    /// Every registered field, described under its full path. One with a
+    /// [`read_only`](FieldSpec::read_only) reason refuses [`Self::set_field`].
     fn fields(&self) -> Vec<Field>;
     /// Every registered field's current value, in declaration order.
     fn field_values(&self) -> Vec<FieldValue>;
     /// Set one field by its full path.
+    ///
+    /// Where the instrument keeps copies of a field equal, the copies are set too: see
+    /// [`ne7::Program`](crate::formats::ne7::Program).
     fn set_field(&mut self, path: &str, value: &str) -> Result<(), FieldError>;
 }
 
-/// One settable field of a body, addressed the way `--set` addresses it.
+/// One registered field of a body, addressed the way `--set` addresses it.
 pub struct Field {
     /// The field's full registry path, e.g. `center_panel.transpose`.
     pub path: String,
@@ -421,6 +432,40 @@ pub fn legal_values<T: Packed + Debug>(width: u32) -> Vec<String> {
         }
     }
     seen
+}
+
+/// The values in a list from [`legal_values`], as one line to show a person.
+///
+/// A short list is given whole. A long one is given without the `unknown (n)` spellings,
+/// which [`parse_field`] still takes: numbers as the lowest and the highest, after any
+/// name listed before them; a table of names as every name; and any other list as its
+/// first and last value.
+///
+/// ⚠️ A signed field stores its negative half last, so the ends of the list itself are
+/// not the ends of its range.
+pub fn accepted(legal: &[String]) -> String {
+    if legal.len() <= 12 {
+        return legal.join(", ");
+    }
+    let named: Vec<&str> = legal
+        .iter()
+        .map(String::as_str)
+        .filter(|value| !value.starts_with("unknown ("))
+        .collect();
+    let number = |value: &&str| value.parse::<i64>().ok();
+    let words = named.iter().take_while(|value| number(value).is_none());
+    let (words, rest) = named.split_at(words.count());
+    let numbers: Option<Vec<i64>> = rest.iter().map(number).collect();
+    if let Some((low, high)) =
+        numbers.and_then(|all| Some((*all.iter().min()?, *all.iter().max()?)))
+    {
+        let range = format!("{low} .. {high}");
+        return [words, &[range.as_str()]].concat().join(", ");
+    }
+    if named.len() < legal.len() {
+        return named.join(", ");
+    }
+    format!("{} .. {}", legal[0], legal[legal.len() - 1])
 }
 
 /// Parse a field's value out of the way the field prints it.
@@ -508,6 +553,7 @@ pub(crate) enum Registered<B: 'static> {
         lo: u32,
         hi: u32,
         control: ControlKind,
+        read_only: Option<&'static str>,
         legal: fn() -> Vec<String>,
         value: fn(&B) -> (u64, String),
         set: fn(&mut B, &'static str, u32, &str) -> Result<(), FieldError>,
@@ -582,6 +628,7 @@ pub(crate) fn field_specs<B>(table: &[Registered<B>]) -> Vec<FieldSpec> {
                 lo,
                 hi,
                 control,
+                read_only,
                 legal,
                 ..
             } => out.push(FieldSpec {
@@ -590,6 +637,7 @@ pub(crate) fn field_specs<B>(table: &[Registered<B>]) -> Vec<FieldSpec> {
                 width: hi - lo + 1,
                 legal: *legal,
                 control: *control,
+                read_only: *read_only,
             }),
             Registered::Nested { name, specs, .. } => {
                 out.extend(specs().into_iter().map(|mut s| {
@@ -617,10 +665,18 @@ pub(crate) fn set_field<B>(
         match (entry, split) {
             (
                 Registered::Leaf {
-                    name, lo, hi, set, ..
+                    name,
+                    lo,
+                    hi,
+                    read_only,
+                    set,
+                    ..
                 },
                 None,
             ) if *name == path => {
+                if let Some(why) = read_only {
+                    return Err(FieldError::ReadOnly { field: name, why });
+                }
                 return set(body, name, hi - lo + 1, value);
             }
             (Registered::Nested { name, set, .. }, Some((head, rest))) if *name == head => {
@@ -651,7 +707,7 @@ pub(crate) fn fields(specs: Vec<FieldSpec>, values: Vec<FieldValue>) -> Vec<Fiel
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::MorphTarget;
+    use crate::components::{EqBandStage4, MorphTarget, ReverbTypeStage4};
     use crate::formats::ne5::{Level, Transpose};
 
     /// A unit or library carried as a const generic code comes back as itself.
@@ -697,6 +753,7 @@ mod tests {
             width: 8,
             legal: || Vec::new(),
             control: <MorphTarget as Packed>::CONTROL.morphing("drawbar_1"),
+            read_only: None,
         };
         assert_eq!(
             spec("organ_a.drawbar_1_wheel").morph_parent().as_deref(),
@@ -762,6 +819,16 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_signed_fields_accepted_values_run_from_its_lowest_to_its_highest() {
+        use crate::formats::ne7::fx::EqGain;
+        let refused = parse_field::<EqGain>("treble", 7, "61").unwrap_err();
+        assert!(
+            refused.to_string().ends_with("(accepts -60 .. 60)"),
+            "{refused}"
+        );
+    }
+
     /// A wide numeric field enumerates, so `--fields` can still say what it takes.
     #[test]
     fn legal_values_come_from_the_type() {
@@ -786,5 +853,24 @@ mod tests {
             legal: (0..128).map(|n| n.to_string()).collect(),
         };
         assert!(long.to_string().contains("accepts 0 .. 127"), "{long}");
+    }
+
+    /// A four-bit table reads every pattern, and a caller still learns each name from it.
+    #[test]
+    fn a_table_with_spare_patterns_lists_its_names() {
+        let err = parse_field::<ReverbTypeStage4>("reverb_type", 4, "3").unwrap_err();
+        let said = err.to_string();
+        for name in ["Spring", "Stage Chorale"] {
+            assert!(said.contains(name), "{said}");
+        }
+        assert!(!said.contains("unknown"), "{said}");
+    }
+
+    /// A signed field stores its negative half last, and its range still reads low to high.
+    #[test]
+    fn a_signed_range_reads_from_its_lowest_value_to_its_highest() {
+        let given = "61";
+        let err = parse_field::<EqBandStage4>("eq_mid", 7, given).unwrap_err();
+        assert!(err.to_string().contains("accepts -60 .. 60"), "{err}");
     }
 }

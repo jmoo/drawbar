@@ -1558,11 +1558,12 @@ mod tests {
     }
 
     #[test]
-    fn every_kind_new_can_make_is_offered_once() {
+    fn every_kind_new_can_make_is_offered_once_but_an_electro_7_live_slot() {
         let all = every(Platform::Linux);
         for kind in Fresh::ALL {
             let times = all.iter().filter(|it| **it == Command::New(kind)).count();
-            assert_eq!(times, 1, "{kind:?}");
+            let offered = usize::from(kind != Fresh::Electro7Live);
+            assert_eq!(times, offered, "{kind:?}");
         }
         for making in Making::FROM_WAVS {
             let times = all

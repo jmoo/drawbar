@@ -181,6 +181,8 @@ decoded_bodies!(
     ne5::Program,
     ne5::Settings,
     ne5::Song,
+    ne7::Program,
+    ne7::Settings,
     ns2::Program,
     ns3::Program,
     ns3::SynthPreset,
@@ -209,7 +211,7 @@ roles! {
         Electro4(RawBody) = ne4::program, "Electro 4 program";
         Electro5(ne5::Program) = ne5::program, "Electro 5 program";
         Electro6(RawBody) = ne6::program, "Electro 6 program";
-        Electro7(RawBody) = ne7::program, "Electro 7 program";
+        Electro7(ne7::Program) = ne7::program, "Electro 7 program";
         Grand(RawBody) = ng2::program, "Grand program";
         Lead4(RawBody) = nl4::program, "Lead 4 program";
         LeadA1(RawBody) = nla1::program, "Lead A1 program";
@@ -238,7 +240,7 @@ roles! {
         Electro4(RawBody) = ne4::live, "Electro 4 live slot";
         Electro5(ne5::Program) = ne5::live, "Electro 5 live slot";
         Electro6(RawBody) = ne6::live, "Electro 6 live slot";
-        Electro7(RawBody) = ne7::live, "Electro 7 live slot";
+        Electro7(ne7::Program) = ne7::live, "Electro 7 live slot";
         Grand(RawBody) = ng2::live, "Grand live slot";
         Piano1(RawBody) = np::live, "Piano live slot";
         Piano2(RawBody) = np2::live, "Piano 2 live slot";
@@ -266,7 +268,7 @@ roles! {
         Electro4(RawBody) = ne4::settings, "Electro 4 settings";
         Electro5(ne5::Settings) = ne5::settings, "Electro 5 settings";
         Electro6(RawBody) = ne6::settings, "Electro 6 settings";
-        Electro7(RawBody) = ne7::settings, "Electro 7 settings";
+        Electro7(ne7::Settings) = ne7::settings, "Electro 7 settings";
         Grand(RawBody) = ng2::settings, "Grand settings";
         Lead4(RawBody) = nl4::settings, "Lead 4 settings";
         LeadA1(RawBody) = nla1::settings, "Lead A1 settings";
@@ -955,6 +957,7 @@ pub struct Identity {
     pub format: &'static str,
 }
 
+/// Registries that set a field and nothing else. `ne7::Program` implements its own.
 macro_rules! registry_bodies {
     ($($body:ty),* $(,)?) => {$(
         impl fields::Registry for Cbin<$body> {
@@ -974,10 +977,10 @@ macro_rules! registry_bodies {
 registry_bodies!(
     ne5::Program,
     ne5::Settings,
+    ne7::Settings,
     ns2::Program,
     ns3::Program,
     ns3::SynthPreset,
-    ns4::Program,
     ns4::organ_preset::OrganPreset,
     ns4::piano_preset::PianoPreset,
     ns4::synth::SynthPreset,
@@ -1001,7 +1004,11 @@ macro_rules! with_registry {
             Entity::Program(Program::Stage4(f)) | Entity::Live(Live::Stage4(f)) => {
                 Some(f as $($reference)* dyn fields::Registry)
             }
+            Entity::Program(Program::Electro7(f)) | Entity::Live(Live::Electro7(f)) => {
+                Some(f as $($reference)* dyn fields::Registry)
+            }
             Entity::Settings(Settings::Electro5(f)) => Some(f as $($reference)* dyn fields::Registry),
+            Entity::Settings(Settings::Electro7(f)) => Some(f as $($reference)* dyn fields::Registry),
             Entity::Synth(Synth::Stage3(f)) => Some(f as $($reference)* dyn fields::Registry),
             Entity::Synth(Synth::Stage4(f)) => Some(f as $($reference)* dyn fields::Registry),
             Entity::OrganPreset(OrganPreset::Stage4(f)) => {

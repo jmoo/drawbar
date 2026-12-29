@@ -51,7 +51,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::fields::{Field, FieldSpec};
-use crate::formats::{ne5, ns4};
+use crate::formats::{ne5, ne7, ns4};
 use crate::{Entity, Live, Program};
 
 /// One body's controls, grouped the way its instrument groups them.
@@ -406,6 +406,9 @@ pub fn of(entity: &Entity) -> Option<&'static Panel> {
         Entity::Program(Program::Stage4(_)) | Entity::Live(Live::Stage4(_)) => {
             Some(&ns4::program::PANEL)
         }
+        Entity::Program(Program::Electro7(_)) | Entity::Live(Live::Electro7(_)) => {
+            Some(&ne7::program::PANEL)
+        }
         _ => None,
     }
 }
@@ -425,6 +428,11 @@ pub const AUTHORED: &[Authored] = &[
         name: "ne5::Program",
         panel: &ne5::program::PANEL,
         specs: ne5::Program::field_specs,
+    },
+    Authored {
+        name: "ne7::Program",
+        panel: &ne7::program::PANEL,
+        specs: ne7::Program::field_specs,
     },
     Authored {
         name: "ns4::Program",

@@ -62,7 +62,7 @@ impl Synthetic {
                 .for_each(|(i, b)| *b = byte(start + i));
             crc.update(piece);
         }
-        let mut header = envelope::wrap("ne5p", at, 4, &[]).unwrap();
+        let mut header = envelope::wrap("ne5p", at, 4, u32::MAX, &[]).unwrap();
         let word = Generation::V1.checksum_range(header.len()).unwrap();
         header[word].copy_from_slice(&crc.value().to_le_bytes());
         Synthetic { header, body_len }

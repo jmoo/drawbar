@@ -1722,21 +1722,39 @@ pub(crate) fn bound_for(entity: &LocalEntity, state: &DeviceState, queue: &Queue
     bound_at(entity, state, queue, crate::device::owed(state, entity))
 }
 
-/// Where Send to… first puts an asset: of the slots its header or origin names that a walk
-/// has read, other than the one it is linked to or one another asset waits for, the slot
-/// it came off, whatever that holds; else one holding a sound of its name; else a free
-/// one, for a piano only in a bank of its kind. Failing all three, where [`bound_at`]
-/// files it.
+/// Where Send to… first puts an asset: the slot it already waits for; else, of the slots
+/// its header or origin names that a walk has read, other than the one it is linked to or
+/// one another asset waits for, the slot it came off, whatever that holds; else one holding
+/// a sound of its name; else a free one, for a piano only in a bank of its kind. Failing
+/// all of those, where [`bound_at`] files it, or, where the whole folder has been read and
+/// holds no free slot, as live slots never do, the first slot named. A piano is never put
+/// over another so.
 ///
-/// ⚠️ A header names a slot even for a file that never came off one, as a library built
-/// here names the first, so a header alone never picks a slot holding another sound.
+/// ⚠️ A header names a slot even for a file that never came off one, as a new file or a
+/// library built here names the first, so a header alone picks a slot holding another sound
+/// only where no slot is free, and a new file's name never picks one.
 pub(crate) fn first_pick(entity: &LocalEntity, state: &DeviceState, queue: &Queue) -> Bound {
+    if let Some(held) = queue.entry(entity.id) {
+        return Bound::At(held.class, held.at);
+    }
     let linked = crate::device::slot_of(state, entity);
-    let label = crate::device::slot_label(&entity.name);
+    let label =
+        crate::device::slot_label(&entity.name).filter(|_| !matches!(entity.origin, Origin::Fresh));
     let banks = piano_kind(entity)
         .map(banks_of)
         .filter(|banks| !banks.is_empty());
-    let named = Kind::of(entity).home().and_then(|class| {
+    let home = Kind::of(entity).home();
+    let named: Vec<Location> = (home.into_iter())
+        .flat_map(|class| {
+            crate::device::named_slots(entity, class)
+                .filter(move |at| state.slot(class, *at).is_some())
+                .filter(move |at| Some((class, *at)) != linked)
+                .filter(move |at| {
+                    (queue.waiting(class, *at)).is_none_or(|held| held.id == entity.id)
+                })
+        })
+        .collect();
+    let wanted = home.and_then(|class| {
         let came_off = |at: Location| match entity.origin {
             Origin::Device {
                 class: from,
@@ -1752,14 +1770,19 @@ pub(crate) fn first_pick(entity: &LocalEntity, state: &DeviceState, queue: &Queu
                 .is_none_or(|banks| in_bank(state, class, at, banks))
                 .then_some(2),
         };
-        crate::device::named_slots(entity, class)
-            .filter(|at| Some((class, *at)) != linked)
-            .filter(|at| (queue.waiting(class, *at)).is_none_or(|held| held.id == entity.id))
-            .filter_map(|at| Some((rank(at)?, at)))
+        (named.iter())
+            .filter_map(|at| Some((rank(*at)?, *at)))
             .min_by_key(|(rank, _)| *rank)
             .map(|(_, at)| (class, at))
     });
-    bound_at(entity, state, queue, named)
+    match (bound_at(entity, state, queue, wanted), named.first()) {
+        (Bound::Full(class), Some(at))
+            if class != ObjectClass::Piano && state.read_whole(class) =>
+        {
+            Bound::At(class, *at)
+        }
+        (bound, _) => bound,
+    }
 }
 
 /// `wanted` for an asset the attached instrument takes, or else where [`filed_at`] files
@@ -2256,6 +2279,7 @@ mod tests {
             version: 4,
             crc32: None,
             modified: None,
+            aux: u32::MAX,
             name: name.into(),
         }
     }
@@ -4846,6 +4870,112 @@ mod tests {
             [at(2, 1), at(5, 1)],
             "a free header slot: a mallet's, but not a hybrid's"
         );
+    }
+
+    /// A piano is never put over another: with every piano slot taken, Send to… says the
+    /// folder is full, where a program opens on the slot its header names.
+    #[test]
+    fn send_to_never_opens_on_a_taken_slot_for_a_piano() {
+        let tone = include_bytes!("../../../drawbar-format/tests/fixtures/npno/tone-v6.npno");
+        let class = ObjectClass::Piano;
+        for origin in [Origin::Fresh, Origin::File("Tone.npno".into())] {
+            let mut bench = Bench::new();
+            bench.device.pretend_partitions(&crate::device::ELECTRO5);
+            bench.device.pretend_geometry(class, &[("Grand", 2)]);
+            bench.device.pretend_scanned(class, 1, &["One", "Two"]);
+            let id =
+                (bench.workspace).ingest("Tone.npno".into(), origin, tone.to_vec(), &mut bench.log);
+            poll(&mut bench);
+            let entity = bench.workspace.get(id).unwrap();
+            assert!(bench.device.state.read_whole(class));
+            assert_eq!(
+                first_pick(entity, &bench.device.state, &bench.queue),
+                Bound::Full(class)
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_file_send_to_opens_on_a_free_slot_not_the_occupied_one_its_header_names() {
+        let mut bench = Bench::new();
+        let class = ObjectClass::Program;
+        bench.device.pretend_partitions(&crate::device::ELECTRO5);
+        bench.device.pretend_scanned(class, 1, &["Main", ""]);
+        let id = bench
+            .workspace
+            .create(Fresh::Program, &mut bench.log)
+            .unwrap();
+        poll(&mut bench);
+        let entity = bench.workspace.get(id).unwrap();
+        assert_eq!(
+            crate::device::named_slots(entity, class).next(),
+            Some(Location::from_user(1, 1)),
+            "a new file is addressed to the first slot"
+        );
+        assert_eq!(
+            first_pick(entity, &bench.device.state, &bench.queue),
+            Bound::At(class, Location::from_user(1, 2))
+        );
+    }
+
+    #[test]
+    fn repeating_send_to_leaves_a_queued_file_where_it_waits() {
+        let mut bench = Bench::new();
+        let class = ObjectClass::Program;
+        bench.device.pretend_partitions(&crate::device::ELECTRO5);
+        bench.device.pretend_geometry(class, &[("1", 2)]);
+        bench.device.pretend_scanned(class, 1, &["Main", ""]);
+        let id = bench
+            .workspace
+            .create(Fresh::Program, &mut bench.log)
+            .unwrap();
+        poll(&mut bench);
+        for press in ["first", "second", "third"] {
+            send_to(
+                &bench.workspace,
+                &mut bench.device,
+                &mut bench.queue,
+                &mut bench.log,
+                id,
+            );
+            assert_eq!(
+                bench.queue.entry(id).map(|held| held.at),
+                Some(Location::from_user(1, 2)),
+                "{press} time"
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_file_whose_folder_has_no_free_slot_opens_send_to_on_the_slot_its_header_names() {
+        for (fresh, class, held) in [
+            (Fresh::Live, ObjectClass::Live, &["A", "B", "C"][..]),
+            (Fresh::Settings, ObjectClass::Settings, &["Settings"][..]),
+            (Fresh::Program, ObjectClass::Program, &["Main", "Keys"][..]),
+        ] {
+            let mut bench = Bench::new();
+            bench.device.pretend_partitions(&crate::device::ELECTRO5);
+            let slots = held.len() as u32;
+            bench.device.pretend_geometry(class, &[("1", slots)]);
+            bench.device.pretend_scanned(class, 1, held);
+            let id = bench.workspace.create(fresh, &mut bench.log).unwrap();
+            poll(&mut bench);
+            let entity = bench.workspace.get(id).unwrap();
+            assert_eq!(
+                first_pick(entity, &bench.device.state, &bench.queue),
+                Bound::At(class, Location::from_user(1, 1)),
+                "{fresh:?}"
+            );
+
+            bench
+                .device
+                .pretend_geometry(class, &[("1", slots), ("2", slots)]);
+            assert_eq!(
+                first_pick(entity, &bench.device.state, &bench.queue),
+                Bound::Full(class),
+                "{fresh:?}: the second bank is unread and may have a free slot"
+            );
+        }
     }
 
     #[test]

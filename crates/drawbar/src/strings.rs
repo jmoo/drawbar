@@ -20,6 +20,7 @@ pub enum Section {
     Keyboard,
     Organ,
     Piano,
+    Synth,
     Sample,
     Effects,
     Eq,
@@ -36,6 +37,7 @@ impl Section {
             Section::Keyboard => "Keyboard & split",
             Section::Organ => "Organ",
             Section::Piano => "Piano",
+            Section::Synth => "Synth",
             Section::Sample => "Sample",
             Section::Effects => "Effects",
             Section::Eq => "EQ",
@@ -92,6 +94,7 @@ const FIELDS: &[(Section, &[(&str, &str)])] = &[
         &[
             ("center_panel.drawbar_live", "Drawbars live"),
             ("center_panel.organ_type", "Organ model"),
+            ("organ.enabled", "Organ enabled"),
             ("organ_panel.b3_bass_bar1", "Bass drawbar 1"),
             ("organ_panel.b3_bass_bar2", "Bass drawbar 2"),
             ("organ_panel.b3_perc_speed", "Percussion decay"),
@@ -142,6 +145,7 @@ const FIELDS: &[(Section, &[(&str, &str)])] = &[
     (
         Section::Piano,
         &[
+            ("piano.enabled", "Piano enabled"),
             ("piano_panel.acoustics", "Acoustics"),
             ("piano_panel.category", "Type"),
             ("piano_panel.clav_model", "Clavinet model"),
@@ -149,6 +153,13 @@ const FIELDS: &[(Section, &[(&str, &str)])] = &[
             ("piano_panel.mono", "Mono"),
             ("piano_panel.piano_model", "Model"),
             ("piano_panel.touch", "Touch"),
+        ],
+    ),
+    (
+        Section::Synth,
+        &[
+            ("synth.enabled", "Synth enabled"),
+            ("synth.pitch_bend_range", "Pitch bend range (semitones)"),
         ],
     ),
     (
@@ -390,6 +401,14 @@ const PERC_SPEED: Vocabulary = &[
     ("Soft", "soft"),
 ];
 
+const PERC_HARMONIC: Vocabulary = &[("Second", "2nd"), ("Third", "3rd")];
+
+const ANALOG_WAVE: Vocabulary = &[
+    ("Pulse10", "Pulse 10"),
+    ("Pulse33", "Pulse 33"),
+    ("SuperSaw", "Super Saw"),
+];
+
 const SETTINGS_WORDS: Vocabulary = &[
     ("Auto", "auto"),
     ("Bass30Horn70", "30 / 70"),
@@ -452,6 +471,16 @@ fn vocabulary(path: &str) -> Option<Vocabulary> {
         "effects_panel.equalizer_part" => EQ_PART,
         "piano_panel.category" => PIANO_CATEGORY,
         "organ_panel.b3_perc_speed" => PERC_SPEED,
+        "organ_drawbars_1.percussion_harmonic" | "organ_drawbars_2.percussion_harmonic" => {
+            PERC_HARMONIC
+        }
+        "synth_data.analog_a_waveform" | "synth_data.analog_b_waveform" => ANALOG_WAVE,
+        // Undotted, but a program's fields and not a settings menu's.
+        "aux_kb_curve"
+        | "rotary_speaker_output"
+        | "piano_b_output"
+        | "synth_b_output"
+        | "synth_c_output" => return None,
         // The settings menus share one vocabulary: the wording is per value, and no two
         // settings spell the same variant differently.
         _ if !path.contains('.') => SETTINGS_WORDS,
@@ -642,6 +671,39 @@ mod tests {
         assert_eq!(listed(&owned), "soft layer and release samples");
     }
 
+    /// A Stage 4 program's own fields have undotted paths, as a settings field does.
+    #[test]
+    fn a_program_wide_field_does_not_borrow_the_settings_words() {
+        for (path, value) in [
+            ("aux_kb_curve", "Medium"),
+            ("rotary_speaker_output", "Auto"),
+            ("piano_b_output", "Auto"),
+            ("synth_b_output", "Auto"),
+            ("synth_c_output", "Auto"),
+        ] {
+            assert_eq!(value_label(path, value), value, "{path}");
+        }
+        assert_eq!(value_label("rotor_speed", "Medium"), "medium");
+    }
+
+    /// The library spells a Stage 4 list in the panel's words, and the app shows them as
+    /// they are.
+    #[test]
+    fn a_stage4_programs_lists_are_worded_as_the_panel_words_them() {
+        let bytes = crate::workspace::Fresh::Stage4Program.bytes().unwrap();
+        let (fields, _) = crate::fields::apply(&bytes, &[]).unwrap();
+        for field in &fields {
+            if field.spec.control != drawbar_format::fields::ControlKind::Selector {
+                continue;
+            }
+            for value in (field.spec.legal)() {
+                if unrecognized(&value).is_none() {
+                    assert_eq!(value_label(&field.path, &value), value, "{}", field.path);
+                }
+            }
+        }
+    }
+
     #[test]
     fn an_unmapped_path_falls_back_to_a_prettified_leaf() {
         assert_eq!(label("center_panel.brand_new_knob"), "Brand new knob");
@@ -713,6 +775,14 @@ mod tests {
         assert_eq!(value_label("ctrl_pedal_type", "YamahaFc7"), "Yamaha FC-7");
         assert_eq!(value_label("organ_panel.b3_vib", "C1"), "C1");
         assert_eq!(value_label("center_panel.gain", "96"), "96");
+        assert_eq!(
+            value_label("organ_drawbars_2.percussion_harmonic", "Third"),
+            "3rd"
+        );
+        assert_eq!(
+            value_label("synth_data.analog_b_waveform", "Pulse10"),
+            "Pulse 10"
+        );
     }
 
     #[test]

@@ -38,10 +38,7 @@ impl From<&str> for Accepts {
 impl std::fmt::Display for Accepts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Accepts::OneOf(values) => match values.as_slice() {
-                [first, .., last] if values.len() > 12 => write!(f, "{first} .. {last}"),
-                _ => f.write_str(&values.join(", ")),
-            },
+            Accepts::OneOf(values) => f.write_str(&drawbar_format::fields::accepted(values)),
             Accepts::Described(description) => f.write_str(description),
         }
     }
@@ -582,6 +579,14 @@ pub(crate) mod tests {
                 "center_panel.gain                        8..=14       knob 0-10      0x40 64                      0 .. 127",
             ]
         );
+    }
+
+    /// A signed field lists its negative half last, and `--fields` still prints its range
+    /// from low to high.
+    #[test]
+    fn a_long_signed_list_prints_low_to_high() {
+        let accepts = Accepts::OneOf((0..=30).chain(-30..=-1).map(|n| n.to_string()).collect());
+        assert_eq!(accepts.to_string(), "-30 .. 30");
     }
 
     #[test]

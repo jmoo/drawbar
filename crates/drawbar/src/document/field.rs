@@ -1028,6 +1028,14 @@ fn named_caption(ui: &mut egui::Ui, path: &str, edited: bool, note: &str) {
 /// Each note is a fact about the encoding, not a description of the widget.
 fn note(field: &Field) -> &'static str {
     match field.spec.control {
+        // A slot that stores its sign has an exact center.
+        ControlKind::Bipolar(_)
+            if (field.spec.legal)()
+                .iter()
+                .any(|value| value.starts_with('-')) =>
+        {
+            ""
+        }
         // Inferred from specimens; not confirmed on hardware.
         ControlKind::Bipolar(_) => {
             "center is the slot midpoint: accurate at the ends, approximate between"
@@ -1082,18 +1090,20 @@ fn is_neutral(slot: &Field) -> bool {
 
 /// The width of a cell, set by the control it holds.
 fn width(field: &Field, legal: &[String]) -> f32 {
+    const PICKER: f32 = 156.0;
     match field.spec.control {
         ControlKind::Toggle => 84.0,
-        ControlKind::Selector => 156.0,
-        ControlKind::Shift(_) => 100.0,
+        ControlKind::Selector => PICKER,
         ControlKind::Drawbar { bars: 1, .. } => 44.0,
         ControlKind::Drawbar { .. } => 220.0,
         ControlKind::Pattern { steps, .. } => (f32::from(steps) * 13.0).max(110.0),
         ControlKind::Reference(_) => 176.0,
         _ if legal.is_empty() => 168.0,
+        _ if dialed(field, legal).is_none() => PICKER,
+        ControlKind::Shift(_) => 100.0,
         ControlKind::Knob(_) | ControlKind::Bipolar(_) => 78.0,
         ControlKind::Morph { .. } | ControlKind::Number => match legal.len() <= MENU_MAX {
-            true => 156.0,
+            true => PICKER,
             false => 78.0,
         },
     }
@@ -1112,6 +1122,8 @@ fn control(
     named: Option<&str>,
 ) -> Option<String> {
     match field.spec.control {
+        ControlKind::Reference(library) => reference(ui, field, library, named),
+        _ if field.spec.read_only.is_some() => stated(ui, field),
         ControlKind::Drawbar { bars: 1, rank, .. } => bar(ui, field, rank),
         ControlKind::Drawbar { order, .. } => packed(ui, field, order),
         ControlKind::Pattern {
@@ -1119,7 +1131,6 @@ fn control(
             bits_per_step,
             order,
         } => pattern(ui, field, steps, bits_per_step, order),
-        ControlKind::Reference(library) => reference(ui, field, library, named),
         // A field too wide to enumerate lists no legal values, so its stored bits are the
         // only spelling.
         _ if legal.is_empty() => wide(ui, field),
@@ -1130,6 +1141,19 @@ fn control(
         ControlKind::Shift(unit) => shift(ui, field, legal, unit),
         ControlKind::Morph { .. } | ControlKind::Number => plain(ui, field, legal),
     }
+}
+
+/// The value of a field that takes none, beside the eye that marks it read-only.
+fn stated(ui: &mut egui::Ui, field: &Field) -> Option<String> {
+    let drawn = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        icon(ui, Glyph::Eye, 11.0, app::caption(ui.visuals()));
+        ui.label(egui::RichText::new(&field.value).font(egui::FontId::monospace(11.0)));
+    });
+    if let Some(why) = field.spec.read_only {
+        drawn.response.on_hover_text(format!("read only: {why}"));
+    }
+    None
 }
 
 /// A lamp and the word for its state.
@@ -1229,10 +1253,9 @@ fn turned(
     centered: bool,
     rows: &[&Field],
 ) -> Option<String> {
-    let Some((min, max)) = contiguous(legal) else {
+    let Some((value, min, max)) = dialed(field, legal) else {
         return plain(ui, field, legal);
     };
-    let value: i64 = field.value.trim_start_matches('+').parse().ok()?;
     let mut moved = None;
     // The panel reading goes beside the dial and the stored number under it: the first
     // is what the user sets, the second what the file holds.
@@ -1283,8 +1306,8 @@ fn turned(
 /// The mark at twelve o'clock on a knob whose musical zero is its center.
 ///
 /// ⚠️ The knob's sweep is symmetrical about straight up, so the slot's midpoint is
-/// already where the tick goes. The lit arc still fills from the bottom stop, because the
-/// stored range runs `0..=127` and nothing in it is negative.
+/// already where the tick goes. The lit arc fills from there only for a field that stores
+/// its sign; a range of `0..=127` still fills from the bottom stop.
 fn detent(ui: &egui::Ui, dial: egui::Rect) {
     let top = egui::pos2(dial.center().x, dial.top());
     ui.painter().line_segment(
@@ -1342,10 +1365,9 @@ fn clocked(field: &Field, rows: &[&Field]) -> Option<String> {
 
 /// A signed offset, stepped by one and stopped at the ends of its range.
 fn shift(ui: &mut egui::Ui, field: &Field, legal: &[String], unit: Unit) -> Option<String> {
-    let Some((min, max)) = contiguous(legal) else {
+    let Some((value, min, max)) = dialed(field, legal) else {
         return plain(ui, field, legal);
     };
-    let value: i64 = field.value.trim_start_matches('+').parse().ok()?;
     let word = match unit {
         Unit::Semitones => "st",
         Unit::Octaves => "oct",
@@ -1631,14 +1653,16 @@ fn reference(
 }
 
 /// The unclassified default: a menu over a short list, a knob over a long run.
+///
+/// A long list that is no range is a menu of the values with a meaning, and of the one the
+/// field holds.
 fn plain(ui: &mut egui::Ui, field: &Field, legal: &[String]) -> Option<String> {
     if legal.len() <= MENU_MAX && !legal.is_empty() {
         return selector(ui, field, legal);
     }
-    let Some((min, max)) = contiguous(legal) else {
-        return selector(ui, field, legal);
+    let Some((value, min, max)) = dialed(field, legal) else {
+        return selector(ui, field, &named(legal));
     };
-    let value: i64 = field.value.trim_start_matches('+').parse().ok()?;
     knob::ui(ui, &field.path, value, min, max)
 }
 
@@ -1803,19 +1827,38 @@ fn unit_word(unit: Unit) -> &'static str {
     }
 }
 
-/// The range a legal-value list covers, when every value is an integer and none is
-/// missing.
+/// The values of a list that have a meaning, without the `unknown (n)` spellings.
+fn named(legal: &[String]) -> Vec<String> {
+    legal
+        .iter()
+        .filter(|value| strings::unrecognized(value).is_none())
+        .cloned()
+        .collect()
+}
+
+/// The range a legal-value list covers, when every value with a meaning is an integer and
+/// none is missing.
 ///
 /// ⚠️ A set with gaps cannot be a knob's range: the knob would stop on values the field
 /// refuses.
 fn contiguous(legal: &[String]) -> Option<(i64, i64)> {
     let mut values = Vec::with_capacity(legal.len());
-    for value in legal {
+    for value in named(legal) {
         values.push(value.trim_start_matches('+').parse::<i64>().ok()?);
     }
     let min = *values.iter().min()?;
     let max = *values.iter().max()?;
     (max.checked_sub(min)? + 1 == values.len() as i64 && min < max).then_some((min, max))
+}
+
+/// The number a field holds and the range it turns through: value, least, most.
+///
+/// `None` for a list that is not a range, and for a field holding a position outside its
+/// range, which no dial can point at.
+fn dialed(field: &Field, legal: &[String]) -> Option<(i64, i64, i64)> {
+    let (min, max) = contiguous(legal)?;
+    let value = field.value.trim_start_matches('+').parse().ok()?;
+    Some((value, min, max))
 }
 
 #[cfg(test)]
@@ -1844,6 +1887,8 @@ mod tests {
         assert_eq!(contiguous(&["Organ".into(), "Piano".into()]), None);
         // A run of one value is not a range.
         assert_eq!(contiguous(&["3".into()]), None);
+        let spare = ["0", "1", "unknown (2)", "-1"].map(String::from);
+        assert_eq!(contiguous(&spare), Some((-1, 1)));
     }
 
     /// A Panel10 knob reads on the panel's `0..10` scale; a unit whose curve is not
@@ -1863,6 +1908,48 @@ mod tests {
         );
         assert_eq!(scale(Unit::Hertz), Some("Hz scale"));
         assert_eq!(scale(Unit::Panel10), None);
+    }
+
+    /// The Stage 4 stores an equalizer band's sign, so its dial reads the stored number and
+    /// its center needs no caveat. The Electro 5's center is inferred.
+    #[test]
+    fn a_band_that_stores_its_sign_is_a_dial_centered_on_zero() {
+        let (stage4, _) = apply(
+            &Fresh::Stage4Program.bytes().unwrap(),
+            &[("organ_fx.amp_sim_eq_mid".to_string(), "-60".to_string())],
+        )
+        .unwrap();
+        let drawn = |fields: &[Field], path: &str| {
+            let field = band(fields, path);
+            let legal = (field.spec.legal)();
+            (dialed(field, &legal), width(field, &legal))
+        };
+        assert_eq!(drawn(&stage4, "synth_a_pan"), (Some((0, -30, 30)), 78.0));
+        let set = [("synth_a_pan".to_string(), "unknown (31)".to_string())];
+        let (past, _) = apply(&Fresh::Stage4Program.bytes().unwrap(), &set).unwrap();
+        assert_eq!(drawn(&past, "synth_a_pan"), (None, 156.0));
+
+        let bank = "synth_a_performance.extern_bank_msb";
+        assert_eq!(drawn(&stage4, bank), (None, 156.0));
+        let legal = named(&(band(&stage4, bank).spec.legal)());
+        assert_eq!(legal.len(), 129, "none, then 0 to 127");
+        assert_eq!((legal[0].as_str(), legal[128].as_str()), ("none", "127"));
+
+        fn band<'a>(fields: &'a [Field], path: &str) -> &'a Field {
+            fields.iter().find(|field| field.path == path).unwrap()
+        }
+        let cut = band(&stage4, "organ_fx.amp_sim_eq_mid");
+        assert!(matches!(cut.spec.control, ControlKind::Bipolar(_)));
+        let (min, max) = contiguous(&(cut.spec.legal)()).unwrap();
+        let value = cut.value.parse().unwrap();
+        assert_eq!(
+            reading(Unit::None, true, value, min, max).as_deref(),
+            Some("-60")
+        );
+        assert_eq!(note(cut), "");
+
+        let (_, electro5) = electro5();
+        assert_ne!(note(band(&electro5, "effects_panel.equalizer_bass")), "");
     }
 
     /// A morph slot's neutral value comes from the library's constant for its width, so
@@ -2004,6 +2091,111 @@ mod tests {
             ["Off", "Lower", "Upper", "Unknown"]
         );
         assert!(offerable("some_other_field", "Unknown"));
+    }
+
+    /// A new Electro 7 program with `sets` applied, as a file reads it.
+    fn electro7(sets: &[(&str, &str)]) -> (drawbar_format::Entity, Vec<Field>) {
+        use drawbar_format::cbin::{Cbin, Header};
+        use drawbar_format::formats::ne7::program;
+
+        let entity = Entity::Program(Program::Electro7(Cbin {
+            header: Header::new(program::FORMAT, (0, 0), program::KNOWN_VERSIONS[0]),
+            body: program::Program::default(),
+        }));
+        let bytes = drawbar_format::to_bytes(&entity).unwrap();
+        let sets: Vec<(String, String)> = sets
+            .iter()
+            .map(|(path, value)| ((*path).to_string(), (*value).to_string()))
+            .collect();
+        let (fields, edited) = apply(&bytes, &sets).expect("the sets are legal");
+        let decoded =
+            drawbar_format::from_stream(&mut std::io::Cursor::new(&edited)).expect("it decodes");
+        (decoded, fields)
+    }
+
+    #[test]
+    fn an_electro7_bend_range_is_picked_in_semitones() {
+        let (_, fields) = electro7(&[("synth.enabled", "true")]);
+        let range = fields
+            .iter()
+            .find(|field| field.path == "synth.pitch_bend_range")
+            .unwrap();
+        assert_eq!(strings::value_label(&range.path, &range.value), "2");
+        assert_eq!(strings::label(&range.path), "Pitch bend range (semitones)");
+    }
+
+    /// The Electro 7 view is the library's layout: a section folds away while its switch
+    /// is off, and each drawbar set draws as one register.
+    #[test]
+    fn an_electro7_program_draws_its_panel_with_each_drawbar_set_as_a_register() {
+        let (decoded, fields) = electro7(&[]);
+        let doc = of(&decoded, &fields);
+        assert_eq!(doc.shape, Shape::Authored { exhaustive: false });
+        let titles: Vec<&str> = doc.sections.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["Sections", "Split", "Effects", "Reverb", "Rotary speaker"]
+        );
+
+        let (decoded, fields) = electro7(&[("organ.enabled", "true")]);
+        let doc = of(&decoded, &fields);
+        let organ = doc
+            .sections
+            .iter()
+            .find(|section| section.title == "Organ")
+            .expect("the organ section is drawn");
+        for set in ["Drawbar set 1", "Drawbar set 2"] {
+            let card = organ
+                .cards
+                .iter()
+                .find(|card| card.title == set)
+                .unwrap_or_else(|| panic!("no {set} card"));
+            let registers = clustered(&card.fields, &doc)
+                .iter()
+                .filter(|cell| matches!(cell, Cell::Register(_)))
+                .count();
+            assert_eq!(registers, 1, "{set}");
+        }
+    }
+
+    /// The sample's position is drawn as text where a field that takes a value draws a
+    /// knob, and dragging across it sets nothing.
+    #[test]
+    fn a_read_only_number_is_text_a_drag_does_not_move() {
+        let (_, fields) = electro7(&[]);
+        let drag = |path: &str| {
+            let field = fields.iter().find(|field| field.path == path).unwrap();
+            let ctx = testing::context();
+            let mut moved = None;
+            let mut frame = |events: Vec<egui::Event>| {
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                testing::run(&ctx, input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let legal = (field.spec.legal)();
+                        moved = control(ui, field, &legal, &[], None).or(moved.take());
+                    });
+                });
+            };
+            let at = egui::pos2(26.0, 26.0);
+            frame(vec![]);
+            frame(vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            frame(vec![egui::Event::PointerMoved(at - egui::vec2(0.0, 40.0))]);
+            frame(vec![egui::Event::PointerMoved(at - egui::vec2(0.0, 80.0))]);
+            moved
+        };
+        assert!(drag("synth_data.vibrato_amount").is_some(), "a knob turns");
+        assert_eq!(drag("synth_data.sample_number"), None);
     }
 
     /// Every control the Electro 5 view offers comes from the library's layout, and a

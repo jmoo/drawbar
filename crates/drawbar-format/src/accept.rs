@@ -238,9 +238,13 @@ const CARRIES: &[(&str, Family, Option<Slot>)] = &[
     (nd3::kit::FORMAT, Family::Drum3, Some(Slot::Program)),
 ];
 
-/// The rows written to the instrument and read back byte-exact: programs and set lists
+/// The rows written to the instrument. The Electro 5's were read back byte-exact: programs and set lists
 /// into slots, a sample instrument and a trimmed piano library into their partitions,
 /// and the live and settings singletons written in place. Confirmed on hardware.
+///
+/// The Electro 7's rows are its owner's: programs, settings and small piano libraries
+/// sent to two instruments from Windows. Reported by an owner; not confirmed on this
+/// project's hardware. Its live slots refuse a write, and no sample write is confirmed.
 ///
 /// The shared library rows are here and not in [`CARRIES`], so they name no family.
 const CONFIRMED: &[(Family, Slot, &str)] = &[
@@ -250,6 +254,9 @@ const CONFIRMED: &[(Family, Slot, &str)] = &[
     (Family::Electro5, Slot::Settings, ne5::settings::FORMAT),
     (Family::Electro5, Slot::Sample, nsmp::FORMAT),
     (Family::Electro5, Slot::Piano, npno::FORMAT),
+    (Family::Electro7, Slot::Program, ne7::program::FORMAT),
+    (Family::Electro7, Slot::Settings, ne7::settings::FORMAT),
+    (Family::Electro7, Slot::Piano, npno::FORMAT),
 ];
 
 // Every hand-written CBIN `FORMAT` reaches one of these two tables, and the stub macro
@@ -415,10 +422,13 @@ impl Family {
         }
     }
 
-    /// Whether a file has ever been written to an instrument of this family and read
-    /// back, which is what every write's mechanics were measured on.
-    pub fn written(self) -> bool {
-        CONFIRMED.iter().any(|(family, _, _)| *family == self)
+    /// Whether any file is confirmed written into `slot` on an instrument of this family.
+    /// ⚠️ One class says nothing about another: an Electro 7 takes a program and refuses
+    /// a live slot.
+    pub fn written(self, slot: Slot) -> bool {
+        CONFIRMED
+            .iter()
+            .any(|(family, held, _)| (*family, *held) == (self, slot))
     }
 
     /// Whether this family keeps files under `tag` in `slot`.
@@ -460,6 +470,24 @@ mod tests {
             Acceptance::Inferred
         );
         assert_eq!(e5.accepts(Slot::Program, "zzzz"), Acceptance::Unknown);
+    }
+
+    /// A live slot write is refused by the instrument, and no sample write is confirmed.
+    #[test]
+    fn an_electro_7_is_confirmed_for_programs_settings_and_pianos_only() {
+        let e7 = Family::Electro7;
+        for (slot, tag) in [
+            (Slot::Program, ne7::program::FORMAT),
+            (Slot::Settings, ne7::settings::FORMAT),
+            (Slot::Piano, npno::FORMAT),
+        ] {
+            assert_eq!(e7.accepts(slot, tag), Acceptance::Confirmed, "{tag}");
+        }
+        assert_eq!(
+            e7.accepts(Slot::Live, ne7::live::FORMAT),
+            Acceptance::Inferred
+        );
+        assert_eq!(e7.accepts(Slot::Sample, nsmp::FORMAT), Acceptance::Unknown);
     }
 
     /// The Stage 4 keeps programs in the program slots, so an `ns4p` offered to the piano

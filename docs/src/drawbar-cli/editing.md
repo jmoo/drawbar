@@ -38,7 +38,8 @@ field:
 `value` is spelled as `--set` takes it, except that `--set` trims spaces from
 both ends, so a name or file path that starts or ends with one cannot be set
 back as listed. `accepts` holds every value the field takes, and is empty where
-`--fields` describes the values instead of listing them. Errors go to stderr as
+`--fields` describes the values instead of listing them, or says the field is
+read only. Errors go to stderr as
 plain text.
 
 ## Songs, samples and projects
