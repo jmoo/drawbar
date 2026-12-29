@@ -5906,12 +5906,16 @@ fn a_folder_whose_listing_fails_moves_its_files_and_leaves_its_folders<F: Facade
     let probe = Probe::new(&machine(&folder));
     let (mut a, _) = F::open(probe.clone(), env("a", 1, &clock)).unwrap();
     a.rescan().unwrap();
-    fail(
-        &probe,
-        |io| matches!(io, Io::List { dir, .. } if dir.as_str() == "old/empty"),
-    );
+    let failed = Rc::new(Cell::new(false));
+    let fired = Rc::clone(&failed);
+    fail(&probe, move |io| {
+        let lists = matches!(io, Io::List { dir, .. } if dir.as_str() == "old/empty");
+        fired.set(fired.get() || lists);
+        lists
+    });
     let moved = a.commit("Rename", |i| i.move_tree(&path("old"), &path("new")));
     heal(&probe);
+    assert!(failed.get(), "the move listed the folder");
     let moved = moved.unwrap();
     assert_eq!(read(&folder, "new/a.wav").as_deref(), Some(&b"a"[..]));
     assert_eq!(library_dirs(&folder), ["new", "old", "old/empty"]);
