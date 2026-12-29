@@ -11,8 +11,8 @@ pub type EqGain = TwosComplement<7, { Unit::None.code() }, -60, 60>;
 /// The effects of one section: two modulations, amp and equalizer, delay, compressor and
 /// the section's reverb amount.
 ///
-/// A program places this layout three times, after the organ's, the piano's and the
-/// synth's header. Each field is confirmed on hardware in the organ's placement. In the
+/// A program places this layout three times: after the organ's header, the piano's header
+/// and the synth's data. Each field is confirmed on hardware in the organ's placement. In the
 /// piano's and the synth's the layout is inferred, not confirmed on hardware: librarian
 /// exports hold the same structure there, and a switch that shares the delay, the
 /// compressor or the reverb amount between the sections copied those bits to the same

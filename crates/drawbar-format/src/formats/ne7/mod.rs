@@ -1,19 +1,20 @@
 //! Nord Electro 7 (`.ne7p`, `.ne7l`, `.ne7t`).
 //!
-//! A program body is its schema version, then twelve chunks, each a length byte and
-//! that many bytes of payload: one program-wide chunk, then for the organ, piano and
-//! synth a header chunk, an effects chunk and the section's own data. The three effects
-//! chunks share one layout, confirmed in the organ's placement and inferred in the
-//! other two. The live slot is a program body under its own tag.
+//! A program body is its schema version, then twelve chunks, each a length byte and that
+//! many bytes of payload: one program-wide chunk; the organ's header, effects, two octave
+//! and two drawbar chunks; the piano's header and effects; and the synth's header, data
+//! and effects. The three effects chunks share one layout, confirmed in the organ's
+//! placement and inferred in the other two. The live slot is a program body under its own
+//! tag.
 //!
 //! Placements come from differential captures of one Electro 7 at OS 1.14: a MIDI
-//! controller value sent, then the live slot read back. Those fields say
-//! `Confirmed on hardware`. A capture shows which bits a control owns and the raw value
-//! it stores, not what the panel displays, so values are raw and a selector's positions
-//! are numbers. Fields no capture reached are placed from files exported by the vendor's
-//! librarian and say so. A few were placed on OS 1.40 by storing a program at each panel
-//! setting and comparing the files; they say that too. Bits no field claims survive a
-//! re-encode unchanged.
+//! controller value sent, then the live slot read back. Those fields say `Confirmed on
+//! hardware`. A capture shows which bits a control owns and the raw value it stores, not
+//! what the panel displays, so values are raw and most selectors' positions are numbers;
+//! a few have names read off the panel. Fields no capture reached are placed from files
+//! exported by the vendor's librarian and say so. A few were placed on OS 1.40 by storing
+//! a program at each panel setting and comparing the files; they say that too. Bits no
+//! field claims survive a re-encode unchanged.
 
 use crate::bits::Packed;
 use crate::error::ParseError;

@@ -4,7 +4,7 @@
 //! in a group of their own ahead of the sections they govern. Within a section, a cluster
 //! that a switch arms is relevant while the switch is on, and the switch stays outside it.
 //!
-//! Selector positions are numbers, and no group is conditioned on one: which organ model
+//! Most selector positions are numbers, and no group is conditioned on one: which organ model
 //! a vibrato type belongs to, which synth mode an engine's controls serve, and which
 //! drawbar set plays have not been established, so every alternative stays relevant.
 //! For the same reason an effects block does not follow its section's switch: which
@@ -431,7 +431,8 @@ mod tests {
         assert!(!relevant(&on, "organ_drawbars_1.percussion_decay"));
     }
 
-    /// No selector's positions are named, so no alternative is hidden behind one.
+    /// Which selector position chooses which alternative is not established, so none is
+    /// hidden behind one.
     #[test]
     fn every_engine_and_vibrato_type_stays_relevant_whatever_the_selectors_hold() {
         let fields = program(&[

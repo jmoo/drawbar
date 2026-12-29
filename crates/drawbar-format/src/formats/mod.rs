@@ -15,9 +15,9 @@
 //!   carries its byte map, a read gates on the schema versions the offsets are
 //!   validated against and range-checks every field, and bits no field claims survive
 //!   a re-encode unchanged. These are the Electro 5 program, live slot, song and
-//!   settings ([`ne5`]); the Stage 2, 3 and 4 programs and live slots ([`ns2`],
-//!   [`ns3`], [`ns4`]); the Stage 3 synth preset; and the Stage 4 synth, piano and
-//!   organ presets.
+//!   settings ([`ne5`]); the Electro 7 program, live slot and settings ([`ne7`]); the
+//!   Stage 2, 3 and 4 programs and live slots ([`ns2`], [`ns3`], [`ns4`]); the Stage 3
+//!   synth preset; and the Stage 4 synth, piano and organ presets.
 //! - **Structurally decoded.** The body's framing decodes and is editable, the audio is
 //!   kept as stored, and new audio can be encoded. These are sample instruments ([`nsmp`]: section
 //!   chain, zones, stroke metadata, and encoded audio) and piano libraries ([`npno`]:
@@ -30,7 +30,7 @@
 //! Each reverse-engineered fact carries its provenance where it is stated: confirmed
 //! on hardware, inferred from specimens, reported by public documentation, or
 //! unexplained. The Electro 5 bodies are pinned by hardware sweeps that change one
-//! setting at a time. The Stage bodies come from community byte maps and specimen
+//! setting at a time, as most Electro 7 fields are. The Stage bodies come from community byte maps and specimen
 //! measurement and are not confirmed on hardware.
 
 pub(crate) mod predictor;

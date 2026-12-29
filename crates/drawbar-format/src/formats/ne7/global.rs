@@ -16,10 +16,14 @@ pub struct Global {
     /// the organ's. Confirmed on hardware.
     #[bits(24..=25)]
     pub fx_focus: RangedU8<2>,
-    // Confirmed on hardware.
+    /// The three sections share one delay. ⚠️ While this is on, the instrument holds the
+    /// same delay in all three effects chunks; an edit to one chunk does not copy it to
+    /// the others. Confirmed on hardware.
     #[bits(26..=26)]
     pub delay_global_enabled: bool,
-    // Confirmed on hardware.
+    /// The three sections share one compressor, held as
+    /// [`delay_global_enabled`](Self::delay_global_enabled) holds the delay. Confirmed on
+    /// hardware.
     #[bits(27..=27)]
     pub compressor_global_enabled: bool,
     // Confirmed on hardware.
@@ -34,7 +38,9 @@ pub struct Global {
     // Confirmed on hardware.
     #[bits(34..=34)]
     pub reverb_chorale_enabled: bool,
-    // Confirmed on hardware.
+    /// Each section sends its own reverb amount. ⚠️ While this is off, the instrument
+    /// holds the same amount in all three effects chunks; an edit to one chunk does not
+    /// copy it to the others. Confirmed on hardware.
     #[bits(35..=35)]
     pub reverb_layer_send_enabled: bool,
     // Confirmed on hardware.
