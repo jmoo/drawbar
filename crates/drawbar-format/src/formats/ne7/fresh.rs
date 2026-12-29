@@ -2,8 +2,9 @@
 //!
 //! A new body holds the version an instrument at OS 1.14 writes, each chunk's length
 //! byte, the few bits every file read holds set, and zero everywhere else: in a program
-//! every section is off and every control is at its stored zero. It is not a factory
-//! program. An Electro 7 takes a new program. A new live slot and new settings: not
+//! every section is off and every control is at its stored zero, except the pitch stick,
+//! which is on and bends two semitones either way. It is not a factory program. An
+//! Electro 7 takes a new program. A new live slot and new settings: not
 //! confirmed on hardware.
 //!
 //! ⚠️ The piano and sample ids and two unclaimed runs of the synth's data are zero here
@@ -32,6 +33,10 @@ pub type LiveLocation = RangedU16Pair<1, 5>;
 // Unexplained: every program and live slot read holds these bits set, and no control
 // moved them.
 const PROGRAM_SET_BITS: [usize; 3] = [55, 335, 2114];
+
+/// The position of two semitones either way in the panel's list of bend ranges.
+/// Confirmed on hardware.
+const PITCH_BEND_TWO_SEMITONES: u8 = 1;
 
 const PROGRAM_RAW: [u8; program::BODY_LEN] = {
     let mut raw = chunked(PROGRAM_VERSION, &program::CHUNKS);
@@ -72,7 +77,12 @@ pub fn settings() -> Cbin<Settings> {
 /// A new program body. See the [module](self) for what it holds.
 impl Default for Program {
     fn default() -> Program {
-        Program::try_from(PROGRAM_RAW).expect("every program field decodes zero")
+        let mut program = Program::try_from(PROGRAM_RAW).expect("every program field decodes zero");
+        program.synth.pitch_stick_enabled = true;
+        program.synth.pitch_bend_range = PITCH_BEND_TWO_SEMITONES
+            .try_into()
+            .expect("the panel lists ten ranges");
+        program
     }
 }
 
@@ -107,7 +117,9 @@ const fn chunked<const N: usize>(version: u32, chunks: &[u8]) -> [u8; N] {
     raw
 }
 
+// Binary literals are grouped at field boundaries.
 #[cfg(test)]
+#[allow(clippy::unusual_byte_groupings)]
 mod tests {
     use super::*;
     use crate::error::{Error, ParseError};
@@ -183,7 +195,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_program_sets_only_the_echo_the_lengths_and_the_constant_bits() {
+    fn a_new_program_sets_only_the_echo_the_lengths_the_constant_bits_and_the_pitch_stick() {
         let raw: [u8; program::BODY_LEN] = (&Program::default()).into();
         assert_eq!(raw[..4], [0, 0, 0, 107]);
         let set: Vec<usize> = (0..raw.len())
@@ -191,9 +203,18 @@ mod tests {
             .collect();
         assert_eq!(
             set,
-            [4, 6, 37, 41, 54, 95, 107, 119, 136, 153, 170, 211, 228, 264, 295]
+            [4, 6, 37, 41, 54, 95, 107, 119, 136, 153, 170, 211, 214, 228, 264, 295]
         );
         assert_eq!((raw[6], raw[41], raw[264]), (0x01, 0x01, 0x20));
+        assert_eq!(raw[214], 0b0_1_0001_00, "the pitch stick and its range");
+    }
+
+    /// Position 1 in the panel's list of ranges is two semitones.
+    #[test]
+    fn a_new_program_has_the_pitch_stick_on_and_bending_two_semitones() {
+        let body = Program::default();
+        assert!(body.synth.pitch_stick_enabled);
+        assert_eq!(body.synth.pitch_bend_range, 1);
     }
 
     /// Every length byte in turn, on a file whose checksum is right for what it holds.

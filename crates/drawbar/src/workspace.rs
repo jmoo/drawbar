@@ -1434,7 +1434,7 @@ impl Fresh {
     ];
 
     /// The kinds no product family makes, which the New menu offers on their own.
-    /// Together with [`Fresh::FAMILIES`] this is every kind, each offered once.
+    /// Together with [`Fresh::FAMILIES`] this is every kind the menu offers, each once.
     pub const LOOSE: [Fresh; 1] = [Fresh::Text];
 
     pub const FAMILIES: [Family; 5] = [
@@ -1444,11 +1444,9 @@ impl Fresh {
         },
         Family {
             label: "Electro 7",
-            kinds: &[
-                Fresh::Electro7Program,
-                Fresh::Electro7Live,
-                Fresh::Electro7Settings,
-            ],
+            // `Fresh::Electro7Live` belongs here once an Electro 7 takes a live slot: it
+            // refuses every write of one.
+            kinds: &[Fresh::Electro7Program, Fresh::Electro7Settings],
         },
         Family {
             label: "Stage 2",
@@ -1536,7 +1534,7 @@ impl Fresh {
         match self {
             Fresh::Text => Some("A text file. It stays on this computer."),
             Fresh::Electro7Program | Fresh::Electro7Live => {
-                Some("Every section off and every control at zero. Not a factory program.")
+                Some("Every section off and almost every control at zero. Not a factory program.")
             }
             Fresh::Electro7Settings => {
                 Some("Almost every setting at zero. Not the factory settings.")
@@ -5707,16 +5705,20 @@ mod tests {
         );
     }
 
-    /// A kind on no menu cannot be found, and one on two is offered twice.
+    /// A kind on no menu cannot be found, and one on two is offered twice. The Electro 7's
+    /// live slot is held back on purpose.
     #[test]
-    fn every_kind_is_offered_exactly_once() {
+    fn every_kind_but_the_one_held_back_is_offered_exactly_once() {
         let mut seen: Vec<Fresh> = Fresh::FAMILIES
             .iter()
             .flat_map(|family| family.kinds.iter().copied())
             .chain(Fresh::LOOSE)
             .collect();
-        assert_eq!(seen.len(), Fresh::ALL.len());
+        assert_eq!(seen.len(), Fresh::ALL.len() - 1);
         for kind in Fresh::ALL {
+            if kind == Fresh::Electro7Live {
+                continue;
+            }
             let at = seen.iter().position(|held| *held == kind);
             seen.remove(at.unwrap_or_else(|| panic!("{kind:?} is on no menu")));
         }
@@ -5736,8 +5738,21 @@ mod tests {
             .unwrap();
         for kind in electro7.kinds {
             let note = kind.note().unwrap_or_else(|| panic!("{kind:?}"));
-            assert!(note.contains("at zero"), "{kind:?}: {note}");
+            let note = note.to_lowercase();
+            assert!(note.contains("almost every"), "{kind:?}: {note}");
         }
+    }
+
+    #[test]
+    fn no_new_live_slot_is_offered_for_an_electro_7() {
+        let offered: Vec<Fresh> = Fresh::FAMILIES
+            .iter()
+            .flat_map(|family| family.kinds.iter().copied())
+            .collect();
+        assert!(!offered.contains(&Fresh::Electro7Live));
+        assert!(offered.contains(&Fresh::Electro7Program));
+        assert!(offered.contains(&Fresh::Electro7Settings));
+        assert!(offered.contains(&Fresh::Live), "an Electro 5 takes one");
     }
 
     /// Two tags the same would be two menu entries making the same file.
