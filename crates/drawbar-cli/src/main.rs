@@ -835,12 +835,40 @@ fn inspect(ui: &Ui, files: &[PathBuf], raw: bool) -> Result<(), String> {
     file::report_each(ui, files, "file(s) did not parse", heading, |path| {
         let entity = drawbar_format::from_path(path).map_err(|e| e.to_string())?;
         if raw {
-            ui.out(format!("{entity:#?}"));
+            ui.out(raw_text(&entity));
         } else {
             summary::print(ui, &entity);
         }
         Ok(())
     })
+}
+
+/// The full decoded structure, as `inspect --raw` prints it.
+///
+/// ⚠️ `Debug` names a Stage 4 oscillator type whatever the file's version. The registry
+/// knows which versions have the names, so the text of those fields is taken from it.
+fn raw_text(entity: &drawbar_format::Entity) -> String {
+    const OSC_TYPE: &str = "analog_type_knob_1";
+
+    let values = entity.registry().map(|fields| fields.field_values());
+    let mut osc_types = values.into_iter().flatten().filter(|field| {
+        let leaf = field.name.rsplit('.').next();
+        leaf == Some(OSC_TYPE)
+    });
+    let mut text = String::new();
+    for line in format!("{entity:#?}").lines() {
+        let indent = &line[..line.len() - line.trim_start().len()];
+        let is_osc_type = line[indent.len()..]
+            .strip_prefix(OSC_TYPE)
+            .is_some_and(|rest| rest.starts_with(": "));
+        match is_osc_type.then(|| osc_types.next()).flatten() {
+            Some(field) => text += &format!("{indent}{OSC_TYPE}: {},", field.value),
+            None => text += line,
+        }
+        text.push('\n');
+    }
+    text.truncate(text.trim_end_matches('\n').len());
+    text
 }
 
 /// Decode each file and re-encode it, checking that the bytes match.
@@ -895,6 +923,37 @@ mod tests {
             let has = verbs(noun);
             let missing: Vec<_> = slot.iter().filter(|verb| !has.contains(verb)).collect();
             assert!(missing.is_empty(), "drawbar-cli {noun} lacks {missing:?}");
+        }
+    }
+
+    /// A Stage 4 program older than 3.13 gives its oscillator types as numbers, as
+    /// `edit --fields` does.
+    #[test]
+    fn inspect_raw_spells_an_oscillator_type_as_the_fields_do() {
+        use drawbar_format::cbin::{Cbin, Header};
+        use drawbar_format::formats::ns4;
+        use drawbar_format::{Entity, Program};
+
+        for (version, words) in [
+            (304, ["1", "2", "3"]),
+            (312, ["1", "2", "3"]),
+            (313, ["FM Harmonic", "FM Inharmonic", "Wave"]),
+        ] {
+            let mut entity = Entity::Program(Program::Stage4(Cbin {
+                header: Header::new(ns4::program::FORMAT, (0, 0), version),
+                body: ns4::Program::try_from([0; ns4::program::BODY_LEN]).unwrap(),
+            }));
+            let fields = entity.registry_mut().unwrap();
+            for (layer, word) in ["a", "b", "c"].iter().zip(words) {
+                let path = format!("synth_{layer}_voice.analog_type_knob_1");
+                fields.set_field(&path, word).unwrap();
+            }
+            let text = raw_text(&entity);
+            let shown: Vec<&str> = text
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("analog_type_knob_1: "))
+                .collect();
+            assert_eq!(shown, words.map(|word| format!("{word},")), "{version}");
         }
     }
 
