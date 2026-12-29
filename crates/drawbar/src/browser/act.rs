@@ -1605,14 +1605,11 @@ pub(crate) fn bound_for(entity: &LocalEntity, state: &DeviceState, queue: &Queue
 
 /// Where Send to… first puts an asset: a slot its header or origin names that a walk has
 /// read, unless it is the slot the asset is linked to or another asset waits for it, or
-/// else the first free slot of its folder. A new asset names no slot: its header holds
-/// the address it was made with, not one it came from.
+/// else the first free slot of its folder. A new asset's header holds the address it was
+/// made with, not one it came from, so the first free slot comes before that one.
 pub(crate) fn first_pick(entity: &LocalEntity, state: &DeviceState, queue: &Queue) -> Bound {
     let linked = crate::device::slot_of(state, entity);
-    let home = Kind::of(entity)
-        .home()
-        .filter(|_| !matches!(entity.origin, Origin::Fresh));
-    let named = home.and_then(|class| {
+    let named = Kind::of(entity).home().and_then(|class| {
         crate::device::named_slots(entity, class)
             .map(|at| (class, at))
             .filter(|(class, at)| state.slot(*class, *at).is_some())
@@ -1623,7 +1620,11 @@ pub(crate) fn first_pick(entity: &LocalEntity, state: &DeviceState, queue: &Queu
                     .is_none_or(|held| held.id == entity.id)
             })
     });
-    bound_at(entity, state, queue, named)
+    let came_from = named.filter(|_| !matches!(entity.origin, Origin::Fresh));
+    match (bound_at(entity, state, queue, came_from), named) {
+        (Bound::Full(_), Some((class, at))) => Bound::At(class, at),
+        (bound, _) => bound,
+    }
 }
 
 /// `wanted` for an asset the attached instrument takes, or else the first free slot of
@@ -4411,6 +4412,27 @@ mod tests {
             first_pick(entity, &bench.device.state, &bench.queue),
             Bound::At(class, Location::from_user(1, 2))
         );
+    }
+
+    #[test]
+    fn a_new_file_whose_folder_has_no_free_slot_opens_send_to_on_the_slot_its_header_names() {
+        for (fresh, class, held) in [
+            (Fresh::Live, ObjectClass::Live, &["A", "B", "C"][..]),
+            (Fresh::Settings, ObjectClass::Settings, &["Settings"][..]),
+            (Fresh::Program, ObjectClass::Program, &["Main", "Keys"][..]),
+        ] {
+            let mut bench = Bench::new();
+            bench.device.pretend_partitions(&crate::device::ELECTRO5);
+            bench.device.pretend_scanned(class, 1, held);
+            let id = bench.workspace.create(fresh, &mut bench.log).unwrap();
+            poll(&mut bench);
+            let entity = bench.workspace.get(id).unwrap();
+            assert_eq!(
+                first_pick(entity, &bench.device.state, &bench.queue),
+                Bound::At(class, Location::from_user(1, 1)),
+                "{fresh:?}"
+            );
+        }
     }
 
     #[test]
