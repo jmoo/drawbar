@@ -5679,11 +5679,19 @@ mod tests {
     }
 
     #[test]
-    fn a_zeroed_body_says_that_it_is_one() {
+    fn a_new_file_that_is_mostly_zeros_says_so() {
         assert!(!Fresh::Program.zeroed() && Fresh::Program.note().is_none());
         for kind in Fresh::ALL.iter().filter(|kind| kind.zeroed()) {
             let note = kind.note().unwrap_or_else(|| panic!("{kind:?}"));
             assert!(note.contains("zero"), "{kind:?}: {note}");
+        }
+        let electro7 = Fresh::FAMILIES
+            .iter()
+            .find(|family| family.label == "Electro 7")
+            .unwrap();
+        for kind in electro7.kinds {
+            let note = kind.note().unwrap_or_else(|| panic!("{kind:?}"));
+            assert!(note.contains("at zero"), "{kind:?}: {note}");
         }
     }
 
