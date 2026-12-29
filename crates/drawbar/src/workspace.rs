@@ -2485,6 +2485,38 @@ impl Workspace {
             entity.set_name(path.leaf().to_string());
             entity.path = Some(path);
             self.moved();
+            self.check_again(id);
+        }
+    }
+
+    /// The library moved a file or folder to `to`: check again each asset there whose
+    /// check may have looked for its file where it was.
+    pub fn landed_at(&mut self, to: &LibPath) {
+        let there = |entity: &&LocalEntity| entity.path.as_ref().is_some_and(|at| at.is_in(to));
+        let ids: Vec<u64> = self.entities.iter().filter(there).map(|e| e.id).collect();
+        for id in ids {
+            self.check_again(id);
+        }
+    }
+
+    /// Check an asset resting in its file again where its check failed, or has begun and
+    /// not answered.
+    fn check_again(&mut self, id: u64) {
+        let Some(entity) = self.get_mut(id) else {
+            return;
+        };
+        let Content::Resting { file, check } = &mut entity.saved.content else {
+            return;
+        };
+        if !matches!(check, Check::Failed(_) | Check::Checking { .. }) {
+            return;
+        }
+        let file = file.clone();
+        if let Check::Failed(_) = check {
+            *check = Check::Unchecked;
+        }
+        if !self.checks.iter().any(|(queued, _)| *queued == id) {
+            self.check(id, file);
         }
     }
 
@@ -5248,7 +5280,11 @@ mod tests {
         swapped.write_to(&mut other).unwrap();
         let other = other.into_inner();
         assert_eq!(other.len(), bytes.len(), "a same-length swap");
-        std::fs::write(dir.at("Marimba.nsmp"), &other).unwrap();
+        let path = dir.at("Marimba.nsmp");
+        let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, &other).unwrap();
+        let written = std::fs::File::options().write(true).open(&path);
+        written.and_then(|file| file.set_modified(time)).unwrap();
 
         let ctx = crate::testing::context();
         let crate::work::Answer::Answered(Ok(sums)) = file.verify(&ctx).wait() else {
