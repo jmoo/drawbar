@@ -4,7 +4,7 @@
 mod common;
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use common::{
@@ -384,7 +384,17 @@ fn run_effects(
     bindings: &toshokan::binding::Bindings,
 ) -> Result<(Rc<PendingRecord>, effects::Applied), Error> {
     let caps = backend.capabilities(Root::Folder);
-    let plan = Rc::new(effects::resolve(changes, bindings, &layout(), caps, &mut env(1)).unwrap());
+    let plan = Rc::new(
+        effects::resolve(
+            changes,
+            bindings,
+            &BTreeSet::new(),
+            &layout(),
+            caps,
+            &mut env(1),
+        )
+        .unwrap(),
+    );
     let record = Rc::new(PendingRecord::new(WRITER, "Save", entry(HEAD), &plan));
     let prepare = effects::prepare(&layout(), Rc::clone(&plan), Rc::clone(&record), identify());
     let sources: Vec<Box<dyn blocking::Source<Refusing>>> = vec![Box::new(saved.to_vec())];
@@ -480,6 +490,7 @@ fn where_moves_copy_a_long_file_moves_a_chunk_at_a_time() {
         effects::resolve(
             &[rename],
             &bound(&[(E, "a")]),
+            &BTreeSet::new(),
             &layout(),
             common::COPYING,
             &mut env(1),
@@ -537,7 +548,15 @@ fn where_moves_copy_a_source_appended_to_while_it_is_copied_stays_until_settling
     };
     let caps = common::COPYING;
     let plan = Rc::new(
-        effects::resolve(&[rename], &bound(&[(E, "a")]), &layout(), caps, &mut env(1)).unwrap(),
+        effects::resolve(
+            &[rename],
+            &bound(&[(E, "a")]),
+            &BTreeSet::new(),
+            &layout(),
+            caps,
+            &mut env(1),
+        )
+        .unwrap(),
     );
     let record = Rc::new(PendingRecord::new(WRITER, "Rename", entry(HEAD), &plan));
     let prepare = effects::prepare(&layout(), Rc::clone(&plan), Rc::clone(&record), identify());
@@ -666,6 +685,7 @@ fn without_directory_renames_a_tree_moves_file_by_file_and_removes_its_directori
     let plan = effects::resolve(
         std::slice::from_ref(&tree),
         &bindings,
+        &BTreeSet::new(),
         &layout(),
         caps,
         &mut env(1),
@@ -689,6 +709,89 @@ fn without_directory_renames_a_tree_moves_file_by_file_and_removes_its_directori
     commit(d, &[tree], vec![], &bindings, &mut env(1)).unwrap();
     assert_eq!(sorted(d).user, user(&[("z/2", b"2"), ("z/y/1", b"1")]));
     assert!(!d.0.directories(Root::Folder).contains(&path("x")));
+}
+
+#[test]
+fn without_directory_renames_a_tree_moves_its_empty_directories_and_no_siblings() {
+    let caps = Capabilities {
+        rename_dir: false,
+        ..Capabilities::ALL
+    };
+    let make = |dir: &str| EffectStep::MakeDir { path: path(dir) };
+    let remove = |dir: &str| EffectStep::RemoveDir { path: path(dir) };
+    let rename = EffectStep::Rename {
+        from: path("x/1"),
+        to: path("z/1"),
+    };
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a [u8])], Vec<EffectStep>);
+    let cases: [Case; 2] = [
+        (
+            "a file and nested empty directories",
+            &[("x/1", b"1")],
+            vec![
+                make("z"),
+                make("z/e"),
+                make("z/e/f"),
+                rename,
+                remove("x/e/f"),
+                remove("x/e"),
+                remove("x"),
+            ],
+        ),
+        (
+            "only empty directories",
+            &[],
+            vec![
+                make("z"),
+                make("z/e"),
+                make("z/e/f"),
+                remove("x/e/f"),
+                remove("x/e"),
+                remove("x"),
+            ],
+        ),
+    ];
+    for (case, files, steps) in cases {
+        let d = &mut common::BlockingMem(MemDisk::with_capabilities(caps, caps));
+        let empty = ["x/e", "x/e/f", "x-2/e", "x2/e", "xe/e"].map(path);
+        for dir in &empty {
+            d.ok(Io::MakeDir {
+                root: Root::Folder,
+                path: dir.clone(),
+            });
+        }
+        put(d, files);
+        let mut bindings = bound(&[]);
+        bindings.unbound = files.iter().map(|(at, _)| path(at)).collect();
+        let tree = FileChange::MoveTree {
+            from: path("x"),
+            to: path("z"),
+        };
+        let empty = BTreeSet::from(empty);
+        let plan = effects::resolve(
+            std::slice::from_ref(&tree),
+            &bindings,
+            &empty,
+            &layout(),
+            caps,
+            &mut env(1),
+        )
+        .unwrap();
+        assert_eq!(plan.steps, steps, "{case}");
+        assert_eq!(plan.dirs, [], "{case}: no directory op is logged");
+        let plan = Rc::new(plan);
+        let record = Rc::new(PendingRecord::new(WRITER, "Move", entry(HEAD), &plan));
+        let prepared =
+            effects::prepare(&layout(), Rc::clone(&plan), Rc::clone(&record), identify());
+        d.run(prepared).unwrap().unwrap();
+        common::complete(d, &common::Run { plan, record }).unwrap();
+        let mut dirs = d.0.directories(Root::Folder);
+        dirs.retain(|dir| !layout().owns(dir) && !dir.is_root());
+        let expected = [
+            "x-2", "x-2/e", "x2", "x2/e", "xe", "xe/e", "z", "z/e", "z/e/f",
+        ];
+        assert_eq!(dirs, BTreeSet::from(expected.map(path)), "{case}");
+    }
 }
 
 #[test]
@@ -807,6 +910,7 @@ fn an_intent_is_refused_for_overlapping_or_reserved_paths() {
         let resolved = effects::resolve(
             &changes,
             &bindings,
+            &BTreeSet::new(),
             &layout(),
             Capabilities::ALL,
             &mut env(1),
@@ -883,6 +987,7 @@ fn where_names_fold_case_paths_that_differ_only_in_case_overlap() {
         let resolved = effects::resolve(
             &changes,
             &bindings,
+            &BTreeSet::new(),
             &layout(),
             Capabilities::ALL,
             &mut folding(),
@@ -901,7 +1006,14 @@ fn where_names_fold_case_paths_that_differ_only_in_case_overlap() {
         (vec![make_dir, tree("Organ", "P")], common::COPYING),
     ];
     for (changes, caps) in allowed {
-        let resolved = effects::resolve(&changes, &bindings, &layout(), caps, &mut folding());
+        let resolved = effects::resolve(
+            &changes,
+            &bindings,
+            &BTreeSet::new(),
+            &layout(),
+            caps,
+            &mut folding(),
+        );
         assert!(resolved.is_ok(), "{changes:?}, {caps:?}: {resolved:?}");
     }
 }
@@ -917,6 +1029,7 @@ fn a_restore_over_a_file_trashes_it_first() {
     let plan = effects::resolve(
         &[restore],
         &bound(&[]),
+        &BTreeSet::new(),
         &layout(),
         Capabilities::ALL,
         &mut env(1),
@@ -1091,6 +1204,7 @@ fn a_saved_file_streams_into_staging_without_passing_through_the_core() {
         effects::resolve(
             &[save_over("big.npno", &big)],
             &bound(&[]),
+            &BTreeSet::new(),
             &layout(),
             Capabilities::ALL,
             &mut env(1),
@@ -1177,6 +1291,7 @@ fn a_fill_that_fails_leaves_no_writes_for_a_later_request_to_land() {
     let plan = effects::resolve(
         &[save_over("a.syx", b"short")],
         &bound(&[]),
+        &BTreeSet::new(),
         &layout(),
         Capabilities::ALL,
         &mut env(1),
@@ -1244,8 +1359,17 @@ fn where_renames_may_replace_a_file_made_at_a_destination_after_the_checks_is_ke
         content: Content(0),
         expect: Expect::Absent,
     };
-    let plan =
-        Rc::new(effects::resolve(&[save], &bound(&[]), &layout(), racy, &mut env(1)).unwrap());
+    let plan = Rc::new(
+        effects::resolve(
+            &[save],
+            &bound(&[]),
+            &BTreeSet::new(),
+            &layout(),
+            racy,
+            &mut env(1),
+        )
+        .unwrap(),
+    );
     let record = Rc::new(PendingRecord::new(WRITER, "Save", entry(HEAD), &plan));
     let mut intruder = Intruder {
         disk: disk.clone(),
@@ -1272,4 +1396,52 @@ fn where_renames_may_replace_a_file_made_at_a_destination_after_the_checks_is_ke
     let d = &mut common::BlockingMem(disk);
     assert_eq!(sorted(d).user, user(&[("d/n", b"theirs")]));
     assert_eq!(sorted(d).staged, [b"mine".to_vec()]);
+}
+
+#[test]
+fn where_names_fold_case_a_folder_removed_by_another_spelling_is_removed_from_the_moved_tree() {
+    let caps = Capabilities {
+        rename_dir: false,
+        ..Capabilities::ALL
+    };
+    let mut bindings = bound(&[]);
+    bindings.unbound = [path("old/a.wav")].into_iter().collect();
+    for removed in ["old/sub", "OLD/sub"] {
+        let changes = [
+            FileChange::RemoveDir {
+                path: path(removed),
+            },
+            FileChange::MoveTree {
+                from: path("old"),
+                to: path("new"),
+            },
+        ];
+        let mut env = env(1);
+        env.names = Box::new(Folding);
+        let empty = BTreeSet::from([path("old/Sub")]);
+        let plan =
+            effects::resolve(&changes, &bindings, &empty, &layout(), caps, &mut env).unwrap();
+        let last = EffectStep::RemoveDir {
+            path: path("new/sub"),
+        };
+        assert_eq!(
+            plan.steps.last(),
+            Some(&last),
+            "{removed}: {:?}",
+            plan.steps
+        );
+    }
+}
+
+#[test]
+fn where_names_fold_case_a_folder_made_and_removed_by_another_spelling_has_no_end() {
+    let changes = [
+        FileChange::MakeDir { path: path("d/e") },
+        FileChange::RemoveDir { path: path("d/E") },
+    ];
+    let mut env = env(1);
+    env.names = Box::new(Folding);
+    let (caps, empty) = (Capabilities::ALL, BTreeSet::new());
+    let plan = effects::resolve(&changes, &bound(&[]), &empty, &layout(), caps, &mut env).unwrap();
+    assert_eq!(plan.dirs, []);
 }

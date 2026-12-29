@@ -9,7 +9,7 @@ use crate::derive::Placed;
 use crate::effects::{
     self, Applied, Cut, EffectPlan, EffectStep, FileEnd, Moves, Precondition, Progress, Staged,
 };
-use crate::env::{Env, Identify};
+use crate::env::{Env, Identify, Names};
 use crate::error::{Refusal, Result};
 use crate::flow::{self, each, fold, Fallible, Flow};
 use crate::ids::{Nonce, WriterId};
@@ -433,8 +433,9 @@ pub(crate) fn glance<'a>(
     })
 }
 
-/// How far another writer's record got, as [`orphan_plan`] needs it.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// How far another writer's record got, as [`orphan_plan`] needs it. The default,
+/// that no step ran, is all a dismissal needs.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Reached {
     progress: Progress,
     /// The record's paths the folder holds, once what resuming removes is gone.
@@ -444,6 +445,9 @@ pub struct Reached {
     /// What each item of its trash a step names that is a directory holds: every
     /// directory and file under it, at its path in the folder.
     trashed: BTreeMap<RelPath, Vec<(RelPath, Kind)>>,
+    /// The directories its steps remove that cannot be made again: a file stands
+    /// there, or where a directory holding one would be.
+    obstructed: BTreeSet<RelPath>,
 }
 
 /// How far another writer's record `name`, `theirs`, got, for [`orphan_plan`].
@@ -470,21 +474,41 @@ pub fn progress(
                     trashed
                 })
             })
-            .map_ok(move |trashed| {
-                let progress = effects::reached(&layout, &theirs, &seen, capabilities.fsync);
-                let directories = theirs
-                    .steps
-                    .iter()
-                    .flat_map(EffectStep::library_paths)
-                    .filter(|path| seen.is_directory(path))
-                    .cloned()
-                    .collect();
-                Reached {
-                    present: seen.present_after(&progress),
-                    progress,
-                    directories,
-                    trashed,
-                }
+            .and_then(move |trashed| {
+                let removed = theirs.steps.iter().filter_map(|step| match step {
+                    EffectStep::RemoveDir { path } => Some(path.clone()),
+                    _ => None,
+                });
+                let removed: BTreeSet<RelPath> = removed.collect();
+                fold(
+                    removed.into_iter(),
+                    BTreeSet::new(),
+                    |mut obstructed, dir| {
+                        flow::obstructed(Root::Folder, &dir).map_ok(move |is| {
+                            if is {
+                                obstructed.insert(dir);
+                            }
+                            obstructed
+                        })
+                    },
+                )
+                .map_ok(move |obstructed| {
+                    let progress = effects::reached(&layout, &theirs, &seen, capabilities.fsync);
+                    let directories = theirs
+                        .steps
+                        .iter()
+                        .flat_map(EffectStep::library_paths)
+                        .filter(|path| seen.is_directory(path))
+                        .cloned()
+                        .collect();
+                    Reached {
+                        present: seen.present_after(&progress),
+                        progress,
+                        directories,
+                        trashed,
+                        obstructed,
+                    }
+                })
             })
         })
         .task()
@@ -535,6 +559,7 @@ pub fn orphan_plan(
         present: reached.present.clone(),
         directories: &reached.directories,
         trashed: &reached.trashed,
+        obstructed: &reached.obstructed,
         rename_dir: capabilities.rename_dir && moves.renames(),
         plan: EffectPlan {
             moves,
@@ -553,12 +578,45 @@ struct Orphaned<'a> {
     present: BTreeSet<RelPath>,
     directories: &'a BTreeSet<RelPath>,
     trashed: &'a BTreeMap<RelPath, Vec<(RelPath, Kind)>>,
+    obstructed: &'a BTreeSet<RelPath>,
     rename_dir: bool,
     plan: EffectPlan,
     env: &'a mut Env,
     /// The items of their trash whose file this settlement put in this writer's
     /// trash instead, by theirs.
     relayed: BTreeMap<Nonce, Nonce>,
+}
+
+/// Whether rolling back must make the directory `path` again, which step `i` of
+/// `steps` may have removed, the moves among the first `done` being done. The last
+/// step before `i` to put something at or above it, or to take that away, says so,
+/// paths compared by `names`: a directory a `make_dir` or a move not done put there was
+/// not there before, and one a move done took away comes back with that move, which
+/// fails where a directory stands.
+fn made_again(
+    steps: &[EffectStep],
+    i: usize,
+    done: usize,
+    path: &RelPath,
+    names: &dyn Names,
+) -> bool {
+    let key = names.key(path.as_str());
+    let covers = |at: &RelPath| effects::within(&key, &names.key(at.as_str()));
+    for (at, step) in steps[..i].iter().enumerate().rev() {
+        if step.put().is_some_and(covers) {
+            return at < done && !matches!(step, EffectStep::MakeDir { .. });
+        }
+        let taken = match step {
+            EffectStep::Rename { from, .. } | EffectStep::ToTrash { path: from, .. } => {
+                covers(from)
+            }
+            _ => false,
+        };
+        if taken && at < done {
+            return false;
+        }
+    }
+    true
 }
 
 impl Orphaned<'_> {
@@ -594,8 +652,16 @@ impl Orphaned<'_> {
                     .collect();
             }
             Settlement::RolledBack => {
-                for step in steps[..progress.done].iter().rev() {
-                    self.undo(step)?;
+                // Directory steps do not count toward progress, so a removal after the
+                // last move done may have run: its directory is made again too.
+                for (i, step) in steps.iter().enumerate().rev() {
+                    match step {
+                        EffectStep::RemoveDir { path }
+                            if !made_again(steps, i, progress.done, path, &*self.env.names) => {}
+                        EffectStep::RemoveDir { .. } => self.undo(step)?,
+                        _ if i < progress.done => self.undo(step)?,
+                        _ => {}
+                    }
                 }
             }
             Settlement::Dismissed => {}
@@ -653,6 +719,7 @@ impl Orphaned<'_> {
             }
             EffectStep::Rename { from, to } => return self.rename(to, from),
             EffectStep::MakeDir { .. } => {}
+            EffectStep::RemoveDir { path } if self.obstructed.contains(path) => {}
             EffectStep::RemoveDir { path } => self
                 .plan
                 .steps
