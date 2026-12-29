@@ -46,6 +46,11 @@ choose them.
 | **Delete…** | Removes the sound after you confirm. There is no undo. | At once |
 | Drag onto another slot in the same folder | Swaps the two slots | At once |
 
+Renaming a slot you opened, on its tab or in the name box above it, renames the
+slot at once. If the slot holds something else by then, or the keyboard is
+unplugged, only the open copy is renamed. An opened sample, piano or live slot is
+always renamed on this computer only.
+
 Everything else waits until you [sync](sending.md#sync). That includes a sound
 dragged from **This computer** onto a slot, and a saved change to a file linked
 to a slot.

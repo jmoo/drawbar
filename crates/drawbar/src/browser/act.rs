@@ -12,6 +12,7 @@ use crate::device::{
 };
 use crate::filter::Narrow;
 use crate::folders::{Clash, Occupant};
+use crate::link::Print;
 use crate::log::Log;
 use crate::newproject::Making;
 use crate::queue::{enqueue, retarget, Occupancy, Queue};
@@ -200,6 +201,7 @@ pub enum Act {
         from: Location,
         to: Location,
     },
+    /// Rename an asset's file, or a view and the slot it shows.
     RenameLocal {
         id: u64,
         name: String,
@@ -797,7 +799,7 @@ pub fn apply(
             Act::Rearrange { class, from, to } => {
                 device.send(DeviceCmd::Move { class, from, to }, log)
             }
-            Act::RenameLocal { id, name } => rename(browser, workspace, log, id, name),
+            Act::RenameLocal { id, name } => rename(browser, workspace, device, log, id, name),
             Act::RenameFolder { id, name } => rename_folder(browser, workspace, log, id, name),
             Act::RenameSlot { class, at, name } => {
                 device.send(DeviceCmd::Rename { class, at, name }, log)
@@ -1218,17 +1220,104 @@ fn take_over(workspace: &mut Workspace, log: &mut Log, id: u64, from: Outside) {
 }
 
 /// Rename an asset. A view's name is the slot's, and only a kept asset has a file.
-fn rename(browser: &mut Browser, workspace: &mut Workspace, log: &mut Log, id: u64, name: String) {
+fn rename(
+    browser: &mut Browser,
+    workspace: &mut Workspace,
+    device: &mut Device,
+    log: &mut Log,
+    id: u64,
+    name: String,
+) {
     let Some(entity) = workspace.get(id) else {
         return;
     };
-    let Some(path) = entity.path.clone().filter(|_| entity.kept) else {
+    if !entity.kept {
+        let slot = slot_rename(&device.state, entity, &name);
+        // The open copy is called what its slot will be.
+        let name = match &slot {
+            Some(Ok(DeviceCmd::Rename {
+                class, name: typed, ..
+            })) => match class.slot_name(typed) {
+                Some(given) if given != *typed => given,
+                _ => name,
+            },
+            _ => name,
+        };
+        workspace.rename(id, name.clone());
+        log.say(format!("Renamed it “{name}”."));
+        return match slot {
+            Some(Ok(cmd)) => device.send(cmd, log),
+            Some(Err(why)) => log.trouble(why),
+            None => {}
+        };
+    }
+    let Some(path) = entity.path.clone() else {
         workspace.rename(id, name.clone());
         return log.say(format!("Renamed it “{name}”."));
     };
     // A rename never changes a file's extension.
     let name = crate::strings::tagged(&entity.name, &name);
     put(browser, workspace, log, id, path.parent(), name);
+}
+
+/// The rename of the slot the view `entity` shows, once the view is named `name`, or why
+/// that slot is not renamed. `None` where the keyboard renames no slot of its class.
+fn slot_rename(
+    state: &DeviceState,
+    entity: &LocalEntity,
+    name: &str,
+) -> Option<Result<DeviceCmd, String>> {
+    let (class, at) = entity.origin.slot().filter(|(class, _)| {
+        !read_only(*class) && class.renames_and_copies() && class.names_its_slots()
+    })?;
+    // A view read off a slot is named without a tag, so what looks like one was typed.
+    let typed = match crate::strings::carries_tag(&entity.name) {
+        true => crate::strings::display_name(name),
+        false => name,
+    };
+    let held = match state.connected() {
+        true => still_holds(state, class, at, entity.saved_print()).map(|_| ()),
+        false => Err("no keyboard is attached".to_string()),
+    };
+    Some(match held {
+        Ok(()) if class.slot_name(typed).is_none() => {
+            Err("The slot was not renamed: a name needs an English letter or a number.".into())
+        }
+        Ok(()) => Ok(DeviceCmd::Rename {
+            class,
+            at,
+            name: typed.to_string(),
+        }),
+        Err(why) => Err(format!("The slot was not renamed: {why}.")),
+    })
+}
+
+/// What the slot `at` holds, or, where it is unread or reports a checksum or length other
+/// than `print`'s, why a view last agreeing with it at `print` must not change it.
+fn still_holds(
+    state: &DeviceState,
+    class: ObjectClass,
+    at: Location,
+    print: Option<Print>,
+) -> Result<Expect, String> {
+    let where_ = place(class, at);
+    let Some(holds) = state.slot(class, at) else {
+        return Err(format!("{where_} has not been read"));
+    };
+    let expect = Expect::of(holds);
+    let unchanged = match &expect {
+        Expect::Holds {
+            crc: Some(crc),
+            len,
+            ..
+        } => print.is_some_and(|print| (*crc, *len) == (print.crc, print.len)),
+        Expect::Holds { crc: None, .. } => true,
+        Expect::Vacant => false,
+    };
+    match unchanged {
+        true => Ok(expect),
+        false => Err(format!("{where_} changed on the keyboard")),
+    }
 }
 
 /// Copy the file the asset `from` rests in over the file of the asset `id`. `from` goes
@@ -1848,27 +1937,10 @@ fn save_doc(
     let Some(print) = entity.saved_print() else {
         return log.trouble(format!("“{}” cannot be saved to its slot.", entity.name));
     };
-    let (name, where_) = (&entity.name, place(class, at));
-    let Some(holds) = device.state.slot(class, at) else {
-        return log.trouble(format!(
-            "“{name}” was not saved: {where_} has not been read."
-        ));
+    let expect = match still_holds(&device.state, class, at, Some(print)) {
+        Ok(expect) => expect,
+        Err(why) => return log.trouble(format!("“{}” was not saved: {why}.", entity.name)),
     };
-    let expect = Expect::of(holds);
-    let unchanged = match &expect {
-        Expect::Holds {
-            crc: Some(crc),
-            len,
-            ..
-        } => (*crc, *len) == (print.crc, print.len),
-        Expect::Holds { crc: None, .. } => true,
-        Expect::Vacant => false,
-    };
-    if !unchanged {
-        return log.trouble(format!(
-            "“{name}” was not saved: {where_} changed on the keyboard."
-        ));
-    }
     if let Some(note) = write_note(&device.state, class, entity).filter(|_| ask) {
         return browser.ask_write(&entity.name, place(class, at), note, Act::WriteBack(id));
     }
@@ -2190,6 +2262,112 @@ mod tests {
         assert!(bench.queue.holds(id));
         let (_, said) = bench.log.status();
         assert!(said.contains("waits for its slot to be read"), "{said}");
+    }
+
+    /// A view of the slot 7:4 of `class`, renamed to `name`: the slot rename queued, if
+    /// any, and what the user is told.
+    fn view_renamed(bench: &mut Bench, class: ObjectClass, name: &str) -> (Option<String>, String) {
+        let id = bench.workspace.view(
+            "Africa Split".to_string(),
+            Origin::Device { class, at: at(3) },
+            Fresh::Program.bytes().unwrap(),
+            &mut bench.log,
+        );
+        let name = name.to_string();
+        bench.act(vec![Act::RenameLocal {
+            id,
+            name: name.clone(),
+        }]);
+        let queued = bench.device.queued();
+        let sent = queued.iter().find_map(|cmd| match cmd {
+            DeviceCmd::Rename {
+                class: c,
+                at: to,
+                name,
+            } if (*c, *to) == (class, at(3)) => Some(name.clone()),
+            _ => None,
+        });
+        let copy = &bench.workspace.get(id).unwrap().name;
+        assert_eq!(copy, sent.as_ref().unwrap_or(&name), "the open copy");
+        (sent, bench.log.status().1.to_string())
+    }
+
+    /// Bank 7 with its fourth slot reporting `crc`.
+    fn fourth_slot(bench: &mut Bench, class: ObjectClass, crc: u32) {
+        let held = [None, None, None, Some(("Africa Split", crc))];
+        bench.device.pretend_bodies(class, 7, &held);
+    }
+
+    #[test]
+    fn renaming_a_view_renames_its_slot_and_both_take_the_name_the_slot_can_hold() {
+        let bytes = Fresh::Program.bytes().unwrap();
+        let crc = crate::workspace::print_of(&bytes).unwrap().crc;
+        for class in [ObjectClass::Program, ObjectClass::SetList] {
+            for (typed, given) in [
+                ("LA Grand", Some("LA Grand")),
+                ("J.Bach", Some("J-Bach")),
+                ("Longer than sixteen", Some("Longer than sixt")),
+                ("...", None),
+            ] {
+                let mut bench = Bench::new();
+                fourth_slot(&mut bench, class, crc);
+                let (sent, said) = view_renamed(&mut bench, class, typed);
+                assert_eq!(sent.as_deref(), given, "{class:?}");
+                let told = given != Some(typed);
+                assert_eq!(
+                    said.contains("16 letters") || said.contains("needs"),
+                    told,
+                    "{said}"
+                );
+            }
+        }
+    }
+
+    /// The slot a view came from may hold another sound by now, or be on another keyboard.
+    #[test]
+    fn renaming_a_view_leaves_a_slot_that_no_longer_holds_it_alone_and_says_so() {
+        let class = ObjectClass::Program;
+        let mut bench = Bench::new();
+        fourth_slot(&mut bench, class, 1);
+        let (sent, said) = view_renamed(&mut bench, class, "LA Grand");
+        assert_eq!(sent, None);
+        assert_eq!(
+            said,
+            "The slot was not renamed: Programs 7:4 changed on the keyboard."
+        );
+
+        let mut bench = Bench::new();
+        bench.device.pretend_attached();
+        let (sent, said) = view_renamed(&mut bench, class, "LA Grand");
+        assert_eq!(sent, None);
+        assert_eq!(
+            said,
+            "The slot was not renamed: Programs 7:4 has not been read."
+        );
+
+        let (sent, said) = view_renamed(&mut Bench::new(), class, "LA Grand");
+        assert_eq!(sent, None);
+        assert_eq!(said, "The slot was not renamed: no keyboard is attached.");
+    }
+
+    /// The keyboard keeps the name a piano or sample was sent with, and gives live slots
+    /// and the settings names of its own.
+    #[test]
+    fn renaming_a_view_the_keyboard_does_not_rename_stays_on_this_computer() {
+        let bytes = Fresh::Program.bytes().unwrap();
+        let crc = crate::workspace::print_of(&bytes).unwrap().crc;
+        for class in [
+            ObjectClass::Piano,
+            ObjectClass::Sample,
+            ObjectClass::Live,
+            ObjectClass::Settings,
+        ] {
+            let mut bench = Bench::new();
+            fourth_slot(&mut bench, class, crc);
+            let (sent, said) = view_renamed(&mut bench, class, "LA Grand");
+            assert_eq!(sent, None, "{class:?}");
+            assert_eq!(said, "Renamed it “LA Grand”.", "{class:?}");
+        }
     }
 
     /// A view saved back expects what the walk read its slot holding, and is not written

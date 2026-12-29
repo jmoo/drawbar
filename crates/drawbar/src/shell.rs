@@ -2729,6 +2729,65 @@ mod tests {
         );
     }
 
+    /// An app with a new program open, the click that lands on its tab's name, and its id.
+    fn on_a_files_tab(ctx: &egui::Context) -> (DrawbarApp, Vec<egui::Event>, u64) {
+        let mut app = app(ctx, None);
+        let id = app
+            .workspace
+            .create(crate::workspace::Fresh::Program, &mut app.log)
+            .unwrap();
+        crate::folders::place_new(&mut app.workspace, &app.browser.folders);
+        app.tabs.open(id);
+        let _ = drawn(ctx, &mut app);
+        let shown = drawn(ctx, &mut app);
+        let tab = shown
+            .words
+            .iter()
+            .filter(|word| word.text == "untitled")
+            .map(|word| word.rect)
+            .min_by(|a, b| a.top().total_cmp(&b.top()))
+            .expect("the tab");
+        (app, testing::click(tab.center()), id)
+    }
+
+    #[test]
+    fn a_name_typed_in_a_files_tab_renames_its_file() {
+        let ctx = egui::Context::default();
+        let (mut app, click, id) = on_a_files_tab(&ctx);
+        // Both clicks reach a slow frame at once.
+        let twice = [click.clone(), click].concat();
+        for events in [
+            twice,
+            Vec::new(),
+            vec![egui::Event::Text("Gig".into())],
+            vec![testing::key(egui::Key::Enter)],
+        ] {
+            let _ = frame_of(&ctx, &mut app, SCREEN, events);
+        }
+
+        let path = app.workspace.get(id).and_then(|entity| entity.path.clone());
+        assert_eq!(path, Some(crate::store::LibPath::root().join("Gig.ne5p")));
+    }
+
+    #[test]
+    fn escape_in_a_tabs_name_field_keeps_the_selection() {
+        let ctx = egui::Context::default();
+        let (mut app, click, id) = on_a_files_tab(&ctx);
+        app.browser.check(crate::browser::Item::Local(id));
+        for events in [click.clone(), click, Vec::new()] {
+            let _ = frame_of(&ctx, &mut app, SCREEN, events);
+        }
+        assert!(app.tabs.naming(), "the field is open");
+        let _ = frame_of(
+            &ctx,
+            &mut app,
+            SCREEN,
+            vec![testing::key(egui::Key::Escape)],
+        );
+        assert!(!app.tabs.naming(), "Escape closes the field");
+        assert_eq!(app.browser.picked().items().count(), 1);
+    }
+
     /// ⚠️ egui matches a shortcut's modifiers logically, so an extra Shift is ignored and
     /// an unconsumed ⇧⌘S goes on to match ⌘S. Asking to Sync would then
     /// mark the open document saved and lose its revert.
