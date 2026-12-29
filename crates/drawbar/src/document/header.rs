@@ -20,7 +20,6 @@ use crate::panel::caps;
 use crate::queue::Queue;
 use crate::room;
 use crate::strings::{counted, display_name, folder, kind_word, place, tagged};
-use crate::tags::Tags;
 use crate::workspace::{LocalEntity, Origin};
 
 /// The strip's minimum height, its padding at each end, and the gap between two of its
@@ -33,11 +32,10 @@ const GAP: f32 = 10.0;
 const CONTROL: f32 = 20.0;
 const RADIUS: f32 = crate::app::CONTROL_RADIUS as f32;
 
-/// The glyph sizes: the kind, a face or a quiet action, the loud action, a tag chip.
+/// The glyph sizes: the kind, a face or a quiet action, the loud action.
 const KIND: f32 = 15.0;
 const SMALL: f32 = 11.0;
 const LOUD: f32 = 12.0;
-const TAG: f32 = 10.0;
 
 /// The state dot's box, which holds a 6 px dot (see [`claim`]).
 const DOT: f32 = 8.0;
@@ -60,9 +58,8 @@ const VARIANT: f32 = 84.0;
 /// The text size of a name the instrument owns, which is drawn as text with no box.
 const FIXED: f32 = 12.5;
 
-/// The identity row's indent, measured from the strip's outer edge, and its own height.
+/// The identity row's indent, measured from the strip's outer edge.
 const INDENT: f32 = 37.0;
-const CHIP: f32 = 18.0;
 
 /// Which face of a document is showing.
 ///
@@ -113,6 +110,11 @@ pub enum Stage {
     Faces,
     Narrow,
 }
+
+/// The passes one frame may take, so that a header settles in the frame its left group
+/// changes: the first pass, one to start again from [`Stage::Full`], and one for each
+/// stage it then steps down.
+pub(crate) const PASSES: std::num::NonZeroUsize = std::num::NonZeroUsize::new(5).unwrap();
 
 /// The least widths of [`Stage::Full`], [`Stage::Quiet`] and [`Stage::Faces`].
 const BREAKPOINTS: [f32; 3] = [1000.0, 860.0, 720.0];
@@ -270,22 +272,14 @@ pub struct Extras {
     pub piano: Option<bool>,
 }
 
-/// One cell of the identity row: a MICRO-caps label and the value beside it.
+/// One cell of the identity row: a MICRO-caps label and the value the file states.
+///
+/// No cell is editable because no header-level field of any format has a setter: the
+/// sample's category and sub name are stated by the file and only read here.
 pub struct Cell {
     pub label: &'static str,
-    pub body: Body,
+    pub value: String,
     pub hint: &'static str,
-}
-
-/// What a cell shows beside its label.
-///
-/// No kind is editable because no header-level field of any format has a setter: the
-/// sample's category and sub name are stated by the file and only read here.
-pub enum Body {
-    /// One chip per label the list puts on this asset.
-    Chips(Vec<String>),
-    /// A value the file states, which is read-only here.
-    Read(String),
 }
 
 /// Everything the strip draws from besides the asset itself.
@@ -295,7 +289,6 @@ pub(super) struct Facts<'a> {
     pub device: &'a DeviceState,
     pub queue: &'a Queue,
     pub sync: &'a Rows,
-    pub tags: &'a Tags,
     /// Whether this is a view of the instrument's own copy, not an asset held here.
     pub view: bool,
     /// The name and variant a piano library's plan will save, from
@@ -303,6 +296,8 @@ pub(super) struct Facts<'a> {
     pub renaming: (Option<String>, Option<String>),
     /// What the document is, which decides where its name is kept.
     pub shape: Shape,
+    /// The take a WAV holds over its bytes, which its identity row states.
+    pub take: Option<&'a wav::Take>,
     pub extras: Extras,
 }
 
@@ -342,10 +337,12 @@ pub(super) fn ui(
     let key = ui.id().with(("least widths", entity.id));
     let mut learned: Learned = ui.data(|data| data.get_temp(key)).unwrap_or_default();
     let stage = staged(width, &learned.least);
-    let cells = identity(entity, facts.tags);
+    let cells = identity(entity, facts.take);
     let visuals = ui.visuals().clone();
     let mut act = Clicked::default();
 
+    let mut restage = false;
+    let mut held = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()));
     let drawn = egui::Frame::new()
         .fill(visuals.window_fill)
         .inner_margin(egui::Margin {
@@ -357,7 +354,7 @@ pub(super) fn ui(
                 false => 8,
             },
         })
-        .show(ui, |ui| {
+        .show(&mut held, |ui| {
             ui.spacing_mut().item_spacing.x = GAP;
             ui.spacing_mut().interact_size.y = CONTROL;
             let mut shows = 0;
@@ -367,10 +364,14 @@ pub(super) fn ui(
                 |rhs, act| right(rhs, entity, facts, stage, act),
                 |lhs, act| shows = left(lhs, entity, facts, boxes, sets, act),
             );
-            let restage = learned.frame(shows, stage, width, wrapped);
+            restage = learned.frame(shows, stage, width, wrapped);
             ui.data_mut(|data| data.insert_temp(key, learned));
             if restage {
                 ui.ctx().request_discard("header restaged");
+            }
+            // A frame out of passes shows this one, and the next goes on from it.
+            if restage && !ui.ctx().will_discard() {
+                ui.ctx().request_repaint();
             }
             // A take's Detect and its limit: a row of their own at the left, so the
             // top row keeps its name, size and state on one line.
@@ -393,8 +394,19 @@ pub(super) fn ui(
             }
         });
 
+    // ⚠️ A pass about to be drawn again takes the height the header last settled at. A
+    // taller one would move the page under a held pointer, and a control that reads the
+    // pointer's place would write a value nobody dragged to.
+    let mut rect = drawn.response.rect;
+    let settled = ui.id().with(("settled height", entity.id));
+    match (restage, ui.data(|data| data.get_temp::<f32>(settled))) {
+        (true, Some(height)) => rect.set_height(height),
+        (true, None) => {}
+        (false, _) => ui.data_mut(|data| data.insert_temp(settled, rect.height())),
+    }
+    ui.advance_cursor_after_rect(rect);
+
     let hairline = egui::Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color);
-    let rect = drawn.response.rect;
     ui.painter()
         .hline(ui.max_rect().x_range(), rect.bottom() - 0.5, hairline);
     act
@@ -725,7 +737,7 @@ fn loud(
         Tone::Blocked => (warn(&visuals), warn(&visuals), visuals.text_color()),
         Tone::Idle => (visuals.widgets.noninteractive.bg_stroke.color, quiet, quiet),
     };
-    let clicked = pill(
+    let drawn = pill(
         ui,
         Pill {
             glyph: Some((loud.glyph, LOUD, mark)),
@@ -738,9 +750,11 @@ fn loud(
             height: CONTROL,
             live: loud.tone == Tone::Ready,
         },
-    )
-    .on_hover_text(&loud.hint)
-    .clicked();
+    );
+    let clicked = drawn.clicked();
+    if !loud.hint.is_empty() {
+        drawn.on_hover_text(&loud.hint);
+    }
     match (clicked, loud.click) {
         (true, Click::Pick) => act.pick = true,
         (true, Click::Save) => act.save = true,
@@ -853,15 +867,7 @@ fn row(ui: &mut egui::Ui, cells: &[Cell], stage: Stage) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 7.0;
                 ui.label(caps(cell.label).color(caption(ui.visuals())));
-                ui.spacing_mut().item_spacing.x = 4.0;
-                match &cell.body {
-                    Body::Chips(chips) => {
-                        for text in chips {
-                            chip(ui, text);
-                        }
-                    }
-                    Body::Read(value) => read(ui, value),
-                }
+                read(ui, &cell.value);
             })
             .response
             .on_hover_text(cell.hint);
@@ -882,26 +888,6 @@ fn read(ui: &mut egui::Ui, value: &str) {
             .font(egui::FontId::monospace(READ))
             .color(ui.visuals().weak_text_color()),
     );
-}
-
-/// One tag chip, in the accent stroke and ink of the inspector's chips, and shorter
-/// than the strip's controls.
-fn chip(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let ink = accent(ui.visuals());
-    pill(
-        ui,
-        Pill {
-            glyph: Some((Glyph::Tag, TAG, ink)),
-            label: Some(text),
-            ink,
-            mono: false,
-            stroke: ink,
-            dashed: false,
-            pad: 6.0,
-            height: CHIP,
-            live: false,
-        },
-    )
 }
 
 /// What one button on the strip is made of.
@@ -1398,7 +1384,7 @@ fn state(entity: &LocalEntity, facts: &Facts<'_>) -> Option<StateLine> {
 
 /// The one loud action: Save while it is edited, else a send to a slot the user picks
 /// for a document with no link, a load of a slot that holds it, or Sync where the two
-/// differ.
+/// differ. A document whose class is not loaded live, with nothing to sync, has none.
 ///
 /// A project's is its build, which [`project::loud`] gives.
 ///
@@ -1469,6 +1455,7 @@ pub(crate) fn action(entity: &LocalEntity, device: &DeviceState) -> Option<Loud>
                 )
             })
         }
+        (Standing::Same | Standing::Unread, _) if !class.loads_live() => None,
         (Standing::Same | Standing::Unread, _) => Some(idle(format!(
             "{} has not been found on the keyboard yet",
             folder(class)
@@ -1529,25 +1516,10 @@ fn over(
 ///
 /// ⚠️ An empty cell is left out, and a kind with no cells has no row: an indented empty
 /// line under the name reads as a field that failed to draw.
-fn identity(entity: &LocalEntity, tags: &Tags) -> Vec<Cell> {
+fn identity(entity: &LocalEntity, take: Option<&wav::Take>) -> Vec<Cell> {
     let mut cells = Vec::new();
-    if Kind::of(entity) == Kind::Program {
-        let worn: Vec<String> = tags
-            .worn(entity.id)
-            .iter()
-            .filter_map(|tag| tags.name_of(*tag))
-            .map(str::to_string)
-            .collect();
-        if !worn.is_empty() {
-            cells.push(Cell {
-                label: "Tags",
-                body: Body::Chips(worn),
-                hint: "what this computer's list labels it with",
-            });
-        }
-    }
     cells.extend(sample::stated_of(entity));
-    cells.extend(wav::stated(entity));
+    cells.extend(wav::stated(entity, take));
     cells
 }
 
@@ -1839,17 +1811,17 @@ mod tests {
         assert_eq!(tagged("notes.txt", "list"), "list.txt");
     }
 
-    fn facts<'a>(device: &'a DeviceState, queue: &'a Queue, tags: &'a Tags) -> Facts<'a> {
+    fn facts<'a>(device: &'a DeviceState, queue: &'a Queue) -> Facts<'a> {
         Facts {
             faces: &[Face::Basic],
             showing: Face::Basic,
             device,
             queue,
             sync: Box::leak(Box::default()),
-            tags,
             view: false,
             renaming: (None, None),
             shape: Shape::Fields,
+            take: None,
             extras: Extras::default(),
         }
     }
@@ -1858,7 +1830,7 @@ mod tests {
     /// editor's ink.
     #[test]
     fn an_editors_own_state_phrase_stands_in_its_own_ink() {
-        let (queue, tags) = (Queue::default(), Tags::default());
+        let queue = Queue::default();
         let device = crate::device::Device::new(egui::Context::default());
         let (mut workspace, mut log) = workspace();
         let id = workspace.create(Fresh::Program, &mut log).unwrap();
@@ -1866,7 +1838,7 @@ mod tests {
         *edited.last_mut().expect("a byte to move") ^= 0xff;
         workspace.replace_bytes(id, edited, crate::workspace::Cause::User, &mut log);
 
-        let mut facts = facts(&device.state, &queue, &tags);
+        let mut facts = facts(&device.state, &queue);
         let held = state(workspace.get(id).unwrap(), &facts).expect("an unsaved document");
         assert_eq!((held.words.as_str(), held.ink), ("edited", Ink::Warn));
 
@@ -1957,7 +1929,7 @@ mod tests {
     /// The strip says nothing of a saved document's slot: the place badge does.
     #[test]
     fn a_saved_document_states_nothing_of_how_it_stands_with_its_slot() {
-        let (queue, tags) = (Queue::default(), Tags::default());
+        let queue = Queue::default();
         let (mut workspace, mut log) = workspace();
         let class = ObjectClass::SetList;
         let bytes = Fresh::SetList.bytes().unwrap();
@@ -1977,7 +1949,7 @@ mod tests {
             .mark,
             Some(Mark::Attention)
         );
-        assert!(state(entity, &facts(&device.state, &queue, &tags)).is_none());
+        assert!(state(entity, &facts(&device.state, &queue)).is_none());
     }
 
     /// A piano ahead of its slot is sent like anything else, unless its partition has no
@@ -2058,6 +2030,125 @@ mod tests {
         let held = action(workspace.get(id).unwrap(), &device.state).unwrap();
         assert_eq!(held.tone, Tone::Ready, "{}", held.hint);
         assert_eq!(held.click, Click::Sync);
+    }
+
+    /// A Settings file linked to its slot, listed as an Electro 5 lists it: no checksum,
+    /// the body's length.
+    fn linked_settings() -> (Workspace, crate::device::Device, u64) {
+        let (mut workspace, mut log) = workspace();
+        let class = ObjectClass::Settings;
+        let id = workspace.ingest(
+            "Settings.ne5s".into(),
+            Origin::Fresh,
+            Fresh::Settings.bytes().unwrap(),
+            &mut log,
+        );
+        let print = workspace.get(id).unwrap().saved_print().unwrap();
+        let mut device = crate::device::Device::new(egui::Context::default());
+        device.pretend_lengths(class, 1, &[Some(("Settings", print.len))]);
+        let at = Location { bank: 0, slot: 0 };
+        link_at(&mut workspace, &device.state, id, class, (at, ""), print);
+        (workspace, device, id)
+    }
+
+    #[test]
+    fn settings_in_sync_is_not_offered_load_on_instrument() {
+        let (workspace, device, id) = linked_settings();
+        let entity = workspace.get(id).unwrap();
+        let linked = crate::device::standing_of(&device.state, entity).unwrap();
+        assert_eq!(linked.standing, Standing::Same);
+        assert!(action(entity, &device.state).is_none(), "no loud action");
+        assert_eq!(loads(entity, &device.state), None, "no quiet pill");
+    }
+
+    #[test]
+    fn settings_not_read_yet_is_offered_nothing_and_not_told_the_keyboard_lacks_it() {
+        let (mut workspace, device, read) = linked_settings();
+        let print = workspace.get(read).unwrap().saved_print().unwrap();
+        let listed = crate::workspace::Saved {
+            id: 9,
+            name: "Listed.ne5s".into(),
+            path: Some(crate::store::LibPath::root().join("Listed.ne5s")),
+            origin: Origin::Fresh,
+            content: crate::workspace::Content::unread(u64::from(print.len)),
+            unsaved: None,
+        };
+        workspace.restore(vec![listed], None, &mut Log::default());
+        let at = Location { bank: 0, slot: 0 };
+        link_at(
+            &mut workspace,
+            &device.state,
+            9,
+            ObjectClass::Settings,
+            (at, ""),
+            print,
+        );
+
+        let entity = workspace.get(9).unwrap();
+        let linked = crate::device::standing_of(&device.state, entity).unwrap();
+        assert_eq!(linked.standing, Standing::Unread);
+        assert_eq!(action(entity, &device.state).map(|loud| loud.hint), None);
+        assert_eq!(loads(entity, &device.state), None);
+    }
+
+    /// The loud action of `id`, labeled `label`, hovered, and what the next frame painted:
+    /// its words, and whether a tooltip was open.
+    fn hovered_loud(
+        workspace: &Workspace,
+        device: &DeviceState,
+        id: u64,
+        label: &str,
+    ) -> (Vec<String>, bool) {
+        let ctx = testing::context();
+        ctx.style_mut(|style| style.interaction.tooltip_delay = 0.0);
+        let queue = Queue::default();
+        let facts = facts(device, &queue);
+        let entity = workspace.get(id).unwrap();
+        let frame = |events: Vec<egui::Event>, time: f64| {
+            let input = egui::RawInput {
+                time: Some(time),
+                ..testing::screen(egui::vec2(600.0, 200.0), events)
+            };
+            testing::run(&ctx, input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    loud(ui, entity, &facts, Stage::Full, &mut Clicked::default());
+                });
+            })
+        };
+        let at = testing::where_(&testing::painted(&frame(Vec::new(), 0.0)), label).center();
+        frame(vec![egui::Event::PointerMoved(at)], 1.0);
+        let output = frame(Vec::new(), 2.0);
+        (testing::words(&output), testing::tooltip_open(&ctx))
+    }
+
+    #[test]
+    fn hovering_save_or_sync_shows_no_tooltip() {
+        let (mut workspace, mut log) = workspace();
+        let class = ObjectClass::SetList;
+        let bytes = Fresh::SetList.bytes().unwrap();
+        let id = workspace.ingest("Blue Room.ne5t".into(), Origin::Fresh, bytes, &mut log);
+        let mut device = crate::device::Device::new(egui::Context::default());
+        let print = workspace.get(id).unwrap().saved_print().unwrap();
+        let earlier = older(&workspace, id);
+        let at = Location { bank: 6, slot: 3 };
+        let holds = |crc| [None, None, None, Some(("Blue Room", crc))];
+        device.pretend_bodies(class, 7, &holds(print.crc));
+        link_at(&mut workspace, &device.state, id, class, (at, ""), earlier);
+
+        let (said, tooltip) = hovered_loud(&workspace, &device.state, id, LOAD_ON_INSTRUMENT);
+        let hint = "plays Set lists 7:4 on the keyboard";
+        assert!(said.iter().any(|word| word == hint), "{said:?}");
+        assert!(tooltip, "an action with a hint shows it");
+
+        device.pretend_bodies(class, 7, &holds(earlier.crc));
+        let (said, tooltip) = hovered_loud(&workspace, &device.state, id, SYNC);
+        assert!(!tooltip, "Sync… has no hint, so no tooltip opens: {said:?}");
+
+        let mut edited = workspace.get(id).unwrap().bytes.to_vec();
+        *edited.last_mut().expect("a byte to move") ^= 0xff;
+        workspace.replace_bytes(id, edited, crate::workspace::Cause::User, &mut log);
+        let (said, tooltip) = hovered_loud(&workspace, &device.state, id, "Save");
+        assert!(!tooltip, "Save has no hint, so no tooltip opens: {said:?}");
     }
 
     #[test]

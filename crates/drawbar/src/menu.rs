@@ -473,6 +473,9 @@ pub const RECENT: &str = "Open recent";
 /// are enabled and a long label keeps a gap before its key text.
 const MENU: f32 = 260.0;
 
+/// The minimum width of a context menu, so one of a few short words is not a sliver.
+const CONTEXT: f32 = 180.0;
+
 /// The height of a menu item, and of a section's title in the one-button menu.
 const ITEM: f32 = 28.0;
 const SECTION: f32 = 24.0;
@@ -500,15 +503,33 @@ fn typing(ctx: &egui::Context) -> bool {
     focused.is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some())
 }
 
+/// The commands that act on nothing the too-small notice or a modal covers, so both leave
+/// them working.
+pub(crate) fn zooms_or_quits(command: Command) -> bool {
+    matches!(command, Command::Zoom(_) | Command::Quit)
+}
+
 impl DrawbarApp {
     /// What a key or the Mac's menu bar may do with `command` now: its [`Self::offer`],
-    /// disabled behind a modal unless it quits or zooms, which act on no part of the
-    /// window the modal covers.
+    /// disabled behind a modal unless [`zooms_or_quits`] admits it.
     pub(crate) fn offer_now(&self, ctx: &egui::Context, command: Command) -> Option<Offer> {
         let mut offer = self.offer(command)?;
-        let over = matches!(command, Command::Quit | Command::Zoom(_));
-        offer.enabled &= over || !covered(ctx);
+        offer.enabled &= zooms_or_quits(command) || !covered(ctx);
         offer.enabled &= !(undoes(command) && typing(ctx));
+        Some(offer)
+    }
+
+    /// What the Mac's menu bar offers for `command` now: its [`Self::offer_now`],
+    /// disabled where `admit` would drop its pick.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn offer_admitted(
+        &self,
+        ctx: &egui::Context,
+        command: Command,
+        admit: fn(Command) -> bool,
+    ) -> Option<Offer> {
+        let mut offer = self.offer_now(ctx, command)?;
+        offer.enabled &= admit(command);
         Some(offer)
     }
 
@@ -789,7 +810,7 @@ impl DrawbarApp {
             Command::Revert => acts.extend(active.map(Act::Revert)),
             Command::Export => acts.extend(self.exports()),
             Command::CloseTab => acts.push(Act::CloseTab),
-            Command::Quit => acts.push(Act::Quit),
+            Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Command::Keyboard => acts.push(Act::ShowTab(Spot::Keyboard)),
             Command::Document => acts.extend(
                 self.tabs
@@ -1084,6 +1105,14 @@ pub fn button<'a, R>(
     egui::InnerResponse::new(inner.map(|inner| inner.inner), response)
 }
 
+/// `response`'s context menu, at least [`CONTEXT`] wide.
+pub(crate) fn context(response: &egui::Response, contents: impl FnOnce(&mut egui::Ui)) {
+    response.context_menu(|ui| {
+        ui.set_min_width(CONTEXT);
+        contents(ui);
+    });
+}
+
 /// The mark at the right of an item that opens a submenu.
 pub(crate) const SUBMENU: &str = "▸";
 
@@ -1320,6 +1349,51 @@ mod tests {
         assert_eq!(exports(&mut app), (Some(true), vec![Act::Export(checked)]));
     }
 
+    fn shown(offer: Option<Offer>) -> Option<(String, bool, Option<bool>)> {
+        offer.map(|offer| (offer.label, offer.enabled, offer.checked))
+    }
+
+    #[test]
+    fn the_too_small_filter_keeps_zoom_and_quit_offered_and_disables_the_rest() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = DrawbarApp::with_library(&cc, None);
+        app.zoom = crate::zoom::Zoom::read("150");
+        app.room = crate::zoom::Room {
+            native: 2.0,
+            screen: egui::vec2(800.0, 500.0),
+        };
+        let gated = |command| shown(app.offer_admitted(&ctx, command, zooms_or_quits));
+        let now = |command| shown(app.offer_now(&ctx, command));
+        let enabled = |offer: Option<(String, bool, Option<bool>)>| offer.map(|(_, on, _)| on);
+
+        let offered = [Command::Zoom(Step::Out), Command::Zoom(Step::Reset)];
+        for command in offered.into_iter().chain([Command::Quit]) {
+            assert_eq!(enabled(now(command)), Some(true), "{command:?} with room");
+        }
+        let rest: Vec<Command> = menus(Platform::Mac)
+            .iter()
+            .filter_map(|menu| {
+                let mut all = Vec::new();
+                commands(&menu.entries, &mut all);
+                all.into_iter().find(|command| {
+                    !zooms_or_quits(*command) && enabled(now(*command)) == Some(true)
+                })
+            })
+            .collect();
+        assert!(rest.contains(&Command::Guide), "{rest:?}");
+        for command in rest {
+            assert_eq!(enabled(gated(command)), Some(false), "{command:?}");
+        }
+        for command in [Step::In, Step::Out, Step::Reset]
+            .map(Command::Zoom)
+            .into_iter()
+            .chain([Command::Quit])
+        {
+            assert_eq!(gated(command), now(command), "{command:?}");
+        }
+    }
+
     #[test]
     fn quit_is_in_the_file_menu_only_where_the_window_is_the_apps_to_close() {
         assert!(every(Platform::Windows).contains(&Command::Quit));
@@ -1475,5 +1549,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_context_menu_of_one_short_word_keeps_its_minimum_width() {
+        let ctx = context();
+        let size = egui::vec2(800.0, 600.0);
+        let frame = |events: Vec<egui::Event>| {
+            testing::run(&ctx, testing::screen(size, events), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    super::context(&ui.button("Row"), |ui| {
+                        let _ = ui.button("Go");
+                    });
+                });
+            })
+        };
+        let row = testing::where_(&testing::painted(&frame(Vec::new())), "Row").center();
+        let secondary = |pressed| egui::Event::PointerButton {
+            pos: row,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![
+            egui::Event::PointerMoved(row),
+            secondary(true),
+            secondary(false),
+        ]);
+        let output = frame(Vec::new());
+        let go = testing::where_(&testing::painted(&output), "Go");
+        let widest = testing::rects(&output)
+            .into_iter()
+            .map(|drawn| drawn.rect)
+            .filter(|rect| rect.contains_rect(go) && rect.width() < size.x)
+            .map(|rect| rect.width())
+            .fold(0.0, f32::max);
+        assert!(widest >= CONTEXT, "the menu is {widest} wide");
     }
 }

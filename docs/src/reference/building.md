@@ -48,6 +48,11 @@ image verifies and launches. With `DRAWBAR_SIGN_IDENTITY` naming a Developer ID
 identity it signs the app and the image with it, and with `DRAWBAR_NOTARY_PROFILE`
 naming a `notarytool` profile it has Apple notarize the image and checks that
 Gatekeeper accepts it. `nix fmt` formats everything.
+
+A crate's own builds see that crate and the workspace members it depends on, so
+a change to any other member does not rebuild them. Besides Rust, manifests,
+`tests/fixtures` and `tests/scripts`, a crate's files reach Nix only when its
+`package.metadata.nix.files` names them.
 [Testing](testing.md) describes the suites, and [Contributing](contributing.md)
 the house rules.
 

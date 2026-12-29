@@ -56,7 +56,9 @@ pub(super) enum Owing {
 fn parts(intent: &Intent) -> Vec<Owing> {
     match intent {
         Intent::Save { id, path, .. } => vec![Owing::Saved(*id, path.clone())],
-        Intent::Rewrite { id, path, .. } => vec![Owing::Rewritten(*id, path.clone())],
+        Intent::Rewrite { id, path, .. } | Intent::Retake { id, path, .. } => {
+            vec![Owing::Rewritten(*id, path.clone())]
+        }
         Intent::Import { id, path, .. } => vec![Owing::Imported(*id, path.clone())],
         Intent::Move { moves } => moves
             .iter()

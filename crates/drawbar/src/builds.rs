@@ -20,7 +20,7 @@ use crate::log::Log;
 use crate::store::{names, LibPath};
 use crate::tabs::Tabs;
 use crate::work::{self, Answer, Job};
-use crate::workspace::{Bytes, LocalEntity, Origin, VerifyState, Workspace};
+use crate::workspace::{Bytes, Origin, VerifyState, Workspace};
 
 /// The generation a build writes.
 pub const LAYOUT: Layout = Layout::V2;
@@ -314,7 +314,7 @@ impl Builds {
         for (stored, (path, at)) in wavs {
             // Needed every frame, read or not, so making room for one never evicts another.
             workspace.hurry(*at);
-            match held(path, workspace.get(*at)) {
+            match held(path, workspace, *at) {
                 Held::Read(bytes) => _ = read.insert(stored.clone(), bytes),
                 Held::Unread => waiting = true,
                 Held::Not(why) => {
@@ -352,9 +352,9 @@ enum Held {
     Not(String),
 }
 
-/// What a build can have of the WAV asset `entity` at `path`.
-fn held(path: &LibPath, entity: Option<&LocalEntity>) -> Held {
-    let Some(entity) = entity else {
+/// What a build can have of the WAV asset `id` at `path`.
+fn held(path: &LibPath, workspace: &Workspace, id: u64) -> Held {
+    let Some(entity) = workspace.get(id) else {
         return Held::Not(format!("{path}: it is gone"));
     };
     if let VerifyState::NotRead(why) = entity.verify() {
@@ -371,7 +371,11 @@ fn held(path: &LibPath, entity: Option<&LocalEntity>) -> Held {
         return Held::Unread;
     }
     // A WAV is read whole: the store leaves only indexed instruments resting in their file.
-    Held::Read(entity.bytes.clone())
+    match workspace.body(id) {
+        Ok(Cow::Borrowed(_)) => Held::Read(entity.bytes.clone()),
+        Ok(Cow::Owned(laid)) => Held::Read(laid.into()),
+        Err(why) => Held::Not(format!("{path}: {why}")),
+    }
 }
 
 /// The instrument `project` describes, from WAVs `source` holds.

@@ -17,7 +17,7 @@ use eframe::egui;
 
 use super::capability::{self, Fact, Offset, Stands, State as Cap};
 use super::controls::{self, Sets};
-use super::header::{Body, Cell};
+use super::header::Cell;
 use super::keys;
 use super::table::{self, GRID, INDENT, NAME_TEXT, PAD};
 use crate::app;
@@ -1900,12 +1900,12 @@ fn identity(categories: Option<Vec<String>>, sub: Option<String>) -> Option<Cell
     match (categories, sub) {
         (Some(categories), _) if !categories.is_empty() => Some(Cell {
             label: "Category",
-            body: Body::Read(categories.join(", ")),
+            value: categories.join(", "),
             hint: "the cat section, as the file holds it",
         }),
         (_, Some(sub)) if !sub.trim().is_empty() => Some(Cell {
             label: "Sub name",
-            body: Body::Read(sub),
+            value: sub,
             hint: "the vendor's second name",
         }),
         _ => None,
@@ -2457,18 +2457,12 @@ mod tests {
         let wide = Entity::Sample(Sample::V3(v3_sample(300)));
         let cell = stated(&wide).expect("a sub name");
         assert_eq!(cell.label, "Sub name");
-        match cell.body {
-            Body::Read(value) => assert_eq!(value, "KG  mono"),
-            Body::Chips(_) => panic!("a sub name is not a chip"),
-        }
+        assert_eq!(cell.value, "KG  mono");
 
         let narrow = drawbar_format::from_stream(&mut Cursor::new(&v2_bytes())).unwrap();
         let cell = stated(&narrow).expect("the encoder writes a cat section");
         assert_eq!(cell.label, "Category");
-        match cell.body {
-            Body::Read(value) => assert!(!value.is_empty(), "the cat section is read"),
-            Body::Chips(_) => panic!("a category is not a chip"),
-        }
+        assert!(!cell.value.is_empty(), "the cat section is read");
     }
 
     /// A body with no keyboard map prints no keyboard map offsets.

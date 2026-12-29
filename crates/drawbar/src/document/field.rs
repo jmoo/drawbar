@@ -660,9 +660,7 @@ fn drew(
     piano: &mut PianoLookup,
     sets: &mut Sets,
 ) {
-    let quiet = app::caption(ui.visuals());
-    let reading = strings::counted(section.count, "field", "fields");
-    controls::heading(ui, &section.title, "", Some((&reading, quiet)));
+    controls::heading(ui, &section.title, "", None);
     if section.fields.iter().any(|field| field.path == PIANO_MODEL) {
         piano.ui(ui);
     }
@@ -1010,9 +1008,12 @@ fn named_caption(ui: &mut egui::Ui, path: &str, edited: bool, note: &str) {
                     .font(egui::FontId::proportional(LABEL))
                     .color(quiet),
             ));
-            if edited {
-                app::dot(ui, app::warn(ui.visuals()), DOT);
-            }
+            // The dot keeps its place while it is not lit, so an edit moves no cell.
+            let ink = match edited {
+                true => app::warn(ui.visuals()),
+                false => egui::Color32::TRANSPARENT,
+            };
+            app::dot(ui, ink, DOT);
         })
         .response;
     let hint = match note {
@@ -1417,29 +1418,13 @@ fn bar(ui: &mut egui::Ui, field: &Field, rank: Option<u8>) -> Option<String> {
 }
 
 /// A whole register in one field.
-///
-/// ⚠️ Read from the wrong end, a register comes out mirrored and still looks like a
-/// plausible registration, so the packing order comes from the field instead of being
-/// assumed.
 fn packed(ui: &mut egui::Ui, field: &Field, order: PackedOrder) -> Option<String> {
     let bits = crate::fields::number(&field.value)?;
-    let stored = drawbar_widget::bars(bits);
-    let shown = match order {
-        PackedOrder::HighFirst => stored,
-        PackedOrder::LowFirst => mirrored(stored),
-    };
-    let moved = bars(ui, shown)?;
-    let back = match order {
-        PackedOrder::HighFirst => moved,
-        PackedOrder::LowFirst => mirrored(moved),
-    };
-    Some(drawbar_widget::spell(drawbar_widget::written(bits, back)?))
-}
-
-fn mirrored(positions: [u8; drawbar_widget::BARS]) -> [u8; drawbar_widget::BARS] {
-    let mut out = positions;
-    out.reverse();
-    out
+    let mut moved = bars(ui, drawbar_widget::register(bits, order))?;
+    if order == PackedOrder::LowFirst {
+        moved.reverse();
+    }
+    Some(drawbar_widget::spell(drawbar_widget::written(bits, moved)?))
 }
 
 /// The drawbars themselves, plus the digits under them. No hex: the digits are the
@@ -2359,10 +2344,15 @@ mod tests {
 
     #[test]
     fn a_packed_register_is_read_from_the_end_its_field_names() {
-        let stored = drawbar_widget::bars(0x8_8880_0000);
-        assert_eq!(stored, [8, 8, 8, 8, 0, 0, 0, 0, 0]);
-        assert_eq!(mirrored(stored), [0, 0, 0, 0, 0, 8, 8, 8, 8]);
-        assert_eq!(mirrored(mirrored(stored)), stored);
+        let bits = 0x8_8880_0000;
+        assert_eq!(
+            drawbar_widget::register(bits, PackedOrder::HighFirst),
+            [8, 8, 8, 8, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            drawbar_widget::register(bits, PackedOrder::LowFirst),
+            [0, 0, 0, 0, 0, 8, 8, 8, 8]
+        );
 
         let (_, electro5) = electro5();
         let register = electro5
@@ -2459,6 +2449,37 @@ mod tests {
             dots("organ_a_volume", None),
             1,
             "with no lens, the parameter's"
+        );
+    }
+
+    #[test]
+    fn a_caption_holds_its_edited_dot_and_is_as_wide_without_it() {
+        let drawn = |edited: bool| -> (egui::Rect, Vec<egui::Rect>) {
+            let ctx = testing::context();
+            let mut caption = egui::Rect::NOTHING;
+            let output = testing::run(&ctx, headless(Vec::new()), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let drawn = ui.scope(|ui| named_caption(ui, "organ_a_volume", edited, ""));
+                    caption = drawn.response.rect;
+                });
+            });
+            let ink = crate::app::warn(&ctx.style().visuals);
+            let lit = testing::shapes(&output)
+                .into_iter()
+                .filter_map(|(shape, _)| match shape {
+                    egui::Shape::Circle(dot) if dot.fill == ink => Some(dot.visual_bounding_rect()),
+                    _ => None,
+                })
+                .collect();
+            (caption, lit)
+        };
+        let (edited, lit) = drawn(true);
+        let (unchanged, unlit) = drawn(false);
+        assert_eq!(edited.width(), unchanged.width());
+        assert_eq!(unlit, []);
+        assert!(
+            matches!(lit.as_slice(), [dot] if edited.contains_rect(*dot)),
+            "{lit:?} in {edited:?}"
         );
     }
 

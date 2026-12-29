@@ -9,6 +9,7 @@
   lib,
   linkFarmFromDrvs,
   lld,
+  sources,
   wasm-bindgen-cli,
   workspace,
   writeText,
@@ -72,6 +73,7 @@ let
         doInstallCargoArtifacts = false;
         installPhaseCommand = ''touch "$out"'';
         nativeBuildInputs = args.nativeBuildInputs ++ [ wasm-bindgen-cli ];
+        src = sources.crates.${name};
       }
     );
 in

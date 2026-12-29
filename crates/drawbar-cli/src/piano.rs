@@ -79,7 +79,8 @@ pub struct EditArgs {
     pub tune: Vec<String>,
 
     /// `KEY=ROOT`, repeatable: play KEY with ROOT's strokes. `KEY=-` uncovers the
-    /// key. Both sides take a note name or a number.
+    /// key. Both sides take a note name or a number. A KEY more than a semitone above
+    /// ROOT is refused.
     #[arg(long = "map", value_name = "KEY=ROOT")]
     pub map: Vec<String>,
 
@@ -812,6 +813,14 @@ impl StrokeFile<'_> {
         }
     }
 
+    /// Semitones the stroke is pitched by from its recording.
+    fn shift(&self) -> i32 {
+        match self {
+            StrokeFile::File { .. } => 0,
+            StrokeFile::Region(stroke) => stroke.shift,
+        }
+    }
+
     /// The stroke as an error names it.
     fn whose(&self) -> String {
         match self {
@@ -999,9 +1008,15 @@ fn recordings(
     let mut counts = Counts::default();
     for (((file, layer), gain), under_attack) in files.iter().zip(values).zip(gains).zip(balances) {
         let pcm = file.pcm(gain)?;
-        let (recording, clipped) =
-            build::recording(&pcm, file.root(), file.bank(), layer, under_attack)
-                .map_err(|e| format!("{}: {e}", file.whose()))?;
+        let (recording, clipped) = build::recording(
+            &pcm,
+            file.root(),
+            file.bank(),
+            layer,
+            under_attack,
+            file.shift(),
+        )
+        .map_err(|e| format!("{}: {e}", file.whose()))?;
         let sustain = recording.sustain;
         counts.looped += usize::from(sustain.is_some());
         counts.clipped += clipped;
@@ -1085,10 +1100,15 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
         }
     };
     let balanced = balances.iter().flatten().count();
-    let raised = gains.iter().filter(|&&gain| gain != 1.0).count();
-    let (least, most) = gains
-        .iter()
-        .fold((1.0f32, 1.0f32), |(l, m), &gain| (l.min(gain), m.max(gain)));
+    let shares = |at: usize| files[at].bank() == Bank::Release && balances[at].is_none();
+    let (shared, own): (Vec<usize>, Vec<usize>) = (0..files.len())
+        .filter(|&at| gains[at] != 1.0)
+        .partition(|&at| shares(at));
+    let (least, most) = own.iter().fold((1.0f32, 1.0f32), |(l, m), &at| {
+        (l.min(gains[at]), m.max(gains[at]))
+    });
+    let shared_gain = shared.first().map(|&at| gains[at]);
+    let raised = own.len();
     let (recordings, counts) = recordings(ui, &files, values, gains, balances)?;
 
     let options = encode::Options::new(&args.name).variant(&args.variant);
@@ -1119,6 +1139,14 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
         ui.note(format!(
             "{balanced} release(s) play at their recorded level under their own attack, \
              lifted by at most 12 dB toward 14 dB under it"
+        ));
+    }
+    if let Some(gain) = shared_gain {
+        ui.note(format!(
+            "{} release(s) with no attack in the same WAV share one gain of {:+.1} dB \
+             and one trim, which keep their recorded balance",
+            shared.len(),
+            20.0 * gain.log10()
         ));
     }
     if raised > 0 {
@@ -1532,6 +1560,43 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn a_map_routing_a_key_more_than_a_semitone_above_its_root_is_refused() {
+        let dir = crate::edit::tests::scratch("piano-map-above");
+        let audio = wav::Audio {
+            rate: codec::RATE,
+            channels: 2,
+            samples: tone(261.6, 9_000),
+        };
+        let marks = wav::Marks {
+            regions: vec![region(0, 9_000, "060-b0-l00")],
+            loops: Vec::new(),
+        };
+        let take = dir.join("take.wav");
+        write_take(&take, &audio, &marks);
+        let built = dir.join("take.npno");
+        build_as(&take, &built, "5").unwrap();
+        let out = dir.join("mapped.npno");
+        let mapped = |map: &str| {
+            let argv = ["edit", built.to_str().unwrap(), "--map", map, "-o"];
+            let Ok(crate::PianoAction::Edit(args)) =
+                piano(&[&argv[..], &[out.to_str().unwrap()]].concat())
+            else {
+                panic!("edit did not parse");
+            };
+            edit(&Ui::piped(), args)
+        };
+
+        assert_eq!(
+            mapped("62=60").unwrap_err(),
+            "--map 62=60: value key 62 is outside the keys at most 1 semitone above root 60"
+        );
+        assert!(!out.exists(), "a refused map writes nothing");
+        mapped("61=60").unwrap();
+        mapped("40=60").unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The CLI builds a take as [`build::prepared`] prepares it, the steps drawbar
     /// shares: the same library, byte for byte, from rules at format 6, leveled and
     /// pitched out to every key.
@@ -1827,7 +1892,7 @@ mod tests {
 
     /// A soft layer and a release, 32 dB under their root's loudest layer, are raised
     /// to its peak before rounding. The soft layer still plays as loud against it as
-    /// unraised, and the release, which the WAVs' build plays 18 dB under the loudest
+    /// unraised, and the release, which the WAVs' build plays 10.5 dB under the loudest
     /// attack, plays at its recorded balance lifted by 12 dB: 20 dB under its attack.
     #[test]
     fn a_takes_soft_regions_are_raised_without_changing_how_loud_they_play() {

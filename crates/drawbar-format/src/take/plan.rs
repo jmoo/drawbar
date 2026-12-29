@@ -201,6 +201,7 @@ pub fn plan(mono: &[f64], rate: u32, options: &PlanOptions) -> Plan {
         x: &x,
         env: &env,
         quiet: &quiet,
+        one_note: options.one_note,
     };
     let mut missing = Vec::new();
     let mut seen = Vec::new();

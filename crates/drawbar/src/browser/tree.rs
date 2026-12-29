@@ -15,7 +15,7 @@ use super::act::{spare_slot, Act, Bulk, LOAD_ON_INSTRUMENT, SYNC};
 use super::drag::{kinds_present, qualifier, Item, Kept, Kind, Onto};
 use super::row::{row, Cells, Drawn, STEP};
 use super::{Ask, Browser, Click, Verb};
-use crate::device::{occupancy, read_only, Device, DeviceState};
+use crate::device::{read_only, Device, DeviceState};
 use crate::filter::{Filter, Narrow, Place, State};
 use crate::folders::{Folder, Folders, SHOW_HIDDEN_FILES};
 use crate::icon::Glyph;
@@ -1036,7 +1036,7 @@ impl Browser {
             }
         }
         let listed = Browser::standing_for(workspace, |_| true);
-        response.context_menu(|ui| {
+        menu::context(&response, |ui| {
             self.set_menu(ui, &listed, workspace, device, acts, |browser, ui, acts| {
                 offer(ui, IMPORT, None, Act::OpenFiles, acts);
                 menu::button(ui, "New", |ui| new_menu(ui, acts));
@@ -1073,15 +1073,13 @@ impl Browser {
         );
         let why = crate::store::names::refused_here(path.leaf())
             .unwrap_or("drawbar does not open this kind of file");
-        drawn
-            .response
-            .on_hover_text(format!("Hidden: {why}."))
-            .context_menu(|ui| {
-                if ui.button("Delete…").clicked() {
-                    self.ask_delete(path.leaf(), Act::DeleteHidden(path.clone()));
-                    ui.close();
-                }
-            });
+        let response = drawn.response.on_hover_text(format!("Hidden: {why}."));
+        menu::context(&response, |ui| {
+            if ui.button("Delete…").clicked() {
+                self.ask_delete(path.leaf(), Act::DeleteHidden(path.clone()));
+                ui.close();
+            }
+        });
     }
 
     /// The assets directly in `folder`, or in the root for `None`, as rows.
@@ -1145,7 +1143,7 @@ impl Browser {
                 }
             }
         }
-        drawn.response.context_menu(|ui| {
+        menu::context(&drawn.response, |ui| {
             self.aim(item);
             let inside = self.members_of(Some(id), workspace);
             self.set_menu(ui, &inside, workspace, device, acts, |browser, ui, acts| {
@@ -1186,15 +1184,13 @@ impl Browser {
                 ..Cells::default()
             },
         );
-        drawn
-            .response
-            .on_hover_text(
-                "Its file is gone from the library folder. Its tags and the slot it came \
-                 from are kept until you delete it.",
-            )
-            .context_menu(|ui| {
-                offer(ui, "Delete", None, Act::Forget(id), acts);
-            });
+        let response = drawn.response.on_hover_text(
+            "Its file is gone from the library folder. Its tags and the slot it came \
+             from are kept until you delete it.",
+        );
+        menu::context(&response, |ui| {
+            offer(ui, "Delete", None, Act::Forget(id), acts);
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1230,8 +1226,10 @@ impl Browser {
 
         let owed = queue.entry(entity.id).map(destination);
         let wears = self.tags.worn(entity.id).len();
-        let word =
-            crate::strings::kind_word(kind, qualifier(entity, &naming.kept, naming.instrument));
+        let word = crate::strings::kind_word(
+            kind,
+            qualifier(workspace, entity, &naming.kept, naming.instrument),
+        );
         let trouble = match self.folders.missing.contains(&entity.id) {
             true => Some("missing"),
             false => entity.verify().note(),
@@ -1273,7 +1271,9 @@ impl Browser {
             self.clicked(ui, Click { item, list: &list });
         }
 
-        response.context_menu(|ui| self.menu(ui, item, workspace, device, queue, acts));
+        menu::context(&response, |ui| {
+            self.menu(ui, item, workspace, device, queue, acts)
+        });
     }
 
     /// The menu of a row that stands for a set of assets: the bulk actions on the set,
@@ -1429,11 +1429,6 @@ impl Browser {
         let Some(product) = device.state.product().map(str::to_string) else {
             return;
         };
-        let held = occupancy(
-            ObjectClass::Program,
-            &device.state.inventory,
-            device.state.allocation_unit(ObjectClass::Program),
-        );
         let drawn = row(
             ui,
             filter.on(Narrow::Place(Place::Keyboard)),
@@ -1443,7 +1438,6 @@ impl Browser {
                 glyph: Some(Glyph::Keyboard),
                 name: &product,
                 dot: Some((crate::app::good(ui.visuals()), "attached")),
-                count: held,
                 ..Cells::default()
             },
         );
@@ -1472,7 +1466,7 @@ impl Browser {
         let off_it = Browser::standing_for(workspace, |entity| {
             crate::device::slot_of(&device.state, entity).is_some()
         });
-        drawn.response.context_menu(|ui| {
+        menu::context(&drawn.response, |ui| {
             self.set_menu(ui, &off_it, workspace, device, acts, |_, ui, acts| {
                 if ui
                     .add_enabled(!reading, egui::Button::new("Read everything again"))
@@ -1498,18 +1492,13 @@ impl Browser {
         acts: &mut Vec<Act>,
     ) {
         let open = self.open.contains(&Branch::Class(class));
-        let progress = device.state.scan.progress(class);
-        let count = match progress {
-            Some(p) if p.running => Some(match p.total {
-                Some(total) => format!("{} of {total}", p.done + 1),
+        let reading = device.state.scan.progress(class);
+        let count = reading
+            .filter(|read| read.running)
+            .map(|read| match read.total {
+                Some(total) => format!("{} of {total}", read.done + 1),
                 None => "reading…".to_string(),
-            }),
-            _ => occupancy(
-                class,
-                &device.state.inventory,
-                device.state.allocation_unit(class),
-            ),
-        };
+            });
         let drawn = row(
             ui,
             false,
@@ -1534,7 +1523,7 @@ impl Browser {
         let off_it = Browser::standing_for(workspace, |entity| {
             crate::device::slot_of(&device.state, entity).is_some_and(|(held, _)| held == class)
         });
-        drawn.response.context_menu(|ui| {
+        menu::context(&drawn.response, |ui| {
             self.set_menu(ui, &off_it, workspace, device, acts, |browser, ui, acts| {
                 offer(
                     ui,
@@ -1682,7 +1671,9 @@ impl Browser {
         if held.is_none() {
             return;
         }
-        response.context_menu(|ui| self.menu(ui, item, workspace, device, queue, acts));
+        menu::context(&response, |ui| {
+            self.menu(ui, item, workspace, device, queue, acts)
+        });
     }
 
     /// The menu of a slot. An empty slot has no menu.
@@ -1724,13 +1715,15 @@ impl Browser {
             Act::Copy { class, at },
             acts,
         );
-        offer(
-            ui,
-            LOAD_ON_INSTRUMENT,
-            None,
-            Act::LoadOnInstrument { class, at },
-            acts,
-        );
+        if crate::device::loadable(&device.state, class, at) {
+            offer(
+                ui,
+                LOAD_ON_INSTRUMENT,
+                None,
+                Act::LoadOnInstrument { class, at },
+                acts,
+            );
+        }
         ui.separator();
         let edits = class.renames_and_copies();
         let fixed = "the instrument keeps the name a sound was sent with, and copies only \
@@ -1796,7 +1789,7 @@ impl Browser {
             narrow(acts, asked);
         }
         let of_it = Browser::standing_for(workspace, |entity| Kind::of(entity) == kind);
-        drawn.response.context_menu(|ui| {
+        menu::context(&drawn.response, |ui| {
             self.set_menu(ui, &of_it, workspace, device, acts, |_, _, _| {});
         });
     }
@@ -1837,7 +1830,7 @@ impl Browser {
         }
         let wearing =
             Browser::standing_for(workspace, |entity| self.tags.worn(entity.id).contains(&id));
-        drawn.response.context_menu(|ui| {
+        menu::context(&drawn.response, |ui| {
             self.aim(item);
             self.set_menu(
                 ui,
@@ -2190,6 +2183,33 @@ mod tests {
     }
 
     #[test]
+    fn a_slots_menu_offers_load_on_instrument_for_a_program_and_not_for_settings() {
+        let Bench {
+            ctx,
+            mut browser,
+            mut device,
+            queue,
+            ..
+        } = Bench::new();
+        device.pretend_partitions(&crate::device::ELECTRO5);
+        device.pretend_scanned(ObjectClass::Program, 1, &["Grand"]);
+        device.pretend_scanned(ObjectClass::Settings, 1, &["Settings"]);
+        let mut offered = |class: ObjectClass| {
+            let at = Location { bank: 0, slot: 0 };
+            let mut acts = Vec::new();
+            let input = testing::screen(egui::vec2(800.0, 600.0), Vec::new());
+            let output = testing::run(&ctx, input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    browser.slot_menu(ui, class, at, &device, &queue, &mut acts);
+                });
+            });
+            words(&output).contains(&LOAD_ON_INSTRUMENT.to_string())
+        };
+        assert!(offered(ObjectClass::Program), "a program in a found slot");
+        assert!(!offered(ObjectClass::Settings), "the settings block");
+    }
+
+    #[test]
     fn hidden_files_are_listed_ignoring_case() {
         let mut folders = crate::folders::Folders::default();
         folders.all_files = true;
@@ -2291,6 +2311,55 @@ mod tests {
             });
         }
         assert_eq!(browser.folders.censuses.get(), 1);
+    }
+
+    #[test]
+    fn an_instrument_folder_says_how_far_its_read_is_and_never_how_full_it_is() {
+        let Bench {
+            ctx,
+            mut browser,
+            workspace,
+            mut device,
+            queue,
+            ..
+        } = Bench::new();
+        let class = ObjectClass::Program;
+        device.pretend_attached();
+        device.pretend_partitions(&crate::device::ELECTRO5);
+        device.state.inventory.push(drawbar_usb::wire::Status {
+            class,
+            count: 26,
+            free: 374 * 141,
+            used: 26 * 141,
+            dirty: 0,
+            spare: 0,
+        });
+        let room = crate::device::occupancy(class, &device.state.inventory, None);
+        assert_eq!(room.as_deref(), Some("26/400"));
+        let mut said = |device: &Device| {
+            let output = testing::run(&ctx, egui::RawInput::default(), |ctx| {
+                egui::SidePanel::left("browser")
+                    .exact_width(crate::shell::BROWSER)
+                    .show(ctx, |ui| {
+                        browser.ui(ui, &workspace, device, &queue, &Filter::default());
+                    });
+            });
+            words(&output)
+        };
+
+        device.state.scan.start(class);
+        device.state.scan.expect(class, Some(8));
+        device.state.scan.bank(class, 2);
+        let reading = said(&device);
+        assert!(reading.contains(&"3 of 8".to_string()), "{reading:?}");
+
+        device.state.scan.take();
+        device.state.scan.finished(class);
+        let read = said(&device);
+        assert!(read.contains(&"Programs".to_string()), "{read:?}");
+        let counts = ["3 of 8", "26/400"];
+        let counted = read.iter().find(|word| counts.contains(&word.as_str()));
+        assert_eq!(counted, None, "{read:?}");
     }
 
     /// A file not read yet is a row under its own name that says it is being read, and

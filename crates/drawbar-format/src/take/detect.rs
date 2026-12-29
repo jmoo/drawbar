@@ -20,6 +20,13 @@ pub const MIN_GAP: f64 = 1.0;
 /// A key-up is a fall of at least this many decibels over [`KEYUP_SPAN`] seconds.
 pub const KEYUP_DROP_DB: f64 = 10.0;
 pub const KEYUP_SPAN: f64 = 0.2;
+/// How far under where it began a key-up in a note recorded alone stays, in dB, and for
+/// how long after its fall, in seconds.
+pub const KEYUP_STAYS_DOWN_DB: f64 = 6.0;
+pub const KEYUP_HELD_DOWN: f64 = 0.5;
+/// How far over the floor a key-up in a note recorded alone starts, in dB: a high note
+/// that has all but died needs no release.
+pub const KEYUP_ALONE_OVER_DB: f64 = 20.0;
 
 /// The key-up starts where the level leaves the note's slow decay by this much.
 pub const KEYUP_LEAVE_DB: f64 = 3.0;
@@ -504,21 +511,51 @@ pub(crate) fn line(from: usize, values: &[f64]) -> (f64, f64) {
 /// start after the damper's thump, so the key-up is where the level leaves the note's
 /// slow decay before it.
 pub fn keyup(env: &Envelope, start: usize, stop: usize) -> Option<usize> {
+    keyup_where(env, start, stop, |_| true)
+}
+
+/// The frame a key is released in, as [`keyup`] finds it, in a note recorded alone,
+/// which may ring on into the floor with no key-up at all: the fall must also be twice as
+/// steep as the note's fall over the [`KEYUP_SPAN`] before it, and stay
+/// [`KEYUP_STAYS_DOWN_DB`] under where it began for [`KEYUP_HELD_DOWN`] after. A beating
+/// note's dip comes back up, and a high note falls into the floor as steeply as it
+/// began. Heard on sample sets; not confirmed on hardware.
+pub fn damped_keyup(env: &Envelope, start: usize, stop: usize) -> Option<usize> {
     let db = &env.db;
     let span = frames(KEYUP_SPAN);
     let floor = env.floor();
+    keyup_where(env, start, stop, |i| {
+        let Some(before) = i.checked_sub(span).map(|b| db[b] - db[i]) else {
+            return false;
+        };
+        let drop = db[i] - db[i + span];
+        let mut after = i + span..(i + span + frames(KEYUP_HELD_DOWN)).min(db.len());
+        db[i] > floor + KEYUP_ALONE_OVER_DB
+            && drop >= 2.0 * before
+            && after.all(|k| db[k] < db[i] - KEYUP_STAYS_DOWN_DB)
+    })
+}
+
+fn keyup_where(
+    env: &Envelope,
+    start: usize,
+    stop: usize,
+    accept: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let db = &env.db;
+    let span = frames(KEYUP_SPAN);
+    let floor = env.floor();
+    let fits = |i: usize| db[i] > floor + 15.0 && accept(i);
     let mut best = KEYUP_DROP_DB;
     let mut at = None;
     for i in start..stop.saturating_sub(span) {
         let drop = db[i] - db[i + span];
-        if drop >= best && db[i] > floor + 15.0 {
+        if drop >= best && fits(i) {
             (best, at) = (drop, Some(i));
         }
     }
     let mut at = at?;
-    if let Some(first) =
-        (start..at).find(|&i| db[i] - db[i + span] >= best - 3.0 && db[i] > floor + 15.0)
-    {
+    if let Some(first) = (start..at).find(|&i| db[i] - db[i + span] >= best - 3.0 && fits(i)) {
         at = first;
     }
     Some(keyup_onset(db, start, at, span))
@@ -754,5 +791,37 @@ pub(crate) mod tests {
         let env = Envelope::of(&x, rate);
         let at = keyup(&env, frames(0.8), env.db.len()).unwrap();
         assert!((at as f64 * FRAME - 3.37).abs() <= 0.03, "{at}");
+    }
+
+    /// An envelope of 10 ms frames, then a floor of -80 dB the searches stop short of.
+    fn levels(db: Vec<f64>) -> Envelope {
+        let mut env = Envelope::of(&[], 1000);
+        (env.width, env.db) = (10, db);
+        env.db.extend(std::iter::repeat_n(-80.0, 500));
+        env
+    }
+
+    /// In a note recorded alone, a damper's fall that stays down is a key-up; a beating
+    /// note's dip that comes back, and a high note that falls into the floor as steeply
+    /// as it began, are not, though [`keyup`] takes both.
+    #[test]
+    fn a_note_recorded_alone_has_a_key_up_only_where_a_damper_fell() {
+        let steady = |n: usize, db: f64| std::iter::repeat_n(db, n);
+        let damped = levels(steady(100, -30.0).chain(steady(100, -60.0)).collect());
+        let dip = levels(
+            (steady(100, -30.0)
+                .chain(steady(20, -45.0))
+                .chain(steady(100, -31.0)))
+            .collect(),
+        );
+        let falling = levels((0..200).map(|i| -20.0 - 0.6 * f64::from(i)).collect());
+        for (what, env, found) in [
+            ("damper", &damped, true),
+            ("dip", &dip, false),
+            ("steady fall", &falling, false),
+        ] {
+            assert!(keyup(env, 0, 200).is_some(), "{what}: any fall");
+            assert_eq!(damped_keyup(env, 0, 200).is_some(), found, "{what}");
+        }
     }
 }

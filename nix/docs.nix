@@ -12,10 +12,9 @@ stdenvNoCC.mkDerivation {
 
   # `docs/book` is mdBook's own output directory, ignored by git; keeping it out
   # of the source means a local `mdbook build` cannot change this derivation.
-  src = lib.cleanSourceWith {
-    name = "docs";
-    src = lib.cleanSource ../docs;
-    filter = path: type: !(type == "directory" && lib.hasSuffix "/book" path);
+  src = lib.fileset.toSource {
+    fileset = lib.fileset.difference ../docs (lib.fileset.maybeMissing ../docs/book);
+    root = ../docs;
   };
 
   nativeBuildInputs = [

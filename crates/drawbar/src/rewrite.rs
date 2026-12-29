@@ -1,6 +1,7 @@
 //! An edit of a piano or sample instrument resting in its file, held as what it changes
 //! and written by copying the file through with the edit in place, so neither the file
-//! nor the edited copy is ever held whole.
+//! nor the edited copy is ever held whole. A WAV take's marks and settings are held the
+//! same way over its bytes, and laid into them to save.
 //!
 //! The copy is laid out as [`Pieces`] first, and [`stream`] fetches each kept range as
 //! the writer takes it.
@@ -15,6 +16,7 @@ use drawbar_format::formats::{npno, nsmp};
 use serde::{Deserialize, Serialize};
 
 use crate::document::piano::Plan;
+use crate::document::wav::Take;
 use crate::ondisk::{self, OnDisk};
 
 /// An edit of an instrument resting in its file, as its editor made it. It is made again
@@ -28,6 +30,8 @@ pub enum Edit {
     Sample(Vec<(String, String)>),
     /// A piano library's plan.
     Piano(Plan),
+    /// A WAV take's marks and settings, whole.
+    Wav(Take),
 }
 
 /// The version of the working copy [`Edit::working`] writes.
@@ -61,6 +65,7 @@ impl Edit {
                 })
                 .sum(),
             Edit::Piano(plan) => plan.size(),
+            Edit::Wav(take) => take.size(),
         }
     }
 
@@ -104,6 +109,7 @@ impl Edit {
             (Edit::Piano(_), ondisk::Index::Sample(_)) => {
                 Err("the file is no longer a piano library".to_string())
             }
+            (Edit::Wav(_), _) => Err("the file is no WAV".to_string()),
         }
     }
 }
@@ -369,6 +375,74 @@ pub async fn stream(
     }
 }
 
+/// Write over a WAV `len` bytes long the file `take` makes of it, the bytes laying it
+/// over the whole file makes, reading it with `read`: its chunk headers and the chunks
+/// that hold its format, marks and settings first, then every other chunk four megabytes
+/// at a time as it is written. Neither file is held whole.
+pub async fn retake(
+    take: &Take,
+    len: u64,
+    mut read: impl AsyncFnMut(Range<u64>) -> io::Result<Vec<u8>>,
+    mut write: impl AsyncFnMut(u64, Vec<u8>) -> io::Result<()>,
+) -> io::Result<()> {
+    let head = head(len, &mut read).await?;
+    let mut at = 0;
+    for part in take.over(&head).map_err(io::Error::other)?.parts() {
+        match part {
+            drawbar_format::wav::Part::Added(bytes) => {
+                let len = bytes.len() as u64;
+                write(at, bytes).await?;
+                at += len;
+            }
+            drawbar_format::wav::Part::Kept(range) => {
+                let mut from = range.start;
+                while from < range.end {
+                    let until = range.end.min(from + CHUNK);
+                    let bytes = read(from..until).await?;
+                    if bytes.len() as u64 != until - from {
+                        return Err(changed("the file changed while it was read".into()));
+                    }
+                    write(at, bytes).await?;
+                    at += until - from;
+                    from = until;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `take` changes the WAV `len` bytes long that `read` reads: what it marks or
+/// states differs. A WAV whose head does not read is taken to change, so the write says
+/// why.
+pub async fn changes(
+    take: &Take,
+    len: u64,
+    mut read: impl AsyncFnMut(Range<u64>) -> io::Result<Vec<u8>>,
+) -> bool {
+    let Ok(head) = head(len, &mut read).await else {
+        return true;
+    };
+    head.settings().ok().as_ref() != Some(&take.settings)
+        || head.marks().ok().as_ref() != Some(&take.marks)
+}
+
+/// The chunk layout of the WAV `len` bytes long that `read` reads, a range at a time.
+async fn head(
+    len: u64,
+    read: &mut impl AsyncFnMut(Range<u64>) -> io::Result<Vec<u8>>,
+) -> io::Result<drawbar_format::wav::Head<'static>> {
+    let mut reading = drawbar_format::wav::Reading::new(len);
+    while let Some(range) = reading.wants() {
+        let bytes = read(range.clone()).await?;
+        if bytes.len() as u64 != range.end - range.start {
+            return Err(changed("the file changed while it was read".into()));
+        }
+        reading.take(bytes.into()).map_err(io::Error::other)?;
+    }
+    reading.head().map_err(io::Error::other)
+}
+
 /// Why a copy was refused: the file it read is not the one the edit was made over.
 #[derive(Debug)]
 struct Changed(String);
@@ -407,7 +481,31 @@ mod tests {
     fn an_edit_reads_back_from_its_working_copy_and_nothing_else_does() {
         let sample = Edit::Sample(vec![("zone2.root_key".into(), "C4".into())]);
         let piano = Edit::Piano(Plan::trimmed("Trimmed", 60, 0));
-        for edit in [&sample, &piano] {
+        let wav = Edit::Wav(Take {
+            marks: drawbar_format::wav::Marks {
+                regions: vec![drawbar_format::wav::Region {
+                    start: 100,
+                    frames: 900,
+                    label: "060-b0-v22".into(),
+                }],
+                loops: vec![drawbar_format::wav::Loop {
+                    play: drawbar_format::wav::Play::Other(32),
+                    fraction: 7,
+                    plays: 3,
+                    ..drawbar_format::wav::Loop::forward(400, 800)
+                }],
+            },
+            settings: drawbar_format::wav::Settings {
+                kind: Some("wurlitzer".into()),
+                clean: Some(false),
+                floor: Some(drawbar_format::take::detect::Floor::OneNote),
+                decays: Some(false),
+                shape: Some(drawbar_format::take::folder::SetShape::PerNote),
+                others: vec!["later=1".into()],
+            },
+            ground: crate::document::wav::Ground::default(),
+        });
+        for edit in [&sample, &piano, &wav] {
             let copy = edit.working().unwrap();
             assert_eq!(Edit::from_working(&copy).as_ref(), Ok(edit));
         }
@@ -477,6 +575,62 @@ mod tests {
             let e = e.unwrap_err();
             assert!(is_changed(&e), "{e}");
         }
+    }
+
+    /// A take's marks and settings written over a WAV longer than a read reads at once
+    /// make the file the format's own writers make of it, its audio read a range at a
+    /// time and never whole.
+    #[test]
+    fn a_take_written_over_its_wav_is_the_file_the_wav_writers_make() {
+        use drawbar_format::wav;
+        let audio = wav::Audio {
+            rate: 44_100,
+            channels: 1,
+            samples: (0..5_000_000)
+                .map(|i| (i as f32 / 70.0).sin() / 4.0)
+                .collect(),
+        };
+        let bytes = wav::write(&audio, wav::Encoding::Int { bits: 16 }).unwrap();
+        let settings = wav::Settings {
+            kind: Some("wurlitzer".into()),
+            ..wav::Settings::default()
+        };
+        let marks = wav::Marks {
+            regions: vec![wav::Region {
+                start: 1_000,
+                frames: 40_000,
+                label: "060-b0-v22".into(),
+            }],
+            loops: vec![wav::Loop::forward(20_000, 30_000)],
+        };
+        let expected = wav::with_marks(&wav::with_settings(&bytes, &settings).unwrap(), &marks);
+        let take = Take::new(marks, settings);
+
+        let reads = RefCell::new(Vec::new());
+        let read = async |range: Range<u64>| {
+            reads.borrow_mut().push(range.clone());
+            Ok(bytes[range.start as usize..range.end as usize].to_vec())
+        };
+        let out = RefCell::new(Vec::new());
+        let write = async |at: u64, chunk: Vec<u8>| {
+            let mut out = out.borrow_mut();
+            assert_eq!(at, out.len() as u64, "written in order");
+            out.extend_from_slice(&chunk);
+            Ok(())
+        };
+        let len = bytes.len() as u64;
+        drawbar_usb::block_on(retake(&take, len, read, write)).unwrap();
+        assert!(out.into_inner() == expected.unwrap());
+        let longest = reads
+            .borrow()
+            .iter()
+            .map(|r| r.end - r.start)
+            .max()
+            .unwrap();
+        assert!(
+            longest <= CHUNK && longest < len / 2,
+            "the longest read is {longest}"
+        );
     }
 
     /// A piano library of three roots with two layers each, every stroke a different

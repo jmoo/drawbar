@@ -102,7 +102,9 @@ takes it back. These buttons change only the view.
    unsaved edits included. Check the name and category, then choose
    **Create**.
 4. The piano opens in a new tab. To fix a cut or loop after you have played
-   it on the keyboard, adjust the mark in the WAV tab and build again.
+   it on the keyboard, adjust the mark in the WAV tab and build again. The
+   piano's **Built from** card lists its WAVs and marks a missing one.
+   A WAV's **Built into** card lists the pianos built from it.
 5. In the WAV tab, choose **Save** to keep the marks and the cleaning choice
    for next time.
 6. [Trim or send the piano](pianos.md#trim-to-fit).

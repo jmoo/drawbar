@@ -68,6 +68,14 @@ pub const V3_FROM_VERSION: u32 = 300;
 /// to the section reader.
 pub const V4_FROM_VERSION: u32 = 400;
 
+/// The generation of the sample instrument `header` opens, from its content version.
+/// `None` for a file of another format, and for a version no generation claims.
+pub fn layout_of(header: &Header) -> Option<codec::Layout> {
+    (header.tag.as_slice() == FORMAT.as_bytes())
+        .then(|| codec::Layout::from_version(header.version))
+        .flatten()
+}
+
 /// Which section chain a body's sections form, and the shapes that follow from it.
 ///
 /// The narrow chain has two schemas, and the content version does not separate them:

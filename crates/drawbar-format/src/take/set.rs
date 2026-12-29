@@ -1,0 +1,540 @@
+//! A set of takes planned as one library: one take per layer, one per range of keys, or
+//! one per note struck.
+
+use crate::take::layers::{self, Placed};
+use crate::take::plan::{self, Fate, Plan, PlanOptions, SetLayer};
+
+/// How the takes of a set divide the instrument between them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    /// Each take plays every note once, at one velocity, the loudest take first.
+    PerLayer,
+    /// Each take plays its own notes, at every velocity, as a single take does.
+    PerRange,
+    /// Each take is one note struck: its note comes from its pitch, and its layer from
+    /// its level among its note's takes.
+    PerNote,
+}
+
+/// What became of one take of a set.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Planned {
+    /// The take's plan: its hits named and cut as the set places them.
+    pub plan: Plan,
+    /// Where a take of one note was placed, or none where its hit was too quiet or it had
+    /// none, its plan then the take on its own. None for the other shapes.
+    pub placed: Option<Placed>,
+    /// Of a take of one note, the hit it strikes, as read before the set placed it.
+    pub struck: Option<crate::take::detect::Hit>,
+}
+
+/// Why a set was not planned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SetError {
+    /// Two takes of ranges both kept a hit of `note`, by their indices.
+    Clash { note: u8, takes: [usize; 2] },
+}
+
+impl std::fmt::Display for SetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SetError::Clash { note, takes } => write!(
+                f,
+                "takes {} and {} both play {}; a range's notes are its own",
+                takes[0] + 1,
+                takes[1] + 1,
+                crate::note::name(*note)
+            ),
+        }
+    }
+}
+
+/// Plans `count` takes of `shape` as one library, each read by `read` as its mono audio
+/// and rate, and `skips[i]` the hits of take `i` to leave out. A take that does not read
+/// is the reason it did not. Each take is read once, or twice for one placed as a note's
+/// layer, and never held with the others.
+pub fn plan<R>(
+    count: usize,
+    shape: Shape,
+    options: &PlanOptions,
+    skips: &[Vec<usize>],
+    read: R,
+) -> Result<Vec<Result<Planned, String>>, SetError>
+where
+    R: FnMut(usize) -> Result<(Vec<f64>, u32), String>,
+{
+    plan_named(count, shape, options, skips, &[], read)
+}
+
+/// As [`plan()`], with each take's name in `names`: of one note per take, a take near the
+/// level of a louder one of its note is kept as a layer where the two are named as one
+/// series ([`one_series`]), not left out as a duplicate. No names, no series.
+pub fn plan_named<R>(
+    count: usize,
+    shape: Shape,
+    options: &PlanOptions,
+    skips: &[Vec<usize>],
+    names: &[&str],
+    mut read: R,
+) -> Result<Vec<Result<Planned, String>>, SetError>
+where
+    R: FnMut(usize) -> Result<(Vec<f64>, u32), String>,
+{
+    let skip = |i: usize| skips.get(i).cloned().unwrap_or_default();
+    match shape {
+        Shape::PerLayer => Ok((0..count)
+            .map(|i| {
+                let (mono, rate) = read(i)?;
+                let mut options = options.clone();
+                options.skip = skip(i);
+                options.set = Some(SetLayer {
+                    layer: i,
+                    of: count,
+                });
+                Ok(Planned {
+                    plan: plan::plan(&mono, rate, &options),
+                    placed: None,
+                    struck: None,
+                })
+            })
+            .collect()),
+        Shape::PerRange => {
+            let planned: Vec<Result<Planned, String>> = (0..count)
+                .map(|i| {
+                    let (mono, rate) = read(i)?;
+                    let mut options = options.clone();
+                    options.skip = skip(i);
+                    Ok(Planned {
+                        plan: plan::plan(&mono, rate, &options),
+                        placed: None,
+                        struck: None,
+                    })
+                })
+                .collect();
+            let mut owner = std::collections::BTreeMap::new();
+            for (i, take) in planned.iter().enumerate() {
+                let Ok(take) = take else { continue };
+                for note in kept_notes(&take.plan) {
+                    if let Some(&first) = owner.get(&note) {
+                        if first != i {
+                            return Err(SetError::Clash {
+                                note,
+                                takes: [first, i],
+                            });
+                        }
+                    }
+                    owner.insert(note, i);
+                }
+            }
+            Ok(planned)
+        }
+        Shape::PerNote => Ok(per_note(count, options, names, &[], &[], read)),
+    }
+}
+
+/// Whether two takes are named as one series, as `Grand-C5v00.wav` and `Grand-C5v01.wav`
+/// are: the same name once each drops its extension and the last run of digits in it.
+pub fn one_series(a: &str, b: &str) -> bool {
+    a != b && series_of(a).0 == series_of(b).0
+}
+
+/// A take's name without its extension and last run of digits, and that run: the
+/// series it is one of, and its number there, where it has one.
+fn series_of(name: &str) -> (String, Option<u32>) {
+    let leaf = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let stem = leaf.rsplit_once('.').map_or(leaf, |(stem, _)| stem);
+    let Some(last) = stem.rfind(|c: char| c.is_ascii_digit()) else {
+        return (stem.to_string(), None);
+    };
+    let first = stem[..=last]
+        .rfind(|c: char| !c.is_ascii_digit())
+        .map_or(0, |at| at + 1);
+    let series = format!("{}{}", &stem[..first], &stem[last + 1..]);
+    (series, stem[first..=last].parse().ok())
+}
+
+/// The fewest takes of a series whose notes [`in_series`] puts in order.
+const SERIES_LEAST: usize = 5;
+
+/// How far a pitch read lies off its series' line, in semitones, to be on it, and to be
+/// put on it.
+const ON_LINE: f64 = 1.0;
+const OFF_LINE: f64 = 3.0;
+
+/// `struck`, the hit of each take named in `names`, with a pitch that breaks its series
+/// put where the series puts it: a sample set numbers its takes up the keyboard, and a
+/// top note's knock or a low note's missing fundamental is read as another note.
+///
+/// A series of at least [`SERIES_LEAST`] takes, two in three of whose pitches lie within
+/// [`ON_LINE`] of a straight line by number, is evenly spaced: a pitch [`OFF_LINE`] or
+/// more off it takes the line's note, within the 88 keys. The line is the median of the
+/// slopes between every two takes, so a few wrong reads do not move it. Any other series
+/// is left as read.
+fn in_series(struck: &mut [Option<crate::take::detect::Hit>], names: &[&str]) {
+    let mut series: std::collections::BTreeMap<String, Vec<(usize, f64, f64)>> =
+        std::collections::BTreeMap::new();
+    for (i, hit) in struck.iter().enumerate() {
+        let (Some(pitch), Some((stem, Some(number)))) = (
+            hit.as_ref().and_then(|hit| hit.pitch),
+            names.get(i).map(|name| series_of(name)),
+        ) else {
+            continue;
+        };
+        series
+            .entry(stem)
+            .or_default()
+            .push((i, f64::from(number), pitch));
+    }
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    for takes in series.values().filter(|takes| takes.len() >= SERIES_LEAST) {
+        let slopes: Vec<f64> = (takes.iter().enumerate())
+            .flat_map(|(k, a)| takes[k + 1..].iter().map(move |b| (a, b)))
+            .filter(|(a, b)| a.1 != b.1)
+            .map(|(a, b)| (b.2 - a.2) / (b.1 - a.1))
+            .collect();
+        if slopes.is_empty() {
+            continue;
+        }
+        let slope = median(slopes);
+        let base = median(takes.iter().map(|t| t.2 - slope * t.1).collect());
+        let line = |number: f64| base + slope * number;
+        let on = (takes.iter())
+            .filter(|t| (t.2 - line(t.1)).abs() <= ON_LINE)
+            .count();
+        if on * 3 < takes.len() * 2 {
+            continue;
+        }
+        for &(i, number, pitch) in takes {
+            if (pitch - line(number)).abs() >= OFF_LINE {
+                if let Some(hit) = &mut struck[i] {
+                    hit.pitch = Some(line(number).clamp(21.0, 108.0));
+                }
+            }
+        }
+    }
+}
+
+/// Each take of one note, planned on its own for its loudest hit, then placed among the
+/// others, as [`place_notes`] places them, and planned again as its note's layer.
+pub fn per_note<R>(
+    count: usize,
+    options: &PlanOptions,
+    names: &[&str],
+    pinned: &[Option<u8>],
+    proposed: &[Option<u8>],
+    mut read: R,
+) -> Vec<Result<Planned, String>>
+where
+    R: FnMut(usize) -> Result<(Vec<f64>, u32), String>,
+{
+    let alone = one_note(options);
+    let found: Vec<Result<Plan, String>> = (0..count)
+        .map(|i| read(i).map(|(mono, rate)| plan::plan(&mono, rate, &alone)))
+        .collect();
+    // A take too quiet to place is placed where it is pinned to a note, and kept at
+    // whatever level it stands; a note only proposed places it no more than its pitch.
+    let pin = |at: usize| pinned.get(at).copied().flatten();
+    let quiet =
+        |plan: &Plan| loudest(plan).is_some_and(|p| matches!(p.fate, Fate::TooQuiet { .. }));
+    let struck: Vec<_> = (found.iter().enumerate())
+        .map(|(at, plan)| {
+            let plan = plan.as_ref().ok()?;
+            match (pin(at), quiet(plan)) {
+                (Some(_), true) => loudest(plan).map(|planned| planned.hit.clone()),
+                _ => struck(plan),
+            }
+        })
+        .collect();
+    let notes: Vec<Option<u8>> = (0..count)
+        .map(|at| pin(at).or(proposed.get(at).copied().flatten()))
+        .collect();
+    let placed = place_notes(struck.clone(), names, &notes, options);
+    (found.into_iter().zip(placed).zip(struck).enumerate())
+        .map(|(i, ((found, placed), struck))| {
+            let found = found?;
+            let mut options = options.clone();
+            if pin(i).is_some() && quiet(&found) {
+                options.min_snr_db = 0.0;
+            }
+            let plan = match as_layer(&options, placed.as_ref()) {
+                Some(options) => {
+                    let (mono, rate) = read(i)?;
+                    plan::plan(&mono, rate, &options)
+                }
+                None => found,
+            };
+            Ok(Planned {
+                plan,
+                placed,
+                struck,
+            })
+        })
+        .collect()
+}
+
+/// How a take of one note is first planned, on its own, before the set places it.
+pub fn one_note(options: &PlanOptions) -> PlanOptions {
+    let mut alone = options.clone();
+    alone.notes = Vec::new();
+    alone.one_note = true;
+    alone
+}
+
+/// The hit a take of one note planned [`one_note`] strikes, as the set places it: its
+/// loudest, none where that is too quiet or it has none.
+pub fn struck(plan: &Plan) -> Option<crate::take::detect::Hit> {
+    match loudest(plan) {
+        Some(planned) if !matches!(planned.fate, Fate::TooQuiet { .. }) => {
+            Some(planned.hit.clone())
+        }
+        _ => None,
+    }
+}
+
+/// Where each take of one note is placed, from what each [`struck`] and the takes'
+/// `names`: of a series, its pitch first set back on the series' line. A take `pinned`
+/// to a note is placed as that note, whatever its pitch reads. No names, no series.
+pub fn place_notes(
+    mut struck: Vec<Option<crate::take::detect::Hit>>,
+    names: &[&str],
+    pinned: &[Option<u8>],
+    options: &PlanOptions,
+) -> Vec<Option<Placed>> {
+    in_series(&mut struck, names);
+    for (hit, note) in struck.iter_mut().zip(pinned) {
+        if let (Some(hit), Some(note)) = (hit, note) {
+            hit.pitch = Some(f64::from(*note));
+        }
+    }
+    let series = |a: usize, b: usize| match (names.get(a), names.get(b)) {
+        (Some(a), Some(b)) => one_series(a, b),
+        _ => false,
+    };
+    layers::place_series(&struck, options.layers, options.min_layer_gap_db, series)
+}
+
+/// How a take placed as a note's layer is planned again, as that layer: none where it
+/// was not placed as one, and its first plan stands.
+pub fn as_layer(options: &PlanOptions, placed: Option<&Placed>) -> Option<PlanOptions> {
+    let Some(&Placed::Layer { note, layer, of }) = placed else {
+        return None;
+    };
+    let mut options = one_note(options);
+    options.notes = vec![note];
+    options.set = Some(SetLayer { layer, of });
+    Some(options)
+}
+
+/// The loudest of `plan`'s hits, which is a one-note take's note, a hit with no pitch
+/// included.
+pub fn loudest(plan: &Plan) -> Option<&plan::Planned> {
+    (plan.hits.iter()).reduce(|a, b| match b.hit.level_db > a.hit.level_db {
+        true => b,
+        false => a,
+    })
+}
+
+/// The notes `plan` keeps a hit of.
+fn kept_notes(plan: &Plan) -> std::collections::BTreeSet<u8> {
+    (plan.hits.iter())
+        .filter(|p| matches!(p.fate, Fate::Kept { .. }))
+        .filter_map(|p| p.note)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn takes_are_one_series_where_only_their_last_number_differs() {
+        assert!(one_series("Grand-C5v00.wav", "Grand-C5v01.wav"));
+        assert!(one_series("dir/Organ_158_rr1.wav", "Organ_158_rr2.wav"));
+        assert!(!one_series(
+            "NT5_Man3Quiet_158_rr1.wav",
+            "Rode_Man3Open_49.wav"
+        ));
+        assert!(!one_series("Grand-C5.wav", "Grand-D5.wav"));
+        assert!(
+            !one_series("Grand-C5v00.wav", "Grand-C5v00.wav"),
+            "not itself"
+        );
+    }
+
+    /// A sample set numbered up the keyboard, four semitones a take: a top note read as
+    /// F1 and a low note read an octave and more up go back on the series' line, and an
+    /// irregular series is left as read.
+    #[test]
+    fn a_pitch_that_breaks_an_evenly_spaced_series_takes_the_series_note() {
+        let hit = |pitch: f64| {
+            Some(crate::take::detect::Hit {
+                number: 1,
+                onset: 0,
+                next: 1,
+                level_db: -12.0,
+                pitch: Some(pitch),
+            })
+        };
+        let names: Vec<String> = (0..8)
+            .map(|k| format!("Set_dyn3_{:03}.wav", 2 * k))
+            .collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let read = [37.0, 25.1, 29.0, 32.9, 37.0, 41.0, 45.0, 29.0];
+        let mut struck: Vec<_> = read.iter().map(|&p| hit(p)).collect();
+        in_series(&mut struck, &names);
+        let pitches: Vec<f64> = struck
+            .iter()
+            .map(|h| h.as_ref().unwrap().pitch.unwrap())
+            .collect();
+        assert_eq!(pitches[1..7], read[1..7], "{pitches:?}");
+        assert_eq!(
+            (pitches[0].round(), pitches[7].round()),
+            (21.0, 49.0),
+            "{pitches:?}"
+        );
+
+        let scattered = [21.0, 40.0, 25.0, 60.0, 33.0, 30.0, 70.0, 22.0];
+        let mut struck: Vec<_> = scattered.iter().map(|&p| hit(p)).collect();
+        in_series(&mut struck, &names);
+        let pitches: Vec<f64> = struck
+            .iter()
+            .map(|h| h.as_ref().unwrap().pitch.unwrap())
+            .collect();
+        assert_eq!(pitches, scattered, "no line to go by");
+    }
+
+    const RATE: u32 = 35_002;
+
+    /// `notes` struck in a row, each `gain` loud, held 1.5 s and damped, after a second of
+    /// quiet hiss.
+    fn take(notes: &[(u8, f64)]) -> Vec<f64> {
+        let rate = f64::from(RATE);
+        let mut x = vec![0.0; RATE as usize];
+        for &(midi, gain) in notes {
+            let f0 = 440.0 * 2f64.powf((f64::from(midi) - 69.0) / 12.0);
+            for n in 0..(2.5 * rate) as usize {
+                let t = n as f64 / rate;
+                let held = match t < 1.5 {
+                    true => (-t * 1.5).exp(),
+                    false => (-1.5 * 1.5f64).exp() * (-(t - 1.5) * 30.0).exp(),
+                };
+                let tone: f64 = (1..=4)
+                    .map(|k| (2.0 * std::f64::consts::PI * f0 * k as f64 * t).sin() / k as f64)
+                    .sum();
+                x.push(gain * held * tone * 0.5);
+            }
+        }
+        let mut seed = 1u32;
+        for v in &mut x {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            *v += (f64::from(seed >> 8) / f64::from(1u32 << 24) - 0.5) * 1e-5;
+        }
+        x
+    }
+
+    fn kept(plan: &Plan) -> Vec<(u8, u8)> {
+        (plan.hits.iter())
+            .filter_map(|p| match p.fate {
+                Fate::Kept { value, .. } => Some((p.note?, value)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn planned(takes: &[Vec<f64>], shape: Shape) -> Result<Vec<Plan>, SetError> {
+        let options = PlanOptions::new(Vec::new(), None);
+        let set = plan(takes.len(), shape, &options, &[], |i| {
+            Ok((takes[i].clone(), RATE))
+        })?;
+        Ok(set.into_iter().map(|p| p.expect("read").plan).collect())
+    }
+
+    #[test]
+    fn a_take_of_each_range_keeps_its_own_notes_and_layers() {
+        let low = take(&[(48, 0.8), (48, 0.3), (50, 0.8), (50, 0.3)]);
+        let high = take(&[(72, 0.8), (72, 0.4), (72, 0.15)]);
+        let plans = planned(&[low, high], Shape::PerRange).expect("no clash");
+        let notes = |plan: &Plan| -> std::collections::BTreeMap<u8, usize> {
+            kept(plan)
+                .into_iter()
+                .fold(Default::default(), |mut m, (n, _)| {
+                    *m.entry(n).or_default() += 1;
+                    m
+                })
+        };
+        assert_eq!(notes(&plans[0]), [(48, 2), (50, 2)].into());
+        assert_eq!(notes(&plans[1]), [(72, 3)].into());
+    }
+
+    #[test]
+    fn two_ranges_playing_one_note_are_refused() {
+        let low = take(&[(48, 0.8), (60, 0.8)]);
+        let high = take(&[(60, 0.5), (72, 0.8)]);
+        assert_eq!(
+            planned(&[low, high], Shape::PerRange),
+            Err(SetError::Clash {
+                note: 60,
+                takes: [0, 1]
+            })
+        );
+    }
+
+    #[test]
+    fn a_take_of_each_note_is_placed_as_its_note_s_layer() {
+        let takes: Vec<Vec<f64>> = [(60, 0.8), (60, 0.2), (64, 0.5)]
+            .iter()
+            .map(|&note| take(&[note]))
+            .collect();
+        let options = PlanOptions::new(Vec::new(), None);
+        let set = plan(3, Shape::PerNote, &options, &[], |i| {
+            Ok((takes[i].clone(), RATE))
+        })
+        .expect("no clash");
+        let placed: Vec<_> = set
+            .iter()
+            .map(|p| p.as_ref().expect("read").placed.clone())
+            .collect();
+        assert_eq!(
+            placed,
+            [
+                Some(Placed::Layer {
+                    note: 60,
+                    layer: 0,
+                    of: 2
+                }),
+                Some(Placed::Layer {
+                    note: 60,
+                    layer: 1,
+                    of: 2
+                }),
+                Some(Placed::Layer {
+                    note: 64,
+                    layer: 0,
+                    of: 1
+                }),
+            ]
+        );
+        let values: Vec<_> = (set.iter())
+            .map(|p| kept(&p.as_ref().expect("read").plan))
+            .collect();
+        assert_ne!(values[0], values[1], "a note's two takes are two layers");
+    }
+
+    #[test]
+    fn a_take_that_does_not_read_is_its_reason_and_the_rest_go_on() {
+        let one = take(&[(60, 0.8)]);
+        let options = PlanOptions::new(Vec::new(), None);
+        for shape in [Shape::PerLayer, Shape::PerRange, Shape::PerNote] {
+            let set = plan(2, shape, &options, &[], |i| match i {
+                0 => Err("not a WAV".into()),
+                _ => Ok((one.clone(), RATE)),
+            })
+            .expect("no clash");
+            assert_eq!(set[0], Err("not a WAV".into()), "{shape:?}");
+            assert!(set[1].is_ok(), "{shape:?}");
+        }
+    }
+}

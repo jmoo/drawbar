@@ -208,6 +208,7 @@ impl Prepared<'_> {
             self.stroke.bank,
             self.value,
             self.under_attack,
+            self.stroke.shift,
         ) {
             Ok(made) => Ok(made),
             Err(e) => malformed(format!("{}: {e}", self.stroke.whose())),
@@ -226,8 +227,69 @@ pub fn prepared<'a>(
     leveled: bool,
 ) -> Result<Vec<Prepared<'a>>> {
     let strokes = strokes(takes, leveled)?;
-    let named: Vec<(u8, Bank, LayerTag)> = strokes
-        .iter()
+    let measured: Vec<Measured> = strokes.iter().map(Measured::of).collect();
+    let set = settings(&measured, version, leveled)?;
+    Ok(strokes
+        .into_iter()
+        .zip(set)
+        .map(|(stroke, set)| Prepared {
+            stroke,
+            value: set.value,
+            gain: set.gain,
+            under_attack: set.under_attack,
+        })
+        .collect())
+}
+
+/// A stroke as the build measures it before it is cut: which it is, and its peak and
+/// level as cleaned, and pitched where it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Measured {
+    /// The name of the take it is a region of.
+    pub file: String,
+    pub label: String,
+    /// Semitones it is pitched by.
+    pub shift: i32,
+    pub root: u8,
+    pub bank: Bank,
+    pub layer: LayerTag,
+    pub peak: f32,
+    pub level: Option<f64>,
+}
+
+impl Measured {
+    pub fn of(stroke: &Stroke) -> Measured {
+        Measured {
+            file: stroke.file.to_string(),
+            label: stroke.region.label.clone(),
+            shift: stroke.shift,
+            root: stroke.root,
+            bank: stroke.bank,
+            layer: stroke.layer,
+            peak: stroke.peak(),
+            level: stroke.level(),
+        }
+    }
+
+    fn whose(&self) -> String {
+        format!("{}: region {:?}", self.file, self.label)
+    }
+}
+
+/// How a stroke is built: its layer value in the library, the gain its audio is raised
+/// by, and how far under its own attack a release plays.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Setting {
+    pub value: u8,
+    pub gain: f32,
+    pub under_attack: Option<f64>,
+}
+
+/// How each of a set's strokes, `measured`, is built in a `version` library, in their
+/// order, as [`prepared`] builds them. A layer value no velocity of `version` selects
+/// is refused.
+pub fn settings(measured: &[Measured], version: Version, leveled: bool) -> Result<Vec<Setting>> {
+    let named: Vec<(u8, Bank, LayerTag)> = (measured.iter())
         .map(|stroke| (stroke.root, stroke.bank, stroke.layer))
         .collect();
     let values = match encode::layer_values(&named, version) {
@@ -235,7 +297,7 @@ pub fn prepared<'a>(
         Err(clash) => return malformed(clash_said(&clash)),
     };
     let highest = version.highest_played_layer();
-    if let Some((stroke, value)) = strokes.iter().zip(&values).find(|(_, &v)| v > highest) {
+    if let Some((stroke, value)) = measured.iter().zip(&values).find(|(_, &v)| v > highest) {
         return malformed(format!(
             "{}: no velocity selects layer value {value}; {highest} is the largest a key \
              of a format {} library ever sounds",
@@ -243,21 +305,112 @@ pub fn prepared<'a>(
             version.number()
         ));
     }
-    let refs: Vec<&Stroke> = strokes.iter().collect();
-    let gains = gains(&refs, leveled);
-    let balances = release_balance(&refs, &values, leveled);
-    Ok(strokes
-        .into_iter()
-        .zip(values)
-        .zip(gains)
-        .zip(balances)
-        .map(|(((stroke, value), gain), under_attack)| Prepared {
-            stroke,
+    let balances = release_balance(measured, &values, leveled);
+    let gains = gains(measured, leveled, &balances);
+    Ok((values.into_iter().zip(gains).zip(balances))
+        .map(|((value, gain), under_attack)| Setting {
             value,
             gain,
             under_attack,
         })
         .collect())
+}
+
+/// The roots of a set whose strokes are pitched, each with the root it is pitched to,
+/// where the set's `roots` are built `leveled`: its lowest root down and its highest up,
+/// toward the keys they do not reach, by at most an octave.
+pub fn pitches(roots: &BTreeSet<u8>, leveled: bool) -> Vec<(u8, u8)> {
+    let (Some(&lowest), Some(&highest), true) = (roots.first(), roots.last(), leveled) else {
+        return Vec::new();
+    };
+    let mut wanted = Vec::new();
+    if lowest > KEYS.0 + 12 {
+        let to = (KEYS.0 + 12).max(lowest.saturating_sub(MOST_PITCHED as u8));
+        wanted.push((lowest, to));
+    }
+    if highest < KEYS.1 - 1 {
+        let to = (KEYS.1 - 1).min(highest + MOST_PITCHED as u8);
+        wanted.push((highest, to));
+    }
+    wanted
+}
+
+/// The strokes of one take of a set, cleaned of `noise`, and those of the roots
+/// `pitches` names pitched too, each measured: the first of a build's two reads of each
+/// take, which [`settings`] reads.
+pub fn measured(take: &Take, noise: Option<&Noise>, pitches: &[(u8, u8)]) -> Result<Vec<Measured>> {
+    let mut out = Vec::new();
+    each_stroke(take, noise, pitches, |stroke| {
+        out.push(Measured::of(&stroke));
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// The recordings of one take of a set, cleaned of `noise`, each stroke built as `set`
+/// says of it, by its label and shift, and handed to `each` as soon as it is cut, before
+/// the next is: the second of a build's two reads of each take. Answers how many samples
+/// resampling clipped.
+pub fn recordings(
+    take: &Take,
+    noise: Option<&Noise>,
+    pitches: &[(u8, u8)],
+    set: impl Fn(&str, i32) -> Option<Setting>,
+    mut each: impl FnMut(Recording) -> Result<()>,
+) -> Result<usize> {
+    let mut clipped = 0;
+    each_stroke(take, noise, pitches, |stroke| {
+        let Some(setting) = set(&stroke.region.label, stroke.shift) else {
+            return malformed(format!("{}: not measured", stroke.whose()));
+        };
+        let prepared = Prepared {
+            stroke,
+            value: setting.value,
+            gain: setting.gain,
+            under_attack: setting.under_attack,
+        };
+        let (recording, cut) = prepared.recording()?;
+        clipped += cut;
+        each(recording)
+    })?;
+    Ok(clipped)
+}
+
+/// Hand `f` each stroke of `take`, cleaned of `noise`, and after each of a root
+/// `pitches` names its pitched copy: one at a time, so only one stroke's audio is held.
+fn each_stroke<'a>(
+    take: &Take<'a>,
+    noise: Option<&Noise>,
+    pitches: &[(u8, u8)],
+    mut f: impl FnMut(Stroke<'a>) -> Result<()>,
+) -> Result<()> {
+    let channels = usize::from(take.audio.channels.max(1));
+    let total = take.audio.samples.len() / channels;
+    let mut cuts = cuts(take.file, take.marks, total)?;
+    cuts.sort_by_key(|cut| {
+        (
+            cut.root,
+            cut.bank.code(),
+            cut.layer,
+            cut.region.label.clone(),
+        )
+    });
+    for cut in cuts {
+        let stroke = region_stroke(take.file, take.audio, cut, noise);
+        let pitched = pitched(std::slice::from_ref(&stroke), pitches)?;
+        f(stroke)?;
+        for stroke in pitched {
+            f(stroke)?;
+        }
+    }
+    Ok(())
+}
+
+/// The noise a take is cleaned of, unless its editor set it to raw: measured once, and
+/// handed to [`measured`] and [`recordings`].
+pub fn noise(take: &Take) -> Option<Noise> {
+    take.clean
+        .then(|| Noise::of(&plan::mono(take.audio), take.audio.rate, take.floor))
 }
 
 /// Why the build refuses the layer names of `clash`'s root and bank.
@@ -273,14 +426,16 @@ fn clash_said(clash: &LayerClash) -> String {
 }
 
 /// `pcm`, a stroke of `root` and `bank` at layer value `value`, as the encoder takes
-/// it: resampled to the instrument's rate with its loop, and released `under_attack`
-/// its attack. Also how many samples resampling clipped.
+/// it: resampled to the instrument's rate with its loop, released `under_attack` its
+/// attack, and pitched `shift` semitones from its recording. Also how many samples
+/// resampling clipped.
 pub fn recording(
     pcm: &Pcm16,
     root: u8,
     bank: Bank,
     value: u8,
     under_attack: Option<f64>,
+    shift: i32,
 ) -> Result<(Recording, usize)> {
     let audio = encode::resample(&pcm.samples, usize::from(pcm.channels), pcm.rate)?;
     let sustain = pcm
@@ -295,6 +450,7 @@ pub fn recording(
             channels: audio.channels,
             sustain,
             under_attack,
+            shift,
         },
         audio.clipped,
     ))
@@ -306,14 +462,11 @@ pub fn recording(
 fn strokes<'a>(takes: &[Take<'a>], leveled: bool) -> Result<Vec<Stroke<'a>>> {
     let mut out = Vec::new();
     for take in takes {
-        let noise = take
-            .clean
-            .then(|| Noise::of(&plan::mono(take.audio), take.audio.rate, take.floor));
         out.extend(region_strokes(
             take.file,
             take.audio,
             take.marks,
-            noise.as_ref(),
+            noise(take).as_ref(),
         )?);
     }
     if leveled {
@@ -428,39 +581,48 @@ fn region_strokes<'a>(
 ) -> Result<Vec<Stroke<'a>>> {
     let channels = usize::from(take.channels.max(1));
     let total = take.samples.len() / channels;
-    let mut out: Vec<Stroke> = cuts(file, marks, total)?
-        .into_iter()
-        .map(|cut| {
-            let region = cut.region;
-            let audio = match noise {
-                Some(noise) => noise.stroke(
-                    &take.samples,
-                    channels,
-                    region.start as usize,
-                    region.frames as usize,
-                    clean::f0(cut.root),
-                ),
-                None => {
-                    let at = |frame: u32| (frame as usize * channels).min(take.samples.len());
-                    take.samples[at(region.start)..at(region.start + region.frames)].to_vec()
-                }
-            };
-            Stroke {
-                file,
-                take,
-                region,
-                audio,
-                sample_loop: cut.sample_loop,
-                fade: cut.fade,
-                shift: 0,
-                root: cut.root,
-                bank: cut.bank,
-                layer: cut.layer,
-            }
-        })
+    let mut out: Vec<Stroke> = (cuts(file, marks, total)?.into_iter())
+        .map(|cut| region_stroke(file, take, cut, noise))
         .collect();
     in_stroke_order(&mut out);
     Ok(out)
+}
+
+/// The region `cut` of `take`, named `file`, as a stroke, cleaned of `noise` by its
+/// root's pitch, or as recorded where there is none.
+fn region_stroke<'a>(
+    file: &'a str,
+    take: &'a Audio,
+    cut: Cut<'a>,
+    noise: Option<&Noise>,
+) -> Stroke<'a> {
+    let channels = usize::from(take.channels.max(1));
+    let region = cut.region;
+    let audio = match noise {
+        Some(noise) => noise.stroke(
+            &take.samples,
+            channels,
+            region.start as usize,
+            region.frames as usize,
+            clean::f0(cut.root),
+        ),
+        None => {
+            let at = |frame: u32| (frame as usize * channels).min(take.samples.len());
+            take.samples[at(region.start)..at(region.start + region.frames)].to_vec()
+        }
+    };
+    Stroke {
+        file,
+        take,
+        region,
+        audio,
+        sample_loop: cut.sample_loop,
+        fade: cut.fade,
+        shift: 0,
+        root: cut.root,
+        bank: cut.bank,
+        layer: cut.layer,
+    }
 }
 
 /// The gain each stroke's audio is raised or lowered by before it is rounded to 16
@@ -473,13 +635,27 @@ fn region_strokes<'a>(
 /// others. Kept at their recorded levels instead, a take's treble roots sounded dead.
 /// Confirmed on hardware. In any other library a stroke plays at its own level, so
 /// nothing changes.
-fn gains(strokes: &[&Stroke], leveled: bool) -> Vec<f32> {
+///
+/// The releases whose `balances` with their attack are not known, as releases in files
+/// of their own are, share one gain instead: the one that brings the loudest of them to
+/// the peak, so their audio keeps its recorded balance. Not compared by ear.
+fn gains(strokes: &[Measured], leveled: bool, balances: &[Option<f64>]) -> Vec<f32> {
     let target = 10f32.powf(TAKE_PEAK_DB as f32 / 20.0);
-    strokes
-        .iter()
-        .map(|stroke| match (leveled, stroke.peak()) {
-            (true, peak) if peak > 0.0 => target / peak,
-            _ => 1.0,
+    let peaks: Vec<f32> = strokes.iter().map(|stroke| stroke.peak).collect();
+    let raise = |peak: f32| match leveled && peak > 0.0 {
+        true => target / peak,
+        false => 1.0,
+    };
+    let shares =
+        |at: usize| strokes[at].bank == Bank::Release && balances[at].is_none() && peaks[at] > 0.0;
+    let loudest = (0..strokes.len())
+        .filter(|&at| shares(at))
+        .map(|at| peaks[at])
+        .reduce(f32::max);
+    (0..strokes.len())
+        .map(|at| match (shares(at), loudest) {
+            (true, Some(loudest)) => raise(loudest),
+            _ => raise(peaks[at]),
         })
         .collect()
 }
@@ -500,20 +676,13 @@ const MOST_PITCHED: i32 = 12;
 /// [`MOST_PITCHED`] semitones.
 fn pitched_roots<'a>(strokes: &[Stroke<'a>]) -> Result<Vec<Stroke<'a>>> {
     let roots: BTreeSet<u8> = strokes.iter().map(|stroke| stroke.root).collect();
-    let (Some(&lowest), Some(&highest)) = (roots.first(), roots.last()) else {
-        return Ok(Vec::new());
-    };
-    let mut wanted = Vec::new();
-    if lowest > KEYS.0 + 12 {
-        let to = (KEYS.0 + 12).max(lowest.saturating_sub(MOST_PITCHED as u8));
-        wanted.push((lowest, to));
-    }
-    if highest < KEYS.1 - 1 {
-        let to = (KEYS.1 - 1).min(highest + MOST_PITCHED as u8);
-        wanted.push((highest, to));
-    }
+    pitched(strokes, &pitches(&roots, true))
+}
+
+/// The strokes of each root of `pitches` among `strokes`, pitched to the root it names.
+fn pitched<'a>(strokes: &[Stroke<'a>], pitches: &[(u8, u8)]) -> Result<Vec<Stroke<'a>>> {
     let mut out = Vec::new();
-    for (from, to) in wanted {
+    for &(from, to) in pitches {
         let shift = i32::from(to) - i32::from(from);
         for stroke in strokes.iter().filter(|stroke| stroke.root == from) {
             let take = stroke.take;
@@ -557,23 +726,29 @@ fn pitched_roots<'a>(strokes: &[Stroke<'a>]) -> Result<Vec<Stroke<'a>>> {
 
 /// How far under its own attack each release region was recorded, in the order
 /// `strokes` came in, with `values` their layer values: under the attack region of its
-/// root at its layer value. None for every other stroke, for a release with no such
-/// attack, and unless `leveled`, as [`gains`] says.
+/// root at its layer value in the same file. None for every other stroke, for a release
+/// with no such attack, and unless `leveled`, as [`gains`] says.
 ///
 /// One recording holds both strokes, so their balance is the instrument's: a format 6
-/// library from rules plays the release at it, lifted as quiet key-offs need.
-fn release_balance(strokes: &[&Stroke], values: &[u8], leveled: bool) -> Vec<Option<f64>> {
-    let attacks: BTreeMap<(u8, u8), f64> = strokes
+/// library from rules plays the release at it, lifted as quiet key-offs need. A release
+/// in a file of its own may have been leveled apart from its attack, so its balance is
+/// not known.
+fn release_balance(strokes: &[Measured], values: &[u8], leveled: bool) -> Vec<Option<f64>> {
+    let attacks: BTreeMap<(u8, u8, &str), f64> = strokes
         .iter()
         .zip(values)
         .filter(|(stroke, _)| stroke.bank == Bank::Attack)
-        .filter_map(|(stroke, &value)| Some(((stroke.root, value), stroke.level()?)))
+        .filter_map(|(stroke, &value)| {
+            Some(((stroke.root, value, stroke.file.as_str()), stroke.level?))
+        })
         .collect();
     strokes
         .iter()
         .zip(values)
         .map(|(stroke, &value)| match (leveled, stroke.bank) {
-            (true, Bank::Release) => Some(attacks.get(&(stroke.root, value))? - stroke.level()?),
+            (true, Bank::Release) => {
+                Some(attacks.get(&(stroke.root, value, stroke.file.as_str()))? - stroke.level?)
+            }
             _ => None,
         })
         .collect()
@@ -599,6 +774,145 @@ mod tests {
             bank: Bank::Attack,
             layer: LayerTag::Index(0),
         }
+    }
+
+    /// A take of a tone at `root`, its attack and release regions at layer `l00`, and a
+    /// softer attack at `l01`, after a quiet start.
+    fn tone_take(root: u8) -> (Audio, Marks) {
+        let rate = 35_002u32;
+        let f = 440.0 * 2f32.powf((f32::from(root) - 69.0) / 12.0);
+        let samples = (0..rate * 3)
+            .map(|i| {
+                let t = i as f32 / rate as f32;
+                let loud = if i < rate / 2 {
+                    0.0
+                } else if i < 2 * rate {
+                    0.5
+                } else {
+                    0.1
+                };
+                loud * (std::f32::consts::TAU * f * t).sin() + 1e-4 * ((i * 7919) % 13) as f32
+            })
+            .collect();
+        let region = |start: u32, frames: u32, label: String| Region {
+            start,
+            frames,
+            label,
+        };
+        let marks = Marks {
+            regions: vec![
+                region(rate / 2, rate, format!("{root:03}-b0-l00")),
+                region(3 * rate / 2, rate / 4, format!("{root:03}-b2-l00")),
+                region(2 * rate, rate / 2, format!("{root:03}-b0-l01")),
+            ],
+            loops: Vec::new(),
+        };
+        (
+            Audio {
+                rate,
+                channels: 1,
+                samples,
+            },
+            marks,
+        )
+    }
+
+    /// Built a take at a time, measured first and then cut, a set's recordings are
+    /// those [`prepared`] makes of every take at once, pitched roots included.
+    #[test]
+    fn a_set_built_a_take_at_a_time_is_the_set_built_whole() {
+        let held = [tone_take(60), tone_take(64)];
+        let takes: Vec<Take> = (held.iter().enumerate())
+            .map(|(i, (audio, marks))| Take {
+                file: ["a.wav", "b.wav"][i],
+                audio,
+                marks,
+                clean: i == 0,
+                floor: Floor::Take,
+            })
+            .collect();
+        let whole: Vec<Recording> = (prepared(&takes, Version::V6, true).unwrap().iter())
+            .map(|prepared| prepared.recording().unwrap().0)
+            .collect();
+
+        let roots: BTreeSet<u8> = (held.iter())
+            .flat_map(|(audio, marks)| {
+                cuts("", marks, audio.frames())
+                    .unwrap()
+                    .into_iter()
+                    .map(|cut| cut.root)
+            })
+            .collect();
+        let pitches = pitches(&roots, true);
+        let noises: Vec<Option<Noise>> = takes.iter().map(noise).collect();
+        let measured: Vec<Measured> = (takes.iter().zip(&noises))
+            .flat_map(|(take, noise)| measured(take, noise.as_ref(), &pitches).unwrap())
+            .collect();
+        let set = settings(&measured, Version::V6, true).unwrap();
+        let find = |file: &str, label: &str, shift: i32| {
+            (measured.iter().zip(&set))
+                .find(|(m, _)| m.file == file && m.label == label && m.shift == shift)
+                .map(|(_, set)| *set)
+        };
+        let mut streamed: Vec<Recording> = Vec::new();
+        for (take, noise) in takes.iter().zip(&noises) {
+            let set = |label: &str, shift: i32| find(take.file, label, shift);
+            recordings(take, noise.as_ref(), &pitches, set, |recording| {
+                streamed.push(recording);
+                Ok(())
+            })
+            .unwrap();
+        }
+        let key = |r: &Recording| (r.root, r.bank.code(), r.layer);
+        let mut whole = whole;
+        whole.sort_by_key(key);
+        streamed.sort_by_key(key);
+        assert_eq!(whole.len(), 12, "6 strokes and 6 pitched");
+        assert_eq!(streamed.len(), whole.len());
+        for (a, b) in whole.iter().zip(&streamed) {
+            assert_eq!(key(a), key(b));
+            assert_eq!(a.channels, b.channels, "{:?}", key(a));
+            assert_eq!(
+                a.sustain.map(|l| (l.start(), l.length())),
+                b.sustain.map(|l| (l.start(), l.length()))
+            );
+            assert_eq!(
+                a.under_attack.map(f64::to_bits),
+                b.under_attack.map(f64::to_bits)
+            );
+            assert_eq!(a.shift, b.shift);
+        }
+    }
+
+    /// A release recorded 20 dB under its attack in one file is balanced at that gap;
+    /// the same release in a file of its own has no known balance.
+    #[test]
+    fn a_release_is_balanced_only_against_the_attack_in_its_own_file() {
+        let take = Audio {
+            rate: 35_002,
+            channels: 1,
+            samples: (0..35_002).map(|i| (i as f32 / 20.0).sin() / 2.0).collect(),
+        };
+        let region = Region {
+            start: 0,
+            frames: 35_002,
+            label: "060-b0-l00".into(),
+        };
+        let attack = region_stroke(&take, &region, 60);
+        let release = |file: &'static str| Stroke {
+            file,
+            bank: Bank::Release,
+            sample_loop: None,
+            fade: None,
+            audio: take.samples.iter().map(|v| v / 10.0).collect(),
+            ..region_stroke(&take, &region, 60)
+        };
+        let (same, own) = (release("take.wav"), release("060-b2-l00.wav"));
+        let measured: Vec<Measured> = [&attack, &same, &own].map(Measured::of).into();
+        let balances = release_balance(&measured, &[0, 0, 0], true);
+        let under = balances[1].expect("a release beside its attack is balanced");
+        assert!((under - 20.0).abs() < 0.5, "{under} dB under its attack");
+        assert_eq!(balances[2], None, "a release in a file of its own");
     }
 
     #[test]
@@ -674,13 +988,121 @@ mod tests {
             ..region_stroke(&take, &region, 60)
         };
         let strokes = [at(0.5), at(0.05), at(0.0)];
-        let refs: Vec<&Stroke> = strokes.iter().collect();
+        let refs: Vec<Measured> = strokes.iter().map(Measured::of).collect();
         let target = 10f32.powf(TAKE_PEAK_DB as f32 / 20.0);
-        let raised = gains(&refs, true);
+        let raised = gains(&refs, true, &[None; 3]);
         assert!((raised[0] * 0.5 - target).abs() < 1e-6, "{raised:?}");
         assert!((raised[1] * 0.05 - target).abs() < 1e-6, "{raised:?}");
         assert_eq!(raised[2], 1.0, "silence is not raised");
-        assert_eq!(gains(&refs, false), [1.0; 3]);
+        assert_eq!(gains(&refs, false, &[None; 3]), [1.0; 3]);
+    }
+
+    /// Releases whose balance with their attack is not known share the gain that brings
+    /// the loudest of them to the peak, so they keep their recorded levels against each
+    /// other; a release whose balance is known, and an attack, are each brought to the
+    /// peak alone.
+    #[test]
+    fn releases_of_unknown_balance_share_one_gain() {
+        let take = Audio {
+            rate: 35_002,
+            channels: 1,
+            samples: vec![0.0; 100],
+        };
+        let region = Region {
+            start: 0,
+            frames: 100,
+            label: "060-b0-l00".into(),
+        };
+        let at = |peak: f32, bank: Bank| Stroke {
+            audio: vec![0.0, -peak, peak / 2.0],
+            bank,
+            ..region_stroke(&take, &region, 60)
+        };
+        let strokes = [
+            at(0.05, Bank::Attack),
+            at(0.2, Bank::Release),
+            at(0.02, Bank::Release),
+            at(0.01, Bank::Release),
+            at(0.0, Bank::Release),
+        ];
+        let refs: Vec<Measured> = strokes.iter().map(Measured::of).collect();
+        let target = 10f32.powf(TAKE_PEAK_DB as f32 / 20.0);
+        let balances = [None, None, None, Some(20.0), None];
+        let raised = gains(&refs, true, &balances);
+        assert!(
+            (raised[0] * 0.05 - target).abs() < 1e-6,
+            "an attack alone: {raised:?}"
+        );
+        assert!(
+            (raised[1] * 0.2 - target).abs() < 1e-6,
+            "the loudest: {raised:?}"
+        );
+        assert_eq!(raised[2], raised[1], "a quieter one shares it");
+        assert!(
+            (raised[3] * 0.01 - target).abs() < 1e-6,
+            "balanced, alone: {raised:?}"
+        );
+        assert_eq!(raised[4], 1.0, "silence is not raised");
+        assert_eq!(gains(&refs, false, &balances), [1.0; 5]);
+    }
+
+    /// Two key-ups in WAVs of their own, recorded 20 dB apart, are coded 20 dB apart and
+    /// state one trim.
+    #[test]
+    fn releases_in_files_of_their_own_keep_their_balance_at_one_trim() {
+        let tone = |amplitude: f32| Audio {
+            rate: 35_002,
+            channels: 1,
+            samples: (0..40_000)
+                .map(|i| amplitude * (i as f32 / 20.0).sin())
+                .collect(),
+        };
+        let marks = |labels: &[&str]| Marks {
+            regions: (labels.iter().enumerate())
+                .map(|(at, label)| Region {
+                    start: at as u32 * 20_000,
+                    frames: 20_000,
+                    label: (*label).into(),
+                })
+                .collect(),
+            loops: Vec::new(),
+        };
+        let (attacks, loud, soft) = (tone(0.5), tone(0.1), tone(0.01));
+        let attack_marks = marks(&["060-b0-l00", "064-b0-l00"]);
+        let (loud_marks, soft_marks) = (marks(&["060-b2-l00"]), marks(&["064-b2-l00"]));
+        let raw = wav::Settings {
+            clean: Some(false),
+            ..wav::Settings::default()
+        };
+        let takes = [
+            Take::stated("attacks.wav", &attacks, &attack_marks, &raw),
+            Take::stated("060 up.wav", &loud, &loud_marks, &raw),
+            Take::stated("064 up.wav", &soft, &soft_marks, &raw),
+        ];
+        let prepared = prepared(&takes, Version::V6, true).unwrap();
+        let recordings: Vec<Recording> = (prepared.iter())
+            .map(|stroke| stroke.recording().unwrap().0)
+            .collect();
+        let peak = |root: u8| {
+            let recording = (recordings.iter())
+                .find(|r| r.root == root && r.bank == Bank::Release)
+                .unwrap();
+            let most = recording.channels[0].iter().map(|v| v.unsigned_abs()).max();
+            20.0 * f64::from(most.unwrap()).log10()
+        };
+        let apart = peak(60) - peak(64);
+        assert!((apart - 20.0).abs() < 0.1, "coded {apart} dB apart");
+        let library = encode::build(
+            &encode::Rules::new(Version::V6, encode::Kind::Harpsichord),
+            &encode::Options::new("Up"),
+            &recordings,
+        )
+        .unwrap();
+        let trims: BTreeSet<i16> = (library.strokes().iter())
+            .filter(|stroke| stroke.bank() == Some(Bank::Release))
+            .map(|stroke| stroke.trim())
+            .collect();
+        assert_eq!(trims.len(), 1, "release trims {trims:?}");
     }
 
     /// A release is balanced under the attack of its root at its layer value, and only
@@ -707,7 +1129,7 @@ mod tests {
             steady(0.05, Bank::Release),
             steady(0.05, Bank::Release),
         ];
-        let refs: Vec<&Stroke> = strokes.iter().collect();
+        let refs: Vec<Measured> = strokes.iter().map(Measured::of).collect();
         let balance = release_balance(&refs, &[0, 0, 40], true);
         assert_eq!(balance[0], None, "an attack");
         assert!((balance[1].unwrap() - 20.0).abs() < 0.01, "{balance:?}");

@@ -249,8 +249,6 @@ pub enum Act {
     ShowProblems,
     /// Copy the whole activity log to the clipboard.
     CopyLog,
-    /// Ask the window to close. Never reached on the web, where the tab is the window.
-    Quit,
     /// Pick a folder to open as the library.
     PickLibrary,
     /// Open this library in place of the one open now. The app runs it, not [`apply`],
@@ -387,7 +385,6 @@ impl Act {
             | Act::ToggleLog
             | Act::ShowProblems
             | Act::CopyLog
-            | Act::Quit
             | Act::PickLibrary
             | Act::OpenLibrary(_)
             | Act::OpenLibraryDiscarding(_)
@@ -814,7 +811,7 @@ pub fn apply(
                 device.send(DeviceCmd::Delete { class, at }, log)
             }
             Act::Remove(id) => remove(browser, workspace, tabs, queue, log, id),
-            Act::Export(id) => workspace.export(id),
+            Act::Export(id) => workspace.export(id, log),
             Act::SaveDoc(id) => save_doc(browser, workspace, device, log, id, true),
             Act::WriteBack(id) => save_doc(browser, workspace, device, log, id, false),
             Act::Revert(id) => workspace.revert(id, log),
@@ -841,9 +838,6 @@ pub fn apply(
                 shell.log_problems = true;
             }
             Act::CopyLog => workspace.ctx().copy_text(log.transcript()),
-            Act::Quit => workspace
-                .ctx()
-                .send_viewport_cmd(eframe::egui::ViewportCommand::Close),
             Act::Refused(why) => log.say(why),
             // The app takes these before the browser's acts run.
             Act::PickLibrary
@@ -937,7 +931,7 @@ fn put(
             let over = match entity.rests() {
                 Some(_) => overwritable(occupant, workspace)
                     .map(|held| vec![Act::CopyOver { id: held, from: id }]),
-                None => match entity.whole() {
+                None => match workspace.whole(id) {
                     Ok(bytes) => over(occupant, workspace, bytes.into_owned(), Some(id)),
                     Err(e) => {
                         log.error(format!("{}: {e}", entity.name));
@@ -1313,7 +1307,7 @@ fn keep_both(browser: &mut Browser, workspace: &mut Workspace, log: &mut Log, id
         let len = entity.size();
         workspace.arrive(dir.join(&name), origin, copy, len);
     } else {
-        let mine = match entity.whole() {
+        let mine = match workspace.whole(id) {
             Ok(mine) => mine.into_owned(),
             Err(e) => {
                 log.error(format!("{}: {e}", entity.name));
@@ -1475,6 +1469,7 @@ fn tag_all(browser: &mut Browser, workspace: &mut Workspace, log: &mut Log, ids:
 /// a file still being checked, one the instrument must not be sent, or a slot not read.
 pub(crate) fn batches(
     writes: &[&crate::bring::Step],
+    state: &DeviceState,
     workspace: &Workspace,
 ) -> Result<Vec<(ObjectClass, Vec<Outgoing>)>, String> {
     let mut by_class: Vec<(ObjectClass, Vec<Outgoing>)> = Vec::new();
@@ -1484,6 +1479,11 @@ pub(crate) fn batches(
             continue;
         };
         let name = &entity.name;
+        // ⚠️ The sheet was drawn before this: an asset read since then may be one the
+        // instrument refuses.
+        if let Fit::Refuses(why) = fit(state, entity) {
+            return Err(format!("“{name}” cannot be sent. {why}"));
+        }
         if entity.awaits_check() {
             workspace.check_soon(row.id);
             return Err(format!("“{name}” is still being checked."));
@@ -1804,6 +1804,14 @@ fn save_doc(
         return;
     };
     if entity.kept {
+        let name = entity.name.clone();
+        if let Err(why) = workspace.lay_take(id) {
+            log.error(format!("{name}: {why}"));
+            return log.trouble(format!("“{name}” was not saved."));
+        }
+        let Some(entity) = workspace.get(id) else {
+            return;
+        };
         let saved = match browser.folders.read_only() {
             false => format!("“{}” is saved on this computer.", entity.name),
             true => format!(
@@ -1823,6 +1831,9 @@ fn save_doc(
             entity.name
         ));
     };
+    if let Fit::Refuses(why) = fit(&device.state, entity) {
+        return log.trouble(format!("“{}” was not saved. {why}", entity.name));
+    }
     if entity.awaits_check() {
         workspace.check_soon(id);
     }
@@ -1885,7 +1896,8 @@ fn save_doc(
 ///
 /// ⚠️ It asks only when the write both carries a warning (a foreign format, or a settings
 /// write that reloads the panel) and replaces an occupant. Every other warning waits for
-/// [`Act::Sync`], the confirmation before anything is written.
+/// [`Act::Sync`], the confirmation before anything is written. An asset the instrument
+/// refuses is not asked about: [`enqueue`] says why.
 #[allow(clippy::too_many_arguments)]
 fn send(
     browser: &mut Browser,
@@ -1914,12 +1926,15 @@ fn send(
         ));
         return;
     }
-    let note = write_note(&device.state, class, entity);
+    let asks = ask && fit(&device.state, entity).allowed();
+    let note = asks
+        .then(|| write_note(&device.state, class, entity))
+        .flatten();
     // The same evidence the queue entry will carry: an unread bank has no occupant to
     // name.
     let holds = Occupancy::of(&device.state, class, at);
-    match (ask, note, holds.occupant()) {
-        (true, Some(note), Some(occupant)) => browser.ask_replace(
+    match (note, holds.occupant()) {
+        (Some(note), Some(occupant)) => browser.ask_replace(
             &occupant.name,
             &entity.name,
             place(class, at),
@@ -2341,6 +2356,49 @@ mod tests {
             &mut bench.queue,
         );
         assert!(!bench.workspace.get(id).unwrap().is_unsaved());
+    }
+
+    #[test]
+    fn a_sample_of_another_generation_is_neither_saved_to_its_slot_nor_asked_about() {
+        let mut bench = Bench::new();
+        let v2 = include_bytes!("../../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp");
+        let class = ObjectClass::Sample;
+        let at = Location::from_user(1, 1);
+        bench.device.pretend_scanned(class, 1, &["Pad"]);
+        bench.device.pretend_attached_as("Nord Electro 7");
+        let puts = |bench: &Bench| {
+            let queued = bench.device.queued();
+            queued
+                .iter()
+                .filter(|cmd| matches!(cmd, DeviceCmd::Put { .. }))
+                .count()
+        };
+
+        let view = bench.workspace.view(
+            "Pad.nsmp".to_string(),
+            Origin::Device { class, at },
+            v2.to_vec(),
+            &mut bench.log,
+        );
+        bench.workspace.settle_files(&mut bench.log);
+        bench.act(vec![Act::SaveDoc(view)]);
+        let (_, said) = bench.log.status();
+        assert!(said.contains("was not saved"), "{said}");
+        assert!(said.contains("plays v4"), "{said}");
+        assert!(bench.browser.asking().is_none(), "nothing to confirm");
+        assert_eq!(puts(&bench), 0);
+
+        let id = bench.workspace.ingest(
+            "Pad 2.nsmp".into(),
+            Origin::Fresh,
+            v2.to_vec(),
+            &mut bench.log,
+        );
+        bench.act(vec![Act::Send { id, class, at }]);
+        let (_, said) = bench.log.status();
+        assert!(said.contains("plays v4"), "{said}");
+        assert!(bench.browser.asking().is_none(), "no offer to replace");
+        assert!(!bench.queue.holds(id));
     }
 
     /// A resting piano nothing has checked is queued by a send, which asks for its check.
@@ -2867,6 +2925,43 @@ mod tests {
         let entity = bench.workspace.get(id).unwrap();
         let linked = crate::device::standing_of(&bench.device.state, entity).unwrap();
         assert_eq!((linked.at, linked.standing), (Some(at(2)), Standing::Same));
+    }
+
+    #[test]
+    fn linked_settings_menu_offers_no_load_on_instrument() {
+        let mut bench = Bench::new();
+        let class = ObjectClass::Settings;
+        let spot = Location { bank: 0, slot: 0 };
+        let id = bench.workspace.ingest(
+            "Settings.ne5s".to_string(),
+            Origin::Fresh,
+            Fresh::Settings.bytes().unwrap(),
+            &mut bench.log,
+        );
+        let print = bench.workspace.get(id).unwrap().saved_print().unwrap();
+        bench.device.pretend_partitions(&crate::device::ELECTRO5);
+        bench
+            .device
+            .pretend_lengths(class, 1, &[Some(("Settings", print.len))]);
+        crate::device::link_copy(
+            &bench.device.state,
+            &mut bench.workspace,
+            id,
+            class,
+            spot,
+            print,
+        );
+        let entity = bench.workspace.get(id).unwrap();
+        let linked = crate::device::standing_of(&bench.device.state, entity).unwrap();
+        assert_eq!((linked.at, linked.standing), (Some(spot), Standing::Same));
+
+        let items = slot_items(entity, &bench.workspace, &bench.device.state);
+        let labels: Vec<&str> = items
+            .sends
+            .iter()
+            .map(|(label, _)| label.as_str())
+            .collect();
+        assert_eq!(labels, ["Send to another slot…"]);
     }
 
     #[test]

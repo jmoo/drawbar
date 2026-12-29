@@ -4,7 +4,8 @@
 
 use std::collections::BTreeMap;
 
-use super::{chunks, layout, only, u32_at, Chunk};
+use super::head::{Head, Piece};
+use super::u32_at;
 use crate::error::{malformed, out_of_bounds, Error};
 
 /// A named span of frames: a cue point, its `labl` text and its `ltxt` length. A cue
@@ -57,8 +58,10 @@ pub struct Marks {
 }
 
 impl Region {
-    fn holds(&self, found: &Loop) -> bool {
-        found.start >= self.start
+    /// Whether `found` lies wholly inside this region. An inverted loop lies in none.
+    pub fn holds(&self, found: &Loop) -> bool {
+        found.start <= found.end
+            && found.start >= self.start
             && u64::from(found.end) < u64::from(self.start) + u64::from(self.frames)
     }
 
@@ -112,10 +115,6 @@ const SAMPLER_LOOP: usize = 24;
 /// The `ltxt` fields ahead of its text: cue id, length, purpose, country, language,
 /// dialect and code page.
 const LTXT_HEAD: usize = 20;
-
-pub(super) fn is_adtl(bytes: &[u8], chunk: &Chunk) -> bool {
-    &chunk.id == b"LIST" && bytes.get(chunk.body.start..chunk.body.start + 4) == Some(b"adtl")
-}
 
 /// Cue `id`'s label: `bytes` up to its first NUL, refused unless UTF-8, so a save never
 /// rewrites it as something else.
@@ -292,45 +291,84 @@ fn check_region(region: &Region, frames: usize) -> Result<(), Error> {
 
 /// The regions and loops a WAV declares.
 pub fn read_marks(bytes: &[u8]) -> Result<Marks, Error> {
-    let frames = layout(bytes)?.frames();
-    let chunks = chunks(bytes)?;
-    let mut adtl_lists = chunks.iter().filter(|c| is_adtl(bytes, c));
-    let adtl = match (adtl_lists.next(), adtl_lists.next()) {
-        (_, Some(_)) => return malformed("more than one adtl list"),
-        (Some(list), None) => read_adtl(&bytes[list.body.clone()])?,
-        (None, None) => Adtl::default(),
-    };
-    let points = match only(&chunks, b"cue ")? {
-        Some(cue) => cue_points(&bytes[cue.body.clone()])?,
-        None => Vec::new(),
-    };
-    if let Some(id) = adtl
-        .labels
-        .keys()
-        .chain(adtl.lengths.keys())
-        .find(|id| !points.iter().any(|(point, _)| point == *id))
-    {
-        return malformed(format!(
-            "the adtl list names cue {id}, which no cue point has"
-        ));
+    Head::of(bytes)?.marks()
+}
+
+impl<'a> Head<'a> {
+    /// The regions and loops the head declares.
+    pub fn marks(&self) -> Result<Marks, Error> {
+        let (_, frames) = self.frames()?;
+        let mut adtl_lists = self.pieces.iter().filter(|piece| Head::is_adtl(piece));
+        let adtl = match (adtl_lists.next(), adtl_lists.next()) {
+            (_, Some(_)) => return malformed("more than one adtl list"),
+            (Some(list), None) => read_adtl(list.body())?,
+            (None, None) => Adtl::default(),
+        };
+        let points = match self.only(b"cue ")? {
+            Some(cue) => cue_points(cue.body())?,
+            None => Vec::new(),
+        };
+        if let Some(id) = adtl
+            .labels
+            .keys()
+            .chain(adtl.lengths.keys())
+            .find(|id| !points.iter().any(|(point, _)| point == *id))
+        {
+            return malformed(format!(
+                "the adtl list names cue {id}, which no cue point has"
+            ));
+        }
+        let regions = points
+            .iter()
+            .map(|(id, start)| {
+                let region = Region {
+                    start: *start,
+                    frames: adtl.lengths.get(id).copied().unwrap_or(0),
+                    label: adtl.labels.get(id).cloned().unwrap_or_default(),
+                };
+                check_region(&region, frames)?;
+                Ok(region)
+            })
+            .collect::<Result<_, Error>>()?;
+        let loops = match self.only(b"smpl")? {
+            Some(smpl) => read_loops(smpl.body(), frames)?,
+            None => Vec::new(),
+        };
+        Ok(Marks { regions, loops })
     }
-    let regions = points
-        .iter()
-        .map(|(id, start)| {
-            let region = Region {
-                start: *start,
-                frames: adtl.lengths.get(id).copied().unwrap_or(0),
-                label: adtl.labels.get(id).cloned().unwrap_or_default(),
-            };
-            check_region(&region, frames)?;
-            Ok(region)
-        })
-        .collect::<Result<_, Error>>()?;
-    let loops = match only(&chunks, b"smpl")? {
-        Some(smpl) => read_loops(&bytes[smpl.body.clone()], frames)?,
-        None => Vec::new(),
-    };
-    Ok(Marks { regions, loops })
+
+    /// These chunks with their `cue `, `adtl` and `smpl` chunks replaced by ones declaring
+    /// `marks`, after every other chunk. See [`with_marks`].
+    pub fn with_marks(&self, marks: &Marks) -> Result<Head<'a>, Error> {
+        let (format, frames) = self.frames()?;
+        for region in &marks.regions {
+            check_region(region, frames)?;
+            if region.label.contains('\0') {
+                return out_of_bounds(format!("label {:?}", region.label), "text with no NUL");
+            }
+        }
+        for found in &marks.loops {
+            check_loop(found, frames)?;
+        }
+        let old_smpl = self.only(b"smpl")?.map(Piece::body);
+        if let Some(smpl) = old_smpl {
+            read_loops(smpl, frames)?;
+        }
+        let mut added = Vec::new();
+        if !marks.regions.is_empty() {
+            added.push((*b"cue ", cue_chunk(&marks.regions)));
+            let notes = kept_notes(self, &marks.regions);
+            added.push((*b"LIST", adtl_list(&marks.regions, &notes)));
+        }
+        if old_smpl.is_some() || !marks.loops.is_empty() {
+            let smpl = smpl_chunk(old_smpl, format.rate, &marks.regions, &marks.loops);
+            added.push((*b"smpl", smpl));
+        }
+        let replaced = |piece: &Piece<'_>| {
+            &piece.id == b"cue " || &piece.id == b"smpl" || Head::is_adtl(piece)
+        };
+        self.rewritten(replaced, added)
+    }
 }
 
 pub(super) fn push_chunk(out: &mut Vec<u8>, id: &[u8; 4], body: &[u8]) {
@@ -455,11 +493,10 @@ fn sample_period(rate: u32) -> u32 {
 /// The `note` text `bytes` gives each of `regions`, by the label of the cue it was on:
 /// a comment a recorder left on a marker survives an edit of the other marks. None
 /// where the old list does not read.
-fn kept_notes(bytes: &[u8], chunks: &[Chunk], regions: &[Region]) -> Vec<Option<Vec<u8>>> {
-    let adtl = chunks
-        .iter()
-        .find(|c| is_adtl(bytes, c))
-        .and_then(|list| read_adtl(&bytes[list.body.clone()]).ok())
+fn kept_notes(head: &Head<'_>, regions: &[Region]) -> Vec<Option<Vec<u8>>> {
+    let adtl = (head.pieces.iter())
+        .find(|piece| Head::is_adtl(piece))
+        .and_then(|list| read_adtl(list.body()).ok())
         .unwrap_or_default();
     let mut by_label: Vec<(String, Vec<u8>)> = (adtl.notes.into_iter())
         .filter_map(|(id, note)| Some((adtl.labels.get(&id)?.clone(), note)))
@@ -481,50 +518,7 @@ fn kept_notes(bytes: &[u8], chunks: &[Chunk], regions: &[Region]) -> Vec<Option<
 /// and sampler data, if the file had one or `marks` has loops. Each loop is tied to the
 /// region holding it by the region's cue id.
 pub fn with_marks(bytes: &[u8], marks: &Marks) -> Result<Vec<u8>, Error> {
-    let layout = layout(bytes)?;
-    let frames = layout.frames();
-    for region in &marks.regions {
-        check_region(region, frames)?;
-        if region.label.contains('\0') {
-            return out_of_bounds(format!("label {:?}", region.label), "text with no NUL");
-        }
-    }
-    for found in &marks.loops {
-        check_loop(found, frames)?;
-    }
-    let chunks = chunks(bytes)?;
-    let old_smpl = only(&chunks, b"smpl")?;
-    if let Some(smpl) = old_smpl {
-        read_loops(&bytes[smpl.body.clone()], frames)?;
-    }
-
-    let mut out = bytes[..12].to_vec();
-    for chunk in &chunks {
-        if !(&chunk.id == b"cue " || &chunk.id == b"smpl" || is_adtl(bytes, chunk)) {
-            out.extend_from_slice(&bytes[chunk.whole()]);
-        }
-    }
-    if !marks.regions.is_empty() {
-        push_chunk(&mut out, b"cue ", &cue_chunk(&marks.regions));
-        let notes = kept_notes(bytes, &chunks, &marks.regions);
-        push_chunk(&mut out, b"LIST", &adtl_list(&marks.regions, &notes));
-    }
-    if old_smpl.is_some() || !marks.loops.is_empty() {
-        let old = old_smpl.map(|smpl| &bytes[smpl.body.clone()]);
-        push_chunk(
-            &mut out,
-            b"smpl",
-            &smpl_chunk(old, layout.format.rate, &marks.regions, &marks.loops),
-        );
-    }
-    let Ok(riff) = u32::try_from(out.len() - 8) else {
-        return out_of_bounds(
-            format!("{} bytes", out.len()),
-            "a WAV whose RIFF length fits u32",
-        );
-    };
-    out[4..8].copy_from_slice(&riff.to_le_bytes());
-    Ok(out)
+    Ok(Head::of(bytes)?.with_marks(marks)?.write(bytes))
 }
 
 #[cfg(test)]
@@ -577,11 +571,14 @@ mod tests {
     }
 
     fn other_chunks(bytes: &[u8]) -> Vec<Vec<u8>> {
-        chunks(bytes)
-            .unwrap()
-            .into_iter()
-            .filter(|c| !(&c.id == b"cue " || &c.id == b"smpl" || is_adtl(bytes, c)))
-            .map(|c| bytes[c.whole()].to_vec())
+        let head = Head::of(bytes).unwrap();
+        let marks = |p: &Piece<'_>| &p.id == b"cue " || &p.id == b"smpl" || Head::is_adtl(p);
+        (head.pieces.iter())
+            .filter(|piece| !marks(piece))
+            .map(|piece| {
+                let whole = piece.whole();
+                bytes[whole.start as usize..whole.end as usize].to_vec()
+            })
             .collect()
     }
 
@@ -599,11 +596,7 @@ mod tests {
     fn saving_again_replaces_the_marks_and_keeps_the_sampler_header() {
         let saved = with_marks(&take(1000), &marks()).unwrap();
         let mut tuned = saved.clone();
-        let smpl = only(&chunks(&saved).unwrap(), b"smpl")
-            .unwrap()
-            .unwrap()
-            .body
-            .start;
+        let smpl = Head::body_of(&saved, b"smpl").start;
         tuned[smpl + 12..smpl + 16].copy_from_slice(&64u32.to_le_bytes()); // unity note E4
 
         let fewer = Marks {
@@ -612,11 +605,11 @@ mod tests {
         };
         let again = with_marks(&tuned, &fewer).unwrap();
         assert_eq!(read_marks(&again).unwrap(), fewer);
-        let chunks = chunks(&again).unwrap();
+        let ids = Head::ids_of(&again);
         for id in [b"cue ", b"smpl"] {
-            assert_eq!(chunks.iter().filter(|c| &c.id == id).count(), 1);
+            assert_eq!(ids.iter().filter(|each| *each == id).count(), 1);
         }
-        let smpl = only(&chunks, b"smpl").unwrap().unwrap().body.start;
+        let smpl = Head::body_of(&again, b"smpl").start;
         assert_eq!(u32_at(&again, smpl + 12), 64);
 
         let cleared = with_marks(&take(1000), &Marks::default()).unwrap();
@@ -624,9 +617,7 @@ mod tests {
     }
 
     fn smpl_body(bytes: &[u8]) -> &[u8] {
-        let chunks = chunks(bytes).unwrap();
-        let body = only(&chunks, b"smpl").unwrap().unwrap().body.clone();
-        &bytes[body]
+        &bytes[Head::body_of(bytes, b"smpl")]
     }
 
     #[test]
@@ -715,6 +706,23 @@ mod tests {
     }
 
     #[test]
+    fn an_inverted_loop_lies_in_no_region_and_is_refused() {
+        let region = Region {
+            start: 200,
+            frames: 100,
+            label: "060-b0-v00".into(),
+        };
+        for inverted in [Loop::forward(500, 100), Loop::forward(250, 210)] {
+            assert!(!region.holds(&inverted), "{inverted:?}");
+            let marks = Marks {
+                regions: vec![region.clone()],
+                loops: vec![inverted],
+            };
+            assert!(marks.regions_with_loops().is_err(), "{inverted:?}");
+        }
+    }
+
+    #[test]
     fn a_cue_point_without_adtl_is_an_unnamed_region_of_no_frames() {
         let one = Region {
             start: 42,
@@ -745,9 +753,8 @@ mod tests {
     fn malformed_or_unread_marks_are_refused_by_name() {
         let wav = take(1000);
         let saved = with_marks(&wav, &marks()).unwrap();
-        let chunks = chunks(&saved).unwrap();
-        let cue = only(&chunks, b"cue ").unwrap().unwrap().body.start;
-        let smpl = only(&chunks, b"smpl").unwrap().unwrap().body.start;
+        let cue = Head::body_of(&saved, b"cue ").start;
+        let smpl = Head::body_of(&saved, b"smpl").start;
         let edit = |at: usize, bytes: &[u8]| {
             let mut w = saved.clone();
             w[at..at + bytes.len()].copy_from_slice(bytes);
@@ -805,9 +812,13 @@ mod tests {
             loops: Vec::new(),
         };
         let out = with_marks(&wav, &edited).unwrap();
-        let chunks = chunks(&out).unwrap();
-        let list = chunks.iter().find(|c| is_adtl(&out, c)).unwrap();
-        let adtl = read_adtl(&out[list.body.clone()]).unwrap();
+        let head = Head::of(&out).unwrap();
+        let list = head
+            .pieces
+            .iter()
+            .find(|piece| Head::is_adtl(piece))
+            .unwrap();
+        let adtl = read_adtl(list.body()).unwrap();
         assert_eq!(adtl.notes.len(), 1);
         assert_eq!(adtl.labels[&2], "Marker 1", "the marker is cue 2 now");
         assert_eq!(
