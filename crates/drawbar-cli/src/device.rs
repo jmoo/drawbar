@@ -873,8 +873,8 @@ pub fn admit(
              kind has ever been written to one: this write is untried",
             family.label()
         )),
-        Acceptance::Unknown if !family.written() => Admit::Warn(format!(
-            "nothing has ever been written to a {product}: this write is untried"
+        Acceptance::Unknown if !family.written(slot) => Admit::Warn(format!(
+            "nothing of this kind has ever been written to a {product}: this write is untried"
         )),
         Acceptance::Unknown => Admit::Warn(format!(
             "nothing here says whether a {product} takes a {tag} file"
@@ -2718,6 +2718,22 @@ mod tests {
             Some(Layout::V4),
         );
         assert!(unwritten.contains("untried"), "{unwritten}");
+
+        let e7 = Some("Nord Electro 7");
+        for (class, tag) in [
+            (ObjectClass::Program, "ne7p"),
+            (ObjectClass::Settings, "ne7t"),
+            (ObjectClass::Piano, "npno"),
+        ] {
+            assert_eq!(admit(e7, class, tag, None), Admit::Takes, "{tag}");
+        }
+        for (class, tag, sample) in [
+            (ObjectClass::Live, "ne7l", None),
+            (ObjectClass::Sample, "nsmp", Some(Layout::V4)),
+        ] {
+            let why = warning(e7, class, tag, sample);
+            assert!(why.contains("untried"), "{why}");
+        }
 
         let unnamed = warning(Some("Nord Modular G2"), ObjectClass::Program, "ne5p", None);
         assert!(unnamed.contains("not in the acceptance table"), "{unnamed}");

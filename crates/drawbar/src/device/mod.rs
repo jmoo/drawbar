@@ -1125,8 +1125,8 @@ pub fn fit(state: &DeviceState, entity: &LocalEntity) -> Fit {
             // handled so a widened table cannot panic here.
             None => format!("A {tag} file is not one a {product} takes."),
         }),
-        Acceptance::Unknown if !family.written() => Fit::Warn(format!(
-            "Nothing has ever been written to a {product}. Sending to it is untried."
+        Acceptance::Unknown if !family.written(slot) => Fit::Warn(format!(
+            "Nothing of this kind has ever been written to a {product}. Sending it is untried."
         )),
         Acceptance::Unknown => unknown(),
     }
@@ -3321,6 +3321,42 @@ mod tests {
         match held(&device, other) {
             Fit::Warn(why) => assert!(why.contains("ns4p"), "{why}"),
             answer => panic!("an unnameable instrument holding ne5p: {answer:?}"),
+        }
+    }
+
+    #[test]
+    fn an_electro_7_warns_of_a_live_slot_and_a_sample_and_of_nothing_it_has_taken() {
+        use crate::workspace::Fresh;
+        let ctx = egui::Context::default();
+        let mut workspace = Workspace::new(ctx.clone());
+        let mut device = Device::new(ctx);
+        let mut log = Log::default();
+        let mut add = |name: &str, bytes: Vec<u8>| {
+            workspace.ingest(name.into(), Origin::Fresh, bytes, &mut log)
+        };
+        let program = add("A.ne7p", Fresh::Electro7Program.bytes().unwrap());
+        let settings = add("A.ne7t", Fresh::Electro7Settings.bytes().unwrap());
+        let live = add("A.ne7l", Fresh::Electro7Live.bytes().unwrap());
+        let piano = add(
+            "Tine.npno",
+            include_bytes!("../../../drawbar-format/tests/fixtures/demo/drawbar-tine.npno")
+                .to_vec(),
+        );
+        let sample = add(
+            "Pad.nsmp4",
+            include_bytes!("../../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp4")
+                .to_vec(),
+        );
+        device.pretend_attached_as("Nord Electro 7");
+        let answer = |id| fit(&device.state, workspace.get(id).expect("it is on the list"));
+        for id in [program, settings, piano] {
+            assert_eq!(answer(id), Fit::Takes);
+        }
+        for id in [live, sample] {
+            let Fit::Warn(why) = answer(id) else {
+                panic!("{:?}", answer(id));
+            };
+            assert!(why.contains("untried"), "{why}");
         }
     }
 
