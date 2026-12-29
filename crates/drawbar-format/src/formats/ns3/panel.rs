@@ -12,7 +12,7 @@ use super::program::*;
 use super::synth::SynthPreset;
 use crate::components::{
     CompressorResponse, DelayCharacter, Drawbar, DrawbarMorph, Effect1Type, Effect2Type, EqBand,
-    Frequency, KbZone4, Level, MorphTarget, PianoRef, Rate, ReverbType, Selector, Time,
+    Frequency, KbZone4, Level, MorphTarget, PianoRef3, Rate, ReverbType, Selector, Time,
 };
 use crate::types::{RangedU16, RangedU8};
 
@@ -46,7 +46,7 @@ pub struct Panel {
     pub piano_clavinet_model: ClavinetModel,
     /// The piano model's library id.
     #[bits(60..=91)]
-    pub piano_model_id: PianoRef,
+    pub piano_model_id: PianoRef3,
     #[bits(92..=92)]
     pub piano_soft_release: bool,
     #[bits(93..=93)]
@@ -398,4 +398,30 @@ pub struct OrganPreset {
     pub percussion_decay_fast: bool,
     #[bits(175..=175)]
     pub percussion_volume_soft: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bits::{extract, Packed};
+    use crate::components::library_id;
+
+    /// Setting the piano writes its id plus 0x7FFF_FFFF to bits 60..=91 and nothing else.
+    #[test]
+    fn a_piano_reference_writes_only_its_own_bits() {
+        let before = [0xa5; 263];
+        let mut panel = Panel::try_from(before).expect("every field decodes totally");
+        panel.piano_model_id = PianoRef3::from_bits(0xc814_254e).unwrap();
+        assert_eq!(panel.piano_model_id.id(), library_id("White Grand XL 6.3"));
+
+        let after = <[u8; 263]>::from(&panel);
+        assert_eq!(extract(&after, 60, 91), 0xc814_254e);
+        for bit in (0..263 * 8).filter(|bit| !(60..=91).contains(bit)) {
+            assert_eq!(
+                extract(&after, bit, bit),
+                extract(&before, bit, bit),
+                "bit {bit}"
+            );
+        }
+    }
 }

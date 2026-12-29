@@ -1159,7 +1159,7 @@ pub fn link_copy(
         .flatten()
         .map(|info| info.name.clone());
     let name = scanned
-        .or_else(|| slot_label(&entity.name))
+        .or_else(|| slot_name(class, &entity.name, None))
         .unwrap_or_default();
     let Some(held) = Held::new(class, at, &name, print) else {
         return;
@@ -1412,7 +1412,7 @@ fn link_sent(
     let (Some(keyboard), Some(entity)) = (state.keyboard(), workspace.get(id)) else {
         return;
     };
-    let name = slot_label(name).unwrap_or_default();
+    let name = slot_name(class, name, None).unwrap_or_default();
     let Some(fresh) = Held::new(class, at, &name, print) else {
         return;
     };
@@ -1567,7 +1567,7 @@ fn offers(state: &DeviceState, workspace: &Workspace, entity: &LocalEntity) -> V
     if held_here(state, entity).is_some() {
         return Vec::new();
     }
-    let label = slot_label(&entity.name).filter(|_| !matches!(entity.origin, Origin::Fresh));
+    let fresh = matches!(entity.origin, Origin::Fresh);
     let free = |at: &Location| {
         let spot = spot_at(state, class, *at);
         spot.is_none_or(|spot| workspace.linked_at(keyboard, class, &spot).is_none())
@@ -1575,7 +1575,7 @@ fn offers(state: &DeviceState, workspace: &Workspace, entity: &LocalEntity) -> V
     let offer = |at: Location| {
         let info = state.slot(class, at).flatten()?;
         let holds = info.crc32 == Some(print.crc);
-        let named = label.as_deref() == Some(info.name.trim());
+        let named = !fresh && goes_by(class, &entity.name, info.name.trim());
         (holds || named).then_some(Offer { class, at, holds })
     };
     let named = named_slots(entity, class).filter(free).find_map(offer);
@@ -1649,6 +1649,22 @@ pub(crate) fn slot_label(name: &str) -> Option<String> {
         .rev()
         .find(|end| label.is_char_boundary(*end))?;
     Some(label[..end].trim_end().to_string())
+}
+
+/// The name a write of an asset called `name` leaves its slot of `class` holding, and
+/// `None` where the slot can be given nothing of it. `held` is the name there now, which a
+/// write of the same name leaves as it is.
+pub(crate) fn slot_name(class: ObjectClass, name: &str, held: Option<&str>) -> Option<String> {
+    let label = slot_label(name)?;
+    match held == Some(label.as_str()) {
+        true => Some(label),
+        false => class.slot_name(&label),
+    }
+}
+
+/// Whether a slot of `class` named `held` has the name of the asset called `name`.
+fn goes_by(class: ObjectClass, name: &str, held: &str) -> bool {
+    slot_name(class, name, Some(held)).as_deref() == Some(held)
 }
 
 fn without_tag(name: &str) -> &str {
@@ -1938,10 +1954,29 @@ impl Device {
     /// Queue one command the user asked for. It runs ahead of the background read, and
     /// after whatever is already in flight, since the protocol runs one transaction at a
     /// time.
-    pub fn send(&mut self, cmd: DeviceCmd, log: &mut Log) {
+    ///
+    /// A rename goes out under the name the slot will hold, and is refused where the slot
+    /// can be given nothing of the name asked for.
+    pub fn send(&mut self, mut cmd: DeviceCmd, log: &mut Log) {
         if !self.state.connected() {
             log.trouble("No instrument is attached.");
             return;
+        }
+        if let DeviceCmd::Rename { class, at, name } = &mut cmd {
+            let place = place(*class, *at);
+            let Some(given) = class.slot_name(name) else {
+                log.trouble(format!(
+                    "{place} was not renamed: a name needs an English letter or a number."
+                ));
+                return;
+            };
+            if given != *name {
+                log.say(format!(
+                    "{place} takes the name “{given}”: the keyboard keeps up to \
+                     16 letters, numbers, spaces and hyphens."
+                ));
+                *name = given;
+            }
         }
         let respot = respot(&self.state, &cmd);
         self.pending.push_back((cmd, respot));
@@ -2627,6 +2662,64 @@ mod tests {
             label("drawbar-rescued-1-4 ( ).ne5p").as_deref(),
             Some("drawbar-rescued-1-4 ( )")
         );
+    }
+
+    /// ⚠️ A slot renamed to a name it cannot hold reads as empty.
+    #[test]
+    fn a_rename_goes_out_under_the_name_the_slot_will_hold() {
+        let mut bench = crate::testing::Bench::new();
+        let class = ObjectClass::Program;
+        bench.device.pretend_scanned(class, 7, &["Africa"]);
+        let mut renamed = |name: &str| {
+            bench.device.pending.clear();
+            let at = Location { bank: 7, slot: 0 };
+            bench.act(vec![crate::browser::Act::RenameSlot {
+                class,
+                at,
+                name: name.into(),
+            }]);
+            let sent = bench.device.pending.iter().find_map(|(cmd, _)| match cmd {
+                DeviceCmd::Rename { name, .. } => Some(name.clone()),
+                _ => None,
+            });
+            (sent, bench.log.transcript())
+        };
+        let (sent, said) = renamed("Warm Pad");
+        assert_eq!(sent.as_deref(), Some("Warm Pad"));
+        assert!(!said.contains("takes the name"), "{said}");
+
+        let (sent, said) = renamed("J.Bach");
+        assert_eq!(sent.as_deref(), Some("J-Bach"));
+        assert!(
+            said.contains("Programs 8:1 takes the name “J-Bach”"),
+            "{said}"
+        );
+
+        let (sent, said) = renamed("ABCDEFGHIJKLMNOPQRST");
+        assert_eq!(sent.as_deref(), Some("ABCDEFGHIJKLMNOP"));
+        assert!(said.contains("“ABCDEFGHIJKLMNOP”"), "{said}");
+
+        let (sent, said) = renamed("...");
+        assert_eq!(sent, None);
+        assert!(said.contains("Programs 8:1 was not renamed"), "{said}");
+    }
+
+    /// A file whose name its slot cannot hold still goes by the name it was given there.
+    #[test]
+    fn a_file_goes_by_the_name_a_send_gives_its_slot() {
+        let program = ObjectClass::Program;
+        assert!(goes_by(program, "J.Bach.ne5p", "J-Bach"));
+        assert!(goes_by(
+            program,
+            "Longer than sixteen.ns4p",
+            "Longer than sixteen"
+        ));
+        assert!(!goes_by(program, "J.Bach.ne5p", "JBach"));
+        assert!(goes_by(
+            ObjectClass::Sample,
+            "Pad_Slow 2.0.nsmp",
+            "Pad_Slow 2.0"
+        ));
     }
 
     #[test]

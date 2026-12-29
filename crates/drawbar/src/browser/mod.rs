@@ -229,6 +229,37 @@ pub fn renamed(original: &str, typed: &str) -> Option<String> {
     }
 }
 
+/// Settle a name being typed in place, given the field as drawn this frame. On the
+/// field's first frame, `fresh`, it takes the keyboard with the whole name selected.
+///
+/// `Some(true)` once Enter lets the field go, `Some(false)` once Escape or a click away
+/// does, and `None` while it is still being typed in.
+///
+/// ⚠️ Global Enter may belong to another editor. Only an Enter on the keypress that took
+/// this field's focus counts.
+pub(crate) fn settled(
+    ui: &egui::Ui,
+    field: &egui::text_edit::TextEditOutput,
+    text: &str,
+    fresh: &mut bool,
+) -> Option<bool> {
+    if std::mem::take(fresh) {
+        field.response.request_focus();
+        field.response.scroll_to_me(None);
+        let all = egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(text.chars().count()),
+        );
+        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), field.response.id) {
+            state.cursor.set_char_range(Some(all));
+            state.store(ui.ctx(), field.response.id);
+        }
+        return None;
+    }
+    let lost = field.response.lost_focus();
+    lost.then(|| ui.input(|i| i.key_pressed(egui::Key::Enter)))
+}
+
 pub struct Browser {
     selection: Selection,
     rename: Option<Rename>,
@@ -352,7 +383,7 @@ impl Browser {
         }
     }
 
-    /// Clear the selection, because a click landed below the last row.
+    /// Clear the selection.
     pub fn unpick(&mut self) {
         self.selection.clear();
     }
@@ -532,27 +563,7 @@ impl Browser {
                     .show(ui)
             })
             .inner;
-        if rename.fresh {
-            rename.fresh = false;
-            output.response.request_focus();
-            output.response.scroll_to_me(None);
-            let all = egui::text::CCursorRange::two(
-                egui::text::CCursor::new(0),
-                egui::text::CCursor::new(rename.text.chars().count()),
-            );
-            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), output.response.id) {
-                state.cursor.set_char_range(Some(all));
-                state.store(ui.ctx(), output.response.id);
-            }
-            return None;
-        }
-        // ⚠️ Global Enter may belong to another editor. Commit only when this field lost
-        // focus on the same keypress.
-        let lost = output.response.lost_focus();
-        let entered = lost && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if !lost {
-            return None;
-        }
+        let entered = settled(ui, &output, &rename.text, &mut rename.fresh)?;
         let typed = std::mem::take(&mut rename.text);
         self.rename = None;
         entered.then(|| renamed(original, &typed)).flatten()

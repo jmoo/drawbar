@@ -48,6 +48,18 @@ impl Recent {
         self.0.truncate(Recent::MOST);
     }
 
+    /// Whether the list holds a library other than `open` and the default library, which
+    /// every menu offers anyway.
+    pub fn holds_others(&self, open: Option<&Path>, default: Option<&Path>) -> bool {
+        let others = |held: &PathBuf| ![open, default].contains(&Some(held.as_path()));
+        self.0.iter().any(others)
+    }
+
+    /// Forget every library but `open`.
+    pub fn keep_only(&mut self, open: Option<&Path>) {
+        self.0.retain(|held| Some(held.as_path()) == open);
+    }
+
     /// The library to open at start: the one open last, if its folder is still there.
     pub fn last(&self) -> Option<&Path> {
         self.0
@@ -155,6 +167,19 @@ mod tests {
         let text = ron::to_string(&vec!["relative/path", absolute.as_str()]).unwrap();
         eframe::Storage::set_string(&mut storage, Recent::KEY, text);
         assert_eq!(Recent::restore(&storage), Recent(vec![at("kept")]));
+    }
+
+    #[test]
+    fn a_list_of_the_open_and_the_default_library_holds_no_others() {
+        let (default, pack, other) = (at("Music/drawbar"), at("Cello Pack"), at("Other"));
+        let mut recent = Recent::default();
+        recent.opened(&default);
+        recent.opened(&pack);
+        assert!(!recent.holds_others(Some(&pack), Some(&default)));
+        assert!(recent.holds_others(Some(&pack), None));
+        recent.opened(&other);
+        assert!(recent.holds_others(Some(&pack), Some(&default)));
+        assert!(recent.holds_others(Some(&other), Some(&default)));
     }
 
     #[test]

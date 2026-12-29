@@ -673,6 +673,7 @@ mod tests {
                 set: vec!["name=Vibes".into()],
                 dry_run: false,
                 fields: false,
+                json: Default::default(),
                 out: None,
                 yes: false,
             },

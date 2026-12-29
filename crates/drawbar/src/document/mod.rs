@@ -28,7 +28,7 @@ mod header;
 pub(crate) use header::PASSES;
 mod hit;
 pub mod keys;
-mod panel;
+pub(crate) mod panel;
 pub(crate) mod piano;
 mod project;
 pub(crate) mod sample;
@@ -511,7 +511,7 @@ impl Document {
             // ⚠️ A view's tab looks like a local document; the banner is the only
             // visible sign that its bytes still belong to the instrument.
             if viewing {
-                wants.keep = viewing_banner(ui, entity);
+                wants.keep = viewing_banner(ui, asset.entity, self.edits(asset));
             }
             if let Some(why) = self.open.as_ref().and_then(|open| open.error.as_ref()) {
                 ui.label(egui::RichText::new(why).color(crate::app::bad(ui.visuals())));
@@ -594,10 +594,6 @@ impl Document {
                 (Some(held), Err(e)) => log.error(format!("{}: {e}", held.name)),
                 (None, _) => {}
             }
-        }
-        if act.revert {
-            self.revert(id, workspace, log);
-            return wants;
         }
         // The take's cards in the dock ran earlier this frame.
         sets.append(&mut self.docked);
@@ -704,12 +700,17 @@ impl Document {
         }
     }
 
-    /// Tell the workspace whether this document holds a pending plan, and return whether
-    /// that changed.
+    /// Tell the workspace whether this document holds a pending plan, and which plan of a
+    /// library held whole, and return whether the first changed.
     ///
-    /// The plan lives here, but the unsaved state is read from the asset; see
-    /// [`LocalEntity::is_unsaved`]. Call this wherever a plan is committed or laid out.
+    /// The plan lives here, but the unsaved state is read from the asset, and its draft is
+    /// kept from the workspace; see [`LocalEntity::is_unsaved`]. Call this wherever a plan
+    /// is committed or laid out.
     fn note_pending(&self, id: u64, workspace: &mut Workspace) -> bool {
+        let unlaid = workspace
+            .get(id)
+            .and_then(|entity| self.piano.unlaid(entity));
+        workspace.hold_plan(id, unlaid.map(|(plan, over)| (plan.unmarked(), over)));
         workspace.mark_pending(id, self.pends(id, workspace))
     }
 
@@ -1334,6 +1335,20 @@ impl Document {
             .unwrap_or_default()
     }
 
+    /// Whether anything on this document's pages changes its bytes. A sample or a piano
+    /// library can decode and still hold a body its editor cannot read.
+    fn edits(&self, asset: Asset<'_>) -> bool {
+        match asset.shape {
+            Shape::Sample => matches!(
+                self.sample_snapshot(asset.entity),
+                Some(Ok(held)) if held.max_name_len.is_some() || held.zones_editable
+            ),
+            Shape::Piano => self.piano.reads(),
+            Shape::Fields | Shape::SetList | Shape::Project | Shape::Text | Shape::Wav => true,
+            Shape::Verbatim | Shape::Undecoded => false,
+        }
+    }
+
     /// What a sample instrument's document shows: its decode, or the index of the file
     /// it rests in.
     fn sample_snapshot(&self, entity: &LocalEntity) -> Option<Result<sample::Snapshot, String>> {
@@ -1631,8 +1646,8 @@ fn refused(played: Result<(), String>, log: &mut Log, what: &str) {
 }
 
 /// The banner over a view of an instrument slot, which is not stored on this computer.
-/// Returns whether the user chose to keep it.
-fn viewing_banner(ui: &mut egui::Ui, entity: &LocalEntity) -> bool {
+/// `edits` is whether its pages can change it. Returns whether the user chose to keep it.
+fn viewing_banner(ui: &mut egui::Ui, entity: &LocalEntity, edits: bool) -> bool {
     let Some(where_) = entity
         .origin
         .slot()
@@ -1648,13 +1663,11 @@ fn viewing_banner(ui: &mut egui::Ui, entity: &LocalEntity) -> bool {
                     .strong()
                     .small(),
             );
-            ui.label(
-                egui::RichText::new(
-                    "Edits and Send back work from here; it is not on this computer.",
-                )
-                .small()
-                .weak(),
-            );
+            let said = match edits {
+                true => "Edits and Send back work from here; it is not on this computer.",
+                false => "drawbar cannot edit it, and it is not on this computer.",
+            };
+            ui.label(egui::RichText::new(said).small().weak());
             keep = ui
                 .small_button("Keep on this computer")
                 .on_hover_text("put it in the list, where it stays after this tab closes")
@@ -2263,9 +2276,19 @@ mod tests {
                 assert!(has("Basic"), "{kind:?} in {dark}: {said:?}");
                 assert!(has("Advanced"), "{kind:?} in {dark}: {said:?}");
                 assert!(has("Send to…"), "the loud action: {said:?}");
-                assert!(has("Revert") && has("Export…"), "the quiet ones: {said:?}");
+                assert!(has("Export…"), "the quiet one: {said:?}");
             }
         }
+    }
+
+    #[test]
+    fn an_unsaved_documents_header_leaves_revert_to_the_file_menu() {
+        let mut open = Open::fresh(Fresh::Program);
+        open.set(&[("center_panel.organ_type", "Vox")]);
+        assert!(open.entity().is_unsaved());
+        let said = open.twice();
+        assert!(said.iter().any(|word| word == "Export…"), "{said:?}");
+        assert!(!said.iter().any(|word| word == "Revert"), "{said:?}");
     }
 
     /// The controls hold the right edge, and the words on the left wrap to a row below
@@ -2307,15 +2330,7 @@ mod tests {
         }
         // The controls, and the glyphs painted where their icons would load. The kind
         // glyph at the far left is the only glyph that is not a control.
-        const CONTROLS: [&str; 7] = [
-            "Send",
-            "Send to…",
-            "Save",
-            "Basic",
-            "Advanced",
-            "Revert",
-            "Export…",
-        ];
+        const CONTROLS: [&str; 6] = ["Send", "Send to…", "Save", "Basic", "Advanced", "Export…"];
         type Placed<'a> = Vec<&'a (String, egui::Rect)>;
         let (right, left): (Placed, Placed) = header.iter().partition(|(word, rect)| {
             CONTROLS.contains(&word.as_str()) || (word == "⚠" && rect.left() > 300.0)
@@ -2455,7 +2470,7 @@ mod tests {
         );
     }
 
-    /// A view of a keyboard slot has no file, so its name box renames it here only.
+    /// A view of a keyboard slot has no file, so the rename of its file renames the view.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_view_of_a_slot_is_renamed_from_its_name_box_without_a_file() {
@@ -3718,6 +3733,102 @@ mod tests {
         );
     }
 
+    /// What a view of a slot holding `bytes` paints, and its shape.
+    fn viewed(name: &str, class: ObjectClass, bytes: Vec<u8>) -> (Shape, Vec<String>) {
+        let mut open = Open::empty();
+        open.id = open.workspace.view(
+            name.into(),
+            Origin::Device {
+                class,
+                at: Location { bank: 0, slot: 1 },
+            },
+            bytes,
+            &mut open.log,
+        );
+        (shape(open.entity()), open.twice())
+    }
+
+    const EDITS: &str = "Edits and Send back work from here; it is not on this computer.";
+    const NO_EDITS: &str = "drawbar cannot edit it, and it is not on this computer.";
+
+    /// A view of a slot this app cannot edit offers no edits on its banner, whether its
+    /// bytes did not decode, only the container did, or its editor cannot read the body.
+    #[test]
+    fn a_view_of_a_slot_this_app_cannot_edit_offers_no_edits() {
+        let song = fields::blank::stage3_song();
+        for (name, class, bytes, expected) in [
+            (
+                "Preset.ne7r",
+                ObjectClass::SynthPreset,
+                junk_bytes(),
+                Shape::Undecoded,
+            ),
+            ("Song.ns3s", ObjectClass::SetList, song, Shape::Verbatim),
+            (
+                "Marimba.nsmp",
+                ObjectClass::Sample,
+                unmapped_sample_bytes(),
+                Shape::Sample,
+            ),
+            (
+                "Grand.npno",
+                ObjectClass::Piano,
+                unread_piano_bytes(),
+                Shape::Piano,
+            ),
+        ] {
+            let (held, said) = viewed(name, class, bytes);
+            assert_eq!(held, expected, "{name}");
+            let whose = format!(
+                "Viewing {} on the instrument.",
+                strings::place(class, Location { bank: 0, slot: 1 })
+            );
+            assert!(said.contains(&whose), "{name} says whose it is: {said:?}");
+            assert!(said.iter().any(|word| word == NO_EDITS), "{name}: {said:?}");
+            assert!(!said.iter().any(|word| word == EDITS), "{name}: {said:?}");
+        }
+    }
+
+    #[test]
+    fn a_view_of_a_slot_this_app_can_edit_offers_edits() {
+        for (name, class, bytes) in [
+            (
+                "Africa.ne5p",
+                ObjectClass::Program,
+                Fresh::Program.bytes().unwrap(),
+            ),
+            (
+                "Marimba.nsmp",
+                ObjectClass::Sample,
+                crate::testing::sample_bytes(),
+            ),
+            ("Grand.npno", ObjectClass::Piano, piano_bytes()),
+        ] {
+            let (_, said) = viewed(name, class, bytes);
+            assert!(said.iter().any(|word| word == EDITS), "{name}: {said:?}");
+        }
+    }
+
+    /// A sample whose `map` section is of a version no zone layout is known for.
+    fn unmapped_sample_bytes() -> Vec<u8> {
+        use drawbar_format::formats::nsmp::section;
+        let bytes = crate::testing::sample_bytes();
+        let mut entity = drawbar_format::from_stream(&mut std::io::Cursor::new(bytes)).unwrap();
+        let drawbar_format::Entity::Sample(drawbar_format::Sample::V2(sample)) = &mut entity else {
+            panic!("the stand-in sample is a v2 instrument");
+        };
+        section::find_mut(&mut sample.body.sections, section::MAP)
+            .unwrap()
+            .version = u8::MAX;
+        drawbar_format::to_bytes(&entity).unwrap()
+    }
+
+    /// A piano library whose container is sound and whose body holds no library.
+    fn unread_piano_bytes() -> Vec<u8> {
+        let piano = drawbar_format::formats::npno::Piano::new();
+        drawbar_format::to_bytes(&drawbar_format::Entity::Piano(piano)).unwrap()
+    }
+
     /// Bytes that are neither a format this app reads nor a note.
     fn junk_bytes() -> Vec<u8> {
         vec![0x00, 0xff, 0x01, 0xfe]
@@ -3973,10 +4084,7 @@ mod tests {
         assert!(open.entity().is_unsaved());
         assert!(prep::read(&open.body()).unwrap().samples == prep::read(&bytes).unwrap().samples);
 
-        // The header's Revert gives the file back as it was.
-        let said = open.painted(Vec::new());
-        open.frame(testing::click(testing::where_(&said, "Revert").center()));
-        open.frame(Vec::new());
+        open.act(vec![crate::browser::Act::Revert(open.id)]);
         assert!(open.entity().bytes == bytes, "reverted: the file as it was");
         assert!(!open.entity().is_unsaved());
     }
@@ -4805,19 +4913,7 @@ mod tests {
         /// A library holding "Test Piano.npno", saved from [`piano_bytes`] held in memory.
         fn with_a_held_piano() -> (Open, Library) {
             let mut open = Open::empty();
-            let root = testing::Temp::new();
-            let store = crate::store::Store::start(testing::backend(&open.ctx, &root));
-            let browser = crate::browser::Browser::default();
-            let mut library = Library {
-                store,
-                browser,
-                timeline: crate::timeline::Timeline::default(),
-                root,
-            };
-            assert!(library.next(&mut open), "the library opens");
-            while library.store.listing() || library.store.scanning() {
-                assert!(library.next(&mut open), "the listing answers");
-            }
+            let mut library = Library::opened(&mut open, testing::Temp::new());
             open.id = open.workspace.ingest(
                 "Test Piano.npno".into(),
                 Origin::File("Test Piano.npno".into()),
@@ -4828,6 +4924,59 @@ mod tests {
             library.sync(&mut open);
             assert!(library.file() == piano_bytes());
             assert!(open.entity().rests().is_none(), "held in memory");
+            (open, library)
+        }
+
+        /// The library at `root`, opened in `open` and listed.
+        fn opened(open: &mut Open, root: testing::Temp) -> Library {
+            let store = crate::store::Store::start(testing::backend(&open.ctx, &root));
+            let mut library = Library {
+                store,
+                browser: crate::browser::Browser::default(),
+                timeline: crate::timeline::Timeline::default(),
+                root,
+            };
+            assert!(library.next(open), "the library opens");
+            while library.store.listing() || library.store.scanning() {
+                assert!(library.next(open), "the listing answers");
+            }
+            library
+        }
+
+        /// Quit, and open the library again in a new window with its one file read and
+        /// open.
+        fn reopened(self, mut open: Open) -> (Open, Library) {
+            let Library {
+                mut store,
+                mut browser,
+                mut timeline,
+                root,
+            } = self;
+            let (workspace, log) = (&mut open.workspace, &mut open.log);
+            store.close(workspace, &mut browser, &open.queue, &mut timeline, log);
+            drop(store);
+            let mut open = Open::empty();
+            let mut library = Library::opened(&mut open, root);
+            open.id = open
+                .workspace
+                .listed()
+                .next()
+                .expect("the file is listed")
+                .id;
+            open.workspace.hurry(open.id);
+            loop {
+                let (workspace, log) = (&mut open.workspace, &mut open.log);
+                library
+                    .store
+                    .ask(workspace, &library.browser, &open.queue, log);
+                while open.workspace.asking() {
+                    assert!(library.next(&mut open), "the read answers");
+                }
+                if !open.workspace.wants() {
+                    break;
+                }
+            }
+            open.workspace.settle_files(&mut open.log);
             (open, library)
         }
 
@@ -4958,6 +5107,26 @@ mod tests {
     #[test]
     fn keeping_mine_after_a_change_outside_saves_a_laid_out_piano_plan() {
         keeping_mine_after_a_change_outside_saves_my_piano_plan(true);
+    }
+
+    /// A plan over a piano library held whole that nothing has laid out yet is kept as
+    /// its draft, and is the library's edit again after a quit.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_pending_plan_over_a_held_piano_comes_back_after_a_quit() {
+        let (mut open, mut library) = Library::with_a_held_piano();
+        rename_with_an_x(&mut open);
+        library.sync(&mut open);
+
+        let (mut open, _library) = library.reopened(open);
+        open.twice();
+        assert!(open.entity().is_unsaved());
+        let (renamed, _) = open.document.piano.renaming(open.entity());
+        assert_eq!(
+            renamed.as_deref(),
+            Some("XTest Piano"),
+            "the plan came back"
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -6313,44 +6482,37 @@ mod tests {
         }
     }
 
-    /// Each revert drops the edit from the editor and the bytes alike, and notes, once,
+    /// A revert drops the edit from the editor and the bytes alike, and notes, once,
     /// what the document held before it.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn a_revert_from_the_document_or_the_menu_notes_what_the_document_held() {
-        for from_menu in [false, true] {
-            let dir = testing::Temp::new();
-            let mut open = resting_sample(&dir, &[("name", "Vibes")]);
-            let edited = open.working();
-            open.workspace.take_notes();
-            let ctx = open.ctx.clone();
-            let id = open.id;
-            let Open {
-                document,
-                workspace,
-                log,
-                ..
-            } = &mut open;
-            match from_menu {
-                true => {
-                    let acts = vec![crate::browser::Act::Revert(id)];
-                    assert_eq!(document.settle(&ctx, acts, workspace, &[], log), []);
-                }
-                false => document.revert(id, workspace, log),
-            }
-            let noted = workspace.take_notes();
-            assert!(
-                matches!(noted.as_slice(), [note] if note.before == edited && note.revert),
-                "{noted:?}"
-            );
-            assert!(!open.document.pends(id, &open.workspace) && !open.entity().is_unsaved());
-            open.frame(Vec::new());
-            assert_eq!(
-                open.document.instrument_name(id, &open.workspace),
-                "Marimba"
-            );
-            assert_eq!(open.state().name, "Marimba");
-        }
+    fn a_revert_notes_what_the_document_held() {
+        let dir = testing::Temp::new();
+        let mut open = resting_sample(&dir, &[("name", "Vibes")]);
+        let edited = open.working();
+        open.workspace.take_notes();
+        let ctx = open.ctx.clone();
+        let id = open.id;
+        let Open {
+            document,
+            workspace,
+            log,
+            ..
+        } = &mut open;
+        let acts = vec![crate::browser::Act::Revert(id)];
+        assert_eq!(document.settle(&ctx, acts, workspace, &[], log), []);
+        let noted = workspace.take_notes();
+        assert!(
+            matches!(noted.as_slice(), [note] if note.before == edited && note.revert),
+            "{noted:?}"
+        );
+        assert!(!open.document.pends(id, &open.workspace) && !open.entity().is_unsaved());
+        open.frame(Vec::new());
+        assert_eq!(
+            open.document.instrument_name(id, &open.workspace),
+            "Marimba"
+        );
+        assert_eq!(open.state().name, "Marimba");
     }
 
     #[test]
