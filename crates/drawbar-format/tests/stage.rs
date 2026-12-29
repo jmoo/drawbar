@@ -579,3 +579,32 @@ fn no_edit_reaches_a_stage4_programs_version_echo() {
     assert!(registry.fields().iter().all(|f| f.path != "version_echo"));
     assert_eq!(drawbar_format::to_bytes(&entity).unwrap(), before);
 }
+
+/// A caller of the registry reads, is offered and writes a zone as the picture the panel
+/// lights.
+#[test]
+fn a_stage4_zone_is_shown_and_set_as_its_picture() {
+    let zones = ["organ_a", "piano_a", "synth_a_performance"].map(|l| format!("{l}.kb_zones"));
+    let mut entity = stage4_entity([0; ns4::program::BODY_LEN], 313);
+    let registry = entity.registry_mut().unwrap();
+    for path in &zones {
+        registry.set_field(path, "---o").unwrap();
+    }
+    for path in &zones {
+        let fields = registry.fields();
+        let zone = fields.iter().find(|f| f.path == *path).unwrap();
+        let raw = registry.field_values();
+        let raw = raw.iter().find(|f| f.name == *path).unwrap();
+        assert_eq!((raw.bits, raw.value.as_str()), (10, "---o"), "{path}");
+        assert_eq!(
+            (zone.value.as_str(), zone.display.as_str()),
+            ("---o", "---o")
+        );
+        let legal = (zone.spec.legal)();
+        assert_eq!(legal[5], "oooo", "{path}");
+        assert_eq!(legal[7], "unknown (7)", "{path}");
+        for value in legal {
+            registry.set_field(path, &value).unwrap();
+        }
+    }
+}

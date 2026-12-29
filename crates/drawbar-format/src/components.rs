@@ -889,13 +889,9 @@ macro_rules! sparse_enum {
         $(#[$meta:meta])*
         $name:ident, $bits:expr, { $($value:expr => $variant:ident, $label:expr;)+ }
     ) => {
-        $(#[$meta])*
-        #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub enum $name {
-            $($variant,)+
-            /// A stored value with no known meaning.
-            Unknown(u8),
-        }
+        sparse_enum!(@without_debug $(#[$meta])* $name, $bits, {
+            $($value => $variant, $label;)+
+        });
 
         /// Named variants as their names; an unknown as `unknown (raw)`. ⚠️ The corpus
         /// tripwires match the lowercase spelling, so a derived `Unknown(raw)` would slip
@@ -907,6 +903,18 @@ macro_rules! sparse_enum {
                     $name::Unknown(raw) => write!(f, "unknown ({raw})"),
                 }
             }
+        }
+    };
+    (@without_debug
+        $(#[$meta:meta])*
+        $name:ident, $bits:expr, { $($value:expr => $variant:ident, $label:expr;)+ }
+    ) => {
+        $(#[$meta])*
+        #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum $name {
+            $($variant,)+
+            /// A stored value with no known meaning.
+            Unknown(u8),
         }
 
         impl $name {
@@ -1365,7 +1373,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@without_debug
     /// Which of the four keyboard zones a layer occupies, as the Stage 4 stores it.
     ///
     /// Confirmed on hardware, with all three split points on. ⚠️ The numbering is the
@@ -1374,6 +1382,9 @@ sparse_enum!(
     /// ⚠️ A split point that is off merges the zones either side of it, so one picture
     /// can light different keys in two programs. With every split point off the value
     /// stays as it was and the whole keyboard plays. 7 was never seen on the panel.
+    ///
+    /// `Debug` writes the picture too, so a field of this type is set by it: `oooo`, not
+    /// `V5`.
     KbZoneStage4, 4, {
         0 => V0, "o---";
         1 => V1, "-o--";
@@ -1387,6 +1398,12 @@ sparse_enum!(
         10 => V10, "---o";
     }
 );
+
+impl Debug for KbZoneStage4 {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        Display::fmt(self, f)
+    }
+}
 
 sparse_enum!(
     /// Which of the three keyboard zones a section occupies, as the Stage 2 stores it.
