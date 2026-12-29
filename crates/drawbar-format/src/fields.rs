@@ -402,8 +402,9 @@ pub struct Field {
     /// Feeding this straight back is always a no-op.
     pub value: String,
     /// The same value as `drawbar-cli inspect` renders it. Differs from `value` only for a
-    /// field too wide to have named values, where the rendering is a list and the
-    /// spelling is the stored bits.
+    /// field too wide to have named values, where the rendering is a list or a library id
+    /// and the spelling is the stored bits. Not a value for `set_field`: a Stage 3 library
+    /// id is not the number stored.
     pub display: String,
 }
 

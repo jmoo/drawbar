@@ -904,6 +904,11 @@ impl From<Library> for ObjectClass {
     }
 }
 
+/// The longest name a program or set list slot keeps, in bytes.
+///
+/// Confirmed on hardware: an Electro 5 stores the first 16 of a longer name.
+pub const SLOT_NAME_LEN: usize = 16;
+
 impl ObjectClass {
     /// Every class a partition name can resolve to.
     pub const NAMED: [ObjectClass; 9] = [
@@ -1031,6 +1036,47 @@ impl ObjectClass {
     /// `0` for both.
     pub fn names_its_slots(self) -> bool {
         !matches!(self, ObjectClass::Live | ObjectClass::Settings)
+    }
+
+    /// `name` as a program or set list slot can be given it, or `None` where nothing in it
+    /// can be. Any other class gets `name` back unchanged.
+    ///
+    /// ⚠️ A slot given a name holding any other character answers success, then reads as
+    /// vacant and is missing from the walk, though it still holds its object. Renaming that
+    /// address to a name the slot takes brings the object back.
+    ///
+    /// The slot takes ASCII letters, digits, spaces and hyphens. Each run of anything else
+    /// becomes one hyphen, or nothing beside a space, a hyphen or either end. Names are cut
+    /// to [`SLOT_NAME_LEN`], as the device cuts them, and lose their trailing spaces, as it
+    /// drops them.
+    ///
+    /// Confirmed on hardware: an Electro 5's programs. Its set lists declare the same name
+    /// length and are held to the same rule.
+    pub fn slot_name(self, name: &str) -> Option<String> {
+        if !matches!(self, ObjectClass::Program | ObjectClass::SetList) {
+            return Some(name.to_string());
+        }
+        let mut out = String::new();
+        let mut owed = false;
+        for c in name.chars() {
+            if !(c.is_ascii_alphanumeric() || c == ' ' || c == '-') {
+                owed = true;
+                continue;
+            }
+            let apart = |c: char| c == ' ' || c == '-';
+            if std::mem::take(&mut owed) {
+                match out.chars().last() {
+                    // `J. Bach` keeps one space, and `Pad (soft) 2` too.
+                    Some(' ') if c == ' ' => continue,
+                    Some(last) if !apart(last) && !apart(c) => out.push('-'),
+                    _ => {}
+                }
+            }
+            out.push(c);
+        }
+        out.truncate(SLOT_NAME_LEN);
+        out.truncate(out.trim_end().len());
+        (!out.is_empty()).then_some(out)
     }
 
     /// Whether the device answers [`cmd::DEPENDENCIES`] for an object of this class.
@@ -1231,6 +1277,50 @@ impl Location {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_slot_is_given_only_a_name_it_stays_listed_under() {
+        let program = |name| ObjectClass::Program.slot_name(name);
+        for kept in [
+            "J Bach",
+            "J-Bach",
+            "-ab",
+            "ab-",
+            "a  b",
+            " ab",
+            "ABCDEFGHIJKLMNOP",
+        ] {
+            assert_eq!(program(kept).as_deref(), Some(kept));
+        }
+        for (typed, given) in [
+            ("J.Bach", "J-Bach"),
+            ("J. Bach", "J Bach"),
+            ("J .Bach", "J Bach"),
+            ("a . b", "a b"),
+            (".Bach", "Bach"),
+            ("Bach.", "Bach"),
+            ("J..Bach", "J-Bach"),
+            ("Bass 2.0", "Bass 2-0"),
+            ("Mix_v2", "Mix-v2"),
+            ("Grand (2)", "Grand 2"),
+            ("Caf\u{e9} Organ", "Caf Organ"),
+            ("ABCDEFGHIJKLMNOPQ", "ABCDEFGHIJKLMNOP"),
+            ("ABCDEFGHIJKLMNO P", "ABCDEFGHIJKLMNO"),
+            ("ABCDEFGHIJKLMNO.PQ", "ABCDEFGHIJKLMNO-"),
+        ] {
+            assert_eq!(program(typed).as_deref(), Some(given), "{typed:?}");
+            assert_eq!(program(given).as_deref(), Some(given), "{given:?} again");
+        }
+        for nothing in ["", "  ", "...", "\u{e9}", " . "] {
+            assert_eq!(program(nothing), None, "{nothing:?}");
+        }
+        assert_eq!(
+            ObjectClass::SetList.slot_name("a_b").as_deref(),
+            Some("a-b")
+        );
+        let sample = ObjectClass::Sample.slot_name("Strings_Slow Attack 2.0");
+        assert_eq!(sample.as_deref(), Some("Strings_Slow Attack 2.0"));
+    }
+
     #[test]
     fn a_library_is_the_class_of_the_same_storage() {
         use super::ObjectClass;

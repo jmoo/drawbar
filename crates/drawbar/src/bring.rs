@@ -9,7 +9,7 @@ use drawbar_usb::{Location, ObjectClass};
 
 use crate::device::Expect;
 use crate::device::{
-    fit, occupied, slot_label, standing_of, there, Device, DeviceCmd, DeviceState, Purpose,
+    fit, occupied, slot_name, standing_of, there, Device, DeviceCmd, DeviceState, Purpose,
 };
 use crate::link::{Held, Keyboard, Print, Spot, Standing, There};
 use crate::log::{Log, Relinked, Restored, Undo};
@@ -458,8 +458,12 @@ pub fn change(
         There::Vacant => None,
         There::Holds { .. } => Some(name_at(state, held.class(), from)),
     };
-    let agreed = held.name().map(str::to_string);
-    if by.is_some() && by == agreed.or_else(|| slot_label(&entity.name)) {
+    let agrees = |by: &String| match held.name() {
+        Some(agreed) => by == agreed,
+        // A send that could give the slot no name left it without one.
+        None => slot_name(held.class(), &entity.name, Some(by)).unwrap_or_default() == *by,
+    };
+    if by.as_ref().is_some_and(agrees) {
         return None;
     }
     let ours = |crc: u32| crc == held.base.crc || crc == here.crc;
@@ -1566,6 +1570,15 @@ mod tests {
             [(id, Change::Replaced { by })],
             "two hold it"
         );
+    }
+
+    /// A send of a file whose name the slot can take nothing of leaves the slot nameless.
+    #[test]
+    fn an_edit_in_a_slot_sent_no_name_is_newer_there() {
+        let mut bench = Bench::new();
+        walked_named(&mut bench, &[Some(("", crc(&gained("40"))))]);
+        let id = linked(&mut bench, "\u{97f3}.ne5p", body(), 1, &body());
+        assert_eq!(listed(&bench), [(id, Change::Theirs)]);
     }
 
     #[test]
