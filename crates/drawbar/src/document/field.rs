@@ -1915,6 +1915,12 @@ mod tests {
         let (past, _) = apply(&Fresh::Stage4Program.bytes().unwrap(), &set).unwrap();
         assert_eq!(drawn(&past, "synth_a_pan"), (None, 156.0));
 
+        let bank = "synth_a_performance.extern_bank_msb";
+        assert_eq!(drawn(&stage4, bank), (None, 156.0));
+        let legal = named(&(band(&stage4, bank).spec.legal)());
+        assert_eq!(legal.len(), 129, "none, then 0 to 127");
+        assert_eq!((legal[0].as_str(), legal[128].as_str()), ("none", "127"));
+
         fn band<'a>(fields: &'a [Field], path: &str) -> &'a Field {
             fields.iter().find(|field| field.path == path).unwrap()
         }

@@ -425,8 +425,9 @@ pub fn legal_values<T: Packed + Debug>(width: u32) -> Vec<String> {
 /// The values in a list from [`legal_values`], as one line to show a person.
 ///
 /// A short list is given whole. A long one is given without the `unknown (n)` spellings,
-/// which [`parse_field`] still takes: numbers as the lowest and the highest, a table of
-/// names as every name, and any other list as its first and last value.
+/// which [`parse_field`] still takes: numbers as the lowest and the highest, after any
+/// name listed before them; a table of names as every name; and any other list as its
+/// first and last value.
 ///
 /// ⚠️ A signed field stores its negative half last, so the ends of the list itself are
 /// not the ends of its range.
@@ -439,11 +440,15 @@ pub fn accepted(legal: &[String]) -> String {
         .map(String::as_str)
         .filter(|value| !value.starts_with("unknown ("))
         .collect();
-    let numbers: Option<Vec<i64>> = named.iter().map(|value| value.parse().ok()).collect();
+    let number = |value: &&str| value.parse::<i64>().ok();
+    let words = named.iter().take_while(|value| number(value).is_none());
+    let (words, rest) = named.split_at(words.count());
+    let numbers: Option<Vec<i64>> = rest.iter().map(number).collect();
     if let Some((low, high)) =
         numbers.and_then(|all| Some((*all.iter().min()?, *all.iter().max()?)))
     {
-        return format!("{low} .. {high}");
+        let range = format!("{low} .. {high}");
+        return [words, &[range.as_str()]].concat().join(", ");
     }
     if named.len() < legal.len() {
         return named.join(", ");

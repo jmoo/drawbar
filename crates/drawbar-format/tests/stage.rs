@@ -541,7 +541,7 @@ fn stage4_panel_settings_sit_where_the_instrument_stores_them() {
         (2973, 2974, 2, "Legato", |p| {
             p.synth_a_performance.voice_mode.to_string()
         }),
-        (2999, 3006, 6, "6", |p| {
+        (2999, 3006, 6, "5", |p| {
             p.synth_a_performance.extern_bank_lsb.to_string()
         }),
         (1183, 1189, 68, "-60", |p| {
@@ -821,5 +821,45 @@ fn a_stage4_control_with_a_center_reads_either_side_of_zero() {
         registry.set_field(path, &kept).unwrap();
         assert_eq!(stored_at(registry, path), limit as u64 + 1, "{path}");
         assert_eq!(field_at(registry, path).value, kept, "{path}");
+    }
+}
+
+/// The Extern menu's bank and controller numbers read as the menu shows them. The file
+/// stores each plus one.
+///
+/// Confirmed on hardware.
+#[test]
+fn a_stage4_extern_number_reads_as_the_menu_shows_it() {
+    let mut entity = stage4_entity([0; ns4::program::BODY_LEN], 313);
+    let registry = entity.registry_mut().unwrap();
+    for (path, shown, stored, highest) in [
+        ("synth_a_performance.extern_bank_msb", "1", 2, 127),
+        ("synth_a_performance.extern_bank_msb", "127", 128, 127),
+        ("synth_a_performance.extern_bank_lsb", "5", 6, 127),
+        ("synth_a_performance.extern_cc_number1", "7", 8, 126),
+        ("synth_a_performance.extern_cc_number2", "119", 120, 126),
+        ("synth_b_performance.extern_cc_number1", "11", 12, 126),
+        ("synth_c_performance.extern_cc_number2", "0", 1, 126),
+    ] {
+        registry.set_field(path, "none").unwrap();
+        assert_eq!(stored_at(registry, path), 0, "{path}");
+        registry.set_field(path, shown).unwrap();
+        assert_eq!(stored_at(registry, path), stored, "{path} = {shown}");
+        let field = field_at(registry, path);
+        assert_eq!(
+            (field.value.as_str(), field.display.as_str()),
+            (shown, shown)
+        );
+        assert_eq!(
+            accepted(&(field.spec.legal)()),
+            format!("none, 0 .. {highest}"),
+            "{path}"
+        );
+        let past = (highest + 1).to_string();
+        assert!(registry.set_field(path, &past).is_err(), "{path} = {past}");
+        for value in (field.spec.legal)() {
+            registry.set_field(path, &value).unwrap();
+            assert_eq!(field_at(registry, path).value, value, "{path}");
+        }
     }
 }

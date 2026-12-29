@@ -6,9 +6,9 @@
 //! block is the part that repeats at a whole-byte stride.
 
 use crate::components::{
-    ArpDirectionStage4, ArpModeStage4, ArpPattern, ExternVelocityStage4, KbZoneStage4, Level,
-    MorphTarget, NoneTo3, OctaveShiftNibble, SampleRef, Selector, Time, VibratoModeStage4,
-    VoiceModeStage4, VoicePriorityStage4,
+    ArpDirectionStage4, ArpModeStage4, ArpPattern, ExternBankStage4, ExternCcStage4,
+    ExternVelocityStage4, KbZoneStage4, Level, MorphTarget, NoneTo3, OctaveShiftNibble, SampleRef,
+    Selector, Time, VibratoModeStage4, VoiceModeStage4, VoicePriorityStage4,
 };
 use crate::types::{RangedU16, RangedU8};
 #[drawbar_bits_derive::bitbody(47)]
@@ -51,28 +51,26 @@ pub struct SynthPerformance {
     pub extern_ctrl_pedal_enabled: bool,
     #[bits(86..=86)]
     pub extern_swell_enabled: bool,
-    /// The controller number `extern_cc_val1` is sent on, plus one: 8 is CC 7.
-    ///
-    /// ⚠️ What the panel shows for 0 has not been read.
+    /// The controller number `extern_cc_val1` is sent on.
     #[bits(87..=93)]
-    pub extern_cc_number1: RangedU8<127>,
+    pub extern_cc_number1: ExternCcStage4,
     /// The Extern menu's Send on load switch.
     #[bits(94..=94)]
     pub extern_send_on_load: bool,
-    /// The bank select LSB, plus one: 6 sends 5. A new program holds 0.
+    /// The bank select LSB. A new program holds none.
     #[bits(95..=102)]
-    pub extern_bank_lsb: u8,
-    /// The bank select MSB, plus one, as `extern_bank_lsb`.
+    pub extern_bank_lsb: ExternBankStage4,
+    /// The bank select MSB. A new program holds none.
     #[bits(103..=110)]
-    pub extern_bank_msb: u8,
+    pub extern_bank_msb: ExternBankStage4,
     #[bits(111..=117)]
     pub extern_program: Level,
     /// Whether volume is sent to the external instrument.
     #[bits(118..=118)]
     pub extern_volume_enabled: bool,
-    /// The controller number `extern_cc_val2` is sent on, plus one.
+    /// The controller number `extern_cc_val2` is sent on.
     #[bits(119..=125)]
-    pub extern_cc_number2: RangedU8<127>,
+    pub extern_cc_number2: ExternCcStage4,
     #[bits(126..=126)]
     pub kb_hold: bool,
     #[bits(127..=127)]

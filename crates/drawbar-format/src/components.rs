@@ -1916,6 +1916,96 @@ sparse_enum!(@labeled
     }
 );
 
+/// A bank or controller number of the Stage 4's Extern menu, in `BITS` bits, stored plus
+/// one. Name the type through [`ExternBankStage4`] and [`ExternCcStage4`].
+///
+/// Confirmed on hardware for the numbers. A stored 0 holds no number and reads as `none`.
+/// ⚠️ What the menu shows for it has not been read.
+///
+/// ⚠️ A bank's slot is wider than a MIDI number. A stored value past 128 reads as
+/// `unknown (raw)` and is kept.
+#[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ExternNumberStage4<const BITS: u32> {
+    stored: u8,
+}
+
+impl<const BITS: u32> ExternNumberStage4<BITS> {
+    const VALID: () = assert!(BITS == 7 || BITS == 8, "a MIDI number plus one");
+
+    /// The highest number the slot holds.
+    pub const MAX: u8 = {
+        let () = Self::VALID;
+        if BITS == 7 {
+            126
+        } else {
+            127
+        }
+    };
+
+    /// The slot holding `number`, or no number. One past [`MAX`](Self::MAX) is refused.
+    pub fn new(number: Option<u8>) -> Result<Self, ParseError> {
+        match number {
+            None => Ok(Self { stored: 0 }),
+            Some(number) if number <= Self::MAX => Ok(Self { stored: number + 1 }),
+            Some(number) => Err(ParseError::OutOfBounds {
+                value: format!("{number}"),
+                bound: format!("0..={}", Self::MAX),
+            }),
+        }
+    }
+
+    /// The number the instrument sends or sends on. `None` for a slot holding none, and
+    /// for a stored value past the last number.
+    pub fn number(&self) -> Option<u8> {
+        self.stored
+            .checked_sub(1)
+            .filter(|number| *number <= Self::MAX)
+    }
+
+    /// Whether the stored value is past the last number.
+    pub fn is_unknown(&self) -> bool {
+        self.stored != 0 && self.number().is_none()
+    }
+}
+
+impl<const BITS: u32> Packed for ExternNumberStage4<BITS> {
+    const MAX_BITS: u32 = {
+        let () = Self::VALID;
+        BITS
+    };
+    type Error = ::core::convert::Infallible;
+
+    fn from_bits(bits: u64) -> Result<Self, Self::Error> {
+        Ok(Self { stored: bits as u8 })
+    }
+
+    fn to_bits(&self) -> u64 {
+        u64::from(self.stored)
+    }
+}
+
+impl<const BITS: u32> Debug for ExternNumberStage4<BITS> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match (self.stored, self.number()) {
+            (_, Some(number)) => write!(f, "{number}"),
+            (0, None) => f.write_str("none"),
+            (stored, None) => write!(f, "unknown ({stored})"),
+        }
+    }
+}
+
+impl<const BITS: u32> Display for ExternNumberStage4<BITS> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        Debug::fmt(self, f)
+    }
+}
+
+/// A bank select number, 0 to 127.
+pub type ExternBankStage4 = ExternNumberStage4<8>;
+
+/// A MIDI controller number. ⚠️ The slot has no room for 127.
+pub type ExternCcStage4 = ExternNumberStage4<7>;
+
 /// A Stage 4 control with a center: `BITS` bits in two's complement, 0 at the center, and
 /// `LIMIT` steps either side of it, in the unit whose code is `UNIT`.
 ///
@@ -2221,6 +2311,24 @@ mod tests {
             let band = EqBandStage4::from_bits(bits).unwrap();
             assert_eq!((band.steps(), band.to_bits()), (steps, bits));
         }
+    }
+
+    #[test]
+    fn a_stage4_extern_number_is_stored_plus_one() {
+        for (bits, number) in [(0, None), (1, Some(0)), (6, Some(5)), (128, Some(127))] {
+            let bank = ExternBankStage4::from_bits(bits).unwrap();
+            assert_eq!(bank, ExternBankStage4::new(number).unwrap());
+            assert_eq!((bank.number(), bank.is_unknown()), (number, false));
+            assert_eq!(bank.to_bits(), bits);
+        }
+        let past = ExternBankStage4::from_bits(129).unwrap();
+        assert_eq!((past.number(), past.is_unknown()), (None, true));
+        assert_eq!(
+            (past.to_string().as_str(), past.to_bits()),
+            ("unknown (129)", 129)
+        );
+        assert!(ExternBankStage4::new(Some(128)).is_err());
+        assert!(ExternCcStage4::new(Some(127)).is_err());
     }
 
     /// A stored value past the control's ends survives, and no caller can ask for one.
