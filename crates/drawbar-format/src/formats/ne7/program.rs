@@ -28,7 +28,7 @@ pub(super) const CHUNKS: [u8; 12] = [32, 16, 40, 11, 11, 16, 16, 16, 40, 16, 66,
 ///
 /// While [`Global`] shares the delay, the compressor or the reverb amount, the three
 /// effects chunks hold equal copies of it. Setting a copy through
-/// [`Registry`](crate::fields::Registry) sets all three, and turning sharing on gives every
+/// [`Registry`] sets all three, and turning sharing on gives every
 /// section the organ's copy, as the instrument does with the organ's effects in focus.
 /// Confirmed on hardware; with another section in focus: not confirmed on hardware.
 /// ⚠️ `Program::set_field` and the Rust fields set one copy alone.

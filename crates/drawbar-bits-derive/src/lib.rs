@@ -278,7 +278,7 @@ fn trailing_ordinal(field: &str) -> Option<u8> {
 #[derive(Debug, Default)]
 struct Refinement {
     morphs: Option<String>,
-    read_only: Option<LitStr>,
+    read_only: Option<String>,
 }
 
 /// The refinements declared on `field`, each checked against the body: a parent must be
@@ -303,7 +303,7 @@ fn refinement(field: &syn::Field, registered: &[&str]) -> syn::Result<Refinement
             if out.read_only.is_some() {
                 return Err(syn::Error::new_spanned(attr, "a field is read only once"));
             }
-            out.read_only = Some(attr.parse_args()?);
+            out.read_only = Some(attr.parse_args::<LitStr>()?.value());
         }
     }
     Ok(out)
@@ -937,7 +937,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        assert_eq!(held.read_only.unwrap().value(), "it follows x");
+        assert_eq!(held.read_only.as_deref(), Some("it follows x"));
         let bare = refinement(&field(quote! { #[read_only] pub y: u8 }), &[]);
         assert!(bare.is_err(), "a refusal needs a reason");
     }
