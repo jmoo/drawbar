@@ -1260,6 +1260,11 @@ impl State {
         }
     }
 
+    /// Whether the library the last [`State::begin`] opened could be read.
+    pub fn reads(&self) -> bool {
+        self.facts().is_some()
+    }
+
     /// This document's plan of a library held whole, while it has yet to reach the working
     /// bytes, and the [`LocalEntity::stamp`] of the body it edits.
     pub fn unlaid(&self, entity: &LocalEntity) -> Option<(&Plan, u64)> {

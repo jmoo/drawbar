@@ -981,7 +981,6 @@ registry_bodies!(
     ns2::Program,
     ns3::Program,
     ns3::SynthPreset,
-    ns4::Program,
     ns4::organ_preset::OrganPreset,
     ns4::piano_preset::PianoPreset,
     ns4::synth::SynthPreset,

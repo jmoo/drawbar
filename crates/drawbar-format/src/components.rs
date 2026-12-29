@@ -24,8 +24,8 @@ pub type Transpose<const OFFSET: u8, const MIN: i8, const MAX: i8> = RangedI8<OF
 /// A continuous knob: a stored `0..=MAX` read in the unit whose code is `UNIT`.
 ///
 /// `MAX` also fixes the slot's width. Name the type through its aliases: [`Level`] and
-/// [`Level6`] on the panel's own `0..10`, and [`Time`], [`Frequency`], [`Rate`] and
-/// [`Pan`] in their units. `Display` prints the panel reading only on `0..10`, where the
+/// [`Level6`] on the panel's own `0..10`, and [`Time`], [`Frequency`] and [`Rate`] in
+/// their units. `Display` prints the panel reading only on `0..10`, where the
 /// transform is known. The other units read over a curve no manual publishes, so those
 /// print the stored byte. The unit still lets an interface label the control and pick a
 /// taper without its own table of field names.
@@ -166,21 +166,10 @@ pub type Frequency = KnobOf<127, { Unit::Hertz.code() }>;
 /// answers alone.
 pub type Rate = KnobOf<127, { Unit::Hertz.code() }>;
 
-/// A stereo position in a six-bit slot.
-///
-/// ⚠️ The mapping is not established. Over the Stage 4 factory programs the slot's
-/// most common value is 0, where a center-encoded pan would show the mid-scale 32. So
-/// this makes no claim about where center sits, prints the stored value, and records
-/// only that the control is a pan. Inferred from specimens; not confirmed on
-/// hardware.
-pub type Pan = KnobOf<63, { Unit::Pan.code() }>;
-
 /// A pitch offset in semitones.
 ///
-/// The Stage 4's coarse oscillator pitch holds 0, 7, 12, 24 and 40 (unison, a
-/// fifth, an octave, two octaves), which identifies the unit. Inferred from
-/// specimens; not confirmed on hardware. The Stage 3 manual gives the same control
-/// as "semitone steps, ranging from 0 to 48".
+/// The Stage 3 manual gives its synth pitch as "semitone steps, ranging from 0 to 48".
+/// ⚠️ The Stage 4's is signed: see [`PitchCoarseStage4`].
 #[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Interval {
     inner: u8,
@@ -555,10 +544,9 @@ impl PartialEq<u8> for Drawbar {
 
 /// A four-bit octave shift stored in two's complement, as the Stage 4 stores it.
 ///
-/// Inferred from specimens; not confirmed on hardware. Over the Stage 4 factory programs
-/// the slot holds only 0, 1, 2, 14 and 15: a distribution centered on zero with the
-/// negative side wrapping. The Stage 2 and 3 center on a stored 7 and 6 and use
-/// [`OctaveShift`] aliases.
+/// Confirmed on hardware: driven over MIDI, a Stage 4 stores 10 at the lowest setting, 0
+/// at the middle and 6 at the highest. The Stage 2 and 3 center on a stored 7 and 6 and
+/// use [`OctaveShift`] aliases.
 #[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OctaveShiftNibble {
     /// The signed reading, -8..=7.
@@ -885,18 +873,17 @@ impl Debug for MasterTempo {
 /// The slot is wider than the set of named values. Anything unrecognized decodes to
 /// `Unknown`, round-trips byte-exactly, and displays as `unknown (9)`. It is never
 /// coerced to the nearest label. Match on it, or call `is_unknown()`, to find them.
+///
+/// `Debug` is how a field is listed and set: the variant's name, or the label for a type
+/// declared `@labeled`. ⚠️ Labels then have to differ in more than case.
 macro_rules! sparse_enum {
     (
         $(#[$meta:meta])*
         $name:ident, $bits:expr, { $($value:expr => $variant:ident, $label:expr;)+ }
     ) => {
-        $(#[$meta])*
-        #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub enum $name {
-            $($variant,)+
-            /// A stored value with no known meaning.
-            Unknown(u8),
-        }
+        sparse_enum!(@table $(#[$meta])* $name, $bits, {
+            $($value => $variant, $label;)+
+        });
 
         /// Named variants as their names; an unknown as `unknown (raw)`. ⚠️ The corpus
         /// tripwires match the lowercase spelling, so a derived `Unknown(raw)` would slip
@@ -908,6 +895,33 @@ macro_rules! sparse_enum {
                     $name::Unknown(raw) => write!(f, "unknown ({raw})"),
                 }
             }
+        }
+    };
+    (@labeled
+        $(#[$meta:meta])*
+        $name:ident, $bits:expr, { $($value:expr => $variant:ident, $label:expr;)+ }
+    ) => {
+        sparse_enum!(@table $(#[$meta])* $name, $bits, {
+            $($value => $variant, $label;)+
+        });
+
+        /// The label, as `Display` writes it.
+        impl ::core::fmt::Debug for $name {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                ::core::fmt::Display::fmt(self, f)
+            }
+        }
+    };
+    (@table
+        $(#[$meta:meta])*
+        $name:ident, $bits:expr, { $($value:expr => $variant:ident, $label:expr;)+ }
+    ) => {
+        $(#[$meta])*
+        #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum $name {
+            $($variant,)+
+            /// A stored value with no known meaning.
+            Unknown(u8),
         }
 
         impl $name {
@@ -1361,17 +1375,14 @@ switch!(
 );
 
 sparse_enum!(
-    /// Which of the four keyboard zones a section occupies, as the Stage 3 and 4 store it.
+    /// Which of the four keyboard zones a section occupies, as the Stage 3 stores it.
     ///
     /// The Stage 3 byte-map docs give the table as an occupancy picture: `o---` is the
     /// leftmost zone alone, `oooo` the whole keyboard. The Stage 3's piano and synth
     /// zone slots hold only values inside this table, with `oooo` dominating, so all
     /// three sections share it. Inferred from specimens; not confirmed on hardware.
     ///
-    /// ⚠️ On a Stage 4 the table is not settled. A Stage 4 also stores 10, which its panel
-    /// shows as the last zone alone, the picture this table gives 3. Which of the two a
-    /// Stage 4 means by 3 is not known, so 10 stays unnamed: it decodes as `Unknown(10)`
-    /// and is preserved.
+    /// ⚠️ The Stage 4 numbers the same pictures differently: see [`KbZoneStage4`].
     KbZone4, 4, {
         0 => V0, "o---";
         1 => V1, "-o--";
@@ -1383,6 +1394,29 @@ sparse_enum!(
         7 => V7, "ooo-";
         8 => V8, "-ooo";
         9 => V9, "oooo";
+    }
+);
+
+sparse_enum!(@labeled
+    /// Which of the four keyboard zones a layer occupies, as the Stage 4 stores it.
+    ///
+    /// Confirmed on hardware, with all three split points on. ⚠️ The numbering is the
+    /// Stage 4's own: only 0 and 1 agree with [`KbZone4`].
+    ///
+    /// ⚠️ A split point that is off merges the zones either side of it, so one picture
+    /// can light different keys in two programs. With every split point off the value
+    /// stays as it was and the whole keyboard plays. 7 was never seen on the panel.
+    KbZoneStage4, 4, {
+        0 => V0, "o---";
+        1 => V1, "-o--";
+        2 => V2, "oo--";
+        3 => V3, "-oo-";
+        4 => V4, "ooo-";
+        5 => V5, "oooo";
+        6 => V6, "-ooo";
+        8 => V8, "--oo";
+        9 => V9, "--o-";
+        10 => V10, "---o";
     }
 );
 
@@ -1421,12 +1455,13 @@ sparse_enum!(
 );
 
 sparse_enum!(
-    /// A Stage 4 split point, the note the upper zone starts on.
+    /// A Stage 4 split point, the note the upper zone starts on: one of eleven, C2 to C7.
     ///
-    /// Values 1..=8 are as a Stage 4's panel shows them. The Stage 4 also stores 0 and
-    /// 9, which have not been read off a panel and decode as `Unknown`. ⚠️ This is not
-    /// [`SplitNote`]: the same note is stored one higher here.
+    /// Confirmed on hardware, but for 9, which follows from the notes either side.
+    /// ⚠️ This is not [`SplitNote`]: the Stage 4 has one more position, and stores the same
+    /// note one higher.
     SplitNote4, 4, {
+        0 => C2, "C2";
         1 => F2, "F2";
         2 => C3, "C3";
         3 => F3, "F3";
@@ -1435,6 +1470,8 @@ sparse_enum!(
         6 => C5, "C5";
         7 => F5, "F5";
         8 => C6, "C6";
+        9 => F6, "F6";
+        10 => C7, "C7";
     }
 );
 
@@ -1617,6 +1654,545 @@ sparse_enum!(
     }
 );
 
+// Stage 4 value tables. Names are as the panel or the manual gives them.
+// Confirmed on hardware, except where a table says otherwise.
+
+sparse_enum!(@labeled
+    /// The organ model.
+    OrganModelStage4, 3, {
+        0 => B3, "B3";
+        1 => Vox, "Vox";
+        2 => Farf, "Farf";
+        3 => Pipe1, "Pipe 1";
+        4 => Pipe2, "Pipe 2";
+        5 => B3Bass, "B3 Bass";
+    }
+);
+
+sparse_enum!(@labeled
+    /// The piano type, the bank a piano layer's model is picked from.
+    PianoTypeStage4, 3, {
+        0 => Grand, "Grand";
+        1 => Upright, "Upright";
+        2 => Electric, "Electric";
+        3 => Clav, "Clav";
+        4 => Digital, "Digital";
+        5 => Misc, "Misc";
+    }
+);
+
+sparse_enum!(@labeled
+    /// A piano layer's keyboard touch.
+    KbTouchStage4, 2, {
+        0 => Heavy, "Heavy";
+        1 => Medium, "Medium";
+        2 => Light, "Light";
+    }
+);
+
+sparse_enum!(@labeled
+    /// A four-step amount the panel shows as None, 1, 2, 3: a unison or a piano's dynamic compression.
+    NoneTo3, 2, {
+        0 => None, "None";
+        1 => V1, "1";
+        2 => V2, "2";
+        3 => V3, "3";
+    }
+);
+
+sparse_enum!(@labeled
+    /// What brings in a synth layer's vibrato.
+    VibratoModeStage4, 3, {
+        0 => None, "None";
+        1 => On, "On";
+        2 => Delay, "Delay";
+        3 => Wheel, "Wheel";
+        4 => Aftertouch, "Aftertouch";
+        5 => Pedal, "Pedal";
+    }
+);
+
+sparse_enum!(@labeled
+    /// Which note a mono or legato synth layer plays when several are held.
+    VoicePriorityStage4, 2, {
+        0 => None, "None";
+        1 => Lo, "Lo";
+        2 => Hi, "Hi";
+    }
+);
+
+sparse_enum!(@labeled
+    /// What a synth layer's arpeggiator section does.
+    ArpModeStage4, 2, {
+        0 => Arp, "Arp";
+        1 => Poly, "Poly";
+        2 => Gate, "Gate";
+    }
+);
+
+sparse_enum!(@labeled
+    /// The order an arpeggio plays its notes in.
+    ArpDirectionStage4, 2, {
+        0 => Up, "Up";
+        1 => Down, "Down";
+        2 => UpSlashDown, "Up/Down";
+        3 => Random, "Random";
+    }
+);
+
+sparse_enum!(@labeled
+    /// A synth layer's oscillator type. ⚠️ What the category and waveform beside it mean depends on this.
+    OscTypeStage4, 2, {
+        0 => Analog, "Analog";
+        1 => FmHarmonic, "FM Harmonic";
+        2 => FmInharmonic, "FM Inharmonic";
+        3 => Wave, "Wave";
+    }
+);
+
+sparse_enum!(@labeled
+    /// What a synth layer's LFO modulates.
+    LfoTargetStage4, 2, {
+        0 => None, "None";
+        1 => OscCtrl, "Osc Ctrl";
+        2 => OscPitch, "Osc Pitch";
+        3 => Filter, "Filter";
+    }
+);
+
+sparse_enum!(@labeled
+    /// A synth layer's LFO waveform. Sawtooth 1 ramps down and Sawtooth 2 up.
+    LfoShapeStage4, 3, {
+        0 => Triangle, "Triangle";
+        1 => Sawtooth1, "Sawtooth 1";
+        2 => Sawtooth2, "Sawtooth 2";
+        3 => Square, "Square";
+        4 => SampleAndHold, "Sample & Hold";
+    }
+);
+
+sparse_enum!(@labeled
+    /// How velocity acts on a synth layer's amplifier envelope.
+    EnvVelocityStage4, 2, {
+        0 => None, "None";
+        1 => V1, "1";
+        2 => V2, "2";
+        3 => V1And2, "1 & 2";
+    }
+);
+
+sparse_enum!(@labeled
+    /// A synth layer's filter type.
+    FilterTypeStage4, 3, {
+        0 => Lp12, "LP12";
+        1 => Lp24, "LP24";
+        2 => LpM, "LP M";
+        3 => LpPlusHp, "LP+HP";
+        4 => Bp, "BP";
+        5 => Hp, "HP";
+    }
+);
+
+sparse_enum!(@labeled
+    /// How far a synth layer's filter follows the keyboard.
+    FilterTrackStage4, 2, {
+        0 => Off, "Off";
+        1 => V1Slash3, "1/3";
+        2 => V2Slash3, "2/3";
+        3 => V1, "1";
+    }
+);
+
+sparse_enum!(@labeled
+    /// The Mod 1 effect. Wah and Pump have a pedal position where the others have a variation.
+    Mod1Stage4, 4, {
+        0 => APan, "A-Pan";
+        1 => APanPlusVariation, "A-Pan + Variation";
+        2 => Trem, "Trem";
+        3 => TremPlusVariation, "Trem + Variation";
+        4 => Rm, "RM";
+        5 => RmPlusVariation, "RM + Variation";
+        6 => AWah, "A-Wah";
+        7 => AWahPlusVariation, "A-Wah + Variation";
+        8 => Wah, "Wah";
+        9 => WahPed, "Wah Ped";
+        10 => Pump, "Pump";
+        11 => PumpPed, "Pump Ped";
+    }
+);
+
+sparse_enum!(@labeled
+    /// The Mod 2 effect.
+    Mod2Stage4, 4, {
+        0 => Phaser, "Phaser";
+        1 => PhaserPlusVariation, "Phaser + Variation";
+        2 => Flanger, "Flanger";
+        3 => FlangerPlusVariation, "Flanger + Variation";
+        4 => Chorus, "Chorus";
+        5 => ChorusPlusVariation, "Chorus + Variation";
+        6 => Vibe, "Vibe";
+        7 => VibePlusVariation, "Vibe + Variation";
+        8 => Ensemble, "Ensemble";
+        9 => EnsemblePlusVariation, "Ensemble + Variation";
+        10 => Spin, "Spin";
+        11 => SpinPlusVariation, "Spin + Variation";
+    }
+);
+
+sparse_enum!(@labeled
+    /// The Amp/EQ model. To Rotary sends the section to the organ's rotary speaker and uses no amp of its own.
+    AmpEqStage4, 4, {
+        0 => None, "None";
+        1 => Twin, "Twin";
+        2 => TwinPlusVariation, "Twin + Variation";
+        3 => Jc, "JC";
+        4 => JcPlusVariation, "JC + Variation";
+        5 => Small, "Small";
+        6 => SmallPlusVariation, "Small + Variation";
+        7 => ToRotary, "To Rotary";
+        8 => Lp24Filter, "LP24 Filter";
+        9 => Hp24Filter, "HP24 Filter";
+    }
+);
+
+sparse_enum!(@labeled
+    /// The reverb type. The three largest rooms have a chorale where the others have a variation.
+    ReverbTypeStage4, 4, {
+        0 => Spring, "Spring";
+        1 => SpringPlusVariation, "Spring + Variation";
+        2 => Booth, "Booth";
+        3 => BoothPlusVariation, "Booth + Variation";
+        4 => Room, "Room";
+        5 => RoomPlusVariation, "Room + Variation";
+        6 => Stage, "Stage";
+        7 => StageChorale, "Stage Chorale";
+        8 => Hall, "Hall";
+        9 => HallChorale, "Hall Chorale";
+        10 => Cathedral, "Cathedral";
+        11 => CathedralChorale, "Cathedral Chorale";
+    }
+);
+
+sparse_enum!(@labeled
+    /// The reverb's Dark and Bright switch.
+    ReverbToneStage4, 2, {
+        0 => None, "None";
+        1 => Dark, "Dark";
+        2 => Bright, "Bright";
+    }
+);
+
+sparse_enum!(@labeled
+    /// The filter in a delay's feedback path.
+    DelayFilterStage4, 2, {
+        0 => Off, "Off";
+        1 => Lp, "LP";
+        2 => Hp, "HP";
+        3 => Bp, "BP";
+    }
+);
+
+sparse_enum!(@labeled
+    /// The section the effect controls act on.
+    ///
+    /// ⚠️ The section only. Which of its layers is focused is not in this field.
+    FxFocusStage4, 2, {
+        0 => Organ, "Organ";
+        1 => Piano, "Piano";
+        2 => Synth, "Synth";
+    }
+);
+
+sparse_enum!(@labeled
+    /// The output a layer A or the organ is routed to.
+    OutputBusStage4, 2, {
+        0 => Main, "Main";
+        1 => SubI, "Sub I";
+        2 => SubII, "Sub II";
+        3 => SubIII, "Sub III";
+    }
+);
+
+sparse_enum!(@labeled
+    /// The velocity curve applied to an auxiliary keyboard.
+    AuxKbCurveStage4, 2, {
+        0 => Soft, "Soft";
+        1 => Medium, "Medium";
+        2 => Hard, "Hard";
+    }
+);
+
+sparse_enum!(@labeled
+    /// The delay's built-in effect. Odd values add the variation to the effect below them.
+    ///
+    /// ⚠️ 1 is stored too and the panel shows it the same as Off. It decodes as
+    /// `Unknown(1)` and is preserved.
+    DelayEffectStage4, 4, {
+        0 => Off, "Off";
+        2 => Ensemble, "Ensemble";
+        3 => EnsemblePlusVariation, "Ensemble + Variation";
+        4 => Vibe, "Vibe";
+        5 => VibePlusVariation, "Vibe + Variation";
+        6 => Chorus, "Chorus";
+        7 => ChorusPlusVariation, "Chorus + Variation";
+        8 => Flam, "Flam";
+        9 => FlamPlusVariation, "Flam + Variation";
+        10 => Space, "Space";
+        11 => SpacePlusVariation, "Space + Variation";
+    }
+);
+
+sparse_enum!(@labeled
+    /// The output a layer B or C is routed to.
+    ///
+    /// `Follow` is the arrow the panel shows: the layer goes where another layer of its
+    /// section goes. ⚠️ Which layer synth C follows has not been read off an instrument.
+    OutputBusFollowStage4, 3, {
+        0 => Main, "Main";
+        1 => SubI, "Sub I";
+        2 => SubII, "Sub II";
+        3 => SubIII, "Sub III";
+        4 => Follow, "Follow";
+    }
+);
+
+sparse_enum!(@labeled
+    /// The output the rotary speaker is routed to.
+    OutputBusRotaryStage4, 3, {
+        0 => Main, "Main";
+        1 => SubI, "Sub I";
+        2 => SubII, "Sub II";
+        3 => SubIII, "Sub III";
+        5 => Auto, "Auto";
+    }
+);
+
+sparse_enum!(@labeled
+    /// Whether a synth layer plays one note at a time, and whether a held note retriggers.
+    VoiceModeStage4, 2, {
+        0 => Poly, "Poly";
+        1 => Mono, "Mono";
+        2 => Legato, "Legato";
+    }
+);
+
+sparse_enum!(@labeled
+    /// The velocity curve a layer sends to an external instrument.
+    ///
+    /// ⚠️ `Normal` is named by elimination: it is the value a new program holds, and only
+    /// Soft and Hard were read off the panel.
+    ExternVelocityStage4, 2, {
+        0 => Soft, "Soft";
+        1 => Normal, "Normal";
+        2 => Hard, "Hard";
+    }
+);
+
+/// A bank or controller number of the Stage 4's Extern menu, in `BITS` bits, stored plus
+/// one. Name the type through [`ExternBankStage4`] and [`ExternCcStage4`].
+///
+/// Confirmed on hardware for the numbers. A stored 0 holds no number and reads as `none`.
+/// ⚠️ What the menu shows for it has not been read.
+///
+/// ⚠️ A bank's slot is wider than a MIDI number. A stored value past 128 reads as
+/// `unknown (raw)` and is kept.
+#[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ExternNumberStage4<const BITS: u32> {
+    stored: u8,
+}
+
+impl<const BITS: u32> ExternNumberStage4<BITS> {
+    const VALID: () = assert!(BITS == 7 || BITS == 8, "a MIDI number plus one");
+
+    /// The highest number the slot holds.
+    pub const MAX: u8 = {
+        let () = Self::VALID;
+        if BITS == 7 {
+            126
+        } else {
+            127
+        }
+    };
+
+    /// The slot holding `number`, or no number. One past [`MAX`](Self::MAX) is refused.
+    pub fn new(number: Option<u8>) -> Result<Self, ParseError> {
+        match number {
+            None => Ok(Self { stored: 0 }),
+            Some(number) if number <= Self::MAX => Ok(Self { stored: number + 1 }),
+            Some(number) => Err(ParseError::OutOfBounds {
+                value: format!("{number}"),
+                bound: format!("0..={}", Self::MAX),
+            }),
+        }
+    }
+
+    /// The number the instrument sends or sends on. `None` for a slot holding none, and
+    /// for a stored value past the last number.
+    pub fn number(&self) -> Option<u8> {
+        self.stored
+            .checked_sub(1)
+            .filter(|number| *number <= Self::MAX)
+    }
+
+    /// Whether the stored value is past the last number.
+    pub fn is_unknown(&self) -> bool {
+        self.stored != 0 && self.number().is_none()
+    }
+}
+
+impl<const BITS: u32> Packed for ExternNumberStage4<BITS> {
+    const MAX_BITS: u32 = {
+        let () = Self::VALID;
+        BITS
+    };
+    type Error = ::core::convert::Infallible;
+
+    fn from_bits(bits: u64) -> Result<Self, Self::Error> {
+        Ok(Self { stored: bits as u8 })
+    }
+
+    fn to_bits(&self) -> u64 {
+        u64::from(self.stored)
+    }
+}
+
+impl<const BITS: u32> Debug for ExternNumberStage4<BITS> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match (self.stored, self.number()) {
+            (_, Some(number)) => write!(f, "{number}"),
+            (0, None) => f.write_str("none"),
+            (stored, None) => write!(f, "unknown ({stored})"),
+        }
+    }
+}
+
+impl<const BITS: u32> Display for ExternNumberStage4<BITS> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        Debug::fmt(self, f)
+    }
+}
+
+/// A bank select number, 0 to 127.
+pub type ExternBankStage4 = ExternNumberStage4<8>;
+
+/// A MIDI controller number. ⚠️ The slot has no room for 127.
+pub type ExternCcStage4 = ExternNumberStage4<7>;
+
+/// A Stage 4 control with a center: `BITS` bits in two's complement, 0 at the center, and
+/// `LIMIT` steps either side of it, in the unit whose code is `UNIT`.
+///
+/// Name the type through its aliases: [`EqBandStage4`], [`PanStage4`],
+/// [`PitchCoarseStage4`] and [`PitchFineStage4`]. The limits are what a Stage 4 stores at
+/// the two ends of each control. Confirmed on hardware.
+///
+/// ⚠️ The slot holds more than the control reaches. A stored value past `LIMIT` reads as
+/// `unknown (raw)` and is kept.
+#[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SignedStage4<const BITS: u32, const LIMIT: i8, const UNIT: u8> {
+    inner: i8,
+}
+
+impl<const BITS: u32, const LIMIT: i8, const UNIT: u8> SignedStage4<BITS, LIMIT, UNIT> {
+    const VALID: () = assert!(
+        BITS > 1 && BITS < 8 && LIMIT > 0 && (LIMIT as u32) < 1 << (BITS - 1),
+        "the limit must fit the slot"
+    );
+
+    /// The furthest the control goes either side of its center.
+    pub const LIMIT: i8 = {
+        let () = Self::VALID;
+        LIMIT
+    };
+
+    /// `steps` from the center, `-LIMIT..=LIMIT`. Anything past that is refused.
+    pub fn new(steps: i8) -> Result<Self, ParseError> {
+        let set = Self { inner: steps };
+        match set.is_unknown() {
+            true => Err(ParseError::OutOfBounds {
+                value: format!("{steps}"),
+                bound: format!("-{LIMIT}..={LIMIT}"),
+            }),
+            false => Ok(set),
+        }
+    }
+
+    /// The setting in stored steps from the center. ⚠️ Past `±LIMIT` where [`is_unknown`](Self::is_unknown).
+    pub fn steps(&self) -> i8 {
+        self.inner
+    }
+
+    /// Whether the stored value is past the control's ends.
+    pub fn is_unknown(&self) -> bool {
+        !(-Self::LIMIT..=Self::LIMIT).contains(&self.inner)
+    }
+}
+
+impl<const BITS: u32, const LIMIT: i8, const UNIT: u8> Packed for SignedStage4<BITS, LIMIT, UNIT> {
+    const MAX_BITS: u32 = {
+        let () = Self::VALID;
+        BITS
+    };
+    const DECODE_BITS: u32 = BITS;
+    /// A pitch in semitones is stepped; every other control is a dial.
+    const CONTROL: ControlKind = match Unit::expect_code(UNIT) {
+        Unit::Semitones => ControlKind::Shift(Unit::Semitones),
+        unit => ControlKind::Bipolar(unit),
+    };
+    type Error = ::core::convert::Infallible;
+
+    fn from_bits(bits: u64) -> Result<Self, Self::Error> {
+        let above = i8::BITS - BITS;
+        Ok(Self {
+            inner: ((bits as u8) << above) as i8 >> above,
+        })
+    }
+
+    fn to_bits(&self) -> u64 {
+        u64::from(self.inner as u8) & ((1 << BITS) - 1)
+    }
+}
+
+impl<const BITS: u32, const LIMIT: i8, const UNIT: u8> Debug for SignedStage4<BITS, LIMIT, UNIT> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.is_unknown() {
+            true => write!(f, "unknown ({})", self.to_bits()),
+            false => write!(f, "{}", self.inner),
+        }
+    }
+}
+
+impl<const BITS: u32, const LIMIT: i8, const UNIT: u8> Display for SignedStage4<BITS, LIMIT, UNIT> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.is_unknown() {
+            true => Debug::fmt(self, f),
+            false => write!(f, "{:+}", self.inner),
+        }
+    }
+}
+
+impl<const BITS: u32, const LIMIT: i8, const UNIT: u8> PartialEq<i8>
+    for SignedStage4<BITS, LIMIT, UNIT>
+{
+    fn eq(&self, other: &i8) -> bool {
+        self.inner == *other
+    }
+}
+
+/// A Stage 4 equalizer band, with 0 flat.
+///
+/// ⚠️ Not [`EqBand`]: a flat band stores 0 here, not 64, and a cut stores 68..=127.
+pub type EqBandStage4 = SignedStage4<7, 60, { Unit::None.code() }>;
+
+/// A Stage 4 stereo position. MIDI pan 0, which is left, stores -30 and 127 stores 30.
+/// ⚠️ How the panel words the steps has not been read.
+pub type PanStage4 = SignedStage4<6, 30, { Unit::Pan.code() }>;
+
+/// A Stage 4 oscillator's coarse pitch, in semitones.
+pub type PitchCoarseStage4 = SignedStage4<6, 24, { Unit::Semitones.code() }>;
+
+/// A Stage 4 oscillator's fine pitch.
+pub type PitchFineStage4 = SignedStage4<7, 50, { Unit::None.code() }>;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1793,6 +2369,51 @@ mod tests {
             <SampleRef as Packed>::CONTROL,
             ControlKind::Reference(Library::Sample)
         );
+    }
+
+    /// The bits are two's complement, so the negative half stores above the positive.
+    #[test]
+    fn a_stage4_control_with_a_center_is_signed_around_zero() {
+        for (bits, steps) in [(0, 0), (1, 1), (30, 30), (34, -30), (63, -1)] {
+            let pan = PanStage4::from_bits(bits).unwrap();
+            assert_eq!(pan, PanStage4::new(steps).unwrap(), "stored {bits}");
+            assert_eq!((pan.steps(), pan.to_bits()), (steps, bits));
+        }
+        for (bits, steps) in [(60, 60), (68, -60), (127, -1)] {
+            let band = EqBandStage4::from_bits(bits).unwrap();
+            assert_eq!((band.steps(), band.to_bits()), (steps, bits));
+        }
+    }
+
+    #[test]
+    fn a_stage4_extern_number_is_stored_plus_one() {
+        for (bits, number) in [(0, None), (1, Some(0)), (6, Some(5)), (128, Some(127))] {
+            let bank = ExternBankStage4::from_bits(bits).unwrap();
+            assert_eq!(bank, ExternBankStage4::new(number).unwrap());
+            assert_eq!((bank.number(), bank.is_unknown()), (number, false));
+            assert_eq!(bank.to_bits(), bits);
+        }
+        let past = ExternBankStage4::from_bits(129).unwrap();
+        assert_eq!((past.number(), past.is_unknown()), (None, true));
+        assert_eq!(
+            (past.to_string().as_str(), past.to_bits()),
+            ("unknown (129)", 129)
+        );
+        assert!(ExternBankStage4::new(Some(128)).is_err());
+        assert!(ExternCcStage4::new(Some(127)).is_err());
+    }
+
+    /// A stored value past the control's ends survives, and no caller can ask for one.
+    #[test]
+    fn a_stage4_control_with_a_center_stops_at_its_ends() {
+        for bits in [31, 32, 33] {
+            let pan = PanStage4::from_bits(bits).unwrap();
+            assert!(pan.is_unknown());
+            assert_eq!(pan.to_string(), format!("unknown ({bits})"));
+            assert_eq!(pan.to_bits(), bits);
+        }
+        assert!(PanStage4::new(31).is_err());
+        assert!(PanStage4::new(i8::MIN).is_err());
     }
 
     /// A unit's code carries it through a const generic and must decode back to the same

@@ -603,7 +603,7 @@ async fn put<T: Transport>(
     let written = match payload {
         Payload::Bytes(bytes) => op::write(s, unit, at, bytes, &write_name, timestamp).await,
         Payload::File { file, .. } => {
-            op::write_from(s, unit, at, &mut &**file, &write_name, timestamp).await
+            op::write_from(s, unit, at, &mut file.send(), &write_name, timestamp).await
         }
     };
 

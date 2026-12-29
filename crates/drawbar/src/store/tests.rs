@@ -4194,6 +4194,309 @@ impl Session {
     }
 }
 
+/// A folder holding a piano library resting in its file moves into another folder and is
+/// renamed there, and the library reads where it went. Windows refuses to move or rename
+/// a folder while a file in it is open.
+#[test]
+fn a_folder_holding_a_resting_piano_moves_and_renames() {
+    let root = Temp::new();
+    let bytes = crate::testing::piano(1);
+    fs::create_dir_all(root.at("Brass")).unwrap();
+    fs::create_dir_all(root.at("Poor")).unwrap();
+    fs::write(root.at("Brass/Grand.npno"), &bytes).unwrap();
+    let mut session = Session::listed(&root);
+    session.ask_all();
+    let id = session.only();
+    let rests = |session: &Session| session.bench.workspace.get(id).unwrap().rests().cloned();
+    assert!(rests(&session).is_some(), "the piano rests in its file");
+    let folder = |session: &Session, at: &str| {
+        let at = LibPath::parse(at).unwrap();
+        let id = session.bench.browser.folders.id_of(&at);
+        id.unwrap_or_else(|| panic!("{at} is listed"))
+    };
+
+    let brass = folder(&session, "Brass");
+    let Bench {
+        workspace, browser, ..
+    } = &mut session.bench;
+    let moved = LibPath::parse("Poor/Brass").unwrap();
+    browser.folders.relocate(brass, moved, workspace);
+    session.sync();
+    assert_eq!(root.names("Poor/Brass"), ["Grand.npno"], "moved");
+    let brass = folder(&session, "Poor/Brass");
+    session.rename_folder(brass, "Horns");
+    session.sync();
+
+    assert_eq!(session.said("did not change as asked"), 0);
+    assert_eq!(root.names("Poor"), ["Horns"], "renamed");
+    let file = rests(&session).expect("it still rests in its file");
+    let len = bytes.len() as u64;
+    assert!(
+        file.read(0..len).unwrap() == bytes,
+        "it reads where it went"
+    );
+}
+
+impl Session {
+    /// Rename the file of `id` in drawbar, and wait until the disk has it.
+    fn rename_file(&mut self, id: u64, name: &str) {
+        let name = name.into();
+        self.bench
+            .act(vec![crate::browser::Act::RenameLocal { id, name }]);
+        self.sync();
+    }
+
+    /// The asset `id` rests in its file at `at`, which reads as `bytes`.
+    fn rests_at(&self, id: u64, at: &str, bytes: &[u8]) {
+        assert_eq!(self.path(id).as_deref(), Some(at));
+        let file = self.bench.workspace.get(id).unwrap().rests();
+        let read = file
+            .expect("it rests in its file")
+            .read(0..bytes.len() as u64);
+        assert!(read.expect(at) == bytes, "{at}: it reads where it went");
+    }
+
+    fn checked(&self, id: u64) {
+        let verify = self.bench.workspace.get(id).unwrap().verify();
+        let passed = matches!(verify, VerifyState::Checked);
+        assert!(passed, "{}", verify.detail());
+    }
+}
+
+/// A tagged file is known by its entity, whose moves an undo names apart from those of
+/// files the library knows only by their paths.
+#[test]
+fn a_resting_file_reads_where_the_undo_of_its_rename_put_it() {
+    for tagged in [false, true] {
+        let root = Temp::new();
+        let (mut session, id, bytes) = resting_sample(&root);
+        if tagged {
+            session.tag(&[id], "Sunday");
+        }
+        session.rename_file(id, "Other.nsmp");
+        session.rests_at(id, "Other.nsmp", &bytes);
+        session.undo();
+        session.settle();
+        session.rests_at(id, "Zoned.nsmp", &bytes);
+        session.redo();
+        session.settle();
+        session.rests_at(id, "Other.nsmp", &bytes);
+    }
+}
+
+#[test]
+fn a_tagged_resting_file_reads_where_another_drawbar_renamed_it() {
+    let (root, other) = (Temp::new(), Temp::new());
+    let (mut session, id, bytes) = resting_sample(&root);
+    session.tag(&[id], "Sunday");
+    let mut theirs = Session::elsewhere(&root, &other);
+    let same = theirs.only();
+    theirs.rename_file(same, "Theirs.nsmp");
+    theirs.close();
+    session.refresh();
+    session.settle();
+    session.rests_at(id, "Theirs.nsmp", &bytes);
+}
+
+/// The look at where the rename put the file fails once, as on a share that drops out, so
+/// the library does not know what is there until it scans again.
+#[test]
+fn a_tagged_resting_file_is_followed_where_the_look_after_its_rename_failed() {
+    use toshokan::{Io, Root};
+
+    let (root, other) = (Temp::new(), Temp::new());
+    let (mut session, id, bytes) = resting_sample(&root);
+    session.tag(&[id], "Sunday");
+    let mut theirs = Session::elsewhere(&root, &other);
+    let same = theirs.only();
+    theirs.rename_file(same, "Theirs.nsmp");
+    theirs.close();
+    session.store.fault(Fault::Refuse(
+        |io| matches!(io, Io::Stat { root: Root::Folder, path } if path.as_str() == "Theirs.nsmp"),
+    ));
+    session.refresh();
+    session.refocus();
+    session.rests_at(id, "Theirs.nsmp", &bytes);
+}
+
+/// A scan names each move from where the library last wrote the file down, not from where
+/// the scan before found it.
+#[test]
+fn a_tagged_resting_file_moved_outside_again_and_back_reads_where_it_is() {
+    let root = Temp::new();
+    let (mut session, id, bytes) = resting_sample(&root);
+    session.tag(&[id], "Sunday");
+    let mut at = "Zoned.nsmp";
+    for to in ["Second.nsmp", "Third.nsmp", "Zoned.nsmp"] {
+        fs::rename(root.at(at), root.at(to)).unwrap();
+        session.refocus();
+        session.rests_at(id, to, &bytes);
+        at = to;
+    }
+}
+
+/// What was queued to be sent holds the file it was queued with.
+#[test]
+fn a_resting_file_another_drawbar_tagged_is_followed_where_it_was_moved_since() {
+    let (root, other) = (Temp::new(), Temp::new());
+    let (mut session, id, bytes) = resting_sample(&root);
+    let queued = session.bench.workspace.get(id).unwrap().rests().cloned();
+    let mut theirs = Session::elsewhere(&root, &other);
+    let same = theirs.only();
+    theirs.tag(&[same], "Theirs");
+    theirs.close();
+    fs::rename(root.at("Zoned.nsmp"), root.at("Moved.nsmp")).unwrap();
+    session.refocus();
+    let read = queued.unwrap().read(0..bytes.len() as u64);
+    assert!(read.expect("it reads where it went") == bytes);
+}
+
+/// Two drawbars each tag a file at one path, neither seeing the other's tag, and the
+/// first one's file is found elsewhere. A third that has the second file resting there
+/// reads it there still, or where it was moved at the same time, whether it knew the
+/// first tag before, whose file is then either missing or taken for changed, or reads
+/// both at once.
+#[test]
+fn a_resting_file_is_not_followed_to_another_file_tagged_at_its_path() {
+    let cases = [(false, false), (true, false), (true, true)];
+    let cases = cases.map(|(knows, apart)| ["A", "D"].map(|to| (knows, apart, to)));
+    for (knows, apart, to) in cases.into_iter().flatten() {
+        let (root, away) = (Temp::new(), Temp::new());
+        let locals = [Temp::new(), Temp::new(), Temp::new()];
+        let (first, second) = (crate::testing::piano(1), crate::testing::piano(2));
+        fs::write(root.at("A.npno"), &first).unwrap();
+        let mut one = Session::elsewhere(&root, &locals[0]);
+        let a = one.only();
+        one.tag(&[a], "One");
+        one.close();
+        fs::rename(root.at("A.npno"), away.at("A.npno")).unwrap();
+        fs::write(root.at("A.npno"), &second).unwrap();
+        let read = |here: &mut Session| {
+            here.ask_all();
+            let id = here.named("A.npno");
+            let file = here.bench.workspace.get(id).unwrap().rests().cloned();
+            file.expect("it rests in its file")
+        };
+        let mut here = None;
+        if knows && !apart {
+            let mut session = Session::elsewhere(&root, &locals[2]);
+            here = Some((read(&mut session), session));
+        }
+        unseen(&root, || {
+            if !knows {
+                let mut session = Session::elsewhere(&root, &locals[2]);
+                here = Some((read(&mut session), session));
+            }
+            let mut two = Session::elsewhere(&root, &locals[1]);
+            let a = two.named("A.npno");
+            two.tag(&[a], "Two");
+            two.close();
+        });
+        if apart {
+            let mut session = Session::elsewhere(&root, &locals[2]);
+            here = Some((read(&mut session), session));
+        }
+        let (file, mut here) = here.unwrap();
+        let to = format!("{to}.npno");
+        fs::rename(root.at("A.npno"), root.at(&to)).unwrap();
+        fs::rename(away.at("A.npno"), root.at("C.npno")).unwrap();
+        here.refocus();
+        let what = format!("knows {knows}, apart {apart}, to {to}");
+        let read = file.read(0..second.len() as u64);
+        assert!(read.expect(&what) == second, "{what}");
+        here.ask_all();
+        let id = here.named(&to);
+        here.rests_at(id, &to, &second);
+        let id = here.named("C.npno");
+        here.rests_at(id, "C.npno", &first);
+    }
+}
+
+/// A file synced in two steps is gone in one scan and found in the next.
+#[test]
+fn a_tagged_resting_file_seen_missing_reads_where_it_is_found() {
+    let (root, away) = (Temp::new(), Temp::new());
+    let (mut session, id, bytes) = resting_sample(&root);
+    session.tag(&[id], "Sunday");
+    let queued = session.bench.workspace.get(id).unwrap().rests().cloned();
+    fs::rename(root.at("Zoned.nsmp"), away.at("Zoned.nsmp")).unwrap();
+    session.refocus();
+    fs::rename(away.at("Zoned.nsmp"), root.at("Moved.nsmp")).unwrap();
+    session.refocus();
+    let read = queued.unwrap().read(0..bytes.len() as u64);
+    assert!(read.expect("it reads where it was found") == bytes);
+}
+
+/// Two resting piano libraries, tagged, whose checks have not both answered: one check
+/// runs at a time, so the second waits.
+fn unchecked_pianos(root: &Temp) -> (Session, [u64; 2]) {
+    fs::create_dir(root.at("In")).unwrap();
+    for (at, blocks) in [("In/A.npno", 1), ("In/B.npno", 2)] {
+        fs::write(root.at(at), crate::testing::piano(blocks)).unwrap();
+    }
+    let mut session = Session::listed(root);
+    let ids = ["A.npno", "B.npno"].map(|name| session.named(name));
+    session.tag(&ids, "Sunday");
+    session.ask_all();
+    (session, ids)
+}
+
+/// Move both to the folder `to` outside drawbar, one by one: Windows moves a file being
+/// read, and not the folder it is in.
+fn carry_pianos(root: &Temp, from: &str, to: &str) {
+    fs::create_dir_all(root.at(to)).unwrap();
+    for name in ["A.npno", "B.npno"] {
+        let [from, to] = [from, to].map(|dir| root.at(&format!("{dir}/{name}")));
+        fs::rename(from, to).unwrap();
+    }
+}
+
+#[test]
+fn a_check_that_missed_a_file_moved_outside_runs_again_where_a_scan_finds_it() {
+    let root = Temp::new();
+    let (mut session, ids) = unchecked_pianos(&root);
+    carry_pianos(&root, "In", "Out");
+    session.read(&ids);
+    session.refocus();
+    session.read(&ids);
+    ids.iter().for_each(|id| session.checked(*id));
+}
+
+#[test]
+fn a_check_that_missed_a_file_drawbar_moves_runs_again_where_it_went() {
+    let root = Temp::new();
+    let (mut session, ids) = unchecked_pianos(&root);
+    carry_pianos(&root, "In", "Away");
+    session.read(&ids);
+    carry_pianos(&root, "Away", "In");
+    let folder = folder_at(&session, "In");
+    session.rename_folder(folder, "Out");
+    session.sync();
+    session.read(&ids);
+    ids.iter().for_each(|id| session.checked(*id));
+}
+
+/// A send holds the file it began with, so a save over it meanwhile does not stop the
+/// send partway.
+#[test]
+fn a_resting_sample_saved_over_while_it_is_sent_is_sent_as_it_was() {
+    use drawbar_usb::FileSource;
+
+    let root = Temp::new();
+    let (mut session, id, bytes) = resting_sample(&root);
+    let file = session.bench.workspace.get(id).unwrap().rests().cloned();
+    let file = file.unwrap();
+    let mut sending = file.send();
+    let mut sent = vec![0; bytes.len()];
+    let (first, rest) = sent.split_at_mut(64);
+    drawbar_usb::block_on(sending.read_at(0, first)).unwrap();
+    session.rename_resting(id, "Vibes");
+    session.sync();
+    assert!(root.read("Zoned.nsmp") != bytes, "it is saved over");
+    drawbar_usb::block_on(sending.read_at(64, rest)).unwrap();
+    assert!(sent == bytes);
+}
+
 /// An edit of a sample instrument resting in its file is saved by copying the file
 /// through with the edited sections in place: the file then holds what a whole decode,
 /// the same edit and a whole write make, and the asset rests in it, holding nothing

@@ -477,7 +477,14 @@ pub fn prepare(
 ) -> Result<Result<Run, Refusal>, Error> {
     let layout = layout();
     let capabilities = d.capabilities(Root::Folder);
-    let plan = match effects::resolve(changes, bindings, &layout, capabilities, env) {
+    let plan = match effects::resolve(
+        changes,
+        bindings,
+        &BTreeSet::new(),
+        &layout,
+        capabilities,
+        env,
+    ) {
         Ok(plan) => plan,
         Err(refusal) => return Ok(Err(refusal)),
     };

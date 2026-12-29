@@ -1028,6 +1028,14 @@ fn named_caption(ui: &mut egui::Ui, path: &str, edited: bool, note: &str) {
 /// Each note is a fact about the encoding, not a description of the widget.
 fn note(field: &Field) -> &'static str {
     match field.spec.control {
+        // A slot that stores its sign has an exact center.
+        ControlKind::Bipolar(_)
+            if (field.spec.legal)()
+                .iter()
+                .any(|value| value.starts_with('-')) =>
+        {
+            ""
+        }
         // Inferred from specimens; not confirmed on hardware.
         ControlKind::Bipolar(_) => {
             "center is the slot midpoint: accurate at the ends, approximate between"
@@ -1082,18 +1090,20 @@ fn is_neutral(slot: &Field) -> bool {
 
 /// The width of a cell, set by the control it holds.
 fn width(field: &Field, legal: &[String]) -> f32 {
+    const PICKER: f32 = 156.0;
     match field.spec.control {
         ControlKind::Toggle => 84.0,
-        ControlKind::Selector => 156.0,
-        ControlKind::Shift(_) => 100.0,
+        ControlKind::Selector => PICKER,
         ControlKind::Drawbar { bars: 1, .. } => 44.0,
         ControlKind::Drawbar { .. } => 220.0,
         ControlKind::Pattern { steps, .. } => (f32::from(steps) * 13.0).max(110.0),
         ControlKind::Reference(_) => 176.0,
         _ if legal.is_empty() => 168.0,
+        _ if dialed(field, legal).is_none() => PICKER,
+        ControlKind::Shift(_) => 100.0,
         ControlKind::Knob(_) | ControlKind::Bipolar(_) => 78.0,
         ControlKind::Morph { .. } | ControlKind::Number => match legal.len() <= MENU_MAX {
-            true => 156.0,
+            true => PICKER,
             false => 78.0,
         },
     }
@@ -1243,10 +1253,9 @@ fn turned(
     centered: bool,
     rows: &[&Field],
 ) -> Option<String> {
-    let Some((min, max)) = contiguous(legal) else {
+    let Some((value, min, max)) = dialed(field, legal) else {
         return plain(ui, field, legal);
     };
-    let value: i64 = field.value.trim_start_matches('+').parse().ok()?;
     let mut moved = None;
     // The panel reading goes beside the dial and the stored number under it: the first
     // is what the user sets, the second what the file holds.
@@ -1297,8 +1306,8 @@ fn turned(
 /// The mark at twelve o'clock on a knob whose musical zero is its center.
 ///
 /// ⚠️ The knob's sweep is symmetrical about straight up, so the slot's midpoint is
-/// already where the tick goes. The lit arc still fills from the bottom stop, because the
-/// stored range runs `0..=127` and nothing in it is negative.
+/// already where the tick goes. The lit arc fills from there only for a field that stores
+/// its sign; a range of `0..=127` still fills from the bottom stop.
 fn detent(ui: &egui::Ui, dial: egui::Rect) {
     let top = egui::pos2(dial.center().x, dial.top());
     ui.painter().line_segment(
@@ -1356,10 +1365,9 @@ fn clocked(field: &Field, rows: &[&Field]) -> Option<String> {
 
 /// A signed offset, stepped by one and stopped at the ends of its range.
 fn shift(ui: &mut egui::Ui, field: &Field, legal: &[String], unit: Unit) -> Option<String> {
-    let Some((min, max)) = contiguous(legal) else {
+    let Some((value, min, max)) = dialed(field, legal) else {
         return plain(ui, field, legal);
     };
-    let value: i64 = field.value.trim_start_matches('+').parse().ok()?;
     let word = match unit {
         Unit::Semitones => "st",
         Unit::Octaves => "oct",
@@ -1645,14 +1653,16 @@ fn reference(
 }
 
 /// The unclassified default: a menu over a short list, a knob over a long run.
+///
+/// A long list that is no range is a menu of the values with a meaning, and of the one the
+/// field holds.
 fn plain(ui: &mut egui::Ui, field: &Field, legal: &[String]) -> Option<String> {
     if legal.len() <= MENU_MAX && !legal.is_empty() {
         return selector(ui, field, legal);
     }
-    let Some((min, max)) = contiguous(legal) else {
-        return selector(ui, field, legal);
+    let Some((value, min, max)) = dialed(field, legal) else {
+        return selector(ui, field, &named(legal));
     };
-    let value: i64 = field.value.trim_start_matches('+').parse().ok()?;
     knob::ui(ui, &field.path, value, min, max)
 }
 
@@ -1817,19 +1827,38 @@ fn unit_word(unit: Unit) -> &'static str {
     }
 }
 
-/// The range a legal-value list covers, when every value is an integer and none is
-/// missing.
+/// The values of a list that have a meaning, without the `unknown (n)` spellings.
+fn named(legal: &[String]) -> Vec<String> {
+    legal
+        .iter()
+        .filter(|value| strings::unrecognized(value).is_none())
+        .cloned()
+        .collect()
+}
+
+/// The range a legal-value list covers, when every value with a meaning is an integer and
+/// none is missing.
 ///
 /// ⚠️ A set with gaps cannot be a knob's range: the knob would stop on values the field
 /// refuses.
 fn contiguous(legal: &[String]) -> Option<(i64, i64)> {
     let mut values = Vec::with_capacity(legal.len());
-    for value in legal {
+    for value in named(legal) {
         values.push(value.trim_start_matches('+').parse::<i64>().ok()?);
     }
     let min = *values.iter().min()?;
     let max = *values.iter().max()?;
     (max.checked_sub(min)? + 1 == values.len() as i64 && min < max).then_some((min, max))
+}
+
+/// The number a field holds and the range it turns through: value, least, most.
+///
+/// `None` for a list that is not a range, and for a field holding a position outside its
+/// range, which no dial can point at.
+fn dialed(field: &Field, legal: &[String]) -> Option<(i64, i64, i64)> {
+    let (min, max) = contiguous(legal)?;
+    let value = field.value.trim_start_matches('+').parse().ok()?;
+    Some((value, min, max))
 }
 
 #[cfg(test)]
@@ -1858,6 +1887,8 @@ mod tests {
         assert_eq!(contiguous(&["Organ".into(), "Piano".into()]), None);
         // A run of one value is not a range.
         assert_eq!(contiguous(&["3".into()]), None);
+        let spare = ["0", "1", "unknown (2)", "-1"].map(String::from);
+        assert_eq!(contiguous(&spare), Some((-1, 1)));
     }
 
     /// A Panel10 knob reads on the panel's `0..10` scale; a unit whose curve is not
@@ -1877,6 +1908,48 @@ mod tests {
         );
         assert_eq!(scale(Unit::Hertz), Some("Hz scale"));
         assert_eq!(scale(Unit::Panel10), None);
+    }
+
+    /// The Stage 4 stores an equalizer band's sign, so its dial reads the stored number and
+    /// its center needs no caveat. The Electro 5's center is inferred.
+    #[test]
+    fn a_band_that_stores_its_sign_is_a_dial_centered_on_zero() {
+        let (stage4, _) = apply(
+            &Fresh::Stage4Program.bytes().unwrap(),
+            &[("organ_fx.amp_sim_eq_mid".to_string(), "-60".to_string())],
+        )
+        .unwrap();
+        let drawn = |fields: &[Field], path: &str| {
+            let field = band(fields, path);
+            let legal = (field.spec.legal)();
+            (dialed(field, &legal), width(field, &legal))
+        };
+        assert_eq!(drawn(&stage4, "synth_a_pan"), (Some((0, -30, 30)), 78.0));
+        let set = [("synth_a_pan".to_string(), "unknown (31)".to_string())];
+        let (past, _) = apply(&Fresh::Stage4Program.bytes().unwrap(), &set).unwrap();
+        assert_eq!(drawn(&past, "synth_a_pan"), (None, 156.0));
+
+        let bank = "synth_a_performance.extern_bank_msb";
+        assert_eq!(drawn(&stage4, bank), (None, 156.0));
+        let legal = named(&(band(&stage4, bank).spec.legal)());
+        assert_eq!(legal.len(), 129, "none, then 0 to 127");
+        assert_eq!((legal[0].as_str(), legal[128].as_str()), ("none", "127"));
+
+        fn band<'a>(fields: &'a [Field], path: &str) -> &'a Field {
+            fields.iter().find(|field| field.path == path).unwrap()
+        }
+        let cut = band(&stage4, "organ_fx.amp_sim_eq_mid");
+        assert!(matches!(cut.spec.control, ControlKind::Bipolar(_)));
+        let (min, max) = contiguous(&(cut.spec.legal)()).unwrap();
+        let value = cut.value.parse().unwrap();
+        assert_eq!(
+            reading(Unit::None, true, value, min, max).as_deref(),
+            Some("-60")
+        );
+        assert_eq!(note(cut), "");
+
+        let (_, electro5) = electro5();
+        assert_ne!(note(band(&electro5, "effects_panel.equalizer_bass")), "");
     }
 
     /// A morph slot's neutral value comes from the library's constant for its width, so

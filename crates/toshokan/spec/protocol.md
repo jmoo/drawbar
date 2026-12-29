@@ -413,9 +413,14 @@ file the library knows but those its earlier changes move out; anything else in
 it keeps it, and the removal is then not logged. Neither touches a path, so one
 intent can make a directory and move files into it, or move them out and remove
 it; a directory made where another of its changes puts something, or under such
-a path, refuses it. Each logs a `dir` op as the folder shows it afterwards. When
-settling one of this writer's unfinished effects at step 4 fails, the commit
-fails before its own intent is tried.
+a path, refuses it. Each logs a `dir` op as the folder shows it afterwards,
+except that a directory the intent makes and then removes logs none, and neither
+does one removed from where a tree was before an earlier change moved it, unless
+the volume takes the tree's two names for one. A directory made or removed under
+a tree a later change moves is made or removed right after the move, at its place
+under the tree's new name, and its `dir` op names it there. When settling one of
+this writer's unfinished effects at step 4 fails, the commit fails before its own
+intent is tried.
 
 Otherwise a commit whose entries are durable succeeds, whatever fails after
 them, and says which parts of the instance's own state lag it: `head.json` not
@@ -463,18 +468,18 @@ source, or a file where the last scan listed one, and, moving file by file, a
 file at each path under it the last scan listed. A tree move logs a `tree` op,
 and a `file` op for each entity whose file it moves; the files under it no
 entity is bound to have no facts, and it logs no `path` op for them. A commit
-reports each tree it moved, and each directory it was to remove that the
-folder still holds: moving file by file, it moves only the files the last scan
-listed, and a file put there since keeps its directory. Undo moves the tree back
-as a tree move of its own, with a precondition on the identity of each entity's
-file the move carried, in place of renaming each file back: a single `rename`
-where directories rename, file by file elsewhere, which then removes each
-directory under `to`, and `to`, left holding nothing. A file no entity is bound
-to goes back with the tree as it is, and so does a file put in the tree after
-the move. The move back logs a `tree` op, so a redo
-moves the tree again.
-A `path` op changes no fact; undo reads it to rename the file back,
-bring its displaced bytes back from the trash, or trash the file it made.
+reports each tree it moved, and each directory it was to remove that the folder
+still holds: moving file by file, it moves only the files the last scan listed,
+and a file put there since keeps its directory. It logs no `dir` op for the
+directories it makes or removes, as a single `rename` would not. Undo moves the
+tree back as a tree move of its own, with a precondition on the identity of each
+entity's file the move carried, in place of renaming each file back: a single
+`rename` where directories rename, file by file elsewhere, which then removes
+each directory under `to`, and `to`, left holding nothing. A file no entity is
+bound to goes back with the tree as it is, and so does a file put in the tree
+after the move. The move back logs a `tree` op, so a redo moves the tree again.
+A `path` op changes no fact; undo reads it to rename the file back, bring its
+displaced bytes back from the trash, or trash the file it made.
 
 ## Relations
 
@@ -540,8 +545,9 @@ A save over a file is `to_trash` then `place`; a save where nothing is, `place`;
 a trash, `to_trash`; a rename, `rename`, refused when something is at the
 destination; restoring a trash item over a file, `to_trash` then `from_trash`. A
 directory moves by one `rename` where the backend renames directories, otherwise
-by a `make_dir` of its new name, one `rename` per file the last scan saw, then
-`remove_dir` deepest first. A
+by a `make_dir` of its new name and of each directory under it that holds nothing
+when the commit lists the tree, one `rename` per file the last scan saw, then
+`remove_dir` of each directory it emptied and of its old name, deepest first. A
 `to_trash` whose path holds nothing when it runs is skipped, as there is nothing to
 keep, and a `place` or `rename` makes the directories its destination needs, so a
 save into a folder removed meanwhile makes it again.
@@ -734,32 +740,35 @@ An open record of any other writer may belong to a live writer elsewhere, or to
 this install's own writer from before its local root was lost; a reader cannot
 tell them apart. It reports the record, and settles it only when the user asks,
 or, for a record that is `ours` (see Writers), when the app asks without asking
-the user, as an intent of its own: to finish, it carries out the remaining steps, skipping
-a `to_trash` whose path holds nothing, and logs the facts the record planned and
-its file ops with the record's `replaces`; to
-roll back, it reverses the done ones, skipping a file it would trash that is not
-there; to dismiss, it changes no file. Finishing or rolling back is refused, and
-changes nothing, where a step would move what the folder no longer holds.
-Finishing checks each `to_trash` source the folder holds against its `held`
-contents as a precondition, and is refused where it holds anything else; so is
-finishing or rolling back a step that puts a file where the folder holds one no
-earlier step moves away. It finds
-how far the steps got by checking them from the last, whichever way they move,
-since its own settling may have carried them further or reversed some; a
-`to_trash` of a record whose moves copy shows done as any other move does. A
-copy cut short, as above, at the destination of the record's last marked step
-makes that step the one in progress and goes to the settler's trash first, as
-does a library path the last done step left beside its destination. It
-copies files out of the other writer's `tmp/` and `trash/` rather than moving
-them, a directory there file by file, making each directory under it, and moves
-a library file it displaces into its own trash. A `from_trash`
-of an item a `to_trash` it carried out itself put aside takes the file from its
-own trash, where that step put it, and so does rolling back a `to_trash` whose
-`from_trash` it reversed. Once its steps are done, it appends a `settle` entry
-naming the writer and record, after which no reader reports the record. If a
-step fails, the settlement fails as an intent does: the settler's own record
-stays open, and the other writer's record stays open until the settlement is
-made again, which finds from the folder what remains. Only the record's writer removes it.
+the user, as an intent of its own: to finish, it carries out the remaining
+steps, skipping a `to_trash` whose path holds nothing, and logs the facts the
+record planned and its file ops with the record's `replaces`; to roll back, it
+reverses the done ones, skipping a file it would trash that is not there, and
+makes again each directory a later step removes, unless a file now stands in its
+way, reversing a step before the removal moves a directory back there, or the
+directory was there only by a `make_dir` of the record or a move not done; to
+dismiss, it changes no file.
+Finishing or rolling back is refused, and changes nothing, where a step would
+move what the folder no longer holds. Finishing checks each `to_trash` source
+the folder holds against its `held` contents as a precondition, and is refused
+where it holds anything else; so is finishing or rolling back a step that puts a
+file where the folder holds one no earlier step moves away. It finds how far the
+steps got by checking them from the last, whichever way they move, since its own
+settling may have carried them further or reversed some; a `to_trash` of a
+record whose moves copy shows done as any other move does. A copy cut short, as
+above, at the destination of the record's last marked step makes that step the
+one in progress and goes to the settler's trash first, as does a library path
+the last done step left beside its destination. It copies files out of the other
+writer's `tmp/` and `trash/` rather than moving them, a directory there file by
+file, making each directory under it, and moves a library file it displaces into
+its own trash. A `from_trash` of an item a `to_trash` it carried out itself put
+aside takes the file from its own trash, where that step put it, and so does
+rolling back a `to_trash` whose `from_trash` it reversed. Once its steps are
+done, it appends a `settle` entry naming the writer and record, after which no
+reader reports the record. If a step fails, the settlement fails as an intent
+does: the settler's own record stays open, and the other writer's record stays
+open until the settlement is made again, which finds from the folder what
+remains. Only the record's writer removes it.
 
 A record written where directories rename may move a tree by one `rename`, or,
 for a change of case alone, by a `to_trash` and a `from_trash`. A reader whose
@@ -802,7 +811,9 @@ for another writer's.
 An intent's file changes are undone in the reverse of the order it made them,
 except that a directory it removed is made again before anything else, and one it
 made is removed after everything else: the log keeps tree moves, then directories,
-then files, whatever order the intent made them in.
+then files, whatever order the intent made them in. One it made under a tree's
+new name is removed before the tree moves back. Where a file the library knows is
+in it since, the undo is refused.
 
 An undo or redo is refused, naming the writer and entry, where a write made since
 changed the same thing: a register no longer holds only what the intent
