@@ -9024,10 +9024,8 @@ fn a_root_within_a_directory_not_there_yet_is_made_at_the_first_commit() {
 }
 
 /// Names as a volume that ignores case takes them.
-#[cfg(not(target_arch = "wasm32"))]
 struct Folding;
 
-#[cfg(not(target_arch = "wasm32"))]
 impl toshokan::Names for Folding {
     fn key(&self, path: &str) -> String {
         path.to_lowercase()
@@ -9642,8 +9640,64 @@ const MOVING: [Moving; 10] = [
     ),
 ];
 
+/// As [`MOVING`], where the volume folds case and the tree moves to its own name
+/// spelled otherwise.
+const RESPELLED: [Moving; 5] = [
+    (
+        &["old/gone", "old/kept"],
+        &[Do::Remove("old/gone"), Do::Move("old", "OLD")],
+        &["OLD", "OLD/kept"],
+    ),
+    (
+        &["old/gone", "old/kept"],
+        &[Do::Move("old", "OLD"), Do::Remove("OLD/gone")],
+        &["OLD", "OLD/kept"],
+    ),
+    (
+        &[],
+        &[Do::Make("old/e"), Do::Move("old", "OLD")],
+        &["OLD", "OLD/e"],
+    ),
+    (
+        &["old/sub"],
+        &[
+            Do::Make("old/sub/e"),
+            Do::Remove("old/sub/e"),
+            Do::Move("old", "OLD"),
+        ],
+        &["OLD", "OLD/sub"],
+    ),
+    (
+        &["old/x"],
+        &[
+            Do::Make("old/y"),
+            Do::Remove("old/x"),
+            Do::Move("old", "OLD"),
+        ],
+        &["OLD", "OLD/y"],
+    ),
+];
+
+/// Each commit that changes folders in a tree it moves, with what the folder can do.
+/// One that respells the tree's name needs directories that rename.
+fn moving() -> impl Iterator<Item = (Capabilities, Moving)> {
+    let modes = [Capabilities::ALL, FILE_BY_FILE, COPYING];
+    let moved = modes
+        .into_iter()
+        .flat_map(|mode| MOVING.map(|case| (mode, case)));
+    moved.chain(RESPELLED.map(|case| (Capabilities::ALL, case)))
+}
+
 fn tree(folder: &MemDisk) -> Tree {
     (library_dirs(folder), library_files(folder))
+}
+
+/// The environment of an instance whose volume folds case.
+fn folding(label: &str, seed: u64, clock: &TestClock) -> Env {
+    Env {
+        names: Box::new(Folding),
+        ..env(label, seed, clock)
+    }
 }
 
 /// A folder of `capabilities` as `dirs` starts it, open in `probe`.
@@ -9656,15 +9710,15 @@ fn starting<F: Facade>(
     put(&folder, "old/a.wav", b"a");
     make_dirs(&folder, dirs);
     let probe = Probe::new(&machine(&folder));
-    let (mut library, _) = F::open(probe.clone(), env("a", 1, clock)).unwrap();
+    let (mut library, _) = F::open(probe.clone(), folding("a", 1, clock)).unwrap();
     library.rescan().unwrap();
     create(&mut library, "old/song.npno", b"song");
     (folder, probe, library)
 }
 
 fn folders_changed_in_the_commit_that_moves_them_undo_and_redo_whole<F: Facade>() {
-    for capabilities in [Capabilities::ALL, FILE_BY_FILE, COPYING] {
-        for (dirs, changes, after) in MOVING {
+    for (capabilities, (dirs, changes, after)) in moving() {
+        {
             let shown = format!("{changes:?} with {capabilities:?}");
             let clock = TestClock::at(1_000);
             let (folder, _, mut a) = starting::<F>(capabilities, dirs, &clock);
@@ -9697,8 +9751,8 @@ fn folders_changed_in_the_commit_that_moves_them_survive_a_stop_at_any_write<F: 
         Carried::ByAnother(Settlement::RolledBack),
     ];
     let mut settled = 0;
-    for capabilities in [Capabilities::ALL, FILE_BY_FILE, COPYING] {
-        for (dirs, changes, after) in MOVING {
+    for (capabilities, (dirs, changes, after)) in moving() {
+        {
             for way in ways {
                 for stop in 0.. {
                     let shown = format!("{changes:?} with {capabilities:?}, {way:?} from {stop}");
@@ -9732,7 +9786,7 @@ fn folders_changed_in_the_commit_that_moves_them_survive_a_stop_at_any_write<F: 
                         Carried::ByAnother(how) => {
                             drop(a);
                             let probe = Probe::new(&machine(&folder));
-                            let (mut b, opened) = F::open(probe, env("b", 2, &clock)).unwrap();
+                            let (mut b, opened) = F::open(probe, folding("b", 2, &clock)).unwrap();
                             let Some(orphan) = opened.orphaned.first() else {
                                 assert!(
                                     tree(&folder) == before || tree(&folder).0 == after,
@@ -9881,5 +9935,131 @@ fn a_folder_removed_by_another_spelling_is_not_made_again_by_its_folders_move() 
         a.undo().unwrap();
         assert!(at("old/a.wav").exists() && at("old/sub").exists() && !at("new").exists());
         a.redo().unwrap();
+    }
+}
+
+/// On a volume that ignores case, a removal in a tree whose name only changes case
+/// takes the folder by either spelling, and undo brings it back.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_folder_removed_as_its_folders_name_changes_case_comes_back_with_undo() {
+    use toshokan::blocking::{Library, Native};
+
+    let remove = Do::Remove;
+    let respell = Do::Move("old", "OLD");
+    for changes in [
+        [remove("old/gone"), respell],
+        [respell, remove("OLD/gone")],
+        [respell, remove("old/gone")],
+    ] {
+        let (folder, local) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let at = |name: &str| folder.path().join(name);
+        std::fs::create_dir_all(at("old/gone")).unwrap();
+        std::fs::create_dir_all(at("old/kept")).unwrap();
+        std::fs::write(at("old/a.wav"), b"a").unwrap();
+        if !at("OLD").exists() {
+            return;
+        }
+        let entries = |dir: &str| {
+            let entries = std::fs::read_dir(at(dir)).unwrap();
+            let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+            let mut names: Vec<String> = names.filter(|name| !name.starts_with('.')).collect();
+            names.sort();
+            names
+        };
+        let clock = TestClock::at(1_000);
+        let native = Native::new(folder.path(), local.path());
+        let env = folding("a", 1, &clock);
+        let (mut a, _) = Library::open(native, layout(), &schema(), env).unwrap();
+        a.rescan().unwrap();
+        done(a.intent("Move"), &changes).commit().unwrap();
+        for _ in 0..2 {
+            assert_eq!(entries(""), ["OLD"], "{changes:?}");
+            assert_eq!(entries("OLD"), ["a.wav", "kept"], "{changes:?}");
+            a.undo().unwrap();
+            assert_eq!(entries(""), ["old"], "{changes:?}: undone");
+            assert_eq!(
+                entries("old"),
+                ["a.wav", "gone", "kept"],
+                "{changes:?}: undone"
+            );
+            a.redo().unwrap();
+        }
+    }
+}
+
+/// A native folder that takes no write to a log once `full`.
+#[cfg(not(target_arch = "wasm32"))]
+struct Unlogged {
+    native: toshokan::blocking::Native,
+    full: Rc<Cell<bool>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Backend for Unlogged {
+    fn capabilities(&self, root: Root) -> Capabilities {
+        self.native.capabilities(root)
+    }
+
+    fn perform(&mut self, io: Io) -> IoResult {
+        let logs = io.root() == Root::Folder && io.path().as_str().ends_with(".txt");
+        match self.full.get() && io.mutates() && logs {
+            true => Err(IoError::Other("failed by the test".into())),
+            false => self.native.perform(io),
+        }
+    }
+}
+
+/// As the test before, where the commit stops before it is logged and another writer
+/// rolls it back.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_rollback_brings_back_a_folder_removed_as_its_folders_name_changed_case() {
+    use toshokan::blocking::{Library, Native};
+
+    let respell = Do::Move("old", "OLD");
+    for changes in [
+        [Do::Remove("old/gone"), respell],
+        [respell, Do::Remove("OLD/gone")],
+        [respell, Do::Remove("old/gone")],
+    ] {
+        let folder = tempfile::tempdir().unwrap();
+        let locals = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let at = |name: &str| folder.path().join(name);
+        std::fs::create_dir_all(at("old/gone")).unwrap();
+        std::fs::write(at("old/a.wav"), b"a").unwrap();
+        if !at("OLD").exists() {
+            return;
+        }
+        let clock = TestClock::at(1_000);
+        let full = Rc::new(Cell::new(false));
+        let theirs = Unlogged {
+            native: Native::new(folder.path(), locals[0].path()),
+            full: Rc::clone(&full),
+        };
+        let env = folding("a", 1, &clock);
+        let (mut a, _) = Library::open(theirs, layout(), &schema(), env).unwrap();
+        a.rescan().unwrap();
+        let song = a.intent("Song");
+        song.save_file(&path("song.wav"), b"song".to_vec(), Expect::Absent)
+            .commit()
+            .unwrap();
+        full.set(true);
+        let stopped = done(a.intent("Move"), &changes).commit();
+        assert!(stopped.is_err(), "{changes:?}: {stopped:?}");
+        assert!(!at("OLD/gone").exists(), "{changes:?}");
+        drop(a);
+        let ours = Native::new(folder.path(), locals[1].path());
+        let env = folding("b", 2, &clock);
+        let (mut b, opened) = Library::open(ours, layout(), &schema(), env).unwrap();
+        let [orphan] = opened.orphaned.as_slice() else {
+            panic!("one orphan: {:?}", opened.orphaned);
+        };
+        b.settle(orphan.clone(), Settlement::RolledBack).unwrap();
+        assert!(at("old/gone").exists(), "{changes:?}");
+        assert!(at("old/a.wav").exists(), "{changes:?}");
+        let names = std::fs::read_dir(folder.path()).unwrap();
+        let mut names = names.map(|entry| entry.unwrap().file_name());
+        assert!(names.any(|name| name == "old"), "{changes:?}");
     }
 }

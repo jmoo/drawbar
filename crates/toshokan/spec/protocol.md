@@ -415,11 +415,12 @@ intent can make a directory and move files into it, or move them out and remove
 it; a directory made where another of its changes puts something, or under such
 a path, refuses it. Each logs a `dir` op as the folder shows it afterwards,
 except that a directory the intent makes and then removes logs none, and neither
-does one removed from where a tree was before an earlier change moved it. A
-directory made or removed under a tree a later change moves is made or removed
-right after the move, at its place under the tree's new name, and its `dir` op
-names it there. When settling one of this writer's unfinished effects at step 4 fails, the commit
-fails before its own intent is tried.
+does one removed from where a tree was before an earlier change moved it, unless
+the volume takes the tree's two names for one. A directory made or removed under
+a tree a later change moves is made or removed right after the move, at its place
+under the tree's new name, and its `dir` op names it there. When settling one of
+this writer's unfinished effects at step 4 fails, the commit fails before its own
+intent is tried.
 
 Otherwise a commit whose entries are durable succeeds, whatever fails after
 them, and says which parts of the instance's own state lag it: `head.json` not

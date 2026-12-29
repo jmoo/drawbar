@@ -399,7 +399,7 @@ fn one_name(env: &Env, a: &RelPath, b: &RelPath) -> bool {
 }
 
 /// Whether the path keyed `path` is at or under the one keyed `dir`.
-fn within(path: &str, dir: &str) -> bool {
+pub(crate) fn within(path: &str, dir: &str) -> bool {
     dir.is_empty()
         || path
             .strip_prefix(dir)
@@ -912,15 +912,16 @@ impl Resolver<'_> {
     /// Ends a step that makes or removes `path`. A directory the intent makes and
     /// then removes has no end: nothing was there before, and nothing is after. Nor
     /// has one removed from where a tree was before the intent moved it, as the move
-    /// took it.
+    /// took it, unless the volume takes the tree's two names for one.
     fn end_dir(&mut self, path: RelPath, made: bool, env: &Env) {
         if !made {
             let ends = self.plan.dirs.len();
             let dirs = &mut self.plan.dirs;
-            dirs.retain(|end| !(end.made && end.path == path));
             let key = env.names.key(path.as_str());
+            dirs.retain(|end| !(end.made && env.names.key(end.path.as_str()) == key));
+            let under = |dir: &RelPath| within(&key, &env.names.key(dir.as_str()));
             let mut trees = self.plan.trees.iter();
-            let taken = trees.any(|tree| within(&key, &env.names.key(tree.from.as_str())));
+            let taken = trees.any(|tree| under(&tree.from) && !under(&tree.to));
             if dirs.len() < ends || taken {
                 return;
             }

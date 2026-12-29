@@ -9,7 +9,7 @@ use crate::derive::Placed;
 use crate::effects::{
     self, Applied, Cut, EffectPlan, EffectStep, FileEnd, Moves, Precondition, Progress, Staged,
 };
-use crate::env::{Env, Identify};
+use crate::env::{Env, Identify, Names};
 use crate::error::{Refusal, Result};
 use crate::flow::{self, each, fold, Fallible, Flow};
 use crate::ids::{Nonce, WriterId};
@@ -587,26 +587,36 @@ struct Orphaned<'a> {
     relayed: BTreeMap<Nonce, Nonce>,
 }
 
-/// Whether one of `steps` moves away what is at `path` or at a directory above it.
-fn moved_out(steps: &[EffectStep], path: &RelPath) -> bool {
-    steps.iter().any(|step| match step {
-        EffectStep::Rename { from, .. } | EffectStep::ToTrash { path: from, .. } => {
-            path.starts_with(from)
+/// Whether rolling back must make the directory `path` again, which step `i` of
+/// `steps` may have removed, the moves among the first `done` being done. The last
+/// step before `i` to put something at or above it, or to take that away, says so,
+/// paths compared by `names`: a directory a `make_dir` or a move not done put there was
+/// not there before, and one a move done took away comes back with that move, which
+/// fails where a directory stands.
+fn made_again(
+    steps: &[EffectStep],
+    i: usize,
+    done: usize,
+    path: &RelPath,
+    names: &dyn Names,
+) -> bool {
+    let key = names.key(path.as_str());
+    let covers = |at: &RelPath| effects::within(&key, &names.key(at.as_str()));
+    for (at, step) in steps[..i].iter().enumerate().rev() {
+        if step.put().is_some_and(covers) {
+            return at < done && !matches!(step, EffectStep::MakeDir { .. });
         }
-        _ => false,
-    })
-}
-
-/// Whether the directory `path`, which step `i` of `steps` removes, was in the
-/// folder before the steps or came there with a move among the first `done`: not
-/// where the last step before `i` to put something at or above it made a
-/// directory, or is a move not done.
-fn was_there(steps: &[EffectStep], i: usize, done: usize, path: &RelPath) -> bool {
-    let put = |step: &EffectStep| step.put().is_some_and(|put| path.starts_with(put));
-    match steps[..i].iter().rposition(put) {
-        Some(at) => at < done && !matches!(steps[at], EffectStep::MakeDir { .. }),
-        None => true,
+        let taken = match step {
+            EffectStep::Rename { from, .. } | EffectStep::ToTrash { path: from, .. } => {
+                covers(from)
+            }
+            _ => false,
+        };
+        if taken && at < done {
+            return false;
+        }
     }
+    true
 }
 
 impl Orphaned<'_> {
@@ -647,11 +657,7 @@ impl Orphaned<'_> {
                 for (i, step) in steps.iter().enumerate().rev() {
                     match step {
                         EffectStep::RemoveDir { path }
-                            if !was_there(steps, i, progress.done, path) => {}
-                        // Moving back what was at or above it brings it back, and fails
-                        // where a directory stands there.
-                        EffectStep::RemoveDir { path }
-                            if moved_out(&steps[..i.min(progress.done)], path) => {}
+                            if !made_again(steps, i, progress.done, path, &*self.env.names) => {}
                         EffectStep::RemoveDir { .. } => self.undo(step)?,
                         _ if i < progress.done => self.undo(step)?,
                         _ => {}

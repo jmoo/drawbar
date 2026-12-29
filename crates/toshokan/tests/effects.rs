@@ -1432,3 +1432,16 @@ fn where_names_fold_case_a_folder_removed_by_another_spelling_is_removed_from_th
         );
     }
 }
+
+#[test]
+fn where_names_fold_case_a_folder_made_and_removed_by_another_spelling_has_no_end() {
+    let changes = [
+        FileChange::MakeDir { path: path("d/e") },
+        FileChange::RemoveDir { path: path("d/E") },
+    ];
+    let mut env = env(1);
+    env.names = Box::new(Folding);
+    let (caps, empty) = (Capabilities::ALL, BTreeSet::new());
+    let plan = effects::resolve(&changes, &bound(&[]), &empty, &layout(), caps, &mut env).unwrap();
+    assert_eq!(plan.dirs, []);
+}
