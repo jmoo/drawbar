@@ -11,6 +11,16 @@
 use std::fmt::Display;
 use std::io::{BufRead, IsTerminal, Write};
 
+use serde::Serialize;
+
+/// `--json`, flattened into each command whose output has a JSON form and no other.
+#[derive(clap::Args, Default)]
+pub struct JsonArg {
+    /// Emit JSON instead of a table.
+    #[arg(long)]
+    pub json: bool,
+}
+
 /// When to emit ANSI color.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default, clap::ValueEnum)]
 pub enum ColorChoice {
@@ -77,6 +87,13 @@ impl Ui {
             eprintln!("writing to stdout: {e}");
             std::process::exit(1);
         }
+    }
+
+    /// Data as one JSON document on one line, through [`Ui::out`].
+    pub fn json(&self, value: &impl Serialize) -> Result<(), String> {
+        let text = serde_json::to_string(value).map_err(|e| format!("encoding JSON: {e}"))?;
+        self.out(text);
+        Ok(())
     }
 
     /// Progress, pre-flight descriptions, and anything else a pipe should not see.
