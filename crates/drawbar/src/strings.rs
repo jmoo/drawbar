@@ -663,6 +663,24 @@ mod tests {
         assert_eq!(value_label("rotor_speed", "Medium"), "medium");
     }
 
+    /// The library spells a Stage 4 list in the panel's words, and the app shows them as
+    /// they are.
+    #[test]
+    fn a_stage4_programs_lists_are_worded_as_the_panel_words_them() {
+        let bytes = crate::workspace::Fresh::Stage4Program.bytes().unwrap();
+        let (fields, _) = crate::fields::apply(&bytes, &[]).unwrap();
+        for field in &fields {
+            if field.spec.control != drawbar_format::fields::ControlKind::Selector {
+                continue;
+            }
+            for value in (field.spec.legal)() {
+                if unrecognized(&value).is_none() {
+                    assert_eq!(value_label(&field.path, &value), value, "{}", field.path);
+                }
+            }
+        }
+    }
+
     #[test]
     fn an_unmapped_path_falls_back_to_a_prettified_leaf() {
         assert_eq!(label("center_panel.brand_new_knob"), "Brand new knob");

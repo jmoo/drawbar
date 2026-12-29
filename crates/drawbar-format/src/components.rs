@@ -884,12 +884,15 @@ impl Debug for MasterTempo {
 /// The slot is wider than the set of named values. Anything unrecognized decodes to
 /// `Unknown`, round-trips byte-exactly, and displays as `unknown (9)`. It is never
 /// coerced to the nearest label. Match on it, or call `is_unknown()`, to find them.
+///
+/// `Debug` is how a field is listed and set: the variant's name, or the label for a type
+/// declared `@labeled`. ⚠️ Labels then have to differ in more than case.
 macro_rules! sparse_enum {
     (
         $(#[$meta:meta])*
         $name:ident, $bits:expr, { $($value:expr => $variant:ident, $label:expr;)+ }
     ) => {
-        sparse_enum!(@without_debug $(#[$meta])* $name, $bits, {
+        sparse_enum!(@table $(#[$meta])* $name, $bits, {
             $($value => $variant, $label;)+
         });
 
@@ -905,7 +908,22 @@ macro_rules! sparse_enum {
             }
         }
     };
-    (@without_debug
+    (@labeled
+        $(#[$meta:meta])*
+        $name:ident, $bits:expr, { $($value:expr => $variant:ident, $label:expr;)+ }
+    ) => {
+        sparse_enum!(@table $(#[$meta])* $name, $bits, {
+            $($value => $variant, $label;)+
+        });
+
+        /// The label, as `Display` writes it.
+        impl ::core::fmt::Debug for $name {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                ::core::fmt::Display::fmt(self, f)
+            }
+        }
+    };
+    (@table
         $(#[$meta:meta])*
         $name:ident, $bits:expr, { $($value:expr => $variant:ident, $label:expr;)+ }
     ) => {
@@ -1390,7 +1408,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(@without_debug
+sparse_enum!(@labeled
     /// Which of the four keyboard zones a layer occupies, as the Stage 4 stores it.
     ///
     /// Confirmed on hardware, with all three split points on. ⚠️ The numbering is the
@@ -1399,9 +1417,6 @@ sparse_enum!(@without_debug
     /// ⚠️ A split point that is off merges the zones either side of it, so one picture
     /// can light different keys in two programs. With every split point off the value
     /// stays as it was and the whole keyboard plays. 7 was never seen on the panel.
-    ///
-    /// `Debug` writes the picture too, so a field of this type is set by it: `oooo`, not
-    /// `V5`.
     KbZoneStage4, 4, {
         0 => V0, "o---";
         1 => V1, "-o--";
@@ -1415,12 +1430,6 @@ sparse_enum!(@without_debug
         10 => V10, "---o";
     }
 );
-
-impl Debug for KbZoneStage4 {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        Display::fmt(self, f)
-    }
-}
 
 sparse_enum!(
     /// Which of the three keyboard zones a section occupies, as the Stage 2 stores it.
@@ -1587,7 +1596,7 @@ sparse_enum!(
 // Stage 4 value tables. Names are as the panel or the manual gives them.
 // Confirmed on hardware, except where a table says otherwise.
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// The organ model.
     OrganModelStage4, 3, {
         0 => B3, "B3";
@@ -1599,7 +1608,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// The piano type, the bank a piano layer's model is picked from.
     PianoTypeStage4, 3, {
         0 => Grand, "Grand";
@@ -1611,7 +1620,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// A piano layer's keyboard touch.
     KbTouchStage4, 2, {
         0 => Heavy, "Heavy";
@@ -1620,7 +1629,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// A four-step amount the panel shows as None, 1, 2, 3: a unison or a piano's dynamic compression.
     NoneTo3, 2, {
         0 => None, "None";
@@ -1630,7 +1639,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// What brings in a synth layer's vibrato.
     VibratoModeStage4, 3, {
         0 => None, "None";
@@ -1642,7 +1651,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// Which note a mono or legato synth layer plays when several are held.
     VoicePriorityStage4, 2, {
         0 => None, "None";
@@ -1651,7 +1660,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// What a synth layer's arpeggiator section does.
     ArpModeStage4, 2, {
         0 => Arp, "Arp";
@@ -1660,7 +1669,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// The order an arpeggio plays its notes in.
     ArpDirectionStage4, 2, {
         0 => Up, "Up";
@@ -1670,7 +1679,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// A synth layer's oscillator type. ⚠️ What the category and waveform beside it mean depends on this.
     OscTypeStage4, 2, {
         0 => Analog, "Analog";
@@ -1680,7 +1689,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// What a synth layer's LFO modulates.
     LfoTargetStage4, 2, {
         0 => None, "None";
@@ -1690,7 +1699,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// A synth layer's LFO waveform. Sawtooth 1 ramps down and Sawtooth 2 up.
     LfoShapeStage4, 3, {
         0 => Triangle, "Triangle";
@@ -1701,7 +1710,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// How velocity acts on a synth layer's amplifier envelope.
     EnvVelocityStage4, 2, {
         0 => None, "None";
@@ -1711,7 +1720,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// A synth layer's filter type.
     FilterTypeStage4, 3, {
         0 => Lp12, "LP12";
@@ -1723,7 +1732,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// How far a synth layer's filter follows the keyboard.
     FilterTrackStage4, 2, {
         0 => Off, "Off";
@@ -1733,7 +1742,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// The Mod 1 effect. Wah and Pump have a pedal position where the others have a variation.
     Mod1Stage4, 4, {
         0 => APan, "A-Pan";
@@ -1751,7 +1760,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// The Mod 2 effect.
     Mod2Stage4, 4, {
         0 => Phaser, "Phaser";
@@ -1769,7 +1778,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// The Amp/EQ model. To Rotary sends the section to the organ's rotary speaker and uses no amp of its own.
     AmpEqStage4, 4, {
         0 => None, "None";
@@ -1785,7 +1794,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// The reverb type. The three largest rooms have a chorale where the others have a variation.
     ReverbTypeStage4, 4, {
         0 => Spring, "Spring";
@@ -1803,7 +1812,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// The reverb's Dark and Bright switch.
     ReverbToneStage4, 2, {
         0 => None, "None";
@@ -1812,7 +1821,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// The filter in a delay's feedback path.
     DelayFilterStage4, 2, {
         0 => Off, "Off";
@@ -1822,7 +1831,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// The section the effect controls act on.
     ///
     /// ⚠️ The section only. Which of its layers is focused is not in this field.
@@ -1833,7 +1842,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// The output a layer A or the organ is routed to.
     OutputBusStage4, 2, {
         0 => Main, "Main";
@@ -1843,7 +1852,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// The velocity curve applied to an auxiliary keyboard.
     AuxKbCurveStage4, 2, {
         0 => Soft, "Soft";
@@ -1852,7 +1861,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// The delay's built-in effect. Odd values add the variation to the effect below them.
     ///
     /// ⚠️ 1 is stored too and the panel shows it the same as Off. It decodes as
@@ -1872,7 +1881,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// The output a layer B or C is routed to.
     ///
     /// `Follow` is the arrow the panel shows: the layer goes where another layer of its
@@ -1886,7 +1895,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// The output the rotary speaker is routed to.
     OutputBusRotaryStage4, 3, {
         0 => Main, "Main";
@@ -1897,7 +1906,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// Whether a synth layer plays one note at a time, and whether a held note retriggers.
     VoiceModeStage4, 2, {
         0 => Poly, "Poly";
@@ -1906,7 +1915,7 @@ sparse_enum!(
     }
 );
 
-sparse_enum!(
+sparse_enum!(@labeled
     /// The velocity curve a layer sends to an external instrument.
     ///
     /// ⚠️ `Normal` is named by elimination: it is the value a new program holds, and only

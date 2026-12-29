@@ -709,7 +709,7 @@ mod tests {
         assert!(mid.ends_with("accepts -64 .. 63"), "{mid}");
         let reverb = said("organ_fx.reverb_type");
         assert!(reverb.contains("Spring, "), "{reverb}");
-        assert!(reverb.ends_with("CathedralChorale"), "{reverb}");
+        assert!(reverb.ends_with("Cathedral Chorale"), "{reverb}");
     }
 
     #[test]

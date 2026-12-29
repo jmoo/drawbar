@@ -7,7 +7,7 @@
 
 use drawbar_format::cbin::{Cbin, Header};
 use drawbar_format::components::{KbZoneStage4, ProgramCategory};
-use drawbar_format::fields::{ControlKind, FieldSpec, Unit};
+use drawbar_format::fields::{ControlKind, Field, FieldSpec, Registry, Unit};
 use drawbar_format::formats::{ns2, ns3, ns4};
 use drawbar_format::layout::{BodyLayout, LayoutField};
 use drawbar_format::{Entity, Live, OrganPreset, PianoPreset, Program, Synth};
@@ -636,4 +636,130 @@ fn a_stage4_fine_delay_tempo_shares_its_byte_with_the_coarse_one() {
     assert_eq!(chain.delay_tempo.as_u8(), 1);
     raw[30] = 0xff;
     assert_eq!(<[u8; 52]>::from(&chain), raw);
+}
+
+/// The field of `registry` at `path`.
+fn field_at(registry: &dyn Registry, path: &str) -> Field {
+    let mut fields = registry.fields().into_iter();
+    fields
+        .find(|f| f.path == path)
+        .unwrap_or_else(|| panic!("no field {path}"))
+}
+
+/// What each Stage 4 list offers, in stored order, in the words the panel and the manual
+/// use. A path is matched by its end, so one row covers every layer and chain.
+const STAGE4_WORDS: [(&str, &str); 35] = [
+    ("fx_focus", "Organ, Piano, Synth"),
+    ("aux_kb_curve", "Soft, Medium, Hard"),
+    ("organ_output", "Main, Sub I, Sub II, Sub III"),
+    ("piano_a_output", "Main, Sub I, Sub II, Sub III"),
+    ("synth_a_output", "Main, Sub I, Sub II, Sub III"),
+    ("piano_b_output", "Main, Sub I, Sub II, Sub III, Follow"),
+    ("synth_b_output", "Main, Sub I, Sub II, Sub III, Follow"),
+    ("synth_c_output", "Main, Sub I, Sub II, Sub III, Follow"),
+    (
+        "rotary_speaker_output",
+        "Main, Sub I, Sub II, Sub III, Auto",
+    ),
+    ("_split_point", "C2, F2, C3, F3, C4, F4, C5, F5, C6, F6, C7"),
+    (
+        ".kb_zones",
+        "o---, -o--, oo--, -oo-, ooo-, oooo, -ooo, --oo, --o-, ---o",
+    ),
+    (".model", "B3, Vox, Farf, Pipe 1, Pipe 2, B3 Bass"),
+    (
+        ".piano_type",
+        "Grand, Upright, Electric, Clav, Digital, Misc",
+    ),
+    (".touch", "Heavy, Medium, Light"),
+    (".unison_level", "None, 1, 2, 3"),
+    (".dyn_comp", "None, 1, 2, 3"),
+    (".vibrato_mode", "None, On, Delay, Wheel, Aftertouch, Pedal"),
+    (".voice_mode", "Poly, Mono, Legato"),
+    (".voice_priority", "None, Lo, Hi"),
+    (".extern_kb_velocity", "Soft, Normal, Hard"),
+    (".arpeggiator_mode", "Arp, Poly, Gate"),
+    (".arp_direction", "Up, Down, Up/Down, Random"),
+    (
+        ".analog_type_knob_1",
+        "Analog, FM Harmonic, FM Inharmonic, Wave",
+    ),
+    (".lfo_target", "None, Osc Ctrl, Osc Pitch, Filter"),
+    (
+        ".lfo_shape",
+        "Triangle, Sawtooth 1, Sawtooth 2, Square, Sample & Hold",
+    ),
+    (".amp_env_velocity", "None, 1, 2, 1 & 2"),
+    (".filter_type", "LP12, LP24, LP M, LP+HP, BP, HP"),
+    (".filter_track", "Off, 1/3, 2/3, 1"),
+    (
+        ".mod_1_mode",
+        "A-Pan, A-Pan + Variation, Trem, Trem + Variation, RM, RM + Variation, A-Wah, \
+         A-Wah + Variation, Wah, Wah Ped, Pump, Pump Ped",
+    ),
+    (
+        ".mod_2_mode",
+        "Phaser, Phaser + Variation, Flanger, Flanger + Variation, Chorus, \
+         Chorus + Variation, Vibe, Vibe + Variation, Ensemble, Ensemble + Variation, Spin, \
+         Spin + Variation",
+    ),
+    (
+        ".amp_sim_eq_mode",
+        "None, Twin, Twin + Variation, JC, JC + Variation, Small, Small + Variation, \
+         To Rotary, LP24 Filter, HP24 Filter",
+    ),
+    (
+        ".reverb_type",
+        "Spring, Spring + Variation, Booth, Booth + Variation, Room, Room + Variation, \
+         Stage, Stage Chorale, Hall, Hall Chorale, Cathedral, Cathedral Chorale",
+    ),
+    (".reverb_dark_bright", "None, Dark, Bright"),
+    (
+        ".delay_effects",
+        "Off, Ensemble, Ensemble + Variation, Vibe, Vibe + Variation, Chorus, \
+         Chorus + Variation, Flam, Flam + Variation, Space, Space + Variation",
+    ),
+    (".delay_filter_type", "Off, LP, HP, BP"),
+];
+
+/// A caller of the registry reads, is offered and writes every named list of a Stage 4
+/// program in the panel's words, never in the library's own names for them.
+#[test]
+fn every_stage4_list_is_shown_and_set_in_the_panels_words() {
+    let mut entity = stage4_entity([0; ns4::program::BODY_LEN], 313);
+    let registry = entity.registry_mut().unwrap();
+    let mut seen = std::collections::BTreeSet::new();
+    for field in registry.fields() {
+        let named: Vec<String> = (field.spec.legal)()
+            .into_iter()
+            .filter(|value| !value.starts_with("unknown ("))
+            .collect();
+        let numbers = named.iter().all(|value| value.parse::<u16>().is_ok());
+        if field.spec.control != ControlKind::Selector || numbers {
+            continue;
+        }
+        let path = field.path.as_str();
+        let Some((end, words)) = STAGE4_WORDS.iter().find(|(end, _)| path.ends_with(end)) else {
+            panic!("{path} is a list of names this table leaves out: {named:?}");
+        };
+        seen.insert(*end);
+        assert_eq!(named.join(", "), *words, "{path}");
+        for word in &named {
+            registry.set_field(path, word).unwrap();
+            let after = field_at(registry, path);
+            assert_eq!((&after.value, &after.display), (word, word), "{path}");
+        }
+    }
+    let unread: Vec<_> = STAGE4_WORDS
+        .iter()
+        .filter(|(end, _)| !seen.contains(end))
+        .collect();
+    assert!(unread.is_empty(), "no field reads {unread:?}");
+    for (path, code) in [
+        ("synth_a_voice.filter_track", "V1Slash3"),
+        ("synth_a_voice.filter_type", "LpPlusHp"),
+        ("synth_a_voice.analog_type_knob_1", "FmHarmonic"),
+    ] {
+        assert!(registry.set_field(path, code).is_err(), "{path} = {code}");
+    }
 }

@@ -822,7 +822,7 @@ mod tests {
     fn a_table_with_spare_patterns_lists_its_names() {
         let err = parse_field::<ReverbTypeStage4>("reverb_type", 4, "3").unwrap_err();
         let said = err.to_string();
-        for name in ["Spring", "StageChorale"] {
+        for name in ["Spring", "Stage Chorale"] {
             assert!(said.contains(name), "{said}");
         }
         assert!(!said.contains("unknown"), "{said}");
