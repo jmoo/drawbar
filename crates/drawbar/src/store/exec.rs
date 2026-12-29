@@ -39,11 +39,6 @@ pub trait Fs {
     ) -> io::Result<Option<Arc<OnDisk>>> {
         Ok(None)
     }
-    /// The identity of the file at `path`, which is left resting, where this backend
-    /// can take it without reading the file whole.
-    async fn identity(&self, _path: &LibPath) -> io::Result<Option<toshokan::Identity>> {
-        Ok(None)
-    }
 }
 
 /// The files [`super::Cmd::Read`] asks for, read in order until `room` runs out.
@@ -78,8 +73,8 @@ async fn read_one(
     let stat = stat.ok_or(Failure::Moved)?;
     let unmoved = print.filter(|print| print.stat() == stat);
     let file = fs.rest(path.as_str(), unmoved).await.map_err(io)?;
-    let (bytes, identity) = match file {
-        Some(_) => (None, fs.identity(&path).await.map_err(io)?),
+    let (bytes, identity) = match &file {
+        Some(file) => (None, file.identity(&path).await.map_err(io)?),
         None if stat.len > room => return Err(Failure::Room(stat.len)),
         None => {
             let bytes = fs.read(path.as_str()).await.map_err(io)?;
@@ -118,8 +113,8 @@ async fn rested(fs: &impl Fs, found: Result<Found, Failure>) -> Result<Found, Fa
     let io = |e: io::Error| Failure::Io(super::storage::said(&e));
     let mut found = found?;
     found.file = fs.rest(found.path.as_str(), None).await.map_err(io)?;
-    if found.file.is_some() {
-        found.identity = fs.identity(&found.path).await.map_err(io)?;
+    if let Some(file) = &found.file {
+        found.identity = file.identity(&found.path).await.map_err(io)?;
     }
     Ok(found)
 }
@@ -288,6 +283,36 @@ mod tests {
             })
             .collect();
         assert_eq!(what, [(0, "resting"), (1, "whole"), (2, "refused")]);
+    }
+
+    /// A file left in place is known by the same identity as one read whole.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_file_left_in_place_has_the_identity_of_its_bytes() {
+        let dir = Temp::new();
+        let bytes = sample_bytes();
+        let file = on_disk(&dir, "Marimba.nsmp", &bytes);
+        let fs = Claimed {
+            rests: BTreeMap::from([("Marimba.nsmp".to_string(), file)]),
+            ..Claimed::of([("Marimba.nsmp".to_string(), bytes.len() as u64)])
+        };
+        let at = path("Marimba.nsmp");
+        let known = super::super::keys::identity_of_bytes(&at, &bytes);
+        assert!(known.is_some());
+        let read = now(read_all(&fs, vec![(0, at.clone(), None)], MOST_BYTES));
+        let [(0, Ok(found))] = &read[..] else {
+            panic!("it reads: {read:?}");
+        };
+        assert_eq!(found.identity, known, "as it is read");
+        let landed = Event::Imported {
+            id: 0,
+            path: at.clone(),
+            result: Ok(Found::unread(at, stat(bytes.len() as u64))),
+        };
+        let Event::Imported { result, .. } = now(rest_landed(&fs, landed)) else {
+            panic!("the same event");
+        };
+        assert_eq!(result.unwrap().identity, known, "as it is written");
     }
 
     /// Storage the system will not let drawbar into.

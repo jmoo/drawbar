@@ -715,18 +715,11 @@ impl Fs for Disk {
         self.resting.keep(&file, path);
         Ok(Some(file))
     }
-
-    async fn identity(&self, path: &LibPath) -> io::Result<Option<toshokan::Identity>> {
-        let Ok(relative) = toshokan::RelPath::new(path.as_str()) else {
-            return Ok(None);
-        };
-        let mut file = File::open(self.locate(path.as_str())?)?;
-        super::keys::identity_of(&relative, &mut file).map(Some)
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::LibPath;
     use super::*;
     use crate::testing::Temp;
 

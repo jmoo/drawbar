@@ -17,7 +17,9 @@ use drawbar_format::cbin::{self, Header, Verifier};
 use drawbar_format::crc::Crc32Stream;
 use drawbar_format::formats::{npno, nsmp};
 use eframe::egui;
+use toshokan::{Identity, RelPath};
 
+use crate::store::{self, LibPath};
 use crate::work::{Job, Progress};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -221,6 +223,21 @@ impl OnDisk {
             file: self,
             at: self.at(),
         }
+    }
+
+    /// The identity the library knows the file at `path` by, or `None` for a path toshokan
+    /// does not take, in a task that may wait for the browser's slices.
+    pub async fn identity(&self, path: &LibPath) -> io::Result<Option<Identity>> {
+        let Ok(path) = RelPath::new(path.as_str()) else {
+            return Ok(None);
+        };
+        let mut at = self.at();
+        let read = async |range: toshokan::io::Range| {
+            let mut bytes = vec![0; range.len as usize];
+            at.read_into(range.offset, &mut bytes).await?;
+            Ok(bytes)
+        };
+        store::identity(&path, self.len, read).await.map(Some)
     }
 
     /// The CRC, where a pass has taken it already.

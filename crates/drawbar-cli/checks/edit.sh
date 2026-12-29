@@ -89,6 +89,23 @@ grep -q '^center_panel.transpose ' fields.txt || {
   echo "--fields does not list the field --set just wrote"
   exit 1
 }
+
+run program edit base.ne5p --fields --json >fields.json 2>err.txt || {
+  echo "--fields --json failed:"
+  cat err.txt
+  exit 1
+}
+if [ "$(wc -l <fields.json)" -ne 1 ] || ! grep -q '^\[{.*}\]$' fields.json; then
+  echo "--fields --json did not print one array on one line:"
+  cat fields.json
+  exit 1
+fi
+row='{"path":"center_panel.transpose","value":"0","accepts":["-6","-5","-4","-3","-2","-1","0","1","2","3","4","5","6"]}'
+grep -qF "$row" fields.json || {
+  echo "--fields --json does not list transpose as the guide shows it:"
+  cat fields.json
+  exit 1
+}
 echo "ok: edit moved only the bytes it named"
 
 echo

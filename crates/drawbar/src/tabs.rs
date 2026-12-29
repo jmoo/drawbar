@@ -8,7 +8,7 @@
 use drawbar_usb::ObjectClass;
 use eframe::egui;
 
-use crate::browser::{Act, Kind};
+use crate::browser::{renamed, settled, Act, Kind};
 use crate::icon::{painted, Glyph};
 use crate::shell::new_button;
 use crate::workspace::Workspace;
@@ -50,6 +50,18 @@ pub struct Tabs {
     keyboard: Option<ObjectClass>,
     /// The tab last scrolled into view, so a tab that comes forward is scrolled to once.
     seen: Option<Spot>,
+    /// The document tab whose name is being typed in place.
+    naming: Option<Naming>,
+    /// The tab whose name the last click in the strip landed on.
+    clicked: Option<Spot>,
+}
+
+/// A document tab's name being typed in place, waiting on Enter or Escape.
+struct Naming {
+    id: u64,
+    text: String,
+    /// True on the first frame, when the field takes focus and selects its text.
+    fresh: bool,
 }
 
 impl Default for Tabs {
@@ -59,6 +71,8 @@ impl Default for Tabs {
             active: Spot::Library,
             keyboard: None,
             seen: None,
+            naming: None,
+            clicked: None,
         }
     }
 }
@@ -129,6 +143,11 @@ impl Tabs {
         self.active
     }
 
+    /// Whether a tab's name is being typed in place.
+    pub fn naming(&self) -> bool {
+        self.naming.is_some()
+    }
+
     /// The last tab in the strip, which is the library when nothing else is open.
     fn fallback(&self) -> Spot {
         self.open.last().copied().unwrap_or(Spot::Library)
@@ -193,6 +212,8 @@ impl Tabs {
         let mut close = None;
         let mut activate = None;
         let mut dropped = None;
+        let mut name = None;
+        let mut named = false;
         let mut painted: Vec<(usize, egui::Rect)> = Vec::new();
         let came_forward = self.seen != Some(self.active);
         egui::ScrollArea::horizontal()
@@ -207,6 +228,27 @@ impl Tabs {
                         let Some(face) = face(spot, workspace) else {
                             continue;
                         };
+                        if let Some(naming) = self
+                            .naming
+                            .as_mut()
+                            .filter(|naming| spot == Spot::Document(naming.id))
+                        {
+                            let (rect, entered) = name_field(ui, &face, naming);
+                            painted.push((index, rect));
+                            if let Some(entered) = entered {
+                                let shown = crate::strings::display_name(&face.name);
+                                let typed = renamed(shown, &naming.text).filter(|_| entered);
+                                if let Some(typed) = typed {
+                                    let name = crate::strings::tagged(&face.name, &typed);
+                                    acts.push(Act::RenameLocal {
+                                        id: naming.id,
+                                        name,
+                                    });
+                                }
+                                named = true;
+                            }
+                            continue;
+                        }
                         let active = self.active == spot;
                         let drawn = paint(ui, &face, active, active && followed);
                         painted.push((index, drawn.tab.rect));
@@ -229,8 +271,22 @@ impl Tabs {
                         }
                         if label.clicked() {
                             activate = Some(spot);
+                            // ⚠️ egui counts a double click by time alone, so its first
+                            // click may have landed on another tab.
+                            let both = clicks_on(ui, label.rect) > 1;
+                            let again = self.clicked.replace(spot) == Some(spot) || both;
+                            if let Spot::Document(id) = spot {
+                                if again && label.double_clicked() && face.renames {
+                                    name = Some(Naming {
+                                        id,
+                                        text: crate::strings::display_name(&face.name).to_string(),
+                                        fresh: true,
+                                    });
+                                }
+                            }
                         }
                         if drawn.close.is_some_and(|shut| shut.clicked()) {
+                            self.clicked = None;
                             close = Some(spot);
                         }
                     }
@@ -238,6 +294,16 @@ impl Tabs {
                 });
             });
         self.seen = Some(self.active);
+        if named {
+            self.naming = None;
+        }
+        if let Some(naming) = name {
+            self.naming = Some(naming);
+        }
+        let shown = |naming: &Naming| self.open.contains(&Spot::Document(naming.id));
+        if !self.naming.as_ref().is_some_and(shown) {
+            self.naming = None;
+        }
         if let Some(spot) = activate {
             self.active = spot;
         }
@@ -250,6 +316,19 @@ impl Tabs {
             }
         }
     }
+}
+
+/// How many times the primary button was let go over `rect` this frame.
+fn clicks_on(ui: &egui::Ui, rect: egui::Rect) -> usize {
+    let released = |event: &&egui::Event| {
+        matches!(event, egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            ..
+        } if rect.contains(*pos))
+    };
+    ui.input(|input| input.events.iter().filter(released).count())
 }
 
 /// The tab a drag was dropped on: the one under the pointer, or the tab at whichever end
@@ -280,6 +359,9 @@ struct Face {
     hint: Option<String>,
     /// Whether the tab has a × at the end. The library has none: closes fall back to it.
     shut: bool,
+    /// Whether a double click opens the name for typing. The keyboard's one settings
+    /// block is not renamed.
+    renames: bool,
 }
 
 fn face(spot: Spot, workspace: &Workspace) -> Option<Face> {
@@ -290,6 +372,7 @@ fn face(spot: Spot, workspace: &Workspace) -> Option<Face> {
             unsaved: false,
             hint: None,
             shut: false,
+            renames: false,
         }),
         Spot::Keyboard => Some(Face {
             glyph: Glyph::Keyboard,
@@ -297,6 +380,7 @@ fn face(spot: Spot, workspace: &Workspace) -> Option<Face> {
             unsaved: false,
             hint: None,
             shut: true,
+            renames: false,
         }),
         Spot::Document(id) => {
             let entity = workspace.get(id)?;
@@ -309,6 +393,7 @@ fn face(spot: Spot, workspace: &Workspace) -> Option<Face> {
                     false => entity.name.clone(),
                 }),
                 shut: true,
+                renames: !(workspace.is_view(id) && Kind::of(entity) == Kind::Settings),
             })
         }
     }
@@ -392,6 +477,38 @@ fn paint(ui: &mut egui::Ui, face: &Face, active: bool, lit: bool) -> Drawn {
         response
     });
     Drawn { tab, close }
+}
+
+/// A tab whose name is being typed in place: its glyph, and a field over its name.
+/// Returns the tab's rect, and what [`settled`] made of the field.
+fn name_field(ui: &mut egui::Ui, face: &Face, naming: &mut Naming) -> (egui::Rect, Option<bool>) {
+    let visuals = ui.visuals().clone();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(TAB_MOST, TAB), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 8.0, visuals.panel_fill);
+    let left = rect.left() + TAB_PAD;
+    painted(
+        ui,
+        face.glyph,
+        egui::Rect::from_min_size(
+            egui::pos2(left, rect.center().y - GLYPH / 2.0),
+            egui::Vec2::splat(GLYPH),
+        ),
+        visuals.widgets.active.fg_stroke.color,
+    );
+    let room = egui::Rect::from_min_max(
+        egui::pos2(left + GLYPH + GAP - 4.0, rect.top()),
+        egui::pos2(rect.right() - 5.0, rect.bottom()),
+    );
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(layout));
+    let field = egui::TextEdit::singleline(&mut naming.text)
+        .id_salt("tab name")
+        .font(egui::FontId::proportional(12.5))
+        .desired_width(room.width())
+        .margin(egui::Margin::symmetric(4, 1))
+        .show(&mut inside);
+    let entered = settled(ui, &field, &naming.text, &mut naming.fresh);
+    (rect, entered)
 }
 
 /// How wide a tab is: room for its glyph, its whole name, and its close button, between
@@ -674,6 +791,163 @@ mod tests {
             Spot::Document(second),
             "a drop is not a click, so what was in front stayed in front"
         );
+    }
+
+    /// Double-click the tab painted as `shown`, then run one frame per entry of `typed`,
+    /// returning every act the strip asked for and what its last frame painted.
+    fn name_in_tab(
+        tabs: &mut Tabs,
+        ws: &Workspace,
+        shown: &str,
+        typed: Vec<Vec<egui::Event>>,
+    ) -> (Vec<Act>, Vec<String>) {
+        let ctx = testing::context();
+        let size = egui::vec2(600.0, 300.0);
+        let mut acts = Vec::new();
+        let frame = |tabs: &mut Tabs, events, acts: &mut Vec<Act>| {
+            testing::run(&ctx, testing::screen(size, events), |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new())
+                    .show(ctx, |ui| tabs.ui(ui, ws, true, acts));
+            })
+        };
+        let first = frame(tabs, Vec::new(), &mut acts);
+        let at = testing::where_(&testing::painted(&first), shown).center();
+        for _ in 0..2 {
+            frame(tabs, testing::click(at), &mut acts);
+        }
+        frame(tabs, Vec::new(), &mut acts);
+        for events in typed {
+            frame(tabs, events, &mut acts);
+        }
+        frame(tabs, Vec::new(), &mut acts);
+        let said = testing::words(&frame(tabs, Vec::new(), &mut acts));
+        (acts, said)
+    }
+
+    fn renamed_to(acts: &[Act]) -> Vec<String> {
+        acts.iter()
+            .filter_map(|act| match act {
+                Act::RenameLocal { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A double click on a document tab's name opens a field over it, and Enter sends
+    /// the tree's rename with the extension the field does not show.
+    #[test]
+    fn typing_a_name_in_a_tab_and_pressing_enter_renames_its_file() {
+        let (mut tabs, mut ws) = (Tabs::default(), workspace());
+        let mut log = crate::log::Log::default();
+        let id = ws
+            .create(crate::workspace::Fresh::Program, &mut log)
+            .unwrap();
+        ws.rename(id, "Africa Split.ne5p".into());
+        tabs.open(id);
+
+        let (acts, said) = name_in_tab(
+            &mut tabs,
+            &ws,
+            "Africa Split",
+            vec![
+                vec![egui::Event::Text("LA Grand".into())],
+                vec![testing::key(egui::Key::Enter)],
+            ],
+        );
+
+        assert_eq!(renamed_to(&acts), ["LA Grand.ne5p"]);
+        assert!(tabs.naming.is_none(), "the field closes: {said:?}");
+    }
+
+    /// Escape leaves the name as it was and sends nothing.
+    #[test]
+    fn escape_in_a_tabs_name_field_renames_nothing() {
+        let (mut tabs, mut ws) = (Tabs::default(), workspace());
+        let mut log = crate::log::Log::default();
+        let id = ws
+            .create(crate::workspace::Fresh::Program, &mut log)
+            .unwrap();
+        ws.rename(id, "Africa Split.ne5p".into());
+        tabs.open(id);
+
+        let (acts, said) = name_in_tab(
+            &mut tabs,
+            &ws,
+            "Africa Split",
+            vec![
+                vec![egui::Event::Text("LA Grand".into())],
+                vec![testing::key(egui::Key::Escape)],
+            ],
+        );
+
+        assert!(renamed_to(&acts).is_empty(), "{acts:?}");
+        assert!(tabs.naming.is_none(), "the field closes");
+        assert!(said.contains(&"Africa Split".to_string()), "{said:?}");
+    }
+
+    /// The library and the keyboard name places, not files, so a double click on either
+    /// opens no field.
+    #[test]
+    fn the_library_and_keyboard_tabs_are_not_renamed() {
+        let (mut tabs, ws) = (Tabs::default(), workspace());
+        tabs.show(Spot::Keyboard);
+        for shown in ["Library", "Keyboard"] {
+            let (acts, _) = name_in_tab(
+                &mut tabs,
+                &ws,
+                shown,
+                vec![vec![egui::Event::Text("X".into())]],
+            );
+            assert!(tabs.naming.is_none(), "{shown} opened a field");
+            assert!(acts.is_empty(), "{shown}: {acts:?}");
+        }
+    }
+
+    /// The document says the same of its name box.
+    #[test]
+    fn the_tab_of_the_keyboards_settings_is_not_renamed() {
+        let (mut tabs, mut ws) = (Tabs::default(), workspace());
+        let mut log = crate::log::Log::default();
+        let origin = crate::workspace::Origin::Device {
+            class: ObjectClass::Settings,
+            at: drawbar_usb::Location { bank: 0, slot: 0 },
+        };
+        let bytes = crate::workspace::Fresh::Settings.bytes().unwrap();
+        let id = ws.view("Settings".into(), origin, bytes, &mut log);
+        tabs.open(id);
+        let typed = vec![vec![egui::Event::Text("X".into())]];
+        let (acts, _) = name_in_tab(&mut tabs, &ws, "Settings", typed);
+        assert!(!tabs.naming(), "it opened a field");
+        assert!(acts.is_empty(), "{acts:?}");
+    }
+
+    #[test]
+    fn a_click_on_each_of_two_tabs_opens_no_name_field() {
+        let (mut tabs, mut ws) = (Tabs::default(), workspace());
+        let mut log = crate::log::Log::default();
+        for name in ["Africa Split.ne5p", "LA Grand.ne5p"] {
+            let id = ws
+                .create(crate::workspace::Fresh::Program, &mut log)
+                .unwrap();
+            ws.rename(id, name.into());
+            tabs.open(id);
+        }
+        let ctx = testing::context();
+        let size = egui::vec2(600.0, 300.0);
+        let mut frame = |events| {
+            testing::run(&ctx, testing::screen(size, events), |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new())
+                    .show(ctx, |ui| tabs.ui(ui, &ws, true, &mut Vec::new()));
+            })
+        };
+        let painted = testing::painted(&frame(Vec::new()));
+        for name in ["Africa Split", "LA Grand"] {
+            let at = testing::where_(&painted, name).center();
+            frame(testing::click(at));
+        }
+        assert!(!tabs.naming());
     }
 
     /// One frame of the strip across the top of a screen.
