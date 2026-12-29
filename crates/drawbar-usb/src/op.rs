@@ -424,8 +424,7 @@ pub async fn write_from<T: Transport>(
 }
 
 /// A [`cmd::BEGIN_WRITE`] argument block: the address, the body's length, the format
-/// tag, the timestamp, the aux word, and the slot's name,
-/// length-prefixed.
+/// tag, the timestamp, the aux word, and the slot's name, length-prefixed.
 ///
 /// `BEGIN_WRITE` is the only frame of a write that carries a name, and it becomes the
 /// slot's name.
@@ -488,8 +487,9 @@ async fn transfer_in<T: Transport>(
 
     session.notify(&ui::label("Downloading...")?).await?;
 
-    // Confirmed on hardware: Nord Sound Manager sends a program file's own aux word,
-    // and an Electro 5 stores the same sample whatever word it is sent.
+    // Confirmed on hardware: Nord Sound Manager sends an Electro 7 a program or sample
+    // file's own aux word, and an Electro 5 stores the same sample whatever word it is
+    // sent.
     let aux = opened.header.aux;
     let begin = begin_write_args(at, len, &opened.header.tag, timestamp, aux, name)?;
     session

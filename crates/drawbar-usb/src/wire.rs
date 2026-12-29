@@ -263,7 +263,8 @@ pub struct ProgramInfo {
     ///
     /// Confirmed on hardware: an Electro 7 reports a program's category here, and both
     /// it and an Electro 5 a sample's category in the high half over its sub-category.
-    /// An Electro 5 reports `0xffffffff` for programs, set lists, and pianos.
+    /// An Electro 5 reports `0xffffffff` for programs, set lists, and pianos. ⚠️ For some
+    /// samples it reports a word of another shape, such as `0x00000f00`.
     pub aux: u32,
     /// Slot name as shown on the instrument. The file does not store it.
     pub name: String,
