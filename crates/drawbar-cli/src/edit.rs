@@ -463,6 +463,20 @@ pub(crate) mod tests {
     use drawbar_format::formats::ne5;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    #[test]
+    fn a_signed_field_lists_its_lowest_and_highest_value() {
+        use drawbar_format::formats::ne7::fresh;
+        let at = fresh::ProgramLocation::new(0, 0).unwrap();
+        let program = Entity::Program(Program::Electro7(fresh::program(at)));
+        let fields = program.registry().unwrap().fields();
+        let accepts = |path: &str| {
+            let field = fields.iter().find(|field| field.path == path).unwrap();
+            Registered::row(field).accepts
+        };
+        assert_eq!(accepts("organ_fx.amp_sim_eq_treb"), "-60 .. 60");
+        assert_eq!(accepts("piano.octave_shift"), "-6 .. 6");
+    }
+
     /// A wrong-format target points to the noun whose `edit` reads it, or to the file
     /// verb for a format with no noun, and never to a command that does not exist.
     #[test]

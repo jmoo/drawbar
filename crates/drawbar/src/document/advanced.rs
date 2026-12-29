@@ -385,7 +385,10 @@ fn hover(field: &Field, table: &Table<'_>, hidden: bool, labeled: bool) -> Strin
     };
     let accepts = match (field.spec.legal)() {
         legal if legal.is_empty() => "its stored bits, as spelled".to_string(),
-        legal if legal.len() > 12 => format!("{} .. {}", legal[0], legal[legal.len() - 1]),
+        legal if legal.len() > 12 => {
+            let (first, last) = drawbar_format::fields::ends(&legal);
+            format!("{first} .. {last}")
+        }
         legal => legal.join(", "),
     };
     format!("{what}{hidden}{saved} · accepts {accepts}")
@@ -688,6 +691,24 @@ mod tests {
         assert!(gain.contains(&format!("saved as {was}")), "{gain}");
         let split = hover(field("center_panel.split"), &table, false, true);
         assert!(!split.contains("saved as"), "{split}");
+    }
+
+    #[test]
+    fn a_signed_row_says_the_lowest_and_highest_value_it_takes() {
+        let bytes = crate::workspace::Fresh::Electro7Program.bytes().unwrap();
+        let fields = crate::fields::apply(&bytes, &[]).unwrap().0;
+        let table = Table {
+            fields: &fields,
+            saved: &fields,
+            changed: &[],
+            doc: None,
+        };
+        let treble = fields
+            .iter()
+            .find(|field| field.path == "organ_fx.amp_sim_eq_treb")
+            .unwrap();
+        let said = hover(treble, &table, false, false);
+        assert!(said.ends_with("accepts -60 .. 60"), "{said}");
     }
 
     #[test]

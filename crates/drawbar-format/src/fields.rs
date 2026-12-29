@@ -786,7 +786,6 @@ mod tests {
         );
     }
 
-    /// A wide numeric field enumerates, so `--fields` can still say what it takes.
     #[test]
     fn a_signed_fields_accepted_values_run_from_its_lowest_to_its_highest() {
         use crate::formats::ne7::fx::EqGain;
@@ -799,6 +798,7 @@ mod tests {
         assert_eq!(ends(&named), ("b", "a"));
     }
 
+    /// A wide numeric field enumerates, so `--fields` can still say what it takes.
     #[test]
     fn legal_values_come_from_the_type() {
         assert_eq!(legal_values::<bool>(1), vec!["false", "true"]);
