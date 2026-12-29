@@ -690,7 +690,11 @@ pub fn build_coded(
 
     let mut prefix = rules_prefix(rules);
     let roots: BTreeSet<u8> = strokes.iter().map(|r| r.root).collect();
-    let map = key_map(&roots);
+    let attacks: BTreeSet<u8> = (strokes.iter())
+        .filter(|r| r.bank == Bank::Attack)
+        .map(|r| r.root)
+        .collect();
+    let map = key_map(&roots, &attacks);
     prefix[KEY_MAP_AT..KEY_MAP_AT + NOTES].copy_from_slice(&map);
     prefix[RELEASE_LEVEL_AT..RELEASE_LEVEL_AT + NOTES]
         .copy_from_slice(&release_levels(&map, &strokes));
@@ -1452,14 +1456,19 @@ fn refuse(what: impl Into<String>) -> Error {
     ParseError::AssertFail(what.into()).into()
 }
 
-/// The root each key plays: the lowest root the key sits no more than a semitone
+/// The root each key plays: its own where that is one of `attacks`, the roots with an
+/// attack stroke, and otherwise the lowest root the key sits no more than a semitone
 /// above. A key more than a semitone above the highest root is left uncovered.
 ///
-/// Inferred from specimens; not confirmed on hardware.
-fn key_map(roots: &BTreeSet<u8>) -> [u8; NOTES] {
+/// That root may have no attack stroke, and an Electro 5 plays nothing at a key routed
+/// to one. Confirmed on hardware: an Electro 5 played each key at the pitch this map
+/// gives. No other model was tried.
+fn key_map(roots: &BTreeSet<u8>, attacks: &BTreeSet<u8>) -> [u8; NOTES] {
     let mut map = [UNCOVERED; NOTES];
     for (key, slot) in map.iter_mut().enumerate() {
-        if let Some(&root) = roots.range((key as u8).saturating_sub(1)..).next() {
+        let key = key as u8;
+        let own = attacks.contains(&key).then_some(key);
+        if let Some(root) = own.or_else(|| roots.range(key.saturating_sub(1)..).next().copied()) {
             *slot = root;
         }
     }
@@ -3014,7 +3023,7 @@ mod tests {
     #[test]
     fn every_key_up_to_the_highest_roots_own_plays_the_root_above_it() {
         let roots: BTreeSet<u8> = [25, 30, 60].into_iter().collect();
-        let map = key_map(&roots);
+        let map = key_map(&roots, &roots);
         assert_eq!(map[0], 25, "the lowest root takes everything under it");
         assert_eq!(map[26], 25, "a key one semitone above its root");
         assert_eq!(map[27], 30, "and the next one belongs to the root above");
@@ -3023,6 +3032,41 @@ mod tests {
         assert_eq!(map[61], 60, "the highest root reaches one semitone up");
         assert_eq!(map[62], UNCOVERED);
         assert_eq!(map[NOTES - 1], UNCOVERED);
+    }
+
+    #[test]
+    fn a_key_with_a_root_of_its_own_plays_it() {
+        let roots: BTreeSet<u8> = (60..=77).collect();
+        let map = key_map(&roots, &roots);
+        for (key, &root) in (60u8..=77).zip(&map[60..=77]) {
+            assert_eq!(
+                root, key,
+                "key {key} plays its own root, not the one under it"
+            );
+        }
+        assert_eq!(map[59], 60, "under the lowest root, the lowest root");
+        assert_eq!(
+            map[78], 77,
+            "a semitone over the highest root, the highest root"
+        );
+        assert_eq!(map[79], UNCOVERED);
+    }
+
+    #[test]
+    fn a_key_whose_own_root_holds_no_attack_plays_the_root_a_semitone_under_it() {
+        for version in Version::ALL {
+            let library = build(
+                &Rules::new(version, Kind::Grand),
+                &Options::new("Resonance"),
+                &[
+                    one(60, Bank::Attack, 0, steady(8_000)),
+                    one(61, Bank::Resonance, 0, steady(8_000)),
+                    one(64, Bank::Attack, 0, steady(8_000)),
+                ],
+            )
+            .unwrap();
+            assert_eq!(library.key_root(61).unwrap(), Some(60), "{version}");
+        }
     }
 
     #[test]
