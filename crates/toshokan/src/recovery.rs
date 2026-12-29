@@ -586,6 +586,16 @@ struct Orphaned<'a> {
     relayed: BTreeMap<Nonce, Nonce>,
 }
 
+/// Whether one of `steps` moves away what is at `path` or at a directory above it.
+fn moved_out(steps: &[EffectStep], path: &RelPath) -> bool {
+    steps.iter().any(|step| match step {
+        EffectStep::Rename { from, .. } | EffectStep::ToTrash { path: from, .. } => {
+            path.starts_with(from)
+        }
+        _ => false,
+    })
+}
+
 impl Orphaned<'_> {
     fn plan(
         mut self,
@@ -621,10 +631,16 @@ impl Orphaned<'_> {
             Settlement::RolledBack => {
                 // Directory steps do not count toward progress, so a removal after the
                 // last move done may have run: its directory is made again too.
-                let removed = steps[progress.done..].iter().rev();
-                let removed = removed.filter(|step| matches!(step, EffectStep::RemoveDir { .. }));
-                for step in removed.chain(steps[..progress.done].iter().rev()) {
-                    self.undo(step)?;
+                for (i, step) in steps.iter().enumerate().rev() {
+                    match step {
+                        // Moving back what was at or above it brings it back, and fails
+                        // where a directory stands there.
+                        EffectStep::RemoveDir { path }
+                            if moved_out(&steps[..i.min(progress.done)], path) => {}
+                        EffectStep::RemoveDir { .. } => self.undo(step)?,
+                        _ if i < progress.done => self.undo(step)?,
+                        _ => {}
+                    }
                 }
             }
             Settlement::Dismissed => {}

@@ -725,6 +725,7 @@ through_both!(
     a_file_by_file_move_another_finishes_ends_with_its_empty_folders_at_the_new_name,
     a_rollback_leaves_a_file_put_where_a_folder_it_would_make_again_was,
     a_rollback_of_a_move_and_a_save_leaves_a_file_put_where_a_folder_was,
+    a_rollback_of_a_move_and_the_removal_of_its_old_name_puts_the_folder_back,
     a_folder_holding_an_empty_folder_moves_whole_though_the_commit_asks_to_remove_it,
     a_file_replaced_outside_by_an_empty_folder_refuses_its_trees_move_as_a_directory,
     a_folder_whose_listing_fails_moves_its_files_and_leaves_its_folders,
@@ -6141,6 +6142,53 @@ fn a_rollback_of_a_move_and_a_save_leaves_a_file_put_where_a_folder_was<F: Facad
     assert_eq!(read(&folder, "old/empty").as_deref(), Some(&b"theirs"[..]));
     assert_eq!(read(&folder, "saved.wav"), None);
     create(&mut ours, "later.wav", b"later");
+}
+
+fn a_rollback_of_a_move_and_the_removal_of_its_old_name_puts_the_folder_back<F: Facade>() {
+    for saves_after in [false, true] {
+        let folder = disk();
+        let clock = TestClock::at(1_000);
+        put(&folder, "old/a.wav", b"a");
+        let probe = Probe::new(&machine(&folder));
+        let (mut theirs, _) = F::open(probe.clone(), env("a", 1, &clock)).unwrap();
+        theirs.rescan().unwrap();
+        create(&mut theirs, "old/song.npno", b"song");
+        let removal = move |io: &Io| {
+            !saves_after && matches!(io, Io::RemoveDir { path, .. } if path.as_str() == "old")
+        };
+        let logging = |io: &Io| io.root() == Root::Folder && io.path().as_str().ends_with(".txt");
+        fail(&probe, move |io| {
+            io.mutates() && (removal(io) || logging(io))
+        });
+        let stopped = theirs.commit("Move", |i| {
+            let i = i
+                .move_tree(&path("old"), &path("new"))
+                .remove_dir(&path("old"));
+            match saves_after {
+                true => i.save_file(&path("saved.wav"), b"saved".to_vec(), Expect::Absent),
+                false => i,
+            }
+        });
+        heal(&probe);
+        assert!(stopped.is_err(), "{stopped:?}");
+        assert_eq!(read(&folder, "new/a.wav").as_deref(), Some(&b"a"[..]));
+        drop(theirs);
+        let (mut ours, opened) =
+            F::open(Probe::new(&machine(&folder)), env("b", 2, &clock)).unwrap();
+        let [orphan] = opened.orphaned.as_slice() else {
+            panic!("one orphan: {:?}", opened.orphaned);
+        };
+        ours.settle(orphan.clone(), Settlement::RolledBack).unwrap();
+        assert_eq!(
+            library_files(&folder),
+            BTreeMap::from([
+                (path("old/a.wav"), b"a".to_vec()),
+                (path("old/song.npno"), b"song".to_vec()),
+            ]),
+            "saves after: {saves_after}"
+        );
+        create(&mut ours, "after.wav", b"after");
+    }
 }
 
 fn a_folder_holding_an_empty_folder_moves_whole_though_the_commit_asks_to_remove_it<F: Facade>() {
