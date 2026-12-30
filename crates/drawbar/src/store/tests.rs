@@ -9266,6 +9266,106 @@ fn of_two_windows_edits_of_one_file_the_newer_comes_back() {
     assert!(last.bytes(last.named("a.ne5p")) == newer);
 }
 
+/// Two windows' edits of one file, in a run that ends while the read of the file is out:
+/// by a crash, by a quit, or by a quit after the read failed.
+#[cfg(unix)]
+#[test]
+fn of_two_windows_edits_the_newer_outlives_a_run_ended_while_the_file_is_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut lost = Vec::new();
+    for windows in [1, 2] {
+        for ends in ["crash", "quit", "failed read, then quit"] {
+            let root = Temp::new();
+            fs::write(root.at("a.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+            let mut first = Session::open(&root);
+            let mut second = Session::open(&root);
+            if windows == 2 {
+                let a = first.named("a.ne5p");
+                first.edit(a, "12");
+            }
+            first.close();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let a = second.named("a.ne5p");
+            let newer = second.edit(a, "24");
+            second.close();
+
+            let mode = |mode| {
+                fs::set_permissions(root.at("a.ne5p"), fs::Permissions::from_mode(mode)).unwrap()
+            };
+            let mut run = Session::listed(&root);
+            if ends.starts_with("failed") {
+                mode(0o000);
+            }
+            let Bench {
+                workspace,
+                browser,
+                queue,
+                log,
+                ..
+            } = &mut run.bench;
+            run.store.ask(workspace, browser, queue, log);
+            assert!(run.bench.workspace.asking(), "the read is asked");
+            run.autosave_unanswered();
+            // Time for whatever that pass sent to reach the disk.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let after = Temp::new();
+            if ends == "crash" {
+                copy_tree(&root.0, &after.0);
+                copy_tree(&root.local(), &after.local());
+                run.close();
+            } else {
+                if ends.starts_with("failed") {
+                    run.poll();
+                }
+                run.close();
+                mode(0o644);
+                copy_tree(&root.0, &after.0);
+                copy_tree(&root.local(), &after.local());
+            }
+            let last = Session::open(&after);
+            if last.bytes(last.named("a.ne5p")) != newer {
+                lost.push(format!("{windows} window(s), {ends}"));
+            }
+        }
+    }
+    assert!(lost.is_empty(), "the newer edit was lost: {lost:#?}");
+}
+
+/// Two windows' edits of one file, opened again and closed before the file is read: the
+/// newer edit is still kept, as one window's edit is.
+#[test]
+fn of_two_windows_edits_the_newer_outlives_a_run_that_never_read_the_file() {
+    for windows in [1, 2] {
+        let root = Temp::new();
+        fs::write(root.at("a.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+        let mut first = Session::open(&root);
+        let mut second = Session::open(&root);
+        if windows == 2 {
+            let a = first.named("a.ne5p");
+            first.edit(a, "12");
+        }
+        first.close();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let a = second.named("a.ne5p");
+        let newer = second.edit(a, "24");
+        second.close();
+
+        let mut unread = Session::listed(&root);
+        unread.autosave();
+        let a = unread.named("a.ne5p");
+        assert!(unread.bench.workspace.get(a).unwrap().unread());
+        assert_eq!(unread.said("the newer is shown"), windows - 1);
+        unread.close();
+
+        let last = Session::open(&root);
+        assert!(
+            last.bytes(last.named("a.ne5p")) == newer,
+            "{windows} window(s) kept an edit: the newer came back"
+        );
+    }
+}
+
 /// Two windows of this install keep their unsaved edits of two files. Opened again with
 /// one window, both edits come back.
 #[test]

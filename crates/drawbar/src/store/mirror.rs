@@ -745,7 +745,8 @@ impl Store {
             .superseded
             .keys()
             .copied()
-            .filter(|id| !unsaved(id) && !saving(id))
+            // ⚠️ A draft still to be restored may be kept under the same key.
+            .filter(|id| !unsaved(id) && !saving(id) && !self.restoring.contains_key(id))
             .collect();
         for id in settled {
             for kept in self.superseded.remove(&id).unwrap_or_default() {
