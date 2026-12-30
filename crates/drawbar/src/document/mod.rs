@@ -2671,6 +2671,97 @@ mod tests {
         );
     }
 
+    /// A box holding a name its file stores, in two files of one kind.
+    struct StoredName {
+        file: &'static str,
+        bytes: [Vec<u8>; 2],
+        shown: [&'static str; 2],
+    }
+
+    fn stored_name_boxes() -> [StoredName; 3] {
+        let sample = |name: &str| {
+            let source = drawbar_format::wav::read_pcm16(&wav_bytes()).unwrap();
+            let options = drawbar_format::formats::nsmp::encode::Options::new(name);
+            let made = drawbar_format::formats::nsmp::encode::instrument(&source.samples, &options);
+            made.unwrap().to_bytes().unwrap()
+        };
+        let piano = |name: &str| {
+            let mut piano = drawbar_format::formats::npno::synthetic::Build::new().piano();
+            let body = &mut piano.file.body.0;
+            let old = b"Test Piano#Variant";
+            assert_eq!(name.len(), old.len());
+            let at = body.windows(old.len()).position(|held| held == old);
+            body[at.unwrap()..][..old.len()].copy_from_slice(name.as_bytes());
+            drawbar_format::to_bytes(&drawbar_format::Entity::Piano(piano)).unwrap()
+        };
+        let pianos = || [piano("Test Piano#Variant"), piano("Blue Grand#Another")];
+        [
+            StoredName {
+                file: "a.nsmp",
+                bytes: [sample("Marimba"), sample("Ukulele")],
+                shown: ["Marimba", "Ukulele"],
+            },
+            StoredName {
+                file: "a.npno",
+                bytes: pianos(),
+                shown: ["Test Piano", "Blue Grand"],
+            },
+            StoredName {
+                file: "a.npno",
+                bytes: pianos(),
+                shown: ["Variant", "Another"],
+            },
+        ]
+    }
+
+    #[test]
+    fn escape_in_a_stored_name_box_leaves_the_name_alone() {
+        for StoredName { file, bytes, shown } in stored_name_boxes() {
+            let ([bytes, _], [shown, _]) = (bytes, shown);
+            for (key, renames) in [(egui::Key::Enter, true), (egui::Key::Escape, false)] {
+                let mut open = Open::file(file, bytes.clone());
+                open.frame(Vec::new());
+                open.frame(vec![open.on_name_box(shown)]);
+                open.frame(vec![egui::Event::Text("X".to_string())]);
+                open.frame(vec![testing::key(key)]);
+                open.frame(Vec::new());
+
+                assert_eq!(open.entity().is_unsaved(), renames, "{shown}, {key:?}");
+                let old = open.said.iter().any(|word| word.text == shown);
+                assert_eq!(old, !renames, "{shown}, {key:?}: the box");
+            }
+        }
+    }
+
+    #[test]
+    fn undo_in_a_stored_name_box_brings_back_no_name_from_another_file() {
+        for StoredName { file, bytes, shown } in stored_name_boxes() {
+            let ([first, second], [shown, other]) = (bytes, shown);
+            let mut open = Open::file(file, first);
+            open.frame(Vec::new());
+            open.frame(vec![open.on_name_box(shown)]);
+            open.frame(vec![egui::Event::Text("X".to_string())]);
+            open.frame(vec![testing::key(egui::Key::Enter)]);
+            assert!(open.entity().is_unsaved(), "{shown}: the first is renamed");
+
+            let name = format!("other {file}");
+            let origin = Origin::File(name.clone());
+            open.id = open.workspace.ingest(name, origin, second, &mut open.log);
+            open.frame(Vec::new());
+            open.frame(Vec::new());
+            open.frame(vec![open.on_name_box(other)]);
+            open.frame(vec![egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }]);
+            open.frame(vec![testing::key(egui::Key::Enter)]);
+            assert!(!open.entity().is_unsaved(), "{other}: the second is not");
+        }
+    }
+
     /// Where the instrument stores no name, its name box renames the asset, the only
     /// name such an instrument has.
     #[cfg(not(target_arch = "wasm32"))]

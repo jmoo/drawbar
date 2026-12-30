@@ -1068,7 +1068,8 @@ fn name(
             variant,
             width,
         } => {
-            if settled(ui, typed, *width, *limit, false).lost_focus() && typed != stored {
+            let name = (("name", entity.id), stored);
+            if settled(ui, name, typed, *width, *limit, false).lost_focus() && typed != stored {
                 sets.push(("name".to_string(), typed.clone()));
             }
             if let Some(stored) = variant {
@@ -1077,7 +1078,8 @@ fn name(
                         .font(egui::FontId::monospace(12.0))
                         .color(caption(ui.visuals())),
                 );
-                let done = settled(ui, variant_box, VARIANT, None, true).lost_focus();
+                let variant = (("variant", entity.id), stored.as_str());
+                let done = settled(ui, variant, variant_box, VARIANT, None, true).lost_focus();
                 if done && variant_box != stored {
                     sets.push(("variant".to_string(), variant_box.clone()));
                 }
@@ -1085,7 +1087,8 @@ fn name(
             None
         }
         Named::Asset => {
-            let response = settled(ui, typed, NAME, None, false);
+            let name = (("name", entity.id), stored);
+            let response = settled(ui, name, typed, NAME, None, false);
             let wanted = tagged(&entity.name, typed);
             let done = response.lost_focus() && !typed.trim().is_empty();
             // A box the keyboard left shows the asset's name, whatever became of a rename.
@@ -1105,14 +1108,19 @@ fn name(
 /// ⚠️ Editing finishes when this box loses focus, which a single-line `TextEdit` does on
 /// Enter. Reading Enter from the window would settle every name box on screen, and send
 /// a value the format had already refused back to it on every Enter the operator pressed.
+///
+/// `salt` holds the document's id, because egui keeps a box's undo history by its id.
+/// Escape puts `stored` back in the box, so its caller finds nothing to commit.
 fn settled(
     ui: &mut egui::Ui,
+    (salt, stored): (impl std::hash::Hash, &str),
     text: &mut String,
     width: f32,
     limit: Option<usize>,
     mono: bool,
 ) -> egui::Response {
     let mut edit = egui::TextEdit::singleline(text)
+        .id_salt(salt)
         .desired_width(width)
         .margin(egui::Margin::symmetric(4, 1));
     if mono {
@@ -1121,6 +1129,9 @@ fn settled(
     let response = ui.add(edit);
     if let Some(limit) = limit {
         controls::fits(text, limit);
+    }
+    if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        *text = stored.to_string();
     }
     response
 }
@@ -1524,7 +1535,7 @@ mod tests {
             let input = testing::screen(egui::vec2(400.0, 100.0), events);
             let output = testing::run(&ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    done = settled(ui, text, NAME, None, false).lost_focus();
+                    done = settled(ui, ("name", "Marimba"), text, NAME, None, false).lost_focus();
                 });
             });
             (done, testing::painted(&output))
