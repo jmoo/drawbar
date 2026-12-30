@@ -775,6 +775,10 @@ impl DrawbarApp {
         }
         let taken = match went {
             Went::Nowhere => return false,
+            Went::Edit(id) if self.tabs.holds(id) => {
+                self.tabs.open(id);
+                return true;
+            }
             Went::Edit(id) => {
                 let (folders, sessions) = (&self.browser.folders, &self.browser.sessions);
                 let (tabs, log) = (&mut self.tabs, &mut self.log);

@@ -3410,6 +3410,37 @@ mod tests {
         assert_eq!(app.tabs.documents().count(), 1, "the session's tab alone");
     }
 
+    /// A WAV of a session can have a tab of its own too, as one opened before it joined.
+    #[test]
+    fn undo_of_an_edit_stays_in_the_wavs_own_tab_or_the_sessions_whichever_is_in_front() {
+        let (ctx, mut app, folder, [picked, other]) = in_session();
+        let own = Spot::Document(picked);
+        let session = Spot::Session { folder, picked };
+        app.tabs.open_session(folder, other);
+        app.tabs.open(picked);
+        let cases = [
+            (other, own, own),
+            (picked, own, own),
+            (picked, session, session),
+            (picked, Spot::Library, own),
+        ];
+        for (shown, front, after) in cases {
+            app.tabs.open_session(folder, shown);
+            app.tabs.show(front);
+            input(&ctx, &mut app, Vec::new());
+            let before = bytes(&app, picked);
+            mark_hit(&ctx, &mut app, picked);
+
+            input(&ctx, &mut app, vec![undo_key(false)]);
+            input(&ctx, &mut app, Vec::new());
+
+            let case = format!("the session on WAV {shown}, {front:?} in front");
+            assert!(bytes(&app, picked) == before, "{case}: taken back");
+            assert_eq!(app.tabs.showing(), after, "{case}");
+            assert_eq!(app.tabs.documents().count(), 2, "{case}: no tab is added");
+        }
+    }
+
     #[test]
     fn close_tab_asks_before_closing_a_session_with_unsaved_wavs() {
         let (ctx, mut app, folder, [picked, _]) = in_session();

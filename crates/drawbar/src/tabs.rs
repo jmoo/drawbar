@@ -108,14 +108,22 @@ impl Default for Tabs {
 }
 
 impl Tabs {
-    /// Open a document, or bring its existing tab forward: a session's, where `id` is the
-    /// WAV it shows.
+    /// Open a document, or bring a tab showing it forward: the one in front, else its own,
+    /// else that of a session on it.
     pub fn open(&mut self, id: u64) {
-        let held = (self.open.iter().copied()).find(|spot| spot.document() == Some(id));
-        self.active = held.unwrap_or_else(|| {
-            self.open.push(Spot::Document(id));
-            Spot::Document(id)
-        });
+        if self.active() == Some(id) {
+            return;
+        }
+        let own = Spot::Document(id);
+        let session = (self.open.iter().copied()).find(|spot| spot.document() == Some(id));
+        self.active = match session {
+            Some(session) if !self.open.contains(&own) => session,
+            Some(_) => own,
+            None => {
+                self.open.push(own);
+                own
+            }
+        };
     }
 
     /// Open the session in `folder` on its WAV `picked`, or bring its tab forward on it.
@@ -701,7 +709,6 @@ mod tests {
         assert_eq!(tabs.active(), Some(1));
     }
 
-    /// Closing the last document falls back to the library.
     #[test]
     fn opening_the_wav_a_session_shows_brings_the_sessions_tab_forward() {
         let mut tabs = Tabs::default();
@@ -716,6 +723,7 @@ mod tests {
         assert_eq!(tabs.open, [Spot::Library, session, Spot::Document(4)]);
     }
 
+    /// Closing the last document falls back to the library.
     #[test]
     fn closing_the_active_tab_falls_back_to_another() {
         let mut tabs = Tabs::default();
