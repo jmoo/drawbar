@@ -403,11 +403,7 @@ const PERC_SPEED: Vocabulary = &[
 
 const PERC_HARMONIC: Vocabulary = &[("Second", "2nd"), ("Third", "3rd")];
 
-const ANALOG_WAVE: Vocabulary = &[
-    ("Pulse10", "Pulse 10"),
-    ("Pulse33", "Pulse 33"),
-    ("SuperSaw", "Super Saw"),
-];
+const ANALOG_WAVE: Vocabulary = &[("Pulse10", "Pulse 10"), ("Pulse33", "Pulse 33")];
 
 const SETTINGS_WORDS: Vocabulary = &[
     ("Auto", "auto"),
