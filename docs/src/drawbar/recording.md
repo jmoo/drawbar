@@ -122,8 +122,10 @@ takes it back. These buttons change only the view.
    it. It keeps the piano's name, format, **Category** and **Gain**, as set in
    the piano editor too; other edits saved there are replaced. **Clean audio**
    and **Don't decay long notes** start from the WAVs again.
-   A piano in its session's folder is rebuilt from the session as it is now, so
-   a WAV that has gained hits or joined the session since is built too.
+   If the session in the piano's folder still has at least one of the WAVs the
+   piano was built from, Rebuild uses the session as it is now, so a WAV that
+   has gained hits or joined since is built too. If you have replaced all of
+   those WAVs, build a new piano instead.
    Save or revert unsaved edits first. One **Undo** puts the old piano back.
    The piano's own **Build** card lists its WAVs and has **Rebuild** too. A WAV
    deleted since is marked missing and left out.
@@ -200,9 +202,10 @@ To open the session again, open it under **Sessions** or open any of its WAVs
 under **This computer**. Closing its tab with unsaved WAVs asks whether to save
 or discard them.
 
-A WAV copied into the session's folder later is not part of the session until
-you choose **Add** beside **N WAVs aren't in the session**, which writes the
-session's kind into their files. A folder whose WAVs were made for different
+A WAV you copy into the session's folder later joins straight away if it is
+already set up for the same kind of session, such as one copied from another
+session. A new recording joins when you choose **Add** beside **N WAVs aren't in
+the session**, which writes the session's kind into its file. A folder whose WAVs were made for different
 kinds of session is not a session; opening it says which two disagree.
 
 ## Adjust a WAV's level
