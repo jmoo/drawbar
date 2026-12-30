@@ -8,7 +8,8 @@
 //! the note of each recording of one note; the rest is fixed in the session's tab.
 //!
 //! ⚠️ The originals are never written. Each copy carries the marks the dialog found, so the
-//! session opens on them; a WAV nothing was found in is copied as it is.
+//! session opens on them. A WAV left unmarked is copied without the strokes it marked, so a
+//! build leaves it out; a finished stroke that marks its own keeps them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -451,7 +452,7 @@ impl Setup {
                     wav::with_marks(bytes, &marks).map_err(error)?
                 }
                 // Left out of the set: a stroke it marked before would still build.
-                (None, Shape::PerNote) => {
+                (None, Shape::Take | Shape::PerLayer | Shape::PerRange | Shape::PerNote) => {
                     let held = wav::read_marks(bytes).map_err(error)?;
                     match held.regions.is_empty() {
                         true => bytes.clone(),
@@ -465,7 +466,8 @@ impl Setup {
                         .map_err(error)?,
                     }
                 }
-                (None, _) => bytes.clone(),
+                // A finished stroke's own marks stand.
+                (None, Shape::Strokes) => bytes.clone(),
             };
             // The shape line makes the folder a session of its WAVs, and the
             // category and decay are the session's, chosen once.
@@ -3264,11 +3266,9 @@ pub(crate) mod tests {
     }
 
     /// A WAV the sheet says is left unmarked is copied with none of the strokes it marked
-    /// before, so a build leaves it out.
+    /// before, so a build leaves it out, whatever the set's shape.
     #[test]
     fn a_wav_left_unmarked_is_copied_without_its_old_strokes() {
-        let mut workspace = Workspace::new(crate::testing::context());
-        let mut folders = Folders::default();
         let old = Marks {
             regions: vec![wav::Region {
                 start: 0,
@@ -3277,30 +3277,60 @@ pub(crate) mod tests {
             }],
             loops: Vec::new(),
         };
-        let quiet = wav::with_marks(&take(&[(50, -70.0)]), &old).unwrap();
-        let files = picked(&[
-            ("Grand-C3.wav", take(&[(48, -6.0)])),
-            ("Grand-D3.wav", quiet),
-        ]);
-        let mut setup = Setup::over(files);
-        setup.found = Some(super::found(
-            &setup.files,
-            Some(Have::PerNote),
-            &[],
-            plan::MIN_SNR_DB,
-            &Progress::default(),
-        ));
-        let row = &setup.found.as_ref().unwrap().rows[1];
-        assert!(row.said.ends_with(UNMARKED), "{row:?}");
-        setup
-            .make(&mut workspace, &mut folders, &mut Log::default())
-            .unwrap();
-        let copy = (workspace.listed())
-            .find(|entity| entity.name == "Grand-D3.wav")
-            .map(|entity| entity.bytes.to_vec())
-            .unwrap();
-        let marks = wav::read_marks(&copy).unwrap();
-        assert!(marks.regions.is_empty(), "{:?}", marks.regions);
+        let marked = |hits: &[(u8, f64)]| wav::with_marks(&take(hits), &old).unwrap();
+        let quiet = marked(&[(50, -70.0), (55, -70.0)]);
+        let (few, per_note) = (Some(Have::Few), Some(Have::PerNote));
+        let sets = [
+            (
+                Shape::PerNote,
+                per_note,
+                vec![take(&[(48, -6.0)]), marked(&[(50, -70.0)])],
+            ),
+            (
+                Shape::PerLayer,
+                few,
+                vec![
+                    take(&[(50, -6.0), (55, -6.0)]),
+                    take(&[(50, -24.0), (55, -24.0)]),
+                    quiet.clone(),
+                ],
+            ),
+            (
+                Shape::PerRange,
+                few,
+                vec![take(&[(48, -6.0), (52, -6.0)]), quiet.clone()],
+            ),
+            (Shape::Take, None, vec![quiet]),
+        ];
+        for (shape, have, wavs) in sets {
+            let mut workspace = Workspace::new(crate::testing::context());
+            let mut folders = Folders::default();
+            let last = wavs.len() - 1;
+            let files = (wavs.into_iter().enumerate())
+                .map(|(at, bytes)| (format!("Take {at}.wav"), bytes))
+                .collect();
+            let mut setup = Setup::over(files);
+            setup.found = Some(super::found(
+                &setup.files,
+                have,
+                &[],
+                plan::MIN_SNR_DB,
+                &Progress::default(),
+            ));
+            let found = setup.found.as_ref().unwrap();
+            assert_eq!(found.shape, shape);
+            let row = &found.rows[last];
+            assert!(row.said.ends_with(UNMARKED), "{shape:?}: {row:?}");
+            setup
+                .make(&mut workspace, &mut folders, &mut Log::default())
+                .unwrap();
+            let copy = (workspace.listed())
+                .find(|entity| entity.name == format!("Take {last}.wav"))
+                .map(|entity| entity.bytes.to_vec())
+                .unwrap();
+            let marks = wav::read_marks(&copy).unwrap();
+            assert!(marks.regions.is_empty(), "{shape:?}: {:?}", marks.regions);
+        }
     }
 
     /// ⚠️ A quiet take the default limit leaves out is found by Detect run again with a
