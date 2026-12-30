@@ -572,6 +572,9 @@ impl Document {
             (&mut open.name, &mut open.variant),
             &mut sets,
         );
+        if act.cancelled {
+            open.error = None;
+        }
         self.views.insert(id, act.face.unwrap_or(face));
         if let Some(held) = open.wav.as_mut() {
             if let Some(limit) = act.limit {
@@ -2730,6 +2733,73 @@ mod tests {
                 let old = open.said.iter().any(|word| word.text == shown);
                 assert_eq!(old, !renames, "{shown}, {key:?}: the box");
             }
+        }
+    }
+
+    #[test]
+    fn escape_in_a_name_box_takes_its_refusal_away() {
+        let [_, piano, _] = stored_name_boxes();
+        let ([bytes, _], [shown, _]) = (piano.bytes, piano.shown);
+        let mut open = Open::file(piano.file, bytes);
+        open.frame(Vec::new());
+        open.frame(vec![open.on_name_box(shown)]);
+        open.frame(vec![egui::Event::Text("#".to_string())]);
+        open.frame(vec![testing::key(egui::Key::Enter)]);
+        open.frame(Vec::new());
+        assert!(open.document.refusal().is_some(), "a name holds no #");
+
+        open.frame(vec![open.on_name_box("#Test Piano")]);
+        open.frame(vec![testing::key(egui::Key::Escape)]);
+        open.frame(Vec::new());
+        assert_eq!(open.document.refusal(), None);
+        assert!(open.said.iter().any(|word| word.text == shown));
+    }
+
+    #[test]
+    fn escape_in_an_untouched_name_box_keeps_another_refusal() {
+        let mut open = Open::file("whatever.nsmp", sample_bytes());
+        open.frame(Vec::new());
+        open.document.refused(Some("out of range".to_string()));
+        open.frame(Vec::new());
+        open.frame(vec![open.on_name_box("Marimba")]);
+        open.frame(vec![testing::key(egui::Key::Escape)]);
+        assert_eq!(open.document.refusal(), Some("out of range"));
+    }
+
+    #[test]
+    fn undo_in_an_address_box_brings_back_no_address_from_another_set_list() {
+        let command_z = egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        let list = |at: &str| {
+            let fresh = Fresh::SetList.bytes().unwrap();
+            setlist::apply(&fresh, &[("slot1".to_string(), at.to_string())]).unwrap()
+        };
+        // The first entry's bank, then its slot.
+        for (first, second, shown, other) in [("7:1", "8:1", "7", "8"), ("1:7", "1:8", "7", "8")] {
+            let mut open = Open::file("a.ne5t", list(first));
+            open.frame(Vec::new());
+            open.frame(vec![open.on_name_box(shown)]);
+            open.frame(vec![
+                testing::key(egui::Key::Delete),
+                egui::Event::Text("6".to_string()),
+            ]);
+            open.frame(vec![testing::key(egui::Key::Enter)]);
+            assert!(open.entity().is_unsaved(), "{first}: the first is changed");
+
+            let origin = Origin::File("b.ne5t".to_string());
+            let bytes = list(second);
+            open.id = (open.workspace).ingest("b.ne5t".to_string(), origin, bytes, &mut open.log);
+            open.frame(Vec::new());
+            open.frame(Vec::new());
+            open.frame(vec![open.on_name_box(other)]);
+            open.frame(vec![command_z.clone()]);
+            open.frame(vec![testing::key(egui::Key::Enter)]);
+            assert!(!open.entity().is_unsaved(), "{second}: the second is not");
         }
     }
 

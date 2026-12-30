@@ -317,6 +317,8 @@ pub(super) struct Clicked {
     /// The asset's new name, where a rename settled. Applied once nothing is borrowing
     /// the asset.
     pub rename: Option<String>,
+    /// Whether Escape put back a name box's stored name over another.
+    pub cancelled: bool,
 }
 
 /// Draw the strip, and the identity row under it where the kind has one.
@@ -459,7 +461,7 @@ fn left(
     icon(ui, glyph, KIND, accent(&visuals));
 
     let (held, stored) = named(entity, facts.shape, facts.view, facts.renaming.clone());
-    act.rename = name(ui, entity, &held, &stored, boxes, sets);
+    name(ui, entity, &held, &stored, boxes, sets, act);
     (&stored, &facts.renaming).hash(&mut shows);
 
     let (badge, hint) = badge(entity);
@@ -1042,7 +1044,7 @@ pub(super) fn boxes(
 }
 
 /// The name: a text box where this app can change it, and plain text where the
-/// instrument owns it. Returns the asset's new name, where a rename settled.
+/// instrument owns it. A settled rename of the asset, or a cancelled one, goes in `act`.
 fn name(
     ui: &mut egui::Ui,
     entity: &LocalEntity,
@@ -1050,7 +1052,8 @@ fn name(
     stored: &str,
     boxes: (&mut String, &mut String),
     sets: &mut Sets,
-) -> Option<String> {
+    act: &mut Clicked,
+) {
     let (typed, variant_box) = boxes;
     match held {
         Named::Device => {
@@ -1061,7 +1064,6 @@ fn name(
                     .color(ui.visuals().text_color()),
             )
             .on_hover_text("a keyboard has one settings block; it is not renamed");
-            None
         }
         Named::Stored {
             limit,
@@ -1069,7 +1071,8 @@ fn name(
             width,
         } => {
             let name = (("name", entity.id), stored);
-            if settled(ui, name, typed, *width, *limit, false).lost_focus() && typed != stored {
+            let response = settled(ui, name, typed, *width, *limit, false, act);
+            if response.lost_focus() && typed != stored {
                 sets.push(("name".to_string(), typed.clone()));
             }
             if let Some(stored) = variant {
@@ -1079,16 +1082,15 @@ fn name(
                         .color(caption(ui.visuals())),
                 );
                 let variant = (("variant", entity.id), stored.as_str());
-                let done = settled(ui, variant, variant_box, VARIANT, None, true).lost_focus();
+                let done = settled(ui, variant, variant_box, VARIANT, None, true, act).lost_focus();
                 if done && variant_box != stored {
                     sets.push(("variant".to_string(), variant_box.clone()));
                 }
             }
-            None
         }
         Named::Asset => {
             let name = (("name", entity.id), stored);
-            let response = settled(ui, name, typed, NAME, None, false);
+            let response = settled(ui, name, typed, NAME, None, false, act);
             let wanted = tagged(&entity.name, typed);
             let done = response.lost_focus() && !typed.trim().is_empty();
             // A box the keyboard left shows the asset's name, whatever became of a rename.
@@ -1097,7 +1099,7 @@ fn name(
             if !editing && typed != stored {
                 *typed = stored.to_string();
             }
-            (done && wanted != entity.name).then_some(wanted)
+            act.rename = (done && wanted != entity.name).then_some(wanted);
         }
     }
 }
@@ -1110,7 +1112,8 @@ fn name(
 /// a value the format had already refused back to it on every Enter the operator pressed.
 ///
 /// `salt` holds the document's id, because egui keeps a box's undo history by its id.
-/// Escape puts `stored` back in the box, so its caller finds nothing to commit.
+/// Escape puts `stored` back in the box, so its caller finds nothing to commit, and `act`
+/// says so where the box held anything else.
 fn settled(
     ui: &mut egui::Ui,
     (salt, stored): (impl std::hash::Hash, &str),
@@ -1118,6 +1121,7 @@ fn settled(
     width: f32,
     limit: Option<usize>,
     mono: bool,
+    act: &mut Clicked,
 ) -> egui::Response {
     let mut edit = egui::TextEdit::singleline(text)
         .id_salt(salt)
@@ -1131,6 +1135,7 @@ fn settled(
         controls::fits(text, limit);
     }
     if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        act.cancelled |= text != stored;
         *text = stored.to_string();
     }
     response
@@ -1535,7 +1540,9 @@ mod tests {
             let input = testing::screen(egui::vec2(400.0, 100.0), events);
             let output = testing::run(&ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    done = settled(ui, ("name", "Marimba"), text, NAME, None, false).lost_focus();
+                    let name = ("name", "Marimba");
+                    let act = &mut Clicked::default();
+                    done = settled(ui, name, text, NAME, None, false, act).lost_focus();
                 });
             });
             (done, testing::painted(&output))
