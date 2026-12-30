@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error as ThisError;
 
-use super::{AudioFile, Project, Stroke, Zone, LOWEST_NOTE};
+use super::{AudioFile, Project, Stroke, Zone, LOWEST_NOTE, MIN_SECONDARY_START};
 use crate::error::{Error, ParseError};
 use crate::formats::nsmp::{self, codec, encode};
 use crate::wav::{read_pcm16, Pcm16};
@@ -283,6 +283,14 @@ pub enum BuildError {
          decoded, and the fade is baked into the audio, so this one cannot be written"
     )]
     CrossfadeMode { zone: u32, mode: u32 },
+    /// The trimmed audio has no layout the format can hold, wherever it resynchronizes.
+    #[error("zone {zone} plays frames {start}..{stop}, which cannot be encoded: {why}")]
+    Layout {
+        zone: u32,
+        start: usize,
+        stop: usize,
+        why: Error,
+    },
 }
 
 /// A loop setting in the project that no instrument field holds.
@@ -351,6 +359,18 @@ pub enum Warning {
         stated: f64,
         encoded: f64,
     },
+    /// The audio left after the zone's trim to `start` cannot be encoded from the
+    /// project's `m_startSecondary`, so the build encodes from `encoded` instead. All
+    /// three are file frames.
+    ///
+    /// Unexplained: what the editor encodes from here is not known, so the instrument
+    /// may differ from its render.
+    SecondaryStartTrimmed {
+        zone: u32,
+        start: usize,
+        stated: f64,
+        encoded: f64,
+    },
 }
 
 impl Warning {
@@ -361,7 +381,8 @@ impl Warning {
             Warning::MapGainClamped { .. } => None,
             Warning::GainWraps { zone, .. }
             | Warning::Dropped { zone, .. }
-            | Warning::SecondaryStartRepaired { zone, .. } => Some(*zone),
+            | Warning::SecondaryStartRepaired { zone, .. }
+            | Warning::SecondaryStartTrimmed { zone, .. } => Some(*zone),
         }
     }
 }
@@ -398,6 +419,17 @@ impl std::fmt::Display for Warning {
                 "zone {zone} states m_startSecondary = {stated}, which the editor repairs on \
                  load; encoded from frame {encoded} as the editor would"
             ),
+            Warning::SecondaryStartTrimmed {
+                zone,
+                start,
+                stated,
+                encoded,
+            } => write!(
+                f,
+                "zone {zone} is trimmed to start at frame {start}, which leaves its \
+                 m_startSecondary = {stated} where it cannot be encoded; encoded from frame \
+                 {encoded} instead, which may differ from Nord Sample Editor's own render"
+            ),
         }
     }
 }
@@ -427,6 +459,8 @@ pub struct PlannedZone {
     pub secondary_start: f64,
     /// The project's `m_startSecondary` when the editor would not keep it.
     pub repaired_secondary_start: Option<f64>,
+    /// The project's `m_startSecondary` when the trimmed audio cannot be encoded from it.
+    pub trimmed_secondary_start: Option<f64>,
     /// The zone's playing gain as a linear ratio.
     pub gain: f64,
     /// The stroke's `m_loopDecay`, which only a wide header carries.
@@ -473,7 +507,14 @@ impl Plan {
                     settings: zone.dropped.clone(),
                 });
             }
-            if let Some(stated) = zone.repaired_secondary_start {
+            if let Some(stated) = zone.trimmed_secondary_start {
+                warnings.push(Warning::SecondaryStartTrimmed {
+                    zone: zone.zone_id,
+                    start: zone.start,
+                    stated,
+                    encoded: zone.secondary_start + zone.start as f64,
+                });
+            } else if let Some(stated) = zone.repaired_secondary_start {
                 warnings.push(Warning::SecondaryStartRepaired {
                     zone: zone.zone_id,
                     stated,
@@ -639,6 +680,15 @@ fn zones<S: Source + ?Sized>(
                 dropped.push(Dropped::InstrumentLoopDecay);
             }
             let encoded_secondary = stroke.encoded_secondary_start();
+            let from_start = encoded_secondary - start as f64;
+            let secondary_start =
+                trimmed_secondary_start(layout, stop - start, channels, loops, from_start)
+                    .map_err(|why| BuildError::Layout {
+                        zone: at,
+                        start,
+                        stop,
+                        why,
+                    })?;
             Ok(PlannedZone {
                 zone_id: zone.zone_id,
                 global_id: layer.global_id,
@@ -649,8 +699,10 @@ fn zones<S: Source + ?Sized>(
                 source: path,
                 loops,
                 start,
-                secondary_start: encoded_secondary - start as f64,
+                secondary_start,
                 repaired_secondary_start: (encoded_secondary != stroke.start_secondary)
+                    .then_some(stroke.start_secondary),
+                trimmed_secondary_start: (secondary_start != from_start)
                     .then_some(stroke.start_secondary),
                 gain: layer.gain,
                 loop_decay: stroke.loop_decay as f32,
@@ -658,6 +710,42 @@ fn zones<S: Source + ?Sized>(
             })
         })
         .collect()
+}
+
+/// Where `frames` of trimmed audio resynchronize, in frames from their first: `stated`
+/// if the stream can be laid out around it, and otherwise the latest position that can,
+/// up to [`MIN_SECONDARY_START`] and the loop start.
+///
+/// Unexplained: what the editor encodes from when a trim passes `m_startSecondary` is
+/// not known. Its floor for the file's own start is assumed to suit the trim's.
+///
+/// Refuses audio no position suits, with the reason the latest one does not.
+fn trimmed_secondary_start(
+    layout: codec::Layout,
+    frames: usize,
+    channels: usize,
+    loops: Option<encode::Loop>,
+    stated: f64,
+) -> Result<f64, Error> {
+    let lay_out = |at: f64| match loops {
+        Some(points) => encode::Plan::looped(layout, frames, channels, points, at),
+        None => encode::Plan::new(layout, frames, channels, at),
+    };
+    if lay_out(stated).is_ok() {
+        return Ok(stated);
+    }
+    let latest = loops.map_or(MIN_SECONDARY_START, |points| {
+        MIN_SECONDARY_START.min(points.start as f64)
+    });
+    let why = match lay_out(latest) {
+        Ok(_) => return Ok(latest),
+        Err(why) => why,
+    };
+    (1..latest as usize)
+        .rev()
+        .map(|at| at as f64)
+        .find(|&at| lay_out(at).is_ok())
+        .ok_or(why)
 }
 
 /// One stroke's loop as the encoder states it, and the loop settings that reach no
@@ -966,6 +1054,99 @@ mod tests {
             matches!(&named[..], [(Some(130), said)] if said.starts_with("zone 130 sets gain 16")),
             "{named:?}"
         );
+    }
+
+    /// `two_zones` with fields of its highest zone's stroke set.
+    fn highest_trimmed(sets: &[(&str, &str)]) -> Project {
+        let mut project = two_zones();
+        for (field, value) in sets {
+            project
+                .set_path(&format!("stroke2.{field}"), value)
+                .unwrap();
+        }
+        project
+    }
+
+    #[test]
+    fn a_zone_trimmed_past_its_secondary_start_builds_with_a_warning() {
+        for (channels, layout) in [
+            (1, codec::Layout::V2),
+            (2, codec::Layout::V2),
+            (1, codec::Layout::V3),
+            (2, codec::Layout::V4),
+        ] {
+            let source = both(
+                wav(codec::SOURCE_RATE, 1),
+                wav(codec::SOURCE_RATE, channels),
+            );
+            let project = highest_trimmed(&[("start", "3000")]);
+            let plan = plan(&project, layout, &source).unwrap();
+            assert_eq!(
+                plan.warnings(),
+                [Warning::SecondaryStartTrimmed {
+                    zone: 130,
+                    start: 3000,
+                    stated: 1024.0,
+                    encoded: 3092.0,
+                }]
+            );
+            let said = plan.warnings()[0].to_string();
+            assert!(said.starts_with("zone 130 is trimmed"), "{said}");
+            plan.encode(&plan.name, encode::Predictor::Minimizing, None)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_secondary_start_the_trim_leaves_encodable_is_kept() {
+        let source = both(wav(codec::SOURCE_RATE, 1), wav(codec::SOURCE_RATE, 1));
+        for start in [0, 500, 932, 933, 984] {
+            let project = highest_trimmed(&[("start", &start.to_string())]);
+            let plan = plan(&project, codec::Layout::V2, &source).unwrap();
+            assert_eq!(plan.zones[0].secondary_start, f64::from(1024 - start));
+            assert!(plan.warnings().is_empty(), "{:?}", plan.warnings());
+        }
+    }
+
+    #[test]
+    fn a_moved_secondary_start_stays_ahead_of_the_loop() {
+        let source = both(wav(codec::SOURCE_RATE, 1), wav(codec::SOURCE_RATE, 1));
+        let project = highest_trimmed(&[
+            ("start", "3000"),
+            ("loop_enabled", "1"),
+            ("loop_start", "3050"),
+            ("loop_length", "4000"),
+            ("loop_crossfade", "0"),
+        ]);
+        let plan = plan(&project, codec::Layout::V2, &source).unwrap();
+        let zone = &plan.zones[0];
+        assert!(
+            (1.0..=50.0).contains(&zone.secondary_start),
+            "{}",
+            zone.secondary_start
+        );
+        plan.encode(&plan.name, encode::Predictor::Minimizing, None)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_trim_no_secondary_start_can_save_is_refused_by_zone() {
+        let source = both(wav(codec::SOURCE_RATE, 1), wav(codec::SOURCE_RATE, 1));
+        let looped_at_the_trim = [
+            ("start", "3000"),
+            ("loop_enabled", "1"),
+            ("loop_start", "3010"),
+            ("loop_length", "4000"),
+            ("loop_crossfade", "0"),
+        ];
+        for sets in [&[("start", "8150")][..], &looped_at_the_trim] {
+            let refused = plan(&highest_trimmed(sets), codec::Layout::V2, &source).unwrap_err();
+            assert!(
+                matches!(refused, BuildError::Layout { zone: 130, .. }),
+                "{refused:?}"
+            );
+            assert!(refused.to_string().starts_with("zone 130 "), "{refused}");
+        }
     }
 
     /// Both zones play `low.wav`, and `high.wav` stays listed with no stroke playing it.
