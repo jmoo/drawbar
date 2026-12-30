@@ -34,11 +34,14 @@ pub enum Edit {
     Wav(Take),
 }
 
-/// The version of the working copy [`Edit::working`] writes.
+/// The newest version of working copy this build reads: it reads every version up to it.
+/// [`Edit::version`] is the one an edit is written under.
 ///
-/// ⚠️ Raise it with any change to what an edit writes. A copy under another version is
-/// refused, and the library opens read-only rather than drop the edit.
-const WORKING: u32 = 1;
+/// ⚠️ A change to what an edit of one kind writes takes the next version, for that kind
+/// alone, and [`Edit::from_working`] still reads the older ones. A build that does not
+/// read a copy's version says so and shows the file without its edit. The copy stays on
+/// disk until that build keeps an edit of the same file, which replaces it.
+const WORKING: u32 = 2;
 
 /// A working copy holding an edit.
 #[derive(Serialize, Deserialize)]
@@ -69,10 +72,19 @@ impl Edit {
         }
     }
 
+    /// The version its working copy is written under: the first that reads its kind as it
+    /// is written now.
+    fn version(&self) -> u32 {
+        match self {
+            Edit::Sample(_) | Edit::Piano(_) => 1,
+            Edit::Wav(_) => 2,
+        }
+    }
+
     /// The working copy that keeps this edit across a quit: RON text, versioned.
     pub fn working(&self) -> Result<Vec<u8>, String> {
         let kept = Working {
-            version: WORKING,
+            version: self.version(),
             edit: self,
         };
         let text = ron::ser::to_string_pretty(&kept, ron::ser::PrettyConfig::default());
@@ -83,7 +95,7 @@ impl Edit {
     pub fn from_working(bytes: &[u8]) -> Result<Edit, String> {
         let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
         let version = ron::from_str::<Version>(text).map_err(|e| e.to_string())?;
-        if version.version != WORKING {
+        if !(1..=WORKING).contains(&version.version) {
             return Err(format!(
                 "version {} is not one this build reads",
                 version.version
@@ -512,7 +524,7 @@ mod tests {
 
         let text = String::from_utf8(piano.working().unwrap()).unwrap();
         for (from, to) in [
-            ("version: 1", "version: 2"),
+            ("version: 1", "version: 3"),
             ("gain: None", "gain: None, loudness: None"),
             ("banks: []", "banks: [9]"),
         ] {
@@ -520,6 +532,64 @@ mod tests {
             assert_ne!(changed, text, "{from}");
             let read = Edit::from_working(changed.as_bytes());
             assert!(read.is_err(), "{to}: {read:?}");
+        }
+    }
+
+    /// A working copy of each version this build reads, as text it did not write.
+    #[test]
+    fn working_copies_of_every_version_read() {
+        let sample = "(version: 1, edit: Sample([(\"zone2.root_key\", \"C4\")]))";
+        let piano = "(version: 1, edit: Piano((banks: [], layers: [], roots: {(60, 0): false}, \
+                     range: None, name: Some(\"Trimmed\"), variant: None, fine_tune: {}, \
+                     gain: None, damper_top: None, kind: None, trims: {}, key_roots: {})))";
+        let wav = |version: u32| {
+            format!(
+                "(version: {version}, edit: Wav((regions: [(1000, 8000, \"060-b0-v90\")], \
+                 loops: [], settings: \"kind=grand\\nshape=per-pedal\\n\")))"
+            )
+        };
+        let take = Edit::Wav(Take::new(
+            drawbar_format::wav::Marks {
+                regions: vec![drawbar_format::wav::Region {
+                    start: 1_000,
+                    frames: 8_000,
+                    label: "060-b0-v90".into(),
+                }],
+                loops: Vec::new(),
+            },
+            drawbar_format::wav::Settings {
+                kind: Some("grand".into()),
+                others: vec!["shape=per-pedal".into()],
+                ..drawbar_format::wav::Settings::default()
+            },
+        ));
+        for (kept, edit) in [
+            (
+                sample.to_string(),
+                Edit::Sample(vec![("zone2.root_key".into(), "C4".into())]),
+            ),
+            (
+                piano.to_string(),
+                Edit::Piano(Plan::trimmed("Trimmed", 60, 0)),
+            ),
+            (wav(1), take.clone()),
+            (wav(2), take),
+        ] {
+            assert_eq!(Edit::from_working(kept.as_bytes()), Ok(edit), "{kept}");
+        }
+    }
+
+    /// A build that reads version 1 alone still reads the edits it knows, and is told by
+    /// the version that a WAV's is not one of them.
+    #[test]
+    fn only_a_wavs_working_copy_is_of_version_2() {
+        let sample = Edit::Sample(vec![("name".into(), "Vibes".into())]);
+        let piano = Edit::Piano(Plan::trimmed("Trimmed", 60, 0));
+        let wav = Edit::Wav(Take::default());
+        for (edit, version) in [(sample, 1), (piano, 1), (wav, 2)] {
+            let copy = String::from_utf8(edit.working().unwrap()).unwrap();
+            let read: Version = ron::from_str(&copy).unwrap();
+            assert_eq!(read.version, version, "{copy}");
         }
     }
 
