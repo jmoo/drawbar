@@ -23,16 +23,29 @@ pub const BODY_LEN: usize = 212;
 /// Each chunk's payload length, in body order. A file with any other is refused.
 pub(super) const CHUNKS: [u8; 2] = [3, 203];
 
-/// Half-step global transposition. The panel offers `-6..=6` and shows 0 as Off.
+/// Half-step global transposition, `-6..=6`, with 0 shown as Off.
+///
+/// The panel sets both ends and Off. Confirmed on hardware. That it goes no further:
+/// Reported by public documentation; not confirmed on hardware.
 pub type GlobalTranspose = OrUnknown<TwosComplement<4, { Unit::Semitones.code() }, -6, 6>>;
 
-/// Master tuning offset in cents. The panel offers `-50..=50`.
+/// Master tuning offset in cents, `-50..=50`.
+///
+/// The panel sets both ends and 0. Confirmed on hardware. That it goes no further:
+/// Reported by public documentation; not confirmed on hardware.
 pub type FineTune = OrUnknown<TwosComplement<8, { Unit::None.code() }, -50, 50>>;
 
-/// A piano level offset in dB. The panel offers `-6..=6`.
+/// A piano level offset in dB, `-6..=6`.
+///
+/// The panel sets both ends of each level. Confirmed on hardware. That it goes no
+/// further: Reported by public documentation; not confirmed on hardware.
 pub type ResonanceLevel = OrUnknown<TwosComplement<4, { Unit::Decibels.code() }, -6, 6>>;
 
 /// A MIDI channel as the panel numbers it, `1..=16`, with 0 for off.
+///
+/// The global channel stores 1, 2, 16 and off so, and the aux keyboard channel 2 and off.
+/// Confirmed on hardware. That both take every channel to 16 and none past it: Reported by
+/// public documentation; not confirmed on hardware.
 pub type MidiChannel = OrUnknown<RangedU8<16>>;
 
 /// The 212-byte settings body.

@@ -181,7 +181,7 @@ impl<const BITS: u32, const UNIT: u8, const MIN: i8, const MAX: i8> PartialEq<i8
 ///
 /// For a slot that holds more than its control reaches: only a `T` can be built, and no
 /// stored value stops the body from decoding.
-#[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Copy, Clone, Default, PartialEq, Eq, Hash)]
 pub struct OrUnknown<T> {
     stored: u8,
     value: PhantomData<T>,
