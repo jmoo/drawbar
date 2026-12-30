@@ -2767,6 +2767,49 @@ mod tests {
         assert!(session.outside.is_empty());
     }
 
+    /// A WAV stating a shape this version does not know is no session's, and an edit of it
+    /// keeps the shape it states. Only Add replaces it.
+    #[test]
+    fn a_wav_of_an_unknown_shape_is_outside_the_session_and_keeps_it_until_added() {
+        let (mut workspace, ids, dir) = library(&[("Ivy_C3.wav", 48), ("Ivy_D3.wav", 50)]);
+        let later = |workspace: &mut Workspace, id: u64| {
+            let plain = workspace.get(id).unwrap().whole().unwrap().into_owned();
+            let settings = wav::Settings {
+                others: vec!["shape=per-pedal".into()],
+                ..wav::Settings::default()
+            };
+            let stated = wav::with_settings(&plain, &settings).unwrap();
+            let cause = crate::workspace::Cause::User;
+            workspace.replace_bytes(id, stated, cause, &mut Log::default());
+        };
+        later(&mut workspace, ids[0]);
+        later(&mut workspace, ids[1]);
+        assert_eq!(
+            made_in(&dir, &workspace, &Sessions::default()),
+            Some(Made::Plain)
+        );
+
+        state(&mut workspace, ids[0], Some(SetShape::PerNote));
+        let session = session_in(&dir, &workspace, &Sessions::default()).unwrap();
+        assert_eq!(
+            (&session.wavs[..], &session.outside[..]),
+            (&ids[..1], &ids[1..])
+        );
+
+        let bytes = workspace.get(ids[1]).unwrap().whole().unwrap().into_owned();
+        let stated = |take: &Take| {
+            let saved = take.lay(&bytes).unwrap();
+            wav::read_settings(&saved).unwrap().lines()
+        };
+        let clean = [(crate::document::wav::CLEAN.to_string(), "off".to_string())];
+        let own = Take::of(&bytes).unwrap();
+        let edited = crate::document::wav::retake(&own, 0, &clean).unwrap();
+        assert_eq!(stated(&edited), "clean=off\nshape=per-pedal\n");
+
+        let takes = adopt(&session, &workspace, &Sessions::default()).unwrap();
+        assert_eq!(stated(&takes[0].1), "floor=one-note\nshape=per-note\n");
+    }
+
     /// Add refuses a WAV whose rate differs from a member's that nothing has read, as the
     /// library skimmed it.
     #[test]
