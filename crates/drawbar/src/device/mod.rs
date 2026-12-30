@@ -347,6 +347,29 @@ impl DeviceCmd {
         }
     }
 
+    /// Whether this writes to the instrument's slots, so that stopping it partway can leave
+    /// one empty or incomplete.
+    fn changes_slots(&self) -> bool {
+        match self {
+            DeviceCmd::Put { .. }
+            | DeviceCmd::SendAll { .. }
+            | DeviceCmd::Move { .. }
+            | DeviceCmd::Duplicate { .. }
+            | DeviceCmd::Delete { .. }
+            | DeviceCmd::Rename { .. } => true,
+            DeviceCmd::ScanClass { .. }
+            | DeviceCmd::ScanBank { .. }
+            | DeviceCmd::SlotInfo { .. }
+            | DeviceCmd::Deps { .. }
+            | DeviceCmd::Get { .. }
+            | DeviceCmd::CopyAll { .. }
+            | DeviceCmd::Gather { .. }
+            | DeviceCmd::Select { .. }
+            | DeviceCmd::Reload { .. }
+            | DeviceCmd::Disconnect => false,
+        }
+    }
+
     /// What telemetry calls this operation. `None` for a release, which asks nothing of
     /// the instrument.
     pub fn metric(&self) -> Option<crate::telemetry::Op> {
@@ -1805,6 +1828,8 @@ struct Running {
     reload: Option<DeviceCmd>,
     /// What the command writes: a view back to its slot, or a Sync's batch.
     writing: Option<Writing>,
+    /// Whether the command changes the instrument's slots.
+    changes_slots: bool,
     /// A rescan or reload the app queued after a change. Its success stays off the status
     /// line, which keeps saying what the change did.
     follow_up: bool,
@@ -2094,6 +2119,7 @@ impl Device {
                 DeviceCmd::SendAll { .. } => Some(Writing::Batch),
                 _ => None,
             },
+            changes_slots: cmd.changes_slots(),
             follow_up: matches!(cmd, DeviceCmd::ScanBank { .. } | DeviceCmd::Reload { .. }),
             respot,
             pulling: match &cmd {
@@ -2300,6 +2326,14 @@ impl Device {
         let running = self.running.as_ref();
         running.is_some_and(|running| running.writing.is_some())
             || self.pending.iter().any(|(cmd, _)| writes(cmd))
+    }
+
+    /// Whether a command that changes the instrument's slots is running or waiting to run:
+    /// a send, or a move, copy, deletion or rename.
+    pub fn changing(&self) -> bool {
+        let running = self.running.as_ref();
+        running.is_some_and(|running| running.changes_slots)
+            || self.pending.iter().any(|(cmd, _)| cmd.changes_slots())
     }
 
     /// Log each slot just read whose body differs from what the asset linked to it was

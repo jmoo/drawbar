@@ -4155,6 +4155,13 @@ impl Workspace {
         self.piano_setup.as_mut()
     }
 
+    /// Whether the open New ▸ Piano from recordings… sheet holds WAVs, which only memory
+    /// does until its session is made.
+    pub fn holds_piano_wavs(&self) -> bool {
+        let setup = self.piano_setup.as_ref();
+        setup.is_some_and(crate::newpiano::Setup::has_wavs)
+    }
+
     /// Take the sheet's WAVs away, whether they are about to be made or abandoned.
     pub fn take_piano_setup(&mut self) -> Option<crate::newpiano::Setup> {
         self.piano_setup.take()

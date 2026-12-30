@@ -1523,15 +1523,22 @@ impl eframe::App for DrawbarApp {
 
         self.keep_up(ctx);
         #[cfg(target_arch = "wasm32")]
-        crate::closing::ask_while(
-            self.store
-                .as_ref()
-                .is_some_and(|store| store.losing(&self.workspace, &self.browser)),
-        );
+        crate::closing::ask_while(self.leaving_loses());
     }
 }
 
 impl DrawbarApp {
+    /// Whether the page going away now would lose something: an edit the library has not
+    /// kept, a change to the instrument cut short, or the WAVs in an open New ▸ Piano from
+    /// recordings… sheet.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn leaving_loses(&self) -> bool {
+        let store = self.store.as_ref();
+        store.is_some_and(|store| store.losing(&self.workspace, &self.browser))
+            || self.device.changing()
+            || self.workspace.holds_piano_wavs()
+    }
+
     /// The Sync sheet, and an Undo pressed in the activity log.
     fn asks(&mut self, ctx: &egui::Context, acts: &mut Vec<browser::Act>) {
         let sync = self
@@ -2130,6 +2137,105 @@ mod tests {
             eframe::Storage::set_string(&mut storage, key, text.to_string());
         }
         storage
+    }
+
+    #[test]
+    fn leaving_loses_a_change_to_the_instrument_running_or_waiting_but_not_a_read() {
+        use crate::device::{DeviceCmd, DeviceEvent, Expect, Outgoing, Payload, Purpose};
+        use drawbar_usb::{Location, ObjectClass};
+
+        let class = ObjectClass::Program;
+        let (at, to) = (Location::from_user(7, 1), Location::from_user(7, 2));
+        let name = || "Grand".to_string();
+        let payload = || Payload::Bytes(crate::workspace::Fresh::Program.bytes().unwrap());
+        let changes = [
+            DeviceCmd::Put {
+                id: 1,
+                class,
+                at,
+                name: name(),
+                payload: payload(),
+                expect: Expect::Vacant,
+            },
+            DeviceCmd::SendAll {
+                class,
+                items: vec![Outgoing {
+                    id: 1,
+                    at,
+                    name: name(),
+                    payload: payload(),
+                    expect: Expect::Vacant,
+                }],
+            },
+            DeviceCmd::Move {
+                class,
+                from: at,
+                to,
+            },
+            DeviceCmd::Duplicate {
+                class,
+                from: at,
+                to,
+            },
+            DeviceCmd::Delete { class, at },
+            DeviceCmd::Rename {
+                class,
+                at,
+                name: name(),
+            },
+        ];
+        let reads = [
+            DeviceCmd::ScanClass { class },
+            DeviceCmd::Get {
+                class,
+                at,
+                why: Purpose::Compare,
+            },
+            DeviceCmd::CopyAll {
+                class,
+                slots: vec![at],
+            },
+            DeviceCmd::Select { class, at },
+        ];
+        let changes = changes.into_iter().map(|cmd| (cmd, true));
+        let polled = |app: &mut DrawbarApp| {
+            let (log, workspace) = (&mut app.log, &mut app.workspace);
+            app.device
+                .poll(log, workspace, &mut app.tabs, &mut app.queue);
+        };
+        for (cmd, asks) in changes.chain(reads.into_iter().map(|cmd| (cmd, false))) {
+            let label = cmd.label();
+            let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+            let mut app = DrawbarApp::with_library(&cc, None);
+            app.device.pretend_attached();
+            polled(&mut app);
+            assert!(!app.leaving_loses(), "{label}: attached and idle");
+
+            app.device.send(cmd, &mut app.log);
+            assert_eq!(app.leaving_loses(), asks, "{label}: waiting");
+            app.device.pump();
+            assert!(app.device.queued().is_empty(), "{label}: running");
+            assert_eq!(app.leaving_loses(), asks, "{label}: running");
+
+            app.device.pretend(DeviceEvent::Finished);
+            polled(&mut app);
+            assert!(!app.leaving_loses(), "{label}: only reads follow it");
+        }
+    }
+
+    #[test]
+    fn leaving_loses_the_wavs_in_an_open_piano_from_recordings_sheet() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = DrawbarApp::with_library(&cc, None);
+        app.workspace.new_piano_setup();
+        assert!(!app.leaving_loses(), "no WAVs yet");
+
+        let setup = app.workspace.piano_setup_mut().unwrap();
+        setup.add(vec![("Grand-C3.wav".into(), Vec::new())]);
+        assert!(app.leaving_loses(), "a WAV added");
+
+        app.workspace.take_piano_setup();
+        assert!(!app.leaving_loses(), "made or canceled");
     }
 
     #[test]
