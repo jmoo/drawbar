@@ -60,6 +60,11 @@ linked file with its slot.
 does too, and puts back a link Sync moved or removed, or one drawbar made on its
 own. A write to the keyboard has no undo.
 
+A file you change back to an earlier version counts as newer than its slot, so
+the next Sync lights `↑` for it. The same goes for a file **Edit ▸ Undo** put
+back after Sync brought in the keyboard's version. To keep that version, click
+`↓`.
+
 ## When a sync stops
 
 If the instrument refuses a transfer, the activity log says why, and the list
