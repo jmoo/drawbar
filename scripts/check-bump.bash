@@ -171,7 +171,7 @@ grep -q 'app depends by path on private, which is never published' refused.txt |
   fail "the refusal must name app and private: $(cat refused.txt)"
 
 # A release note replaces the description, `none` leaves out a commit that breaks
-# nothing, and a breaking item leads its section.
+# nothing, a wrapped note keeps every line, and a breaking item leads its section.
 scenario release_notes
 change() {
   echo "// $1" >>crates/app/src/lib.rs
@@ -180,6 +180,11 @@ change() {
 }
 change 'fix(app): return the corrected value' $'Some detail.\r\nRelease-note: Values read correctly again.\r'
 change 'refactor(app): tidy the internals' 'Release-note: none'
+change 'fix(app): wrap a note' $'Release-note: An earlier note\nloses to the last.\n\nRelease-note: A long note\r\nkeeps every\r\n  line of it.\r\n\r\nMore detail.'
+change 'fix(app): end a note at a trailer' $'Release-note: A trailer ends\na note.\nCo-Authored-By: A <a@example.invalid>'
+change 'fix(app): wrap before a crate name' $'Release-note: A crate name such as\ndrawbar-cli: does not end a note.'
+change 'fix(app): end a note at a breaking change' $'Release-note: So does\na footer.\nBREAKING CHANGE: the API moved.'
+change 'chore(app): leave out a commit' $'Release-note: none\nCloses #1'
 change 'refactor(app)!: rename the public API' 'Release-note: none'
 change 'feat(app)!: replace the layout'
 change 'chore: format'
@@ -188,6 +193,10 @@ expected='### Features
 - ⚠️ **app:** replace the layout
 
 ### Bug fixes
+- ⚠️ **app:** So does a footer.
+- **app:** A crate name such as drawbar-cli: does not end a note.
+- **app:** A trailer ends a note.
+- **app:** A long note keeps every line of it.
 - **app:** Values read correctly again.
 
 ### Other changes
