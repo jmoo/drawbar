@@ -97,8 +97,8 @@ fundamental can be missing.
   which renames layers in marked WAVs but moves none of their marks.
 - It writes all the changed WAVs as one change, so one Undo takes it back. If any of those WAVs has
   unsaved edits or changed on disk, nothing is written and the WAVs are named.
-- It reads the session in batches, adding WAVs until a batch holds 64 MiB or more, so a batch can pass
-  64 MiB by up to its last WAV. The overview keeps a summary of each WAV's peaks.
+- It holds at most 64 MiB of the session's audio at a time, or one WAV where that WAV is larger. The
+  overview keeps a summary of each WAV's peaks.
 
 ### Build and Rebuild
 

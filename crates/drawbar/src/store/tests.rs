@@ -7689,6 +7689,7 @@ fn session_detected(
                 id: *id,
                 name: entity.name.clone(),
                 stamp: entity.bytes_stamp,
+                size: entity.size(),
                 marked: false,
                 held: Vec::new(),
                 released: Vec::new(),

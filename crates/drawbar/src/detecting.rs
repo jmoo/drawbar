@@ -1,6 +1,6 @@
 //! Detect over a session's WAVs, handed to the work a few WAVs at a time: no more than
-//! [`BATCH_BYTES`] of a session's audio is held at once, and what comes back of each WAV is
-//! its marks and counts, never its audio.
+//! [`BATCH_BYTES`] of a session's audio is held at once, or one WAV larger than that, and
+//! what comes back of each WAV is its marks and counts, never its audio.
 //!
 //! Only a WAV marking no hit is marked: the others stand as the notes and layers they
 //! mark. One note per WAV takes two passes: each WAV planned on its own for the hit it
@@ -389,6 +389,8 @@ pub struct Wav {
     pub id: u64,
     pub name: String,
     pub stamp: u64,
+    /// How many bytes it is.
+    pub size: u64,
     /// Whether Detect leaves it as it is.
     pub marked: bool,
     /// The note and layer of each attack it marks.
@@ -534,8 +536,8 @@ impl Detecting {
             .collect()
     }
 
-    /// Read the first of `pending` and hand them to the work, stopping once they hold
-    /// [`BATCH_BYTES`] or reach a WAV not read yet: the rest go in the next batch.
+    /// Read the first of `pending` and hand them to the work, stopping at a WAV that would
+    /// take them past [`BATCH_BYTES`] or is not read yet: the rest go in the next batch.
     fn hand(
         &mut self,
         ctx: &egui::Context,
@@ -545,15 +547,15 @@ impl Detecting {
         let first = pending[0];
         let (mut files, mut taken, mut held) = (Vec::new(), Vec::new(), 0);
         for wav in pending {
-            if held >= self.batch_bytes {
+            let of = &self.wavs[wav];
+            if !files.is_empty() && held + of.size > self.batch_bytes as u64 {
                 break;
             }
-            let of = &self.wavs[wav];
             let Some(bytes) = read(of).map_err(|e| format!("{} did not read: {e}", of.name))?
             else {
                 break;
             };
-            held += bytes.len();
+            held += of.size;
             let step = self.steps[wav].unwrap_or(Step::Alone);
             files.push((of.name.clone(), wire::Handed::new(bytes), step, of.marked));
             taken.push(wav);
@@ -858,10 +860,11 @@ mod tests {
 
     fn wavs(files: &[(String, Vec<u8>)]) -> Vec<Wav> {
         (files.iter().enumerate())
-            .map(|(id, (name, _))| Wav {
+            .map(|(id, (name, bytes))| Wav {
                 id: id as u64,
                 name: name.clone(),
                 stamp: 0,
+                size: bytes.len() as u64,
                 marked: false,
                 held: Vec::new(),
                 released: Vec::new(),
@@ -908,6 +911,48 @@ mod tests {
             .collect()
     }
 
+    /// The WAVs of each batch Detect hands over of `files`, holding at most `limit` bytes.
+    fn batches(files: &[(String, Vec<u8>)], limit: usize) -> Vec<Vec<usize>> {
+        let ctx = egui::Context::default();
+        let mut detecting = Detecting::start(wavs(files), Shape::PerRange, plan::MIN_SNR_DB);
+        detecting.batch_bytes = limit;
+        let mut batches: Vec<Vec<usize>> = Vec::new();
+        while let Polled::Running(_) =
+            detecting.poll(&ctx, |wav| Ok(Some(files[wav.id as usize].1.clone())))
+        {
+            if let Some((_, batch)) = &detecting.job {
+                if batches.last() != Some(batch) {
+                    batches.push(batch.clone());
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        batches
+    }
+
+    #[test]
+    fn two_wavs_that_together_pass_the_limit_go_in_separate_batches() {
+        let files = named(&[
+            ("Low.wav", take(&[(48, -6.0)])),
+            ("High.wav", take(&[(60, -6.0)])),
+        ]);
+        let both = files[0].1.len() + files[1].1.len();
+        assert_eq!(batches(&files, both - 1), [[0], [1]]);
+        assert_eq!(batches(&files, both), [[0, 1]]);
+    }
+
+    #[test]
+    fn a_wav_over_the_limit_goes_in_a_batch_of_its_own() {
+        let files = named(&[
+            ("Low.wav", take(&[(48, -6.0)])),
+            ("Long.wav", take(&[(55, -6.0), (57, -6.0), (59, -6.0)])),
+            ("High.wav", take(&[(72, -6.0)])),
+        ]);
+        let limit = files[1].1.len() - 1;
+        assert!(files[0].1.len() < limit, "the first WAV leaves room");
+        assert_eq!(batches(&files, limit), [[0], [1], [2]]);
+    }
+
     /// Detect a batch at a time finds what Detect on every WAV at once finds, whatever the
     /// shape, with no batch past its limit but for a WAV alone.
     #[test]
@@ -949,7 +994,11 @@ mod tests {
             detecting.batch_bytes = one + 1;
             let (batched, most) = run(detecting, files);
             assert_eq!(batched.map(|found| found.set), whole, "{shape:?}");
-            assert!(most <= 2 * one, "{shape:?}: {most} bytes in one batch");
+            let longest = files.iter().map(|(_, bytes)| bytes.len()).max();
+            assert!(
+                Some(most) <= longest.max(Some(one + 1)),
+                "{shape:?}: {most} bytes in one batch"
+            );
         }
     }
 
