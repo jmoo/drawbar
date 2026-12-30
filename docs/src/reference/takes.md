@@ -224,8 +224,8 @@ in folder order.
 Marked WAVs keep their hits; an unmarked WAV becomes another layer of their
 notes, placed by its level, or by its name as above. With one note per WAV a
 marked WAV counts as the note it marks; with one WAV per layer each WAV's level is
-measured first. A new layer takes a value between its louder and softer neighbors; where none
-is free, every layer of that note takes a new value in loudness order, which
+measured first. A new layer takes a value between its louder and softer neighbors, or 0
+where it is the note's loudest; where none is free, every layer of that note takes a new value in loudness order, which
 changes only the marked WAVs' labels. Where a note's marked layers are named by
 index, its new layers are too, in loudness order. A new layer's key-off is named
 as its attack, unless the note's marked key-offs use the other form; then it takes

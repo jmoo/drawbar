@@ -217,7 +217,8 @@ fn layer_tags(slots: &[Option<LayerTag>]) -> Vec<LayerTag> {
 }
 
 /// `slots`' values with the new layers spread across the gaps between the marked ones,
-/// where every gap holds its new layers and the marked values rise.
+/// where every gap holds its new layers and the marked values rise. A new layer louder
+/// than every marked one is 0.
 fn fit(slots: &[Option<LayerTag>]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(slots.len());
     let mut below: i32 = -1;
@@ -234,6 +235,10 @@ fn fit(slots: &[Option<LayerTag>]) -> Option<Vec<u8>> {
     };
     for slot in slots {
         match slot {
+            None if out.is_empty() && waiting == 0 => {
+                out.push(0);
+                below = 0;
+            }
             None => waiting += 1,
             Some(tag) => {
                 let value = i32::from(match tag {
@@ -1266,6 +1271,50 @@ mod tests {
         assert!(labels(marks[1].as_deref()).contains(&"048-b0-v50".to_string()));
     }
 
+    /// The attack layer of note 48 each WAV marks, once Detect has run over a take of it at
+    /// each of `levels` and then again on the WAV `again`.
+    fn detected_again(levels: &[f64], again: usize) -> Vec<LayerTag> {
+        let files: Vec<(String, Vec<u8>)> = (levels.iter().enumerate())
+            .map(|(at, level)| (format!("Ivy-{at}.wav"), take(&[(48, *level)])))
+            .collect();
+        let detect = |wavs| {
+            let detecting = Detecting::start(wavs, Shape::PerNote, plan::MIN_SNR_DB);
+            run(detecting, &files).0.unwrap()
+        };
+        let layer = |found: &Found, at: usize| {
+            let marks = found.set.marks[at].as_deref().expect("marked");
+            let marks = crate::document::wav::detected_marks(marks).unwrap();
+            let attack = strokes(&marks).find(|(_, bank, _)| *bank == Bank::Attack);
+            attack.expect("an attack").2
+        };
+        let first = detect(wavs(&files));
+        let mut held: Vec<LayerTag> = (0..files.len()).map(|at| layer(&first, at)).collect();
+        let mut wavs = wavs(&files);
+        for (at, wav) in wavs.iter_mut().enumerate() {
+            wav.marked = at != again;
+            wav.held = vec![(48, held[at])];
+        }
+        let found = detect(wavs);
+        held[again] = layer(&found, again);
+        for (at, relabels) in found.relabels.iter().enumerate() {
+            assert!(
+                relabels.is_empty(),
+                "Ivy-{at} was named again: {relabels:?}"
+            );
+        }
+        held
+    }
+
+    #[test]
+    fn detect_again_on_a_note_s_loudest_wav_leaves_every_layer_where_it_was() {
+        let v = LayerTag::Value;
+        assert_eq!(detected_again(&[-6.0, -24.0], 0), [v(0), v(40)]);
+        assert_eq!(
+            detected_again(&[-6.0, -18.0, -30.0], 0),
+            [v(0), v(20), v(70)]
+        );
+    }
+
     /// A new WAV louder than a marked `v00` has no value above it: the note's layers are
     /// named again in loudness order, the marked one's label too.
     #[test]
@@ -1307,6 +1356,11 @@ mod tests {
             layer_tags(&[None, Some(v(0))]),
             [v(0), v(40)],
             "louder than v00"
+        );
+        assert_eq!(
+            layer_tags(&[None, None, Some(v(40))]),
+            [v(0), v(20), v(40)],
+            "the loudest is v00"
         );
         assert_eq!(layer_tags(&[Some(v(0)), None]), [v(0), v(50)]);
         assert_eq!(
