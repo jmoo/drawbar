@@ -35,7 +35,9 @@ drawbar_about="$(about "$drawbar/Cargo.toml")"
 cli_about="$(about "$cli/Cargo.toml" x86_64-unknown-linux-musl aarch64-unknown-linux-musl)"
 
 # licenses.tsv supplies the text of a crate whose package carries none, fetched from
-# the upstream file its `source` column names.
+# the upstream file its `source` column names. dispatch publishes no license text, upstream
+# either: its source is the Cargo.toml that says MIT, and its text is the MIT license its
+# author ships in his objc crate, https://github.com/SSheldon/rust-objc/blob/master/LICENSE.txt.
 vendored="$(tail -n +2 "$repo/scripts/licenses.tsv" |
   while IFS=$'\t' read -r name version license file _; do
     jq -n --arg crate "$name $version" --arg license "$license" \
