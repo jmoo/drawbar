@@ -210,8 +210,7 @@ impl Stft {
 }
 
 /// The sample `x`, one stroke's region at `rate`, is struck at: the start of its first
-/// frame within [`detect::RISE_DB`] of its loudest, as [`detect::onsets`] reads a
-/// one-note file's.
+/// frame within [`detect::RISE_DB`] of its loudest.
 fn strike(x: &[f64], rate: u32) -> usize {
     let env = Envelope::of(x, rate);
     let loudest = env.db.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -225,10 +224,11 @@ fn strike(x: &[f64], rate: u32) -> usize {
 /// Per 1/6 octave from 500 Hz, the note is there while its power, on the channels' mean
 /// and smoothed over 30 ms, stands [`HISS_SNR_DB`] over the hiss in that band. The
 /// cutoff is the top of the highest band where it is, never rising again from 50 ms
-/// after the [`strike`], so the strike keeps all its treble however late in the region
-/// it falls, gliding down over 50 ms, never under 1.5 × `f0`, and rolling off at 24 dB
-/// an octave. Nothing is removed where the note is above the hiss. Treble boost and
-/// Dyno had made that hiss very loud. Confirmed on hardware.
+/// after the strike so it keeps all its treble, gliding down over 50 ms, never under
+/// 1.5 × `f0`, and rolling off at 24 dB an octave. Nothing is removed where the note is
+/// above the hiss. Treble boost and Dyno had made that hiss very loud. Confirmed on
+/// hardware for strokes struck at their region's start; a later [`strike`] is not
+/// confirmed on hardware.
 fn follow(channels: Vec<Vec<f64>>, hiss: &[f64], rate: u32, f0: f64) -> Vec<Vec<f64>> {
     let len = channels[0].len();
     let padded: Vec<Vec<f64>> = channels
