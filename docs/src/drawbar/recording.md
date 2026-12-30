@@ -147,6 +147,8 @@ finished strokes.
    cross at the end of a row leaves that WAV out.
 2. Check **Read as**. drawbar guesses from the files; choosing another reads
    them again. Each row says what was found, such as **C1, layer 2 of 3**. With
+   one recording per layer, the louder a recording, the louder its layer, in
+   whatever order you add them. With
    one recording per note, each row also shows its note: drawbar takes it from
    the file names where they name notes (`Ivy-C3.wav`), else from the pitch,
    put back in order where the names number the notes. Where every file is

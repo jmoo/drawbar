@@ -117,8 +117,7 @@ impl Struck {
 pub struct Each {
     /// The hit it strikes, planned as one note on its own.
     struck: Option<Struck>,
-    /// The level of its kept hits, their median, as the bits of its decibels, measured
-    /// for a set of layers.
+    /// Its [`level`], as the bits of its decibels, measured for a set of layers.
     level: Option<u64>,
     /// Its new marks, as a `detect` set's value, where it keeps a hit.
     marks: Option<String>,
@@ -138,15 +137,13 @@ impl Each {
             regions: plan.regions(),
             loops: plan.loops(),
         };
-        let mut levels: Vec<f64> = kept.iter().map(|p| p.hit.level_db).collect();
-        levels.sort_by(f64::total_cmp);
         let marks_now = !matches!(step, Step::OneNote | Step::Measure);
         Each {
             struck: (step == Step::OneNote)
                 .then(|| set::struck(plan).as_ref().map(Struck::of))
                 .flatten(),
             level: (step == Step::Measure)
-                .then(|| levels.get(levels.len() / 2).map(|level| level.to_bits()))
+                .then(|| level(plan).map(f64::to_bits))
                 .flatten(),
             marks: (marks_now && !marks.regions.is_empty())
                 .then(|| crate::document::wav::detected_value(&marks)),
@@ -174,6 +171,31 @@ impl Each {
             notes,
         }
     }
+}
+
+/// The level a take of a set of layers is ranked by, in decibels: the median of the hits
+/// `plan` keeps, none where it keeps none.
+pub(crate) fn level(plan: &Plan) -> Option<f64> {
+    let mut levels: Vec<f64> = (plan.hits.iter())
+        .filter(|p| matches!(p.fate, Fate::Kept { .. }))
+        .map(|p| p.hit.level_db)
+        .collect();
+    levels.sort_by(f64::total_cmp);
+    levels.get(levels.len() / 2).copied()
+}
+
+/// The layer each take of a set of layers is, from the takes' [`level`]s, 0 the loudest
+/// and takes of one level in their order. A take with no level is none.
+pub(crate) fn by_level(levels: &[Option<f64>]) -> Vec<Option<usize>> {
+    let mut ranked: Vec<(f64, usize)> = (levels.iter().enumerate())
+        .filter_map(|(take, level)| Some(((*level)?, take)))
+        .collect();
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    let mut layers = vec![None; levels.len()];
+    for (layer, (_, take)) in ranked.into_iter().enumerate() {
+        layers[take] = Some(layer);
+    }
+    layers
 }
 
 /// The layer tags of a note's layers, `slots`, loudest first: each the tag a marked
@@ -637,20 +659,14 @@ impl Detecting {
     /// Of a set of layers: rank every WAV measured by its level, loudest first, each
     /// unmarked one then planned as the layer its rank gives it.
     fn place_layers(&mut self) -> Result<(), String> {
-        let mut ranked = Vec::new();
-        for wav in 0..self.wavs.len() {
-            if self.steps[wav].is_some() {
-                if let Some(level) = self.each(wav)?.level {
-                    ranked.push((f64::from_bits(level), wav));
-                }
-            }
-        }
-        ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        let of = ranked.len();
-        self.places = vec![None; self.wavs.len()];
-        for (rank, (_, wav)) in ranked.into_iter().enumerate() {
-            self.places[wav] = Some(rank);
-        }
+        let levels = (0..self.wavs.len())
+            .map(|wav| match self.steps[wav] {
+                Some(_) => Ok(self.each(wav)?.level.map(f64::from_bits)),
+                None => Ok(None),
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        self.places = by_level(&levels);
+        let of = self.places.iter().flatten().count();
         self.steps = (self.places.iter().zip(&self.wavs))
             .map(|(place, wav)| match (place, wav.marked) {
                 (Some(layer), false) => Some(Step::OfLayers { layer: *layer, of }),

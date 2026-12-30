@@ -87,7 +87,7 @@ const UNMARKED: &str = "left unmarked";
 pub enum Shape {
     /// One recording of the whole instrument.
     Take,
-    /// A few recordings, each playing every note once at one level, the loudest first.
+    /// A few recordings, each playing every note once at one level, which ranks them.
     PerLayer,
     /// A few recordings, each playing its own notes at every level.
     PerRange,
@@ -1096,11 +1096,22 @@ fn found_each(
     if shape == Shape::PerNote {
         return one_each(files, have, pins, limit, known, &reading);
     }
+    let layers = match shape {
+        Shape::PerLayer => {
+            let level = |plan: &Result<Plan, String>| crate::detecting::level(plan.as_ref().ok()?);
+            crate::detecting::by_level(&alone.iter().map(level).collect::<Vec<_>>())
+        }
+        _ => vec![None; count],
+    };
+    let of = layers.iter().flatten().count();
+    let layer = |i: usize| layers[i].map(|layer| (layer, of));
     let planned = match shape {
-        Shape::PerLayer => planned(files, &reading, |i| set::of_layers(&options, i, count)),
+        Shape::PerLayer => planned(files, &reading, |i| match layer(i) {
+            Some((layer, of)) => set::of_layers(&options, layer, of),
+            None => options.clone(),
+        }),
         _ => alone,
     };
-    let layer = |i| (shape == Shape::PerLayer).then_some((i, count));
     let rows = (planned.iter().enumerate())
         .map(|(i, planned)| match planned {
             Err(why) => unread(why),
@@ -2514,6 +2525,31 @@ pub(crate) mod tests {
                 "detected 3 notes (C3 – C4) with 1 velocity layer each, layer 2 of 2",
             ]
         );
+    }
+
+    /// The names sort soft first, as a file picker gives them, and the quiet take that
+    /// marks nothing is no layer.
+    #[test]
+    fn layers_are_ranked_by_level_whatever_order_the_takes_come_in() {
+        let files = picked(&[
+            ("Grand-0-quiet.wav", take(&[(48, -70.0), (55, -70.0)])),
+            ("Grand-1-soft.wav", take(&[(48, -24.0), (55, -24.0)])),
+            ("Grand-2-loud.wav", take(&[(48, -6.0), (55, -6.0)])),
+        ]);
+        let few = Some(Have::Few);
+        let found = super::found(&files, few, &[], plan::MIN_SNR_DB, &Progress::default());
+        assert_eq!(found.shape, Shape::PerLayer);
+        assert_eq!(found.marks[0], None);
+        let first = |at: usize| {
+            let marks = found.marks[at].as_deref().expect("marked");
+            let marks = crate::document::wav::detected_marks(marks).unwrap();
+            marks.regions[0].label.clone()
+        };
+        assert_eq!([first(1), first(2)], ["048-b0-v40", "048-b0-v00"]);
+        let rows = said(&found);
+        assert!(rows[0].ends_with(UNMARKED), "{rows:?}");
+        assert!(rows[1].ends_with("layer 2 of 2"), "{rows:?}");
+        assert!(rows[2].ends_with("layer 1 of 2"), "{rows:?}");
     }
 
     #[test]
