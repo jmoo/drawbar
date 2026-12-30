@@ -265,7 +265,8 @@ pub fn plan(mono: &[f64], rate: u32, options: &PlanOptions) -> Plan {
                         cuts.attack.len(),
                         clean::f0(note),
                     );
-                    let sustain = match whole && cuts.keyup.is_none() {
+                    let uncut = cuts.keyup.is_none() && cuts.attack.end == x.len();
+                    let sustain = match whole && uncut {
                         true => Sustain::Whole,
                         false => sustain::find(&attack, rate, note, floor, &options.sustain),
                     };
@@ -623,6 +624,31 @@ mod tests {
         assert!(cuts.release.is_some(), "{:?}", cuts.no_release);
         let sounding = crate::take::detect::tests::dying(rate, 60.0, 2.0, 10.0, 0.0);
         assert_ne!(kept(&sounding).1, Sustain::Whole, "20 dB down at its end");
+    }
+
+    /// A note short enough to play whole, cut by the longest attack while it still
+    /// sounds, loops or fades there.
+    #[test]
+    fn a_short_note_cut_by_the_longest_attack_does_not_play_whole() {
+        let rate = 35_002;
+        let short: Vec<f64> = (0..(1.1 * f64::from(rate)) as usize)
+            .map(|i| {
+                let t = i as f64 / f64::from(rate);
+                let w = std::f64::consts::TAU * 261.6 * t;
+                10f64.powf((-10.0 - 60.0 * t) / 20.0) * (w.sin() + 0.3 * (2.0 * w).sin())
+            })
+            .collect();
+        let mut options = one_note();
+        options.cut.max_seconds = 0.3;
+        let plan = plan(&short, rate, &options);
+        let [planned] = plan.hits.as_slice() else {
+            panic!("{:?}", plan.hits)
+        };
+        let Fate::Kept { cuts, sustain, .. } = &planned.fate else {
+            panic!("{:?}", planned.fate)
+        };
+        assert!(cuts.attack.end < short.len(), "cut short");
+        assert_ne!(*sustain, Sustain::Whole);
     }
 
     /// A damped note trimmed soon after its key-up, with no rest after it, keeps its
