@@ -758,6 +758,12 @@ pub struct LocalEntity {
     /// the local list and goes when its tab closes. [`Workspace::keep`] promotes a view,
     /// and [`Workspace::close_views`] promotes one that holds changes.
     pub kept: bool,
+    /// The name of the slot a view shows, as it was read or as the last write of the view
+    /// left it. `None` for an asset that never was a view.
+    ///
+    /// ⚠️ [`LocalEntity::name`] is what the next write calls the slot, which a rename here
+    /// moves away from this.
+    slot_name: Option<String>,
     /// Distinct for every set of bytes this id has held, so a cache of their decode can
     /// tell when it is stale. It is the list revision when the bytes landed, so a rename
     /// or a send does not change it.
@@ -842,6 +848,7 @@ impl LocalEntity {
             verify: VerifyState::Reading,
             pending: false,
             kept: true,
+            slot_name: None,
             stamp,
             bytes_stamp: stamp,
             links: Vec::new(),
@@ -1168,6 +1175,11 @@ impl LocalEntity {
     /// What a slot holding its saved bytes would report. See [`Baseline::print`].
     pub fn saved_print(&self) -> Option<Print> {
         self.saved.print()
+    }
+
+    /// The name of the slot a view shows. See [`Workspace::note_slot_name`].
+    pub fn slot_name(&self) -> Option<&str> {
+        self.slot_name.as_deref()
     }
 
     /// A sample instrument's generation, `v2`, `v3` or `v4`, as [`Layout::generation`]
@@ -2234,6 +2246,14 @@ impl Workspace {
         id
     }
 
+    /// Note the name of the slot a view shows, as a read of it reports or a write of the
+    /// view leaves it.
+    pub fn note_slot_name(&mut self, id: u64, name: &str) {
+        if let Some(entity) = self.get_mut(id).filter(|entity| !entity.kept) {
+            entity.slot_name = Some(name.trim().to_string());
+        }
+    }
+
     /// The view of a slot, if one is open. A slot has at most one: a second would be two
     /// working copies of one place, editable apart and both sendable back to it.
     pub fn view_of(&self, class: ObjectClass, at: Location) -> Option<u64> {
@@ -2905,8 +2925,8 @@ impl Workspace {
     }
 
     /// Put `made` in place of an asset, keeping what an asset keeps whatever bytes it
-    /// holds: where its file is and when the listing dates it, whether it is kept, its
-    /// links and its pending edit.
+    /// holds: where its file is and when the listing dates it, whether it is kept, the name
+    /// of the slot it shows, its links and its pending edit.
     fn swap(&mut self, id: u64, made: impl FnOnce(&LocalEntity) -> LocalEntity) {
         let Some(entity) = self.get_mut(id) else {
             return;
@@ -2916,6 +2936,7 @@ impl Workspace {
             path: entity.path.take(),
             modified: entity.modified,
             kept: entity.kept,
+            slot_name: entity.slot_name.take(),
             links: std::mem::take(&mut entity.links),
             pending: entity.pending,
             seen: entity.seen.clone(),
@@ -5096,6 +5117,7 @@ impl Workspace {
         let entity = self.get_mut(id)?;
         let (kept, pending) = (entity.kept, entity.pending);
         let path = entity.path.take();
+        let slot_name = entity.slot_name.take();
         let links = std::mem::take(&mut entity.links);
         let mut saved = entity.saved.clone();
         saved.under_edit();
@@ -5108,6 +5130,7 @@ impl Workspace {
         let verify = replaced.verify();
         *entity = LocalEntity {
             kept,
+            slot_name,
             saved,
             links,
             pending,

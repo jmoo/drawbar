@@ -1449,6 +1449,18 @@ fn link_sent(
     workspace.link(id, keyboard, held);
 }
 
+/// Note the name a write called `name` left the slot `at` with, where `id` is a view of it.
+/// A class that names no slots discards the name it is sent.
+fn note_written(workspace: &mut Workspace, id: u64, class: ObjectClass, at: Location, name: &str) {
+    let shown = workspace
+        .get(id)
+        .filter(|entity| class.names_its_slots() && entity.origin.slot() == Some((class, at)));
+    let Some(given) = shown.and_then(|entity| slot_name(class, name, entity.slot_name())) else {
+        return;
+    };
+    workspace.note_slot_name(id, &given);
+}
+
 /// Where the slot `held` names is, and what a walk says it holds there. A slot kept by
 /// its name has no address until a walk finds it, and is vacant only once every bank of
 /// its class has been read.
@@ -2500,6 +2512,7 @@ impl Device {
                 } => match why {
                     Purpose::View => {
                         let id = workspace.view(worker::entity_name(&info), origin, bytes, log);
+                        workspace.note_slot_name(id, &info.name);
                         tabs.open(id);
                     }
                     Purpose::Copy => {
@@ -2569,6 +2582,7 @@ impl Device {
                         Payload::Bytes(bytes) => workspace.landed(id, bytes),
                         Payload::File { file, print } => workspace.landed_file(id, file, print.crc),
                     }
+                    note_written(workspace, id, class, at, &name);
                     if let Some(print) = print {
                         link_sent(&self.state, workspace, id, (class, at, &name), print);
                     }

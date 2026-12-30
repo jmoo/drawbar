@@ -12,7 +12,8 @@ you can check every sound, and which way it goes, first.
 
 The copy is linked to the slot it came from. Saving it writes the file and
 nothing on the instrument; **Sync** writes it to that slot. Opening the slot
-itself is different: **Save** there writes the slot at once.
+itself is different: **Save** there writes the slot at once. If the slot holds
+another sound by then, **Save** writes nothing and the log says so.
 
 To copy programs or songs with the sounds they depend on, [export a bundle](bundles.md).
 
