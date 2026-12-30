@@ -60,10 +60,27 @@ linked file with its slot.
 does too, and puts back a link Sync moved or removed, or one drawbar made on its
 own. A write to the keyboard has no undo.
 
-A file you change back to an earlier version counts as newer than its slot, so
-the next Sync lights `↑` for it. The same goes for a file **Edit ▸ Undo** put
-back after Sync brought in the keyboard's version. To keep that version, click
-`↓`.
+If you change a file back to an earlier version and its slot still holds what
+you last synced, the next Sync lights `↑` for it. If the slot has changed too,
+check the row: it can light `↓` or wait for your pick.
+
+**Edit ▸ Undo** of a file Sync brought in works the same way: the next Sync
+lights `↑`, and choosing **Sync** writes your file over the keyboard's version.
+That can't be undone. If you made that version on the panel, it may be the only
+copy, so click `↓` to keep it.
+
+### Two keyboards of the same model
+
+Some keyboards don't report a serial number, so drawbar can't tell two of the
+same model apart and compares your files with whichever one is connected. Say
+you sync new versions of your programs to one, then connect the other, which
+still has the old ones. The Sync list opens by itself with `↓` lit for those
+programs, and choosing **Sync** replaces the new versions on this computer with
+the old ones.
+
+To update the second keyboard instead, click `↑` on each of those rows before
+you choose **Sync**. If you've already synced, **Undo** in the activity log puts
+your files back until you close drawbar.
 
 ## When a sync stops
 

@@ -296,6 +296,15 @@ mod tests {
     }
 
     #[test]
+    fn an_older_file_is_ahead_where_its_link_already_agrees_with_the_slot_on_a_newer_one() {
+        let agreed_elsewhere = program(V1).agreed(V2, "Tine");
+        let before_the_file_arrives = standing(&agreed_elsewhere, Some(V1), holds(V2));
+        assert_eq!(before_the_file_arrives, Standing::Ahead);
+        let after = standing(&agreed_elsewhere, Some(V2), holds(V2));
+        assert_eq!(after, Standing::Same);
+    }
+
+    #[test]
     fn where_both_left_the_base_an_earlier_version_is_behind_one_never_agreed_on() {
         let twice = program(V1).agreed(V2, "Tine");
         assert_eq!(standing(&twice, Some(V1), holds(V3)), Standing::Theirs);

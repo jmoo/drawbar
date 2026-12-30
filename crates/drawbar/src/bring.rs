@@ -25,11 +25,11 @@ pub enum Change {
     /// A piano or sample only this computer has, which the programs `by` play and which
     /// goes up with any of them, to a free slot.
     Plays { by: Vec<u64> },
-    /// The slot holds an earlier version of the file.
+    /// The file is newer, as [`Standing::Ahead`] says.
     Ahead,
-    /// The slot holds a version the file never had, and the file has not changed.
+    /// The slot is newer, as [`Standing::Theirs`] says.
     Theirs,
-    /// The slot holds a version the file never had, and the file has changed too.
+    /// Each holds a version they never agreed on.
     Both,
     /// The sound is in another slot of its class, which no file is linked to, or which
     /// holds the sound of the file `with`, linked there, while this slot holds that one's.
