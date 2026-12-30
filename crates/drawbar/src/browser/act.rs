@@ -1395,8 +1395,8 @@ fn duplicate(browser: &mut Browser, workspace: &mut Workspace, log: &mut Log, id
     }
 }
 
-/// Keep an edit as a new asset beside the file it was an edit of, named after it, and
-/// take that file as it is on disk.
+/// Keep an edit as a new asset beside the file it was an edit of, named after it. The asset
+/// takes its file as it is on disk once the new one is written.
 fn keep_both(browser: &mut Browser, workspace: &mut Workspace, log: &mut Log, id: u64) {
     let Some(entity) = workspace.get(id) else {
         return;
@@ -1411,22 +1411,26 @@ fn keep_both(browser: &mut Browser, workspace: &mut Workspace, log: &mut Log, id
     let name = browser.folders.free(&dir, &entity.name, workspace);
     let origin = entity.origin.clone();
     // One resting in its file is copied by the library, with the edit held of it.
-    if let Some(copy) = workspace.copy_of(id) {
-        let len = entity.size();
-        workspace.arrive(dir.join(&name), origin, copy, len);
-    } else {
-        let mine = match workspace.whole(id) {
-            Ok(mine) => mine.into_owned(),
-            Err(e) => {
-                log.error(format!("{}: {e}", entity.name));
-                return log.trouble(format!("“{}” could not be read.", entity.name));
-            }
-        };
-        let copy = workspace.ingest(name.clone(), origin, mine, log);
-        workspace.place(copy, dir.join(&name));
-    }
-    workspace.drop_edits(id, Cause::Follow);
-    log.say(format!("Your edits are kept as “{name}”."));
+    let copy = match workspace.copy_of(id) {
+        Some(from) => {
+            let len = entity.size();
+            workspace.arrive(dir.join(&name), origin, from, len)
+        }
+        None => {
+            let mine = match workspace.whole(id) {
+                Ok(mine) => mine.into_owned(),
+                Err(e) => {
+                    log.error(format!("{}: {e}", entity.name));
+                    return log.trouble(format!("“{}” could not be read.", entity.name));
+                }
+            };
+            let copy = workspace.ingest(name.clone(), origin, mine, log);
+            workspace.place(copy, dir.join(&name));
+            copy
+        }
+    };
+    workspace.keep_in(copy, id);
+    log.say(format!("Copying your edits to “{name}”…"));
 }
 
 fn new_folder(browser: &mut Browser, workspace: &Workspace, parent: Option<u64>) {

@@ -476,9 +476,15 @@ pub enum CopyOf {
     /// The file the asset with this id rests in, byte for byte, from wherever it is when
     /// the copy is sent.
     Asset(u64),
-    /// The piano or sample instrument the asset with this id rests in, from wherever it
-    /// is when the copy is sent, as these pieces of it lay out an edit of it.
-    Edited(u64, Arc<Pieces>),
+    /// The piano or sample instrument the asset `source` rests in, from wherever it is when
+    /// the copy is sent, as `pieces` lay out `edit` of it. ⚠️ The pieces are of the file whose
+    /// [`OnDisk::serial`](crate::ondisk::OnDisk::serial) is `over`, and no other.
+    Edited {
+        source: u64,
+        edit: crate::rewrite::Edit,
+        over: u64,
+        pieces: Arc<Pieces>,
+    },
 }
 
 /// What an [`Intent::Import`] copies.

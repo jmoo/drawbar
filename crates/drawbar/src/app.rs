@@ -1283,6 +1283,9 @@ impl eframe::App for DrawbarApp {
                 self.shell.filter.keep_tags(&self.browser.tags);
                 let left = store.take_left().into_iter();
                 arrived.extend(left.map(browser::Act::Remove));
+                for id in store.take_let_go() {
+                    self.document.let_go(id, &self.workspace);
+                }
                 for written in store.take_written() {
                     self.session_tabs.written(&written, &self.workspace);
                 }
@@ -2393,33 +2396,81 @@ mod tests {
     /// an edit held over the file it rests in.
     #[cfg(not(target_arch = "wasm32"))]
     fn edited_sample(root: &crate::testing::Temp) -> (egui::Context, DrawbarApp, u64) {
-        std::fs::write(root.at("Marimba.nsmp"), crate::testing::sample_bytes()).unwrap();
+        let vibes = crate::rewrite::Edit::Sample(vec![("name".into(), "Vibes".into())]);
+        edited_file(root, "Marimba.nsmp", crate::testing::sample_bytes(), vibes)
+    }
+
+    /// `bytes` as the file `name` of a library over `root`, read and in front, with `edit`
+    /// held over it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn edited_file(
+        root: &crate::testing::Temp,
+        name: &str,
+        bytes: Vec<u8>,
+        edit: crate::rewrite::Edit,
+    ) -> (egui::Context, DrawbarApp, u64) {
+        std::fs::write(root.at(name), bytes).unwrap();
         let (ctx, mut app) = opened_over(root);
         app.platform = crate::platform::Platform::Web;
         let named = |app: &DrawbarApp| {
             let mut listed = app.workspace.listed();
             listed
-                .find(|entity| entity.name == "Marimba.nsmp")
+                .find(|entity| entity.name == name)
                 .map(|entity| entity.id)
         };
-        until(&ctx, &mut app, "the library lists the sample", |app| {
+        until(&ctx, &mut app, "the library lists it", |app| {
             named(app).is_some()
         });
         let id = named(&app).expect("listed");
         app.tabs.open(id);
-        until(&ctx, &mut app, "the sample is read", |app| {
-            idle(app)
-                && app
-                    .workspace
-                    .get(id)
-                    .is_some_and(|entity| entity.rests().is_some())
+        until(&ctx, &mut app, "it is read", |app| {
+            idle(app) && app.workspace.get(id).is_some_and(|entity| !entity.unread())
         });
-        let vibes = crate::rewrite::Edit::Sample(vec![("name".into(), "Vibes".into())]);
         app.workspace
-            .hold_edit(id, Some(vibes), crate::workspace::Cause::User);
+            .hold_edit(id, Some(edit), crate::workspace::Cause::User);
         input(&ctx, &mut app, Vec::new());
-        assert_eq!(undo_line(&app), ("Undo Edit “Marimba.nsmp”".into(), true));
+        assert_eq!(undo_line(&app), (format!("Undo Edit “{name}”"), true));
         (ctx, app, id)
+    }
+
+    /// Keep both leaves the edit in its open document until the copy has landed, and the
+    /// document then shows the file as it is, with no step for it to undo.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn keep_both_of_an_open_document_lets_its_edit_go_once_the_copy_lands() {
+        use crate::rewrite::Edit;
+
+        let vibes = Edit::Sample(vec![("name".into(), "Vibes".into())]);
+        let trimmed = Edit::Piano(crate::document::piano::Plan::trimmed("Trimmed", 60, 0));
+        let cleaned = Edit::Wav(crate::document::wav::Take::new(
+            drawbar_format::wav::Marks::default(),
+            drawbar_format::wav::Settings {
+                clean: Some(true),
+                ..Default::default()
+            },
+        ));
+        for (tag, bytes, edit) in [
+            ("nsmp", crate::testing::sample_bytes(), vibes),
+            ("npno", crate::testing::piano(1), trimmed),
+            ("wav", crate::testing::wav_bytes(), cleaned),
+        ] {
+            let root = crate::testing::Temp::new();
+            let name = format!("Sound.{tag}");
+            let (ctx, mut app, id) = edited_file(&root, &name, bytes.clone(), edit.clone());
+            act(&ctx, &mut app, vec![browser::Act::KeepBoth(id)]);
+            assert_eq!(app.workspace.edit(id), Some(&edit), "{tag}: held");
+            until(&ctx, &mut app, "the copy lands", |app| {
+                idle(app) && !app.workspace.get(id).unwrap().is_unsaved()
+            });
+            for _ in 0..3 {
+                input(&ctx, &mut app, Vec::new());
+            }
+            assert!(root.at(&format!("Sound 2.{tag}")).exists(), "{tag}");
+            assert!(root.read(&name) == bytes, "{tag}: theirs is left as it is");
+            assert!(!app.workspace.get(id).unwrap().is_unsaved(), "{tag}");
+            assert_ne!(app.workspace.edit(id), Some(&edit), "{tag}: let go");
+            assert_eq!(steps(&app), (2, 0), "{tag}: the edit and the copy");
+        }
     }
 
     fn save_key() -> egui::Event {
