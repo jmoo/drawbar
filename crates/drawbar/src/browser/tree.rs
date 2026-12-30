@@ -1093,7 +1093,7 @@ impl Browser {
         let response = drawn.response.on_hover_text(format!("Hidden: {why}."));
         menu::context(&response, |ui| {
             if ui.button("Delete…").clicked() {
-                self.ask_delete(path.leaf(), Act::DeleteHidden(path.clone()));
+                self.ask_delete(path.leaf(), Act::DeleteHidden(path.clone()), false);
                 ui.close();
             }
         });
@@ -1401,7 +1401,7 @@ impl Browser {
             offer(ui, &label, None, act, acts);
         }
         if ui.button("Delete…").clicked() {
-            self.ask_delete(&entity.name, Act::Remove(id));
+            self.ask_delete_file(entity);
             ui.close();
         }
     }
