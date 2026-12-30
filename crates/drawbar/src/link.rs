@@ -12,8 +12,9 @@ use crate::store::keys::{class_code, class_of};
 /// How many earlier checksums a link keeps.
 pub const PAST: usize = 8;
 
-/// A keyboard as a library knows one: its model, its serial number and its kind. One that
-/// reports no serial is every keyboard of its model and kind.
+/// A keyboard as a library knows one: its model and its serial number, or its kind where
+/// it reports no serial. One that reports no serial is every keyboard of its model and
+/// kind.
 ///
 /// ⚠️ Equality tells apart a keyboard stored with its kind and one stored without. Whether
 /// a stored one can be the one attached is [`Keyboard::may_be`].
@@ -22,19 +23,21 @@ pub struct Keyboard {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub serial: Option<String>,
-    /// What tells apart the models that share a product name, as
+    /// What tells apart keyboards that share a product name, as
     /// [`DeviceCard::kind`](crate::device::DeviceCard::kind) reports it. `None` where it
-    /// could not be read, and in a link stored without one.
+    /// could not be read, for a keyboard with a serial number, and in a link stored
+    /// without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<u16>,
 }
 
 impl Keyboard {
-    /// Whether this and `other` can be one keyboard: a kind that is not known is any.
+    /// Whether this and `other` can be one keyboard: a serial number decides, and without
+    /// one a kind that is not known is any.
     pub fn may_be(&self, other: &Keyboard) -> bool {
         let kinds = self.kind.zip(other.kind);
         (&self.model, &self.serial) == (&other.model, &other.serial)
-            && kinds.is_none_or(|(ours, theirs)| ours == theirs)
+            && (self.serial.is_some() || kinds.is_none_or(|(ours, theirs)| ours == theirs))
     }
 }
 
@@ -433,6 +436,11 @@ mod tests {
             ..of(None)
         };
         assert!(!other.may_be(&of(None)));
+        let numbered = |kind| Keyboard {
+            serial: Some("A1".into()),
+            ..of(kind)
+        };
+        assert!(numbered(Some(0)).may_be(&numbered(Some(2))));
     }
 
     #[test]

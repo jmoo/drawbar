@@ -247,7 +247,7 @@ fn place_in(
         return None;
     }
     let holds = Occupancy::of(&device.state, class, at);
-    let keyboard = device.state.keyboard().cloned();
+    let keyboard = device.state.attached().cloned();
     Some(queue.put(entity, (class, at), holds, keyboard))
 }
 
@@ -354,15 +354,16 @@ pub fn refit(workspace: &Workspace, state: &DeviceState, queue: &mut Queue, log:
                 })
                 .map(|(class, at, _)| waiting(*class, *at))
         };
-        let attached = state.keyboard();
+        let attached = state.attached();
         let elsewhere = held
             .keyboard
             .as_ref()
-            .is_some_and(|keyboard| attached.is_some_and(|attached| !attached.may_be(keyboard)));
+            .zip(attached)
+            .and_then(|(placed, attached)| elsewhere(workspace, placed, attached));
         let refusal = match (fit(state, entity), elsewhere) {
             (Fit::Refuses(why), _) => Some(why),
-            (_, true) => Some("It was placed for another keyboard.".to_string()),
-            (Fit::Unattached | Fit::Takes | Fit::Warn(_), false) => {
+            (_, Some(why)) => Some(why.to_string()),
+            (Fit::Unattached | Fit::Takes | Fit::Warn(_), None) => {
                 crate::device::name_taken(state, held.class, held.at, entity)
                     .map(|holder| taken(held.class, holder))
                     .or_else(earlier)
@@ -380,6 +381,25 @@ pub fn refit(workspace: &Workspace, state: &DeviceState, queue: &mut Queue, log:
         }
         held.failure = refusal;
     }
+}
+
+/// Why a send placed for one keyboard does not go to the attached one, if it does not: it
+/// is another, or its kind was not read and the library has links for a kind other than
+/// the one the send was placed for.
+fn elsewhere(
+    workspace: &Workspace,
+    placed: &Keyboard,
+    attached: &Keyboard,
+) -> Option<&'static str> {
+    if !attached.may_be(placed) {
+        return Some("It was placed for another keyboard.");
+    }
+    let kind = placed.kind.filter(|_| attached.kind.is_none())?;
+    let others = workspace.kinds_of(attached).into_iter();
+    let mut others = others.filter(|other| *other != kind);
+    others
+        .next()
+        .map(|_| "drawbar can't tell whether this is the keyboard it was placed for.")
 }
 
 /// Discard what the previous instrument reported about the slots being waited for.

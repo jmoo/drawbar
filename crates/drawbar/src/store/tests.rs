@@ -14027,7 +14027,7 @@ fn a_file_sent_to_a_slot_is_linked_there_after_a_reopen() {
 }
 
 #[test]
-fn links_stored_without_a_kind_are_kept_for_the_first_keyboard_attached_and_no_other_kind() {
+fn links_stored_without_a_kind_are_kept_for_the_keyboard_whose_slots_they_know() {
     let root = Temp::new();
     for name in ["Grand.ne5p", "Tine.ne5p"] {
         fs::write(root.at(name), Fresh::Program.bytes().unwrap()).unwrap();
@@ -14046,7 +14046,11 @@ fn links_stored_without_a_kind_are_kept_for_the_first_keyboard_attached_and_no_o
     older.close();
 
     let mut session = Session::listed(&root);
-    session.bench.device.pretend_attached();
+    let class = ObjectClass::Program;
+    session.bench.device.pretend_geometry(class, &[("A", 7)]);
+    let mut slots = [None; 7];
+    slots[6] = Some(("", 7));
+    session.bench.device.pretend_bodies(class, 1, &slots);
     session.bench.device.pretend_kind(Some(0));
     session.heard();
     session.decided();
@@ -14059,7 +14063,7 @@ fn links_stored_without_a_kind_are_kept_for_the_first_keyboard_attached_and_no_o
     assert_eq!(grand.held_on(&of(Some(0))), Some(&agreed));
     assert!(tine.kept_off(&of(Some(0))));
     assert_eq!(grand.link_on(&of(Some(2))), None);
-    assert_eq!(tine.link_on(&of(Some(2))), None);
+    assert!(tine.kept_off(&of(Some(2))), "a keep-off stays any kind's");
 }
 
 #[test]

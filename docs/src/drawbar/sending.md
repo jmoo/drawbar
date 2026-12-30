@@ -60,6 +60,10 @@ linked file with its slot.
 does too, and puts back a link Sync moved or removed, or one drawbar made on its
 own. A write to the keyboard has no undo.
 
+Two keyboards can share a USB name, such as an Electro 7 61 and an Electro 7 HP. The
+desktop app keeps separate links for each. The browser app can't tell which one is
+attached, so Sync is off there for a library linked to both.
+
 ## When a sync stops
 
 If the instrument refuses a transfer, the activity log says why, and the list

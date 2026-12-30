@@ -5,7 +5,7 @@
 //! exportable.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 
@@ -1161,14 +1161,29 @@ impl LocalEntity {
     }
 
     /// What is stored for it on `keyboard`: a link to a slot, or that it is kept off. One
-    /// stored for exactly that keyboard, else the last for one that
-    /// [`may be`](Keyboard::may_be) it.
+    /// stored for exactly that keyboard, else one stored for no kind. Where `keyboard`'s
+    /// own kind is not known, the one stored for a kind comes first, and `None` where
+    /// there are several.
     pub fn link_on(&self, keyboard: &Keyboard) -> Option<&Link> {
-        let exact = self.links.iter().find(|link| link.keyboard == *keyboard);
-        exact.or_else(|| {
-            let mut links = self.links.iter();
-            links.rfind(|link| link.keyboard.may_be(keyboard))
-        })
+        let may_be = self.links.iter();
+        let may_be = may_be.filter(|link| link.keyboard.may_be(keyboard));
+        let (known, unknown): (Vec<_>, Vec<_>) =
+            may_be.partition(|link| link.keyboard.kind.is_some());
+        match known[..] {
+            [] => unknown.first().copied(),
+            [link] => Some(link),
+            _ => None,
+        }
+    }
+
+    /// `keyboard` as a link of this asset there is stored: with the kind it is stored for
+    /// already where `keyboard`'s own is not known.
+    fn stored_as(&self, keyboard: &Keyboard) -> Keyboard {
+        let known = self.link_on(keyboard).and_then(|link| link.keyboard.kind);
+        Keyboard {
+            kind: keyboard.kind.or(known),
+            ..keyboard.clone()
+        }
     }
 
     /// What a slot holding its saved bytes would report. See [`Baseline::print`].
@@ -2304,14 +2319,29 @@ impl Workspace {
         kept
     }
 
+    /// The kinds the assets' links are stored for, of the keyboards that may be
+    /// `keyboard`.
+    pub fn kinds_of(&self, keyboard: &Keyboard) -> BTreeSet<u16> {
+        let links = self.entities.iter().flat_map(|entity| &entity.links);
+        links
+            .filter(|link| link.keyboard.may_be(keyboard))
+            .filter_map(|link| link.keyboard.kind)
+            .collect()
+    }
+
     /// Link an asset to a slot on `keyboard`, in place of any link it had there, and
-    /// unlink every other asset from that slot. A view of a slot keeps no links.
+    /// unlink every other asset from that slot, but for one whose link may be another
+    /// keyboard's. A view of a slot keeps no links.
     pub fn link(&mut self, id: u64, keyboard: &Keyboard, held: link::Held) {
-        if !self.get(id).is_some_and(|entity| entity.kept) {
+        let Some(entity) = self.get(id).filter(|entity| entity.kept) else {
             return;
-        }
+        };
+        let stored = entity.stored_as(keyboard);
+        let sure = stored.kind.is_some() || self.kinds_of(&stored).len() < 2;
         let there = |entity: &&LocalEntity| {
-            let other = entity.held_on(keyboard);
+            let link = entity.link_on(keyboard);
+            let link = link.filter(|link| sure && link.keyboard.may_be(&stored));
+            let other = link.and_then(|link| link.held.as_ref());
             other.is_some_and(|other| other.class() == held.class() && other.spot == held.spot)
         };
         let others = self.entities.iter().filter(|entity| entity.id != id);
@@ -2340,21 +2370,25 @@ impl Workspace {
         }
     }
 
-    /// The asset linked to the slot of `class` at `spot` on `keyboard`.
+    /// The asset linked to the slot of `class` at `spot` on `keyboard`: one linked for
+    /// exactly that keyboard before one that may be another's.
     pub fn linked_at(
         &self,
         keyboard: &Keyboard,
         class: ObjectClass,
         spot: &link::Spot,
     ) -> Option<u64> {
-        self.entities
-            .iter()
-            .find(|entity| {
-                entity
-                    .held_on(keyboard)
-                    .is_some_and(|held| held.class() == class && held.spot == *spot)
-            })
-            .map(|entity| entity.id)
+        let there = |entity: &&LocalEntity| {
+            let held = entity.held_on(keyboard);
+            held.is_some_and(|held| held.class() == class && held.spot == *spot)
+        };
+        let exact = |entity: &&LocalEntity| {
+            let link = entity.link_on(keyboard);
+            link.is_some_and(|link| link.keyboard == *keyboard)
+        };
+        let linked = || self.entities.iter().filter(there);
+        let first = linked().find(exact).or_else(|| linked().next());
+        first.map(|entity| entity.id)
     }
 
     /// Follow slots of `class` that drawbar moved or renamed on `keyboard`. Every move
@@ -2378,21 +2412,20 @@ impl Workspace {
     }
 
     /// Store `held` for an asset on `keyboard` in place of what [`LocalEntity::link_on`]
-    /// says is stored there, or nothing. A kind either of the two knows is kept, and what
-    /// is stored for no known kind goes once `keyboard`'s is known.
+    /// says is stored there, or nothing. A kind either of the two knows is kept. A link
+    /// stored for no kind goes once `keyboard`'s is known, but a keep-off stays: it may be
+    /// another keyboard's.
     fn set_link(&mut self, id: u64, keyboard: &Keyboard, held: Option<Option<link::Held>>) {
         let Some(entity) = self.get_mut(id).filter(|entity| entity.kept) else {
             return;
         };
         let was = entity.link_on(keyboard).map(|link| link.keyboard.clone());
-        let known = was.as_ref().and_then(|was| was.kind);
-        let keyboard = Keyboard {
-            kind: keyboard.kind.or(known),
-            ..keyboard.clone()
-        };
+        let keyboard = entity.stored_as(keyboard);
         let goes = |link: &Link| {
             let of = &link.keyboard;
-            Some(of) == was.as_ref() || (of.kind.is_none() && of.may_be(&keyboard))
+            let any = of.kind.is_none() && of.may_be(&keyboard);
+            let stays = any && keyboard.kind.is_some() && link.held.is_none();
+            !stays && (any || Some(of) == was.as_ref())
         };
         let (gone, mut links): (Vec<Link>, Vec<Link>) =
             entity.links.iter().cloned().partition(goes);
@@ -7526,13 +7559,37 @@ mod tests {
         assert_eq!(entity.held_on(&small), Some(&program_at(6)));
         assert_eq!(entity.link_on(&hammer), None);
         let kept_off = workspace.get(other).unwrap();
-        assert!(kept_off.kept_off(&small) && !kept_off.kept_off(&hammer));
-        let both: std::collections::BTreeSet<Keyboard> = [of_kind(None), small].into();
-        assert_eq!(
-            workspace.take_link_asks(),
-            [(id, both.clone()), (other, both)].into(),
-            "the one stored without a kind goes and the one with it is kept"
-        );
+        assert!(kept_off.kept_off(&small) && kept_off.kept_off(&hammer));
+
+        workspace.link(other, &small, program_at(7));
+        let entity = workspace.get(other).unwrap();
+        assert_eq!(entity.held_on(&small), Some(&program_at(7)));
+        assert_eq!(entity.held_on(&of_kind(None)), Some(&program_at(7)));
+        assert!(entity.kept_off(&hammer), "a keep-off is lost to neither");
+    }
+
+    #[test]
+    fn linking_on_a_keyboard_whose_kind_was_not_read_leaves_the_files_of_each_kind_linked() {
+        let (mut workspace, mut log, [first, second]) = two_programs();
+        let (small, hammer, unread) = (of_kind(Some(0)), of_kind(Some(2)), of_kind(None));
+        let program = Fresh::Program.bytes().unwrap();
+        let third = workspace.ingest("C.ne5p".into(), Origin::Fresh, program, &mut log);
+        workspace.link(first, &small, program_at(6));
+        workspace.link(second, &hammer, program_at(6));
+        workspace.link(first, &unread, program_at(6));
+        workspace.link(third, &unread, program_at(6));
+        let held = |id: u64, keyboard| workspace.get(id).unwrap().held_on(keyboard).cloned();
+        assert_eq!(held(first, &small), Some(program_at(6)));
+        assert_eq!(held(second, &hammer), Some(program_at(6)));
+    }
+
+    #[test]
+    fn a_file_linked_on_two_kinds_shows_neither_link_where_the_kind_was_not_read() {
+        let (mut workspace, _, [id, _]) = two_programs();
+        workspace.link(id, &of_kind(Some(0)), program_at(6));
+        workspace.link(id, &of_kind(Some(2)), program_at(7));
+        assert_eq!(workspace.get(id).unwrap().link_on(&of_kind(None)), None);
+        assert_eq!(workspace.kinds_of(&of_kind(None)), [0, 2].into());
     }
 
     #[test]

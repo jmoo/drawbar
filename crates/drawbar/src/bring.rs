@@ -811,12 +811,22 @@ pub fn open(device: &mut Device, picked: Option<u64>) {
 
 /// Open the sheet once per attach, once the walk allows, where the keyboard's side has
 /// something to say; and close a pressed one whose read found nothing to sync, saying
-/// so. Call when the instrument or the list may have changed.
+/// so. While the attached keyboard is [`unsure`](crate::device::DeviceState::unsure) no
+/// sheet stays, and a pressed one says why. Call when the instrument or the list may have
+/// changed.
 ///
 /// ⚠️ Nothing opens while a write is running or waiting: a send changes the slots it
 /// would list.
 pub fn follow(device: &mut Device, workspace: &Workspace, queue: &Queue, log: &mut Log) {
     let state = &device.state;
+    if state.unsure() {
+        if let Some(sheet) = device.asks.sheet.take() {
+            if matches!(sheet.opened, Opened::Pressed { .. }) {
+                log.trouble(crate::device::UNSURE);
+            }
+        }
+        return;
+    }
     if let Some(sheet) = &device.asks.sheet {
         let pressed = matches!(sheet.opened, Opened::Pressed { .. });
         if pressed && sheet.read(state) && rows(state, workspace, queue).is_empty() {
