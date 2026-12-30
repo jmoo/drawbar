@@ -2140,7 +2140,7 @@ mod tests {
     }
 
     #[test]
-    fn leaving_loses_a_write_or_a_read_asked_for_but_not_drawbars_own_reading() {
+    fn leaving_loses_a_write_or_a_read_asked_for_until_all_it_leaves_to_do_is_done() {
         use crate::device::{DeviceCmd, DeviceEvent, Expect, Outgoing, Payload, Purpose};
         use drawbar_usb::{Location, ObjectClass};
 
@@ -2198,44 +2198,54 @@ mod tests {
                 request: 1,
             },
             DeviceCmd::Select { class, at },
-        ];
-        let own = [
-            DeviceCmd::ScanClass { class },
-            DeviceCmd::ScanBank { class, bank: 7 },
             DeviceCmd::SlotInfo { class, at },
             DeviceCmd::Deps { class, at },
-            DeviceCmd::Reload {
-                class,
-                written: vec![at],
-            },
         ];
-        let asked = asked.into_iter().map(|cmd| (cmd, true));
         let polled = |app: &mut DrawbarApp| {
             let (log, workspace) = (&mut app.log, &mut app.workspace);
             app.device
                 .poll(log, workspace, &mut app.tabs, &mut app.queue);
         };
-        for (cmd, asks) in asked.chain(own.into_iter().map(|cmd| (cmd, false))) {
+        for cmd in asked {
             let label = cmd.label();
+            let reloads = matches!(
+                cmd,
+                DeviceCmd::Put { .. } | DeviceCmd::SendAll { .. } | DeviceCmd::Rename { .. }
+            );
             let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
             let mut app = DrawbarApp::with_library(&cc, None);
             app.device.pretend_attached();
+            app.device.pretend_focused(class, at);
             polled(&mut app);
             assert!(!app.leaving_loses(), "{label}: attached and idle");
 
             app.device.send(cmd, &mut app.log);
-            assert_eq!(app.leaving_loses(), asks, "{label}: waiting");
-            app.device.pump();
-            assert!(app.device.queued().is_empty(), "{label}: running");
-            assert_eq!(app.leaving_loses(), asks, "{label}: running");
-
-            app.device.pretend(DeviceEvent::Finished);
-            polled(&mut app);
-            assert!(
-                !app.leaving_loses(),
-                "{label}: only drawbar's own reading follows it"
-            );
+            let mut reloaded = false;
+            while let Some(next) = app.device.queued().front().copied() {
+                reloaded |= matches!(next, DeviceCmd::Reload { .. });
+                let step = next.label();
+                assert!(app.leaving_loses(), "{label}: {step} waiting");
+                app.device.pump();
+                assert!(app.leaving_loses(), "{label}: {step} running");
+                app.device.pretend(DeviceEvent::Finished);
+                polled(&mut app);
+            }
+            assert_eq!(reloaded, reloads, "{label}: the panel's reload follows");
+            assert!(!app.leaving_loses(), "{label}: nothing left to do");
         }
+    }
+
+    #[test]
+    fn leaving_loses_nothing_while_drawbar_lists_the_instrument() {
+        let class = drawbar_usb::ObjectClass::Program;
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = DrawbarApp::with_library(&cc, None);
+        app.device.pretend_attached();
+        app.device.read_class(class);
+        assert!(!app.leaving_loses(), "waiting");
+        app.device.pump();
+        assert!(app.device.state.in_flight.is_some(), "running");
+        assert!(!app.leaving_loses(), "running");
     }
 
     #[test]

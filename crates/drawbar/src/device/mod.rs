@@ -348,11 +348,11 @@ impl DeviceCmd {
     }
 
     /// Whether leaving should wait for this to finish: a write, which cut short can leave a
-    /// slot empty or incomplete, or a read the user asked for.
+    /// slot empty or incomplete, a read the user asked for, or what either leaves to do.
     ///
     /// ⚠️ Every command but [`DeviceCmd::Disconnect`] holds a session open, and one never
-    /// closed can make every slot read as empty. The reads drawbar starts by itself are
-    /// left out all the same: they follow every connection and every write.
+    /// closed can make every slot read as empty. A class's listing is left out all the
+    /// same: drawbar starts one for every class at each connection.
     fn must_finish(&self) -> bool {
         match self {
             DeviceCmd::Put { .. }
@@ -364,13 +364,12 @@ impl DeviceCmd {
             | DeviceCmd::Get { .. }
             | DeviceCmd::CopyAll { .. }
             | DeviceCmd::Gather { .. }
-            | DeviceCmd::Select { .. } => true,
-            DeviceCmd::ScanClass { .. }
-            | DeviceCmd::ScanBank { .. }
+            | DeviceCmd::Select { .. }
             | DeviceCmd::SlotInfo { .. }
             | DeviceCmd::Deps { .. }
             | DeviceCmd::Reload { .. }
-            | DeviceCmd::Disconnect => false,
+            | DeviceCmd::ScanBank { .. } => true,
+            DeviceCmd::ScanClass { .. } | DeviceCmd::Disconnect => false,
         }
     }
 
@@ -2332,7 +2331,8 @@ impl Device {
             || self.pending.iter().any(|(cmd, _)| writes(cmd))
     }
 
-    /// Whether a write, or a read the user asked for, is running or waiting to run.
+    /// Whether a write, a read the user asked for, or what either leaves to do is running
+    /// or waiting to run.
     pub fn must_finish(&self) -> bool {
         let running = self.running.as_ref();
         running.is_some_and(|running| running.must_finish)
