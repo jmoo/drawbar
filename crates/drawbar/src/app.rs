@@ -1670,7 +1670,7 @@ impl DrawbarApp {
         });
     }
 
-    /// Close the session tab whose × was clicked: at once where none of its WAVs holds an
+    /// Close the session tab the user is closing: at once where none of its WAVs holds an
     /// unsaved edit, and otherwise once asked whether to save or discard them all.
     fn close_session(&mut self, ctx: &egui::Context, acts: &mut Vec<browser::Act>) {
         let Some(folder) = self.tabs.closing else {
@@ -3406,6 +3406,32 @@ mod tests {
         let picked = first;
         assert_eq!(app.tabs.showing(), Spot::Session { folder, picked });
         assert_eq!(app.tabs.documents().count(), 1, "the session's tab alone");
+    }
+
+    #[test]
+    fn close_tab_asks_before_closing_a_session_with_unsaved_wavs() {
+        let (ctx, mut app, folder, [picked, _]) = in_session();
+        let close = |app: &mut DrawbarApp| {
+            let mut window = eframe::Frame::_new_kittest();
+            let mut acts = Vec::new();
+            app.run(&ctx, &mut window, crate::menu::Command::CloseTab, &mut acts);
+            act(&ctx, app, acts);
+            (0..2).for_each(|_| _ = input(&ctx, app, Vec::new()));
+        };
+        mark_hit(&ctx, &mut app, picked);
+        close(&mut app);
+        assert_eq!(app.tabs.showing(), Spot::Session { folder, picked });
+        assert_eq!(app.tabs.closing, Some(folder), "the session asked about");
+        assert!(app.workspace.get(picked).unwrap().is_unsaved());
+
+        app.tabs.closing = None;
+        app.workspace.revert(picked, &mut app.log);
+        close(&mut app);
+        assert_eq!(
+            app.tabs.sessions().count(),
+            0,
+            "nothing unsaved, no question"
+        );
     }
 
     #[test]

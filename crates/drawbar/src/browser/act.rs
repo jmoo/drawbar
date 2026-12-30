@@ -848,9 +848,7 @@ pub fn apply(
                 browser.reveal(item, workspace);
                 shell.browser_open = true;
             }
-            Act::CloseTab => {
-                tabs.close(tabs.showing());
-            }
+            Act::CloseTab => tabs.ask_close(tabs.showing()),
             Act::ToggleDock(dock) => shell.toggle(dock),
             Act::ToggleLog => {
                 shell.log_open = !shell.log_open;

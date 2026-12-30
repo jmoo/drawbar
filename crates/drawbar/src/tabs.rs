@@ -66,7 +66,7 @@ pub struct Tabs {
     keyboard: Option<ObjectClass>,
     /// The tab last scrolled into view, so a tab that comes forward is scrolled to once.
     seen: Option<Spot>,
-    /// The folder of a session tab whose × was clicked, while the app asks what becomes of
+    /// The folder of a session tab the user is closing, while the app asks what becomes of
     /// its WAVs' unsaved edits.
     pub closing: Option<u64>,
     /// A WAV clicked open before it was read: it opens once it is, in its session's tab
@@ -167,6 +167,15 @@ impl Tabs {
         }
         let tab = self.open.remove(from);
         self.open.insert(to, tab);
+    }
+
+    /// Close a tab as the user asks: a session's waits in [`Tabs::closing`] for the app to
+    /// ask what becomes of its WAVs' unsaved edits.
+    pub fn ask_close(&mut self, spot: Spot) {
+        match spot {
+            Spot::Session { folder, .. } => self.closing = Some(folder),
+            Spot::Document(_) | Spot::Library | Spot::Keyboard => self.close(spot),
+        }
     }
 
     /// Close a tab, falling back to the last tab in the strip.
@@ -365,10 +374,8 @@ impl Tabs {
         if let Some(spot) = activate {
             self.active = spot;
         }
-        match close {
-            Some(Spot::Session { folder, .. }) => self.closing = Some(folder),
-            Some(spot) => self.close(spot),
-            None => {}
+        if let Some(spot) = close {
+            self.ask_close(spot);
         }
         if let Some((from, x)) = dropped {
             if let Some(to) = landing(&painted, x) {
