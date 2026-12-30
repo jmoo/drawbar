@@ -2130,7 +2130,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = app(&ctx, None);
         attach(&mut app);
-        crate::bring::open(&mut app.device, None);
+        crate::bring::open(&mut app.device, None, &mut app.log);
         let _ = settled(&ctx, &mut app, SCREEN);
         assert!(crate::menu::covered(&ctx), "the sheet is a modal");
 
@@ -2888,7 +2888,7 @@ mod tests {
             &mut app.log,
         );
         crate::queue::enqueue(waiting.0, waiting.1, waiting.2, waiting.3, id, class, at);
-        crate::bring::open(&mut app.device, None);
+        crate::bring::open(&mut app.device, None, &mut app.log);
         let _ = settled(&ctx, &mut app, SCREEN);
         let sync = crate::bring::Rows::of(&app.device.state, &app.workspace, &app.queue);
         crate::bring::accept(&mut app.device, &sync, &app.workspace);
@@ -2931,7 +2931,7 @@ mod tests {
         );
         crate::queue::enqueue(waiting.0, waiting.1, waiting.2, waiting.3, other, class, at);
 
-        crate::bring::open(&mut app.device, None);
+        crate::bring::open(&mut app.device, None, &mut app.log);
         let _ = settled(&ctx, &mut app, SCREEN);
         let _ = frame_of(&ctx, &mut app, SCREEN, vec![save()]);
         assert!(app.device.asks.sheet.is_some(), "the sheet stays up");
@@ -3435,7 +3435,7 @@ mod tests {
         let picked = |app: &DrawbarApp| app.browser.picked().items().count();
         let _ = settled(&ctx, &mut app, SCREEN);
         app.browser.check(crate::browser::Item::Local(id));
-        crate::bring::open(&mut app.device, None);
+        crate::bring::open(&mut app.device, None, &mut app.log);
         let _ = settled(&ctx, &mut app, SCREEN);
         let _ = frame_of(&ctx, &mut app, SCREEN, vec![escape()]);
         assert!(app.device.asks.sheet.is_none(), "Escape closes the sheet");

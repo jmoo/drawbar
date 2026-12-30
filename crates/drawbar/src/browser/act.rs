@@ -798,7 +798,7 @@ pub fn apply(
             Act::SendTo(id) => {
                 send_to(workspace, device, queue, log, id);
                 if queue.holds(id) {
-                    crate::bring::open(device, Some(id));
+                    crate::bring::open(device, Some(id), log);
                 }
             }
             Act::Link { id, class, at } => link_to(workspace, &device.state, log, id, class, at),
@@ -806,7 +806,7 @@ pub fn apply(
             Act::Retarget { id, class, at } => {
                 retarget(workspace, device, queue, log, id, class, at)
             }
-            Act::Sync(picked) => crate::bring::open(device, picked),
+            Act::Sync(picked) => crate::bring::open(device, picked, log),
             Act::Unqueue(id) => {
                 queue.forget(id);
                 if let Some(entity) = workspace.get(id) {

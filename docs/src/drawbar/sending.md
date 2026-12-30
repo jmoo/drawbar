@@ -62,7 +62,8 @@ own. A write to the keyboard has no undo.
 
 Two keyboards can share a USB name, such as an Electro 7 61 and an Electro 7 HP. The
 desktop app keeps separate links for each. The browser app can't tell which one is
-attached, so Sync is off there for a library linked to both.
+attached, so for a library linked to both, Sync is off there and nothing can be placed
+on a slot.
 
 ## When a sync stops
 

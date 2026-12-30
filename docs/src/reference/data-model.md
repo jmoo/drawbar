@@ -61,8 +61,8 @@ or a piano or sample of the length it knows, and the link is stored with its kin
 The others stay as they are, and so does a file kept off a keyboard.
 
 The browser app cannot read the kind, so it uses the links of any keyboard of the
-model. Where a library has links for several kinds, Sync is off there, and no link
-is made or changed.
+model. Where a library has links for several kinds, Sync is off there, no send is
+placed, and no link is made or changed.
 
 A link also records the checksums its file and its slot have shared, newest first.
 The library keeps it as it was made under `links`, and what it holds since its file

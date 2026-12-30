@@ -741,12 +741,14 @@ pub struct DeviceState {
 /// [`DeviceState::unsure`].
 pub const UNSURE: &str = match cfg!(target_arch = "wasm32") {
     true => {
-        "Sync is off: this library is linked to two keyboards with the same name, and the \
-         browser can't tell which one this is. Use the desktop app to sync it."
+        "Sync is off: this library has more than one set of links for keyboards with this \
+         name, and the browser can't tell which set is this one's. Use the desktop app to \
+         sync it."
     }
     false => {
-        "Sync is off: this library is linked to two keyboards with the same name, and \
-         drawbar couldn't tell which one this is. Disconnect it and connect it again."
+        "Sync is off: this library has more than one set of links for keyboards with this \
+         name, and drawbar couldn't tell which set is this one's. Disconnect it and \
+         connect it again."
     }
 };
 
@@ -1367,8 +1369,8 @@ fn claim_links(state: &DeviceState, workspace: &mut Workspace, claimed: &mut BTr
 /// Settle slots two assets are linked to, as two libraries that each linked one before
 /// they synced leave them: of the files linked to a slot a walk has read, one keeps its
 /// link and the others are unlinked, in one log line. Its Undo links each back where no
-/// slot had more than two. Links stored for different keyboards are left alone, even where
-/// both may be the attached one.
+/// slot had more than two. A link stored for no kind is settled against one stored for a kind
+/// only where the library has links for no other kind of the model.
 ///
 /// Every computer keeps the same one: the file saved as what the slot holds, else the one
 /// whose link knew what it holds, else the one whose link has the slot's name, else the
@@ -1377,12 +1379,18 @@ fn settle_claims(state: &DeviceState, workspace: &mut Workspace, log: &mut Log) 
     let Some(keyboard) = state.keyboard().cloned() else {
         return;
     };
+    let model = Keyboard {
+        kind: None,
+        ..keyboard.clone()
+    };
+    let alone = workspace.kinds_of(&model).len() < 2;
     type Claims<'e> = Vec<(&'e LocalEntity, &'e Held)>;
-    let mut slots: BTreeMap<(u32, &Spot, &Keyboard), Claims<'_>> = BTreeMap::new();
+    let mut slots: BTreeMap<(u32, &Spot, Option<u16>), Claims<'_>> = BTreeMap::new();
     for entity in workspace.listed() {
         if let (Some(held), Some(link)) = (held_here(state, entity), entity.link_on(&keyboard)) {
             let code = crate::store::keys::class_code(held.class()).unwrap_or_default();
-            let slot = (code, &held.spot, &link.keyboard);
+            let of = link.keyboard.kind.filter(|_| !alone);
+            let slot = (code, &held.spot, of);
             let claims = slots.entry(slot).or_default();
             claims.push((entity, held));
         }
@@ -2686,7 +2694,7 @@ impl Device {
                         place(class, at)
                     ));
                     if synced && self.asks.sheet.is_none() {
-                        crate::bring::open(self, Some(id));
+                        crate::bring::open(self, Some(id), log);
                     }
                 }
                 DeviceEvent::Note(text) => log.info(text),
@@ -4952,18 +4960,77 @@ mod tests {
         let crc = print(&body()).crc;
         let ids = ["A.ne5p", "B.ne5p"].map(|name| file(&mut bench, name, body()));
         let held = Held::new(ObjectClass::Program, at(1), "A", print(&body())).unwrap();
-        for kinds in [[Some(0), Some(2)], [Some(0), None]] {
-            for (id, kind) in ids.into_iter().zip(kinds) {
-                let link = crate::link::Link {
-                    keyboard: of_kind(kind),
-                    held: Some(held.clone()),
-                };
-                bench.workspace.follow_links(id, vec![link]);
-            }
-            let before = ids.map(|id| links_of(&bench, id));
-            attach_kind(&mut bench, None, crc);
-            assert_eq!(ids.map(|id| links_of(&bench, id)), before, "{kinds:?}");
+        for (id, kind) in ids.into_iter().zip([0, 2]) {
+            let link = crate::link::Link {
+                keyboard: of_kind(Some(kind)),
+                held: Some(held.clone()),
+            };
+            bench.workspace.follow_links(id, vec![link]);
         }
+        let before = ids.map(|id| links_of(&bench, id));
+        attach_kind(&mut bench, None, crc);
+        assert_eq!(ids.map(|id| links_of(&bench, id)), before);
+    }
+
+    #[test]
+    fn one_slot_linked_with_a_kind_and_without_is_settled_only_while_no_other_kind_is_linked() {
+        let crc = print(&body()).crc;
+        let held = |slot, crc| {
+            let base = Print { crc, len: 121 };
+            Held::new(ObjectClass::Program, at(slot), "A", base).unwrap()
+        };
+        for (attached, other_kind) in [(Some(0), false), (None, false), (Some(0), true)] {
+            let mut bench = crate::testing::Bench::new();
+            let [ours, stray, other] =
+                ["A.ne5p", "B.ne5p", "C.ne5p"].map(|name| file(&mut bench, name, gained("40")));
+            bench.workspace.link(ours, &of_kind(Some(0)), held(1, crc));
+            let link = crate::link::Link {
+                keyboard: of_kind(None),
+                held: Some(held(1, crc.wrapping_add(1))),
+            };
+            bench.workspace.follow_links(stray, vec![link]);
+            if other_kind {
+                bench.workspace.link(other, &of_kind(Some(2)), held(2, crc));
+            }
+            attach_kind(&mut bench, attached, crc);
+            assert_eq!(links_of(&bench, ours).len(), 1);
+            let left = links_of(&bench, stray).len();
+            assert_eq!(left, usize::from(other_kind), "{attached:?} {other_kind}");
+        }
+    }
+
+    #[test]
+    fn a_send_is_refused_and_nothing_is_read_again_while_sync_is_off() {
+        let mut bench = crate::testing::Bench::new();
+        let class = ObjectClass::Program;
+        let [linked, placed] = ["A.ne5p", "B.ne5p"].map(|name| file(&mut bench, name, body()));
+        let held = Held::new(class, at(1), "A", print(&body())).unwrap();
+        bench
+            .workspace
+            .link(linked, &of_kind(Some(0)), held.clone());
+        bench.workspace.link(linked, &of_kind(Some(2)), held);
+        attach_kind(&mut bench, None, 1);
+        bench.device.pending.clear();
+        crate::queue::enqueue(
+            &bench.workspace,
+            &mut bench.device,
+            &mut bench.queue,
+            &mut bench.log,
+            placed,
+            class,
+            at(2),
+        );
+        assert!(!bench.queue.holds(placed));
+        let said = bench.log.status().1;
+        assert!(
+            said.contains("cannot go to") && said.contains("Sync is off: "),
+            "{said}"
+        );
+
+        bench.act(vec![crate::browser::Act::Sync(None)]);
+        assert!(bench.device.queued().is_empty());
+        assert!(bench.device.asks.sheet.is_none());
+        assert!(bench.log.status().1.starts_with("Sync is off: "));
     }
 
     #[test]
@@ -5010,11 +5077,7 @@ mod tests {
         assert_eq!(rows, []);
         assert!(bench.log.status().1.starts_with("Sync is off: "));
 
-        crate::bring::open(&mut bench.device, Some(id));
-        heard(&mut bench);
-        bench
-            .workspace
-            .ingest("C.ne5p".into(), Origin::Fresh, gained("41"), &mut bench.log);
+        crate::bring::open(&mut bench.device, Some(id), &mut bench.log);
         heard(&mut bench);
         assert!(bench.device.asks.sheet.is_none());
         assert!(bench.log.status().1.starts_with("Sync is off: "));

@@ -229,13 +229,18 @@ fn place_in(
         log.trouble(format!("“{name}” cannot go to {where_}. {why}"));
         return None;
     }
+    if device.state.unsure() {
+        let why = crate::device::UNSURE;
+        log.trouble(format!("“{name}” cannot go to {where_}. {why}"));
+        return None;
+    }
     if let Some(why) = name_clash(workspace, &device.state, queue, entity, class, at) {
         log.trouble(format!("“{name}” cannot go to {where_}. {why}"));
         return None;
     }
     let linked = crate::device::standing_of(&device.state, entity);
     if linked.is_some_and(|it| (it.class, it.at) == (class, Some(at))) {
-        crate::bring::open(device, Some(id));
+        crate::bring::open(device, Some(id), log);
         return None;
     }
     let keyboard_side = matches!(
@@ -1947,7 +1952,7 @@ mod tests {
         let program = workspace.ingest("Keys.ne5p".into(), Origin::Fresh, bytes, &mut log);
         let counted = |device: &mut Device, skip: bool| {
             let queue = after_queueing(&workspace, device, program);
-            crate::bring::open(device, None);
+            crate::bring::open(device, None, &mut Log::default());
             while let Some(class) = device.state.scan.take() {
                 device.state.scan.finished(class);
             }
@@ -2019,7 +2024,7 @@ mod tests {
                 at(slot),
             );
         }
-        crate::bring::open(&mut device, None);
+        crate::bring::open(&mut device, None, &mut Log::default());
         while let Some(class) = device.state.scan.take() {
             device.state.scan.finished(class);
         }
@@ -2763,7 +2768,7 @@ mod tests {
                 at(slot),
             );
         }
-        crate::bring::open(&mut device, None);
+        crate::bring::open(&mut device, None, &mut Log::default());
         while let Some(class) = device.state.scan.take() {
             device.state.scan.finished(class);
         }
