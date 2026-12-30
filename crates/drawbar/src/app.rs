@@ -922,7 +922,8 @@ impl DrawbarApp {
         }
         self.browser.leave_library();
         self.shell.filter.keep_tags(&self.browser.tags);
-        self.tabs.prune(&self.workspace);
+        let (folders, sessions) = (&self.browser.folders, &self.browser.sessions);
+        self.tabs.prune(&self.workspace, folders, sessions);
     }
 
     /// Let go of the library open now and open it again, asking first, as
@@ -1325,7 +1326,8 @@ impl eframe::App for DrawbarApp {
                 }
             }
         }
-        self.tabs.prune(&self.workspace);
+        let (folders, sessions) = (&self.browser.folders, &self.browser.sessions);
+        self.tabs.prune(&self.workspace, folders, sessions);
         let kept = self
             .workspace
             .close_views(|id| self.tabs.holds(id), &self.queue, &mut self.log);
@@ -1670,7 +1672,7 @@ impl DrawbarApp {
         });
     }
 
-    /// Close the session tab whose × was clicked: at once where none of its WAVs holds an
+    /// Close the session tab the user is closing: at once where none of its WAVs holds an
     /// unsaved edit, and otherwise once asked whether to save or discard them all.
     fn close_session(&mut self, ctx: &egui::Context, acts: &mut Vec<browser::Act>) {
         let Some(folder) = self.tabs.closing else {
@@ -3316,6 +3318,193 @@ mod tests {
         input(&ctx, &mut app, Vec::new());
 
         assert_eq!(app.timeline.shown(), shown);
+    }
+
+    /// The app with the session `Ivy` of two WAVs, its tab open on the first, and the ids
+    /// of its folder and WAVs.
+    fn in_session() -> (egui::Context, DrawbarApp, u64, [u64; 2]) {
+        use drawbar_format::{take::folder::SetShape, wav};
+        let (ctx, mut app) = keyed();
+        let dir = crate::store::LibPath::parse("Ivy").unwrap();
+        let settings = wav::Settings {
+            shape: Some(SetShape::PerNote),
+            ..wav::Settings::default()
+        };
+        let ids = [("Ivy_C3.wav", 48), ("Ivy_D3.wav", 50)].map(|(name, note)| {
+            let take = crate::newpiano::tests::take(&[(note, -6.0)]);
+            let bytes = wav::with_settings(&take, &settings).unwrap();
+            let origin = crate::workspace::Origin::Fresh;
+            let id = app
+                .workspace
+                .ingest(name.to_string(), origin, bytes, &mut app.log);
+            app.workspace.place(id, dir.join(name));
+            id
+        });
+        let root = crate::store::LibPath::root();
+        app.browser
+            .folders
+            .named_or_made(&root, "Ivy", &app.workspace)
+            .unwrap();
+        let folder = app.browser.folders.id_of(&dir).unwrap();
+        app.tabs.open_session(folder, ids[0]);
+        (0..3).for_each(|_| _ = input(&ctx, &mut app, Vec::new()));
+        (ctx, app, folder, ids)
+    }
+
+    /// Mark a hit in the WAV `id`, as an edit of it does.
+    fn mark_hit(ctx: &egui::Context, app: &mut DrawbarApp, id: u64) {
+        use drawbar_format::wav;
+        let marks = wav::Marks {
+            regions: vec![wav::Region {
+                start: 0,
+                frames: 1000,
+                label: "048-b0-v00".into(),
+            }],
+            loops: Vec::new(),
+        };
+        let marked = wav::with_marks(&bytes(app, id), &marks).unwrap();
+        let cause = crate::workspace::Cause::User;
+        app.workspace.replace_bytes(id, marked, cause, &mut app.log);
+        input(ctx, app, Vec::new());
+        assert!(app.workspace.get(id).unwrap().is_unsaved());
+    }
+
+    #[test]
+    fn undo_and_redo_in_a_session_leave_its_tab_in_front_of_one_to_its_right() {
+        let (ctx, mut app, folder, [picked, _]) = in_session();
+        let program = crate::workspace::Fresh::Program;
+        let other = app.workspace.create(program, &mut app.log).unwrap();
+        app.tabs.open(other);
+        app.tabs.open_session(folder, picked);
+        input(&ctx, &mut app, Vec::new());
+        let before = bytes(&app, picked);
+        mark_hit(&ctx, &mut app, picked);
+        let marked = bytes(&app, picked);
+
+        for (redo, holds) in [(false, before), (true, marked)] {
+            input(&ctx, &mut app, vec![undo_key(redo)]);
+            input(&ctx, &mut app, Vec::new());
+            assert!(bytes(&app, picked) == holds, "redo {redo}: the edit moved");
+            assert_eq!(
+                app.tabs.showing(),
+                Spot::Session { folder, picked },
+                "redo {redo}"
+            );
+        }
+    }
+
+    #[test]
+    fn undo_of_an_edit_of_another_wav_of_the_session_picks_it_in_the_sessions_tab() {
+        let (ctx, mut app, folder, [first, second]) = in_session();
+        let before = bytes(&app, first);
+        mark_hit(&ctx, &mut app, first);
+        app.tabs.open_session(folder, second);
+        input(&ctx, &mut app, Vec::new());
+
+        input(&ctx, &mut app, vec![undo_key(false)]);
+        input(&ctx, &mut app, Vec::new());
+
+        assert!(bytes(&app, first) == before, "the edit was taken back");
+        let picked = first;
+        assert_eq!(app.tabs.showing(), Spot::Session { folder, picked });
+        assert_eq!(app.tabs.documents().count(), 1, "the session's tab alone");
+    }
+
+    /// A WAV of a session can have a tab of its own too, as one opened before it joined.
+    #[test]
+    fn undo_of_an_edit_stays_in_the_wavs_own_tab_or_the_sessions_whichever_is_in_front() {
+        let (ctx, mut app, folder, [picked, other]) = in_session();
+        let own = Spot::Document(picked);
+        let session = Spot::Session { folder, picked };
+        app.tabs.open_session(folder, other);
+        app.tabs.open(picked);
+        let cases = [
+            (other, own, own),
+            (picked, own, own),
+            (picked, session, session),
+            (picked, Spot::Library, own),
+        ];
+        for (shown, front, after) in cases {
+            app.tabs.open_session(folder, shown);
+            app.tabs.show(front);
+            input(&ctx, &mut app, Vec::new());
+            let before = bytes(&app, picked);
+            mark_hit(&ctx, &mut app, picked);
+
+            input(&ctx, &mut app, vec![undo_key(false)]);
+            input(&ctx, &mut app, Vec::new());
+
+            let case = format!("the session on WAV {shown}, {front:?} in front");
+            assert!(bytes(&app, picked) == before, "{case}: taken back");
+            assert_eq!(app.tabs.showing(), after, "{case}");
+            assert_eq!(app.tabs.documents().count(), 2, "{case}: no tab is added");
+        }
+    }
+
+    #[test]
+    fn close_tab_asks_before_closing_a_session_with_unsaved_wavs() {
+        let (ctx, mut app, folder, [picked, _]) = in_session();
+        let close = |app: &mut DrawbarApp| {
+            let mut window = eframe::Frame::_new_kittest();
+            let mut acts = Vec::new();
+            app.run(&ctx, &mut window, crate::menu::Command::CloseTab, &mut acts);
+            act(&ctx, app, acts);
+            (0..2).for_each(|_| _ = input(&ctx, app, Vec::new()));
+        };
+        mark_hit(&ctx, &mut app, picked);
+        close(&mut app);
+        assert_eq!(app.tabs.showing(), Spot::Session { folder, picked });
+        assert_eq!(app.tabs.closing, Some(folder), "the session asked about");
+        assert!(app.workspace.get(picked).unwrap().is_unsaved());
+
+        app.tabs.closing = None;
+        app.workspace.revert(picked, &mut app.log);
+        close(&mut app);
+        assert_eq!(
+            app.tabs.sessions().count(),
+            0,
+            "nothing unsaved, no question"
+        );
+    }
+
+    #[test]
+    fn removing_the_wav_a_session_shows_moves_its_tab_to_another_until_none_is_left() {
+        let (ctx, mut app, folder, ids) = in_session();
+        for (gone, left) in [(ids[0], Some(ids[1])), (ids[1], None)] {
+            app.workspace.remove(gone, &mut app.log);
+            (0..3).for_each(|_| _ = input(&ctx, &mut app, Vec::new()));
+            let shown = left.map_or(Spot::Library, |picked| Spot::Session { folder, picked });
+            assert_eq!(app.tabs.showing(), shown, "after {gone} went");
+        }
+        assert_eq!(
+            app.tabs.documents().count(),
+            0,
+            "no tab is left on the folder"
+        );
+    }
+
+    #[test]
+    fn removing_the_folder_of_a_session_leaves_its_wav_in_a_tab_of_its_own() {
+        let (ctx, mut app, folder, [picked, _]) = in_session();
+        act(&ctx, &mut app, vec![browser::Act::RemoveFolder(folder)]);
+        input(&ctx, &mut app, Vec::new());
+        assert_eq!(app.browser.folders.path_of(folder), None, "it was removed");
+        assert_eq!(app.tabs.showing(), Spot::Document(picked));
+        assert_eq!(app.tabs.sessions().count(), 0);
+    }
+
+    #[test]
+    fn view_document_brings_a_session_forward_and_is_checked_on_it() {
+        use crate::menu::Command;
+        let (ctx, mut app, folder, [picked, _]) = in_session();
+        app.tabs.show(Spot::Library);
+        let mut window = eframe::Frame::_new_kittest();
+        let mut acts = Vec::new();
+        app.run(&ctx, &mut window, Command::Document, &mut acts);
+        act(&ctx, &mut app, acts);
+        assert_eq!(app.tabs.showing(), Spot::Session { folder, picked });
+        let offer = app.offer_now(&ctx, Command::Document).unwrap();
+        assert_eq!(offer.checked, Some(true));
     }
 
     #[test]

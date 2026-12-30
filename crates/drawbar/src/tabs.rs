@@ -9,7 +9,9 @@ use drawbar_usb::ObjectClass;
 use eframe::egui;
 
 use crate::browser::{renamed, settled, Act, Kind};
+use crate::folders::Folders;
 use crate::icon::{painted, Glyph};
+use crate::sessions::Sessions;
 use crate::shell::new_button;
 use crate::workspace::Workspace;
 
@@ -46,6 +48,16 @@ pub enum Spot {
     Keyboard,
 }
 
+impl Spot {
+    /// The document it shows, if any: a session's picked WAV.
+    fn document(self) -> Option<u64> {
+        match self {
+            Spot::Document(id) | Spot::Session { picked: id, .. } => Some(id),
+            Spot::Library | Spot::Keyboard => None,
+        }
+    }
+}
+
 pub struct Tabs {
     /// ⚠️ [`Spot::Library`] is first and stays there: the center falls back to it, so
     /// nothing closes or moves it.
@@ -56,7 +68,7 @@ pub struct Tabs {
     keyboard: Option<ObjectClass>,
     /// The tab last scrolled into view, so a tab that comes forward is scrolled to once.
     seen: Option<Spot>,
-    /// The folder of a session tab whose × was clicked, while the app asks what becomes of
+    /// The folder of a session tab the user is closing, while the app asks what becomes of
     /// its WAVs' unsaved edits.
     pub closing: Option<u64>,
     /// A WAV clicked open before it was read: it opens once it is, in its session's tab
@@ -96,12 +108,22 @@ impl Default for Tabs {
 }
 
 impl Tabs {
-    /// Open a document, or bring its existing tab forward.
+    /// Open a document, or bring a tab showing it forward: the one in front, else its own,
+    /// else that of a session on it.
     pub fn open(&mut self, id: u64) {
-        if !self.holds(id) {
-            self.open.push(Spot::Document(id));
+        if self.active() == Some(id) {
+            return;
         }
-        self.active = Spot::Document(id);
+        let own = Spot::Document(id);
+        let session = (self.open.iter().copied()).find(|spot| spot.document() == Some(id));
+        self.active = match session {
+            Some(session) if !self.open.contains(&own) => session,
+            Some(_) => own,
+            None => {
+                self.open.push(own);
+                own
+            }
+        };
     }
 
     /// Open the session in `folder` on its WAV `picked`, or bring its tab forward on it.
@@ -157,6 +179,15 @@ impl Tabs {
         self.open.insert(to, tab);
     }
 
+    /// Close a tab as the user asks: a session's waits in [`Tabs::closing`] for the app to
+    /// ask what becomes of its WAVs' unsaved edits.
+    pub fn ask_close(&mut self, spot: Spot) {
+        match spot {
+            Spot::Session { folder, .. } => self.closing = Some(folder),
+            Spot::Document(_) | Spot::Library | Spot::Keyboard => self.close(spot),
+        }
+    }
+
     /// Close a tab, falling back to the last tab in the strip.
     ///
     /// ⚠️ The library is the final fallback, so closing it does nothing.
@@ -187,20 +218,15 @@ impl Tabs {
 
     /// The document the center shows, if any: a session's picked WAV.
     pub fn active(&self) -> Option<u64> {
-        match self.active {
-            Spot::Document(id) | Spot::Session { picked: id, .. } => Some(id),
-            Spot::Library | Spot::Keyboard => None,
-        }
+        self.active.document()
     }
 
-    /// The active document, or else the last document tab in the strip.
-    pub fn last_document(&self) -> Option<u64> {
-        self.active().or_else(|| {
-            self.open.iter().rev().find_map(|spot| match spot {
-                Spot::Document(id) | Spot::Session { picked: id, .. } => Some(*id),
-                Spot::Library | Spot::Keyboard => None,
-            })
-        })
+    /// The tab in front where it shows a document, or else the last tab in the strip that
+    /// does: a session's among them.
+    pub fn last_document(&self) -> Option<Spot> {
+        std::iter::once(self.active)
+            .chain(self.open.iter().rev().copied())
+            .find(|spot| spot.document().is_some())
     }
 
     /// Close the tab of the session in `folder`.
@@ -222,10 +248,7 @@ impl Tabs {
 
     /// The documents a tab is open on, active or not.
     pub fn documents(&self) -> impl Iterator<Item = u64> + '_ {
-        self.open.iter().filter_map(|spot| match spot {
-            Spot::Document(id) | Spot::Session { picked: id, .. } => Some(*id),
-            Spot::Library | Spot::Keyboard => None,
-        })
+        self.open.iter().filter_map(|spot| spot.document())
     }
 
     /// Whether a tab is open on this document, active or not.
@@ -233,17 +256,23 @@ impl Tabs {
         self.documents().any(|held| held == id)
     }
 
-    /// Drop tabs whose asset is no longer on this computer.
-    pub fn prune(&mut self, workspace: &Workspace) {
-        self.open.retain(|spot| match spot {
-            Spot::Document(id) | Spot::Session { picked: id, .. } => {
-                workspace.entities().iter().any(|e| e.id == *id)
+    /// Drop tabs whose asset is no longer on this computer. A session's tab moves to
+    /// another WAV of its folder where its own went, and becomes that WAV's tab where the
+    /// folder went.
+    pub fn prune(&mut self, workspace: &Workspace, folders: &Folders, sessions: &Sessions) {
+        let mut active = None;
+        for spot in std::mem::take(&mut self.open) {
+            let Some(now) = standing(spot, workspace, folders, sessions) else {
+                continue;
+            };
+            if spot == self.active {
+                active = Some(now);
             }
-            Spot::Library | Spot::Keyboard => true,
-        });
-        if !self.open.contains(&self.active) {
-            self.active = self.fallback();
+            if !self.open.contains(&now) {
+                self.open.push(now);
+            }
         }
+        self.active = active.unwrap_or_else(|| self.fallback());
     }
 
     /// The row of tabs, in the `Ui` the shell gives it between the two panel toggles.
@@ -257,7 +286,7 @@ impl Tabs {
         &mut self,
         ui: &mut egui::Ui,
         workspace: &Workspace,
-        folders: &crate::folders::Folders,
+        folders: &Folders,
         followed: bool,
         acts: &mut Vec<Act>,
     ) {
@@ -359,16 +388,35 @@ impl Tabs {
         if let Some(spot) = activate {
             self.active = spot;
         }
-        match close {
-            Some(Spot::Session { folder, .. }) => self.closing = Some(folder),
-            Some(spot) => self.close(spot),
-            None => {}
+        if let Some(spot) = close {
+            self.ask_close(spot);
         }
         if let Some((from, x)) = dropped {
             if let Some(to) = landing(&painted, x) {
                 self.reorder(from, to);
             }
         }
+    }
+}
+
+/// What the tab on `spot` shows now, none where nothing is left of it.
+fn standing(
+    spot: Spot,
+    workspace: &Workspace,
+    folders: &Folders,
+    sessions: &Sessions,
+) -> Option<Spot> {
+    let here = |id: u64| workspace.get(id).is_some();
+    match spot {
+        Spot::Library | Spot::Keyboard => Some(spot),
+        Spot::Document(id) => here(id).then_some(spot),
+        Spot::Session { folder, picked } => match folders.path_of(folder) {
+            None => here(picked).then_some(Spot::Document(picked)),
+            Some(_) if here(picked) => Some(spot),
+            Some(dir) => crate::sessions::first_in(dir, workspace, sessions)
+                .or_else(|| crate::sessions::wavs_in(dir, workspace).first().copied())
+                .map(|picked| Spot::Session { folder, picked }),
+        },
     }
 }
 
@@ -418,7 +466,7 @@ struct Face {
     renames: bool,
 }
 
-fn face(spot: Spot, workspace: &Workspace, folders: &crate::folders::Folders) -> Option<Face> {
+fn face(spot: Spot, workspace: &Workspace, folders: &Folders) -> Option<Face> {
     match spot {
         Spot::Session { folder, .. } => {
             let dir = folders.path_of(folder)?;
@@ -607,7 +655,7 @@ mod tests {
     #[test]
     fn a_sessions_tab_wears_the_session_glyph() {
         let workspace = Workspace::new(crate::testing::context());
-        let mut folders = crate::folders::Folders::default();
+        let mut folders = Folders::default();
         let root = crate::store::LibPath::root();
         folders.named_or_made(&root, "Ivy", &workspace).unwrap();
         let ivy = folders.id_of(&root.join("Ivy")).unwrap();
@@ -659,6 +707,20 @@ mod tests {
         tabs.open(1);
         assert_eq!(tabs.open.len(), 3, "the library, and the two documents");
         assert_eq!(tabs.active(), Some(1));
+    }
+
+    #[test]
+    fn opening_the_wav_a_session_shows_brings_the_sessions_tab_forward() {
+        let mut tabs = Tabs::default();
+        tabs.open_session(9, 1);
+        tabs.open(4);
+        tabs.open(1);
+        let session = Spot::Session {
+            folder: 9,
+            picked: 1,
+        };
+        assert_eq!(tabs.showing(), session);
+        assert_eq!(tabs.open, [Spot::Library, session, Spot::Document(4)]);
     }
 
     /// Closing the last document falls back to the library.
@@ -763,7 +825,7 @@ mod tests {
         assert_eq!(tabs.showing(), Spot::Library);
         // The center shows the library, so no document is active.
         assert_eq!(tabs.active(), None);
-        assert_eq!(tabs.last_document(), Some(1));
+        assert_eq!(tabs.last_document(), Some(Spot::Document(1)));
     }
 
     /// Only `open` makes a document tab; `show` leaves the front tab unchanged.
@@ -1075,13 +1137,7 @@ mod tests {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new())
                 .show(ctx, |ui| {
-                    tabs.ui(
-                        ui,
-                        ws,
-                        &crate::folders::Folders::default(),
-                        true,
-                        &mut Vec::new(),
-                    );
+                    tabs.ui(ui, ws, &Folders::default(), true, &mut Vec::new());
                 });
         })
     }
@@ -1099,13 +1155,7 @@ mod tests {
                     testing::screen(egui::vec2(600.0, 40.0), Vec::new()),
                     |ctx| {
                         egui::CentralPanel::default().show(ctx, |ui| {
-                            tabs.ui(
-                                ui,
-                                &ws,
-                                &crate::folders::Folders::default(),
-                                followed,
-                                &mut Vec::new(),
-                            );
+                            tabs.ui(ui, &ws, &Folders::default(), followed, &mut Vec::new());
                         });
                     },
                 ));
@@ -1130,7 +1180,8 @@ mod tests {
             .unwrap();
         tabs.open(id);
         ws.remove(id, &mut log);
-        tabs.prune(&ws);
+        let folders = Folders::default();
+        tabs.prune(&ws, &folders, &Sessions::default());
         assert!(!tabs.holds(id));
         assert_eq!(tabs.showing(), Spot::Library);
     }

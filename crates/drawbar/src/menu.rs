@@ -684,8 +684,8 @@ impl DrawbarApp {
             },
             Command::Keyboard => attached.then(|| check(self.tabs.showing() == Spot::Keyboard))?,
             Command::Document => {
-                let id = self.tabs.last_document()?;
-                check(self.tabs.showing() == Spot::Document(id))
+                let spot = self.tabs.last_document()?;
+                check(self.tabs.showing() == spot)
             }
             Command::Browser => check(self.shell.open(Dock::Browser)),
             Command::Inspector => check(self.shell.open(Dock::Inspector)),
@@ -775,8 +775,14 @@ impl DrawbarApp {
         }
         let taken = match went {
             Went::Nowhere => return false,
-            Went::Edit(id) => {
+            Went::Edit(id) if self.tabs.holds(id) => {
                 self.tabs.open(id);
+                return true;
+            }
+            Went::Edit(id) => {
+                let (folders, sessions) = (&self.browser.folders, &self.browser.sessions);
+                let (tabs, log) = (&mut self.tabs, &mut self.log);
+                crate::sessions::open(id, tabs, &self.workspace, folders, sessions, log);
                 return true;
             }
             Went::Library(taken) => taken,
@@ -846,11 +852,7 @@ impl DrawbarApp {
             Command::CloseTab => acts.push(Act::CloseTab),
             Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Command::Keyboard => acts.push(Act::ShowTab(Spot::Keyboard)),
-            Command::Document => acts.extend(
-                self.tabs
-                    .last_document()
-                    .map(|id| Act::ShowTab(Spot::Document(id))),
-            ),
+            Command::Document => acts.extend(self.tabs.last_document().map(Act::ShowTab)),
             Command::Browser => acts.push(Act::ToggleDock(Dock::Browser)),
             Command::Inspector => acts.push(Act::ToggleDock(Dock::Inspector)),
             Command::Activity => acts.push(Act::ToggleLog),
