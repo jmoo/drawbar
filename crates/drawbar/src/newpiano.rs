@@ -3393,7 +3393,7 @@ pub(crate) mod tests {
         let audio = wav::read(&bytes).unwrap();
         let settings = wav::Settings::default();
         let built = prepared(
-            &[Take::stated(name, &audio, &marks, &settings)],
+            &[Take::stated(name, &audio, &marks, &settings).unwrap()],
             Version::V6,
             true,
         )
