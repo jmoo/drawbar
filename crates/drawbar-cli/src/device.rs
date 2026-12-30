@@ -1756,32 +1756,41 @@ fn given(ui: &Ui, class: ObjectClass, name: &str) -> Result<String, String> {
     Ok(given)
 }
 
-/// Rename the object in a slot. Destructive; requires confirmation.
+/// The guide's section on programs whose slot reads as empty.
+const HIDDEN_GUIDE: &str =
+    "https://drawbar.app/docs/drawbar/recovery.html#a-program-is-hidden-in-its-slot";
+
+/// Rename the object in a slot. Destructive; requires confirmation. `hidden` lets it go
+/// ahead on a program or set list slot the instrument lists as empty.
 pub fn rename(
     ui: &Ui,
     at: Location,
     name: String,
     class: ObjectClass,
+    hidden: bool,
     confirmed: bool,
 ) -> Result<(), String> {
     let (mut device, class) = open_instrument(class)?;
     // After the open: a class given by its number is known only from the instrument.
     let name = given(ui, class, &name)?;
-    rename_with(ui, &mut device, at, &name, class, confirmed)
+    let done = rename_with(ui, &mut device, at, &name, class, hidden, confirmed)?;
+    ui.note(done);
+    Ok(())
 }
 
-/// Rename over an open device. `name` is one the slot can hold.
+/// Rename over an open device, returning the report of what was done. `name` is one the
+/// slot can hold.
 fn rename_with<T: Transport + Recorded>(
     ui: &Ui,
     device: &mut Device<T>,
     at: Location,
     name: &str,
     class: ObjectClass,
+    hidden: bool,
     confirmed: bool,
-) -> Result<(), String> {
-    // ⚠️ A slot that reads as vacant can still hold an object, under a name the
-    // instrument does not list: see [`ObjectClass::slot_name`].
-    let hidden = match peek_info(device, class, at) {
+) -> Result<String, String> {
+    let hides = matches!(class, ObjectClass::Program | ObjectClass::SetList);
+    let listed = match peek_info(device, class, at) {
         Ok(info) => {
             ui.note(format!(
                 "renaming {} from {:?} to {:?}",
@@ -1789,16 +1798,19 @@ fn rename_with<T: Transport + Recorded>(
                 info.name,
                 name
             ));
-            false
-        }
-        Err(drawbar_usb::Error::DeviceStatus(usb_op::VACANT)) if class.renames_and_copies() => {
-            ui.note(format!(
-                "the instrument lists {} as empty; if a {} is hidden there by a name \
-                 with symbols in it, naming it {name:?} brings it back",
-                shown(at),
-                noun(class)
-            ));
             true
+        }
+        Err(drawbar_usb::Error::DeviceStatus(usb_op::VACANT)) if hides => {
+            if !hidden {
+                return Err(format!(
+                    "the instrument lists {} as empty; if a {} was hidden there by a name \
+                     with symbols in it, pass --hidden to bring it back (see {HIDDEN_GUIDE})",
+                    shown(at),
+                    noun(class)
+                ));
+            }
+            ui.note(before_hidden_rename(at, name, class));
+            false
         }
         Err(e) => return Err(explain(e, at)),
     };
@@ -1811,12 +1823,58 @@ fn rename_with<T: Transport + Recorded>(
         },
     )
     .map_err(|e| explain(e, at))?;
-    if hidden {
-        // The rename's own answer does not say whether the slot now lists anything.
-        peek(device, class, at)?;
+    if listed {
+        return Ok(format!("renamed {} -> {:?}", shown(at), name));
     }
-    ui.note(format!("renamed {} -> {:?}", shown(at), name));
-    Ok(())
+    // The rename's own answer does not say whether the slot now lists anything.
+    match peek_info(device, class, at) {
+        Ok(info) => Ok(after_hidden_rename(at, name, &info.name, class)),
+        Err(e @ drawbar_usb::Error::DeviceStatus(usb_op::VACANT)) => Err(explain(e, at)),
+        Err(e) => Err(format!(
+            "the rename of {} to {name:?} was sent, but could not be checked: {}; \
+             `drawbar-cli {} info {}` shows what the slot lists",
+            shown(at),
+            explain(e, at),
+            noun(class),
+            addr(at)
+        )),
+    }
+}
+
+/// What renaming a slot listed as empty can do, said before it is confirmed.
+///
+/// ⚠️ An Electro 5 answers a rename of an empty program slot with success and makes a
+/// program there. Confirmed on hardware for programs; not tried on set lists.
+fn before_hidden_rename(at: Location, name: &str, class: ObjectClass) -> String {
+    let noun = noun(class);
+    let makes = match class {
+        ObjectClass::Program => "makes",
+        _ => "may make",
+    };
+    format!(
+        "the instrument lists {} as empty; if a {noun} is hidden there, it comes back as \
+         {name:?}; if nothing is, the instrument {makes} an empty {noun} with that name, \
+         which `drawbar-cli {noun} delete {}` removes",
+        shown(at),
+        addr(at)
+    )
+}
+
+/// What a slot that was listed as empty holds after its rename to `asked`, now that it
+/// lists `listed`. Nothing here tells a recovered object from one the rename made.
+fn after_hidden_rename(at: Location, asked: &str, listed: &str, class: ObjectClass) -> String {
+    let noun = noun(class);
+    let differs = match listed == asked {
+        true => String::new(),
+        false => format!(", not the {asked:?} asked for"),
+    };
+    format!(
+        "{} now lists {listed:?}{differs}\n\
+         if no {noun} was hidden there, this is an empty one the instrument made; \
+         `drawbar-cli {noun} delete {}` removes it",
+        shown(at),
+        addr(at)
+    )
 }
 
 /// Duplicate an object into another slot, copied on the instrument. Destructive;
@@ -3487,10 +3545,15 @@ mod tests {
 
         /// The occupant's `INFO` reply: a program of `len` body bytes with checksum `crc`.
         fn info(len: usize, crc: u32) -> Step {
+            info_named("Big", len, crc)
+        }
+
+        /// The same, for a program named `name`.
+        fn info_named(name: &str, len: usize, crc: u32) -> Step {
             let mut p = words(&[AT.bank, AT.slot, len as u32]);
             p.extend_from_slice(b"ne5p");
-            p.extend_from_slice(&words(&[4, u32::MAX, u32::MAX, 3]));
-            p.extend_from_slice(b"Big");
+            p.extend_from_slice(&words(&[4, u32::MAX, u32::MAX, name.len() as u32]));
+            p.extend_from_slice(name.as_bytes());
             p.extend_from_slice(&crc.to_be_bytes());
             answer(cmd::INFO, 0, &p)
         }
@@ -3693,38 +3756,131 @@ mod tests {
             ])
         }
 
-        fn rename_over(steps: Vec<Step>, name: &str) -> (Result<(), String>, bool) {
+        /// The `INFO` that finds the slot listing `name`.
+        fn lists(name: &str) -> Vec<Step> {
+            session(vec![ask(cmd::INFO, slot()), info_named(name, 10, 0)])
+        }
+
+        fn rename_over(
+            steps: Vec<Step>,
+            class: ObjectClass,
+            hidden: bool,
+        ) -> (Result<String, String>, ReplayTransport) {
             let mut device =
                 Device::new(ReplayTransport::new([recorded().remove(0), steps].concat()));
-            let class = ObjectClass::Program;
-            let renamed = rename_with(&Ui::piped(), &mut device, AT, name, class, true);
-            (renamed, device.transport().is_exhausted())
+            let renamed = rename_with(&Ui::piped(), &mut device, AT, "Big", class, hidden, true);
+            (renamed, device.into_transport())
         }
 
-        /// ⚠️ A slot whose program has a name the instrument cannot list reads as empty.
+        /// ⚠️ An instrument answers a rename of an empty program slot with success, then
+        /// lists a program there, as it does for one a name with symbols hid.
         #[test]
-        fn a_rename_brings_back_a_program_its_slot_does_not_list() {
-            let mut steps = listed_empty();
-            steps.extend(renamed("Big", 0));
-            steps.extend(session(vec![ask(cmd::INFO, slot()), info(10, 0)]));
-            let (renamed, exhausted) = rename_over(steps, "Big");
-            renamed.unwrap();
-            assert!(exhausted, "the rename was sent and the slot read again");
+        fn a_hidden_rename_says_the_program_may_be_an_empty_one_the_instrument_made() {
+            let steps = [listed_empty(), renamed("Big", 0), lists("Big")].concat();
+            let (renamed, transport) = rename_over(steps, ObjectClass::Program, true);
+            assert_eq!(
+                renamed.unwrap(),
+                "bank 7 slot 10 now lists \"Big\"\n\
+                 if no program was hidden there, this is an empty one the instrument made; \
+                 `drawbar-cli program delete 7:10` removes it"
+            );
+            assert!(transport.is_exhausted(), "the slot was read again");
         }
 
-        /// An empty slot fails whether the instrument refuses the rename or answers
-        /// success and still lists nothing.
         #[test]
-        fn a_rename_of_an_empty_slot_says_it_is_empty() {
-            let mut refused = listed_empty();
-            refused.extend(renamed("Big", usb_op::VACANT));
-            let mut unchanged = listed_empty();
-            unchanged.extend(renamed("Big", 0));
-            unchanged.extend(listed_empty());
-            for steps in [refused, unchanged] {
-                let (renamed, exhausted) = rename_over(steps, "Big");
+        fn a_hidden_rename_says_when_the_slot_lists_another_name() {
+            let steps = [listed_empty(), renamed("Big", 0), lists("Grand")].concat();
+            let (renamed, transport) = rename_over(steps, ObjectClass::Program, true);
+            let report = renamed.unwrap();
+            assert!(
+                report
+                    .starts_with("bank 7 slot 10 now lists \"Grand\", not the \"Big\" asked for\n"),
+                "{report}"
+            );
+            assert!(transport.is_exhausted(), "the slot was read again");
+        }
+
+        /// The second read fails with a status, or gets no answer.
+        #[test]
+        fn a_hidden_rename_that_cannot_be_checked_says_it_was_sent() {
+            let status = session(vec![
+                ask(cmd::INFO, slot()),
+                answer(cmd::INFO, usb_op::OUT_OF_RANGE, &[]),
+            ]);
+            for unread in [status, Vec::new()] {
+                let steps = [listed_empty(), renamed("Big", 0), unread].concat();
+                let (renamed, _) = rename_over(steps, ObjectClass::Program, true);
+                let err = renamed.unwrap_err();
+                assert!(
+                    err.starts_with(
+                        "the rename of bank 7 slot 10 to \"Big\" was sent, but could not be \
+                         checked: "
+                    ),
+                    "{err}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_rename_of_a_slot_listed_as_empty_stops_unless_it_is_asked_for() {
+            let rename = renamed("Big", 0);
+            let frame = rename[4].frame().expect("the RENAME").to_vec();
+            let steps = [listed_empty(), rename, lists("Big")].concat();
+            let (renamed, transport) = rename_over(steps, ObjectClass::Program, false);
+            assert!(!transport.sent().contains(&frame), "the RENAME was sent");
+            let err = renamed.unwrap_err();
+            assert!(err.contains("lists bank 7 slot 10 as empty"), "{err}");
+            assert!(err.contains("--hidden"), "{err}");
+            assert!(err.contains(HIDDEN_GUIDE), "{err}");
+        }
+
+        /// The instrument renames no sample or piano, so the flag changes nothing there.
+        #[test]
+        fn a_hidden_rename_of_an_empty_sample_or_piano_slot_stops() {
+            for (class, index) in [(ObjectClass::Piano, 1), (ObjectClass::Sample, 3)] {
+                let program = ask(cmd::SESSION_OPEN, words(&[4]));
+                let mut steps = listed_empty();
+                let open = steps
+                    .iter_mut()
+                    .find(|step| step.frame() == program.frame())
+                    .expect("the SESSION_OPEN");
+                *open = ask(cmd::SESSION_OPEN, words(&[index]));
+                let (renamed, transport) = rename_over(steps, class, true);
                 assert_eq!(renamed.unwrap_err(), "bank 7 slot 10 is empty");
-                assert!(exhausted, "the rename was tried");
+                assert!(transport.is_exhausted(), "nothing followed the INFO");
+            }
+        }
+
+        #[test]
+        fn a_rename_of_a_listed_program_needs_no_flag() {
+            for hidden in [false, true] {
+                let steps = [lists("Grand"), renamed("Big", 0)].concat();
+                let (renamed, transport) = rename_over(steps, ObjectClass::Program, hidden);
+                assert_eq!(renamed.unwrap(), "renamed bank 7 slot 10 -> \"Big\"");
+                assert!(transport.is_exhausted());
+            }
+        }
+
+        #[test]
+        fn the_note_before_a_hidden_rename_gives_both_outcomes() {
+            assert_eq!(
+                before_hidden_rename(AT, "Big", ObjectClass::Program),
+                "the instrument lists bank 7 slot 10 as empty; if a program is hidden there, \
+                 it comes back as \"Big\"; if nothing is, the instrument makes an empty \
+                 program with that name, which `drawbar-cli program delete 7:10` removes"
+            );
+        }
+
+        /// A slot that lists nothing afterwards fails, whether the instrument refuses the
+        /// rename or answers success.
+        #[test]
+        fn a_hidden_rename_that_leaves_the_slot_empty_says_so() {
+            let refused = [listed_empty(), renamed("Big", usb_op::VACANT)].concat();
+            let unchanged = [listed_empty(), renamed("Big", 0), listed_empty()].concat();
+            for steps in [refused, unchanged] {
+                let (renamed, transport) = rename_over(steps, ObjectClass::Program, true);
+                assert_eq!(renamed.unwrap_err(), "bank 7 slot 10 is empty");
+                assert!(transport.is_exhausted(), "the rename was tried");
             }
         }
 

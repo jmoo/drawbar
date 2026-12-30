@@ -543,6 +543,15 @@ enum SlotAction {
         /// The new name.
         name: String,
 
+        /// Go ahead on a program or set list slot the instrument lists as empty, to
+        /// bring back what a name with symbols in it hid there. Without this the command
+        /// stops at such a slot.
+        ///
+        /// If nothing was hidden in a program slot, the instrument makes an empty program
+        /// there under the new name. `delete` removes it.
+        #[arg(long)]
+        hidden: bool,
+
         #[arg(long)]
         yes: bool,
     },
@@ -806,9 +815,12 @@ fn slot_action(ui: &Ui, action: SlotAction, class: ObjectClass) -> Result<(), St
         SlotAction::Move { from, to, yes } => {
             device::move_object(ui, slot::parse(&from)?, slot::parse(&to)?, class, yes)
         }
-        SlotAction::Rename { at, name, yes } => {
-            device::rename(ui, slot::parse(&at)?, name, class, yes)
-        }
+        SlotAction::Rename {
+            at,
+            name,
+            hidden,
+            yes,
+        } => device::rename(ui, slot::parse(&at)?, name, class, hidden, yes),
         SlotAction::Duplicate { from, to, yes } => {
             device::duplicate(ui, slot::parse(&from)?, slot::parse(&to)?, class, yes)
         }

@@ -39,8 +39,13 @@ answer in advance when scripting a write.
 
 A program or set list slot takes a name of up to 16 letters, numbers, spaces and
 hyphens. `put` and `rename` swap anything else for a hyphen or leave it out, and
-say so: `J.Bach` becomes `J-Bach`. `rename` also works on a slot listed as empty,
-to [bring back a program hidden there](../drawbar/recovery.md#a-program-is-hidden-in-its-slot).
+say so: `J.Bach` becomes `J-Bach`.
+
+`rename` stops at a slot listed as empty. If a program vanished from the slot
+after it was given a name with a symbol in it, `rename --hidden` can
+[bring it back](../drawbar/recovery.md#a-program-is-hidden-in-its-slot). If the
+slot really was empty, the keyboard makes an empty program there, which
+`drawbar-cli program delete` removes.
 
 ## Organize slots
 
