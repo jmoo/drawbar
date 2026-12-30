@@ -53,7 +53,8 @@ The **Build** card is first in the dock. On a WAV it lists the libraries built f
 **Rebuild**, and holds **Build piano library…**. On a library it lists the WAVs it was built from. The
 choices in the build sheet hold for that build. The library is saved in the session's folder.
 
-A WAV copied into the folder later joins the session only when the user chooses **Add**.
+A WAV copied into the folder later joins at once where it already states the session's shape. One that
+states no shape joins only when the user chooses **Add**.
 
 ## Reference-level explanation
 
@@ -96,8 +97,8 @@ fundamental can be missing.
   which renames layers in marked WAVs but moves none of their marks.
 - It writes all the changed WAVs as one change, so one Undo takes it back. If any of those WAVs has
   unsaved edits or changed on disk, nothing is written and the WAVs are named.
-- It holds at most 64 MiB of the session's audio at a time, or one WAV where that WAV is larger. The
-  overview keeps a summary of each WAV's peaks.
+- It reads the session in batches, adding WAVs until a batch holds 64 MiB or more, so a batch can pass
+  64 MiB by up to its last WAV. The overview keeps a summary of each WAV's peaks.
 
 ### Build and Rebuild
 
@@ -105,8 +106,10 @@ fundamental can be missing.
   strokes to code. No WAV's audio is held past its turn.
 - The library records its WAVs through RFC-0360's `built from` relation, in the change that saves it.
 - Rebuild keeps the library's name, format, category and gain, and saves over the same file as one
-  change. Where the library is in its session's folder, it reads the session again, so WAVs added
-  since are built too. It refuses while the library has unsaved edits.
+  change. Where the library's folder is a session that still holds a WAV the library was built from,
+  it reads the session again, so marked WAVs added since are built too. Otherwise it builds only from
+  the library's own WAVs that are still here, and refuses where none is, even if the folder holds
+  marked replacements. It also refuses while the library has unsaved edits.
 
 ### Changes to RFC-0276
 
@@ -120,7 +123,7 @@ so the changes are in one place.
 | New ▸ Piano library builds from WAVs or marked takes | New makes a session. The build starts from the **Build** card, for a single WAV too |
 | The `npno` chunk holds the category and whether to clean | It also holds the shape, the decay choice and how the floor is read |
 | A key-up is the steepest fall of at least 10 dB | In a one-note file, it must also be twice as steep as the note's own decay, fall 20 dB in 0.2 s, start within 45 dB of the loudest and come within 20 dB of the floor within 1.5 s |
-| A note either loops or fades | A one-note file that dies away within 4 seconds of its strike, with no key-up, plays whole, with neither |
+| A note either loops or fades | A one-note file that ends within 4 seconds of its strike, at least 50 dB under its loudest, with no rest after the note and no key-up, plays whole, with neither |
 | A loop is about 500 ms, with a 30 ms crossfade | A loop is 0.5 to 5 s, with a 150 ms crossfade |
 | Every stroke is high-passed at 0.7 of its fundamental | Only where hum is found. Elsewhere only rumble under 15 Hz goes, so a hammer's knock is kept |
 | A release is lifted by at most 12 dB toward 14 dB under its attack | By at most 24 dB |
@@ -150,7 +153,8 @@ Known limits:
   Across WAVs, the build refuses it.
 - In a one-note file, a key-up is missed where most of its fall lies in the last 50 ms. Hum is not
   heard in a file with less than a second of rest.
-- Hum removal has not been played on an instrument.
+- The hum filters were heard on a Stage 4 (RFC-0276). Finding hum in a one-note file, which this RFC
+  adds, has not been confirmed on an instrument.
 
 ## Rationale and alternatives
 
