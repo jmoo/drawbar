@@ -1767,24 +1767,54 @@ pub fn rename(
     let (mut device, class) = open_instrument(class)?;
     // After the open: a class given by its number is known only from the instrument.
     let name = given(ui, class, &name)?;
-    let old = peek(&mut device, class, at)?;
-    ui.note(format!(
-        "renaming {} from {:?} to {:?}",
-        shown(at),
-        old,
-        name
-    ));
+    rename_with(ui, &mut device, at, &name, class, confirmed)
+}
+
+/// Rename over an open device. `name` is one the slot can hold.
+fn rename_with<T: Transport + Recorded>(
+    ui: &Ui,
+    device: &mut Device<T>,
+    at: Location,
+    name: &str,
+    class: ObjectClass,
+    confirmed: bool,
+) -> Result<(), String> {
+    // ⚠️ A slot that reads as vacant can still hold an object, under a name the
+    // instrument does not list: see [`ObjectClass::slot_name`].
+    let hidden = match peek_info(device, class, at) {
+        Ok(info) => {
+            ui.note(format!(
+                "renaming {} from {:?} to {:?}",
+                shown(at),
+                info.name,
+                name
+            ));
+            false
+        }
+        Err(drawbar_usb::Error::DeviceStatus(usb_op::VACANT)) if class.renames_and_copies() => {
+            ui.note(format!(
+                "the instrument lists {} as empty; if a {} is hidden there by a name \
+                 with symbols in it, naming it {name:?} brings it back",
+                shown(at),
+                noun(class)
+            ));
+            true
+        }
+        Err(e) => return Err(explain(e, at)),
+    };
     ui.confirm(confirmed)?;
     transact(
-        &mut device,
+        device,
         format!("{} rename {} {name:?}", noun(class), addr(at)),
         |d| {
-            drawbar_usb::block_on(
-                d.destructive(class, async |s| usb_op::rename(s, at, &name).await),
-            )
+            drawbar_usb::block_on(d.destructive(class, async |s| usb_op::rename(s, at, name).await))
         },
     )
     .map_err(|e| explain(e, at))?;
+    if hidden {
+        // The rename's own answer does not say whether the slot now lists anything.
+        peek(device, class, at)?;
+    }
     ui.note(format!("renamed {} -> {:?}", shown(at), name));
     Ok(())
 }
@@ -3644,6 +3674,58 @@ mod tests {
             assert_eq!(given("Warm Pad").as_deref(), Ok("Warm Pad"));
             let refused = given("...").unwrap_err();
             assert!(refused.contains("cannot be named"), "{refused}");
+        }
+
+        /// The `INFO` that finds the slot empty.
+        fn listed_empty() -> Vec<Step> {
+            session(vec![
+                ask(cmd::INFO, slot()),
+                answer(cmd::INFO, usb_op::VACANT, &[]),
+            ])
+        }
+
+        /// The rename of the slot to `name`, answered `status`.
+        fn renamed(name: &str, status: u32) -> Vec<Step> {
+            let args = [&slot()[..], &words(&[name.len() as u32]), name.as_bytes()].concat();
+            session(vec![
+                ask(cmd::RENAME, args),
+                answer(cmd::RENAME, status, &slot()),
+            ])
+        }
+
+        fn rename_over(steps: Vec<Step>, name: &str) -> (Result<(), String>, bool) {
+            let mut device =
+                Device::new(ReplayTransport::new([recorded().remove(0), steps].concat()));
+            let class = ObjectClass::Program;
+            let renamed = rename_with(&Ui::piped(), &mut device, AT, name, class, true);
+            (renamed, device.transport().is_exhausted())
+        }
+
+        /// ⚠️ A slot whose program has a name the instrument cannot list reads as empty.
+        #[test]
+        fn a_rename_brings_back_a_program_its_slot_does_not_list() {
+            let mut steps = listed_empty();
+            steps.extend(renamed("Big", 0));
+            steps.extend(session(vec![ask(cmd::INFO, slot()), info(10, 0)]));
+            let (renamed, exhausted) = rename_over(steps, "Big");
+            renamed.unwrap();
+            assert!(exhausted, "the rename was sent and the slot read again");
+        }
+
+        /// An empty slot fails whether the instrument refuses the rename or answers
+        /// success and still lists nothing.
+        #[test]
+        fn a_rename_of_an_empty_slot_says_it_is_empty() {
+            let mut refused = listed_empty();
+            refused.extend(renamed("Big", usb_op::VACANT));
+            let mut unchanged = listed_empty();
+            unchanged.extend(renamed("Big", 0));
+            unchanged.extend(listed_empty());
+            for steps in [refused, unchanged] {
+                let (renamed, exhausted) = rename_over(steps, "Big");
+                assert_eq!(renamed.unwrap_err(), "bank 7 slot 10 is empty");
+                assert!(exhausted, "the rename was tried");
+            }
         }
 
         /// A damaged file is refused before the device is opened, by its path.
