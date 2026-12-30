@@ -1198,9 +1198,13 @@ fn send_linking<T: Transport + Recorded>(
                 discard(ui, Some(backup));
                 return Err(format!("deleting {}: {}", shown(at), explain(e, at)));
             }
+            let lost = match deleted {
+                true => "was deleted, but the command stopped there",
+                false => "may have been deleted",
+            };
             return Err(spill(
                 backup,
-                format!("{} may have been deleted: {}", shown(at), explain(e, at)),
+                format!("{} {lost}: {}", shown(at), explain(e, at)),
             ));
         }
     }
@@ -2972,7 +2976,7 @@ mod tests {
             steps.extend_from_slice(&put[4][..7]);
 
             let err = send_over(steps, &dir).unwrap_err();
-            assert!(err.contains("may have been deleted"), "{err}");
+            assert!(err.contains("slot 10 was deleted"), "{err}");
             assert!(err.contains("were saved to"), "{err}");
             assert_eq!(rescued(&dir), [RESCUE]);
         }
@@ -2997,6 +3001,7 @@ mod tests {
 
                 let err = send_over(steps, &dir).unwrap_err();
                 assert_eq!(rescued(&dir), [RESCUE], "{err}");
+                assert!(err.contains("slot 10 was deleted"), "{err}");
                 assert!(err.contains("were saved to"), "{err}");
             }
         }
