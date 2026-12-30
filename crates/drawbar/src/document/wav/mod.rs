@@ -106,7 +106,12 @@ pub fn is_take(bytes: &[u8]) -> bool {
 /// Whether `marks` label a region as a stroke the build takes: an attack, resonance or
 /// release, or an attack's fade.
 pub(crate) fn marks_a_stroke(marks: &wav::Marks) -> bool {
-    (marks.regions.iter()).any(|region| take::mark(&region.label, 0..0).hit.is_some())
+    (marks.regions.iter()).any(|region| names_a_stroke(&region.label))
+}
+
+/// Whether a region labeled `label` is one [`marks_a_stroke`] counts.
+pub(crate) fn names_a_stroke(label: &str) -> bool {
+    take::mark(label, 0..0).hit.is_some()
 }
 
 /// What `db` multiplies a sample by, where the control offers that gain.

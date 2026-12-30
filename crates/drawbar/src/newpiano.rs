@@ -453,17 +453,14 @@ impl Setup {
                 }
                 // Left out of the set: a stroke it marked before would still build.
                 (None, Shape::Take | Shape::PerLayer | Shape::PerRange | Shape::PerNote) => {
-                    let held = wav::read_marks(bytes).map_err(error)?;
-                    match held.regions.is_empty() {
-                        true => bytes.clone(),
-                        false => wav::with_marks(
-                            bytes,
-                            &Marks {
-                                regions: Vec::new(),
-                                loops: held.loops,
-                            },
-                        )
-                        .map_err(error)?,
+                    let mut held = wav::read_marks(bytes).map_err(error)?;
+                    match crate::document::wav::marks_a_stroke(&held) {
+                        false => bytes.clone(),
+                        true => {
+                            let stroke = crate::document::wav::names_a_stroke;
+                            held.regions.retain(|region| !stroke(&region.label));
+                            wav::with_marks(bytes, &held).map_err(error)?
+                        }
                     }
                 }
                 // A finished stroke's own marks stand.
@@ -3269,12 +3266,15 @@ pub(crate) mod tests {
     /// before, so a build leaves it out, whatever the set's shape.
     #[test]
     fn a_wav_left_unmarked_is_copied_without_its_old_strokes() {
+        let region = |label: &str| wav::Region {
+            start: 0,
+            frames: 44_100,
+            label: label.into(),
+        };
         let old = Marks {
-            regions: vec![wav::Region {
-                start: 0,
-                frames: 44_100,
-                label: "050-b0-v00".into(),
-            }],
+            regions: ["050-b0-v00", "050-b0-v00-fade", "noise"]
+                .map(region)
+                .to_vec(),
             loops: Vec::new(),
         };
         let marked = |hits: &[(u8, f64)]| wav::with_marks(&take(hits), &old).unwrap();
@@ -3329,7 +3329,7 @@ pub(crate) mod tests {
                 .map(|entity| entity.bytes.to_vec())
                 .unwrap();
             let marks = wav::read_marks(&copy).unwrap();
-            assert!(marks.regions.is_empty(), "{shape:?}: {:?}", marks.regions);
+            assert_eq!(marks.regions, [region("noise")], "{shape:?}");
         }
     }
 

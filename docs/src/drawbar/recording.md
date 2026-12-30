@@ -147,18 +147,18 @@ finished strokes.
    cross at the end of a row leaves that WAV out.
 2. Check **Read as**. drawbar guesses from the files; choosing another reads
    them again. Each row says what was found, such as **C1, layer 2 of 3**. With
-   one recording per layer, the louder a recording, the louder its layer, in
-   whatever order you add them. With
-   one recording per note, each row also shows its note: drawbar takes it from
-   the file names where they name notes (`Ivy-C3.wav`), else from the pitch,
-   put back in order where the names number the notes. Where every file is
-   named as a stroke, such as `Ivy-060-b0-v30.wav` or `Ivy-060-b0-l01.wav`, its
-   note and layer come from its name, not its level, and a layer means what it
-   means in [finished strokes](pianos.md#a-new-library). A file named as a
-   key-off, such as `Ivy-060-b2-l00.wav`, is that key-off over the whole file.
-   Change a wrong note there,
-   a WAV too quiet to mark included. **pitch reads …** marks a row whose pitch
-   sounds like another note. Lower **Skip hits** to mark quieter WAVs.
+   one recording per layer, the recordings are ranked by their measured level,
+   whatever their order or names, so files normalized to one peak cannot be told
+   apart: correct their layers in the session. With one recording per note, each
+   row also shows its note: drawbar takes it from the file names where they name
+   notes (`Ivy-C3.wav`), else from the pitch, put back in order where the names
+   number the notes. Where every file is named as a stroke, such as
+   `Ivy-060-b0-v30.wav` or `Ivy-060-b0-l01.wav`, its note and layer come from its
+   name, not its level, and a layer means what it means in
+   [finished strokes](pianos.md#a-new-library). A file named as a key-off, such
+   as `Ivy-060-b2-l00.wav`, is that key-off over the whole file. Change a wrong
+   note there, a WAV too quiet to mark included. **pitch reads …** marks a row
+   whose pitch sounds like another note. Lower **Skip hits** to mark quieter WAVs.
 3. Name the session, choose its **Category**, select **Don't decay long
    notes** for an organ or other steady sound, and choose **Create**. drawbar
    copies the WAVs into a new folder, which is the session, and writes both
