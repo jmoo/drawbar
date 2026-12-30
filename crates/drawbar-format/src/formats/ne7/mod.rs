@@ -20,8 +20,10 @@ use crate::bits::Packed;
 use crate::cbin::{Body, Cbin};
 use crate::error::{Error, ParseError};
 use crate::fields::{ControlKind, Unit};
+use std::convert::Infallible;
 use std::fmt::{self, Debug, Display, Formatter};
 use std::io::{Read, Seek};
+use std::marker::PhantomData;
 
 pub mod fresh;
 pub mod fx;
@@ -172,5 +174,76 @@ impl<const BITS: u32, const UNIT: u8, const MIN: i8, const MAX: i8> PartialEq<i8
 {
     fn eq(&self, other: &i8) -> bool {
         self.inner == *other
+    }
+}
+
+/// A `T`, or a stored pattern that `T` refuses, which reads as `unknown (raw)` and is kept.
+///
+/// For a slot that holds more than its control reaches: only a `T` can be built, and no
+/// stored value stops the body from decoding.
+#[derive(Copy, Clone, Default, PartialEq, Eq, Hash)]
+pub struct OrUnknown<T> {
+    stored: u8,
+    value: PhantomData<T>,
+}
+
+impl<T: Packed> OrUnknown<T> {
+    const VALID: () = assert!(T::MAX_BITS <= u8::BITS, "the slot must fit a byte");
+
+    /// The value, or `None` for a stored pattern outside `T`.
+    pub fn known(&self) -> Option<T> {
+        T::from_bits(u64::from(self.stored)).ok()
+    }
+
+    pub fn is_unknown(&self) -> bool {
+        self.known().is_none()
+    }
+}
+
+impl<T: Packed> From<T> for OrUnknown<T> {
+    fn from(value: T) -> Self {
+        let () = Self::VALID;
+        OrUnknown {
+            stored: value.to_bits() as u8,
+            value: PhantomData,
+        }
+    }
+}
+
+impl<T: Packed> Packed for OrUnknown<T> {
+    const MAX_BITS: u32 = {
+        let () = Self::VALID;
+        T::MAX_BITS
+    };
+    const CONTROL: ControlKind = T::CONTROL;
+    type Error = Infallible;
+
+    fn from_bits(bits: u64) -> Result<Self, Infallible> {
+        Ok(OrUnknown {
+            stored: bits as u8,
+            value: PhantomData,
+        })
+    }
+
+    fn to_bits(&self) -> u64 {
+        u64::from(self.stored)
+    }
+}
+
+impl<T: Packed + Debug> Debug for OrUnknown<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.known() {
+            Some(value) => value.fmt(f),
+            None => write!(f, "unknown ({})", self.stored),
+        }
+    }
+}
+
+impl<T: Packed + Display> Display for OrUnknown<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.known() {
+            Some(value) => value.fmt(f),
+            None => write!(f, "unknown ({})", self.stored),
+        }
     }
 }

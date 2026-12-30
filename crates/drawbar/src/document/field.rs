@@ -2198,6 +2198,72 @@ mod tests {
         assert_eq!(drag("synth_data.sample_number"), None);
     }
 
+    /// New Electro 7 settings with `path` set to `value`, as a file reads them.
+    fn electro7_setting(path: &str, value: &str) -> Field {
+        let bytes = Fresh::Electro7Settings.bytes().unwrap();
+        let sets = [(path.to_string(), value.to_string())];
+        let (fields, _) = apply(&bytes, &sets).expect("the set is legal");
+        fields.into_iter().find(|field| field.path == path).unwrap()
+    }
+
+    /// What `field`'s control painted, and what it set, after a click on `word`.
+    fn clicked(field: &Field, word: &str) -> (Vec<String>, Option<String>) {
+        let ctx = testing::context();
+        let legal = (field.spec.legal)();
+        let mut set = None;
+        let mut frame = |events| {
+            testing::run(&ctx, headless(events), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    set = control(ui, field, &legal, &[], None).or(set.take());
+                });
+            })
+        };
+        let at = testing::where_(&testing::painted(&frame(vec![])), word).center();
+        frame(testing::click(at));
+        frame(vec![]);
+        let words = testing::words(&frame(vec![]));
+        (words, set)
+    }
+
+    #[test]
+    fn an_electro7_setting_steps_to_the_panels_end_and_no_further() {
+        for (path, near, end) in [
+            ("global_transpose", "5", "6"),
+            ("fine_tune", "49", "50"),
+            ("piano_string_resonance", "5", "6"),
+        ] {
+            let (_, set) = clicked(&electro7_setting(path, near), "+");
+            assert_eq!(set.as_deref(), Some(end), "{path}");
+            let (_, set) = clicked(&electro7_setting(path, end), "+");
+            assert_eq!(set, None, "{path}");
+
+            let (near, end) = (format!("-{near}"), format!("-{end}"));
+            let (_, set) = clicked(&electro7_setting(path, &near), "−");
+            assert_eq!(set.as_ref(), Some(&end), "{path}");
+            let (_, set) = clicked(&electro7_setting(path, &end), "−");
+            assert_eq!(set, None, "{path}");
+        }
+        for path in ["global_channel", "aux_kb_channel"] {
+            let field = electro7_setting(path, "16");
+            let legal = (field.spec.legal)();
+            assert_eq!(dialed(&field, &legal), Some((16, 0, 16)), "{path}");
+        }
+    }
+
+    /// The menu lists values in stored order, where 7, 8 and 9 lie between +6 and -6.
+    #[test]
+    fn an_electro7_setting_stored_past_the_range_is_offered_the_range_and_itself() {
+        let field = electro7_setting("global_transpose", "unknown (7)");
+        let stored = strings::value_label(&field.path, &field.value);
+        let (menu, _) = clicked(&field, &stored);
+        assert!(menu.windows(2).any(|pair| pair == ["6", "-6"]), "{menu:?}");
+
+        let legal = named(&(field.spec.legal)());
+        let offered = offered(&field.path, &legal, &field.value);
+        assert_eq!(offered.len(), 14, "{offered:?}");
+        assert_eq!(offered.last(), Some(&field.value));
+    }
+
     /// Every control the Electro 5 view offers comes from the library's layout, and a
     /// group the instrument is not using is left out.
     #[test]
