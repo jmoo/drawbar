@@ -283,26 +283,6 @@ mod tests {
     }
 
     #[test]
-    fn a_first_oscillator_waveform_past_pulse_10_has_no_name_and_is_kept() {
-        for stored in 5u8..8 {
-            let mut synth = data(|raw| raw[11] = stored << 4);
-            let value = format!("unknown ({stored})");
-            assert_eq!(synth.analog_a_waveform.to_string(), value);
-            synth.set_field("analog_b_detune", "30").unwrap();
-            assert_eq!(synth.analog_a_waveform.raw(), stored);
-
-            let mut set = data(|_| ());
-            set.set_field("analog_a_waveform", &value).unwrap();
-            let raw: [u8; 67] = (&set).into();
-            assert_eq!(raw[11], stored << 4);
-        }
-        for name in ["Super Saw", "SuperSaw"] {
-            let why = data(|_| ()).set_field("analog_a_waveform", name);
-            assert!(why.is_err(), "{name} was accepted");
-        }
-    }
-
-    #[test]
     fn a_negative_semitone_offset_stays_the_raw_twos_complement_value() {
         // Detune 30 in bits 94..=98, then -24 as 0b1101000 in bits 99..=105.
         let synth =

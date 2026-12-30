@@ -1846,7 +1846,7 @@ mod ne7_tests {
             .find(|line| line.contains("a wave"))
             .unwrap();
         assert!(
-            analog.contains("a wave unknown (5)  b wave Pulse 10"),
+            analog.contains("a wave Super Saw  b wave Pulse 10"),
             "{analog}"
         );
     }

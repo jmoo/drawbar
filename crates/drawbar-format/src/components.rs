@@ -1612,15 +1612,17 @@ sparse_enum!(
     /// The waveform of an Electro 7's first analog oscillator.
     ///
     /// ⚠️ Only Triangle was read against its stored value. The rest are the knob's
-    /// order on the panel, counted from it. Real programs also hold 5, which has no name
-    /// here: it may be Super Saw, which the panel also offers. Inferred from specimens;
-    /// not confirmed on hardware.
+    /// order on the panel, counted from it.
+    ///
+    /// Super Saw: stored programs hold its value, and no panel was read showing it.
+    /// Inferred from specimens; not confirmed on hardware.
     AnalogWaveAElectro7, 3, {
         0 => Triangle, "Triangle";
         1 => Saw, "Saw";
         2 => Square, "Square";
         3 => Pulse33, "Pulse 33";
         4 => Pulse10, "Pulse 10";
+        5 => SuperSaw, "Super Saw";
     }
 );
 
