@@ -595,10 +595,9 @@ impl Plan {
     /// starting near the resync is pushed back, and the stream grows by the same amount.
     ///
     /// Refuses a loop the format cannot state (one outside the audio, one shorter than
-    /// the run it must open with, one starting too early for the run the stream opens
-    /// with, or a crossfade with no material in front of the loop to fade from) and a
-    /// secondary start past the loop start. A project's own secondary start is repaired
-    /// so it never lies past the loop start.
+    /// the run it must open with, or a crossfade with no material in front of the loop
+    /// to fade from) and a secondary start past the loop start. A project's own
+    /// secondary start is repaired so it never lies past the loop start.
     pub fn looped(
         layout: Layout,
         frames: usize,
@@ -629,19 +628,6 @@ impl Plan {
             .checked_add(length)
             .ok_or_else(|| size_error(points.end))?;
         let (cell, chunk) = (units.cell(), units.chunk());
-        if start < cell {
-            return Err(ParseError::OutOfBounds {
-                value: format!(
-                    "a loop starting {} frames into the audio, at field {start}",
-                    points.start
-                ),
-                bound: format!(
-                    "field {cell} or later, since the stream opens with a 1:1 run of at \
-                     least {cell} fields ahead of the loop"
-                ),
-            }
-            .into());
-        }
         let resync_at = Plan::resync_at(secondary_start, channels)?;
         if resync_at > start {
             return Err(ParseError::OutOfBounds {
@@ -816,8 +802,9 @@ pub fn default_secondary_start(frames: usize, loops: Option<Loop>) -> f64 {
     let stop = frames as f64;
     nsmpproj::repaired_secondary_start(
         nsmpproj::default_secondary_start(stop),
+        0.0,
         stop,
-        loops.map(|l| nsmpproj::repaired_loop_start(l.start as f64)),
+        loops.map(|l| nsmpproj::repaired_loop_start(l.start as f64, 0.0)),
     )
 }
 

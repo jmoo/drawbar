@@ -310,9 +310,9 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
             match warning {
                 build::Warning::MapGainClamped { .. }
                 | build::Warning::SecondaryStartRepaired { .. } => ui.note(ui.dim(warning)),
-                build::Warning::GainWraps { .. }
-                | build::Warning::Dropped { .. }
-                | build::Warning::SecondaryStartTrimmed { .. } => ui.warn(warning),
+                build::Warning::GainWraps { .. } | build::Warning::Dropped { .. } => {
+                    ui.warn(warning)
+                }
             }
         }
     };
