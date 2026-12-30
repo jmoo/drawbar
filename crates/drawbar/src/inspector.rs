@@ -1000,12 +1000,7 @@ fn sounds_card(ui: &mut egui::Ui, sounds: &Sounds, acts: &mut Vec<Act>) {
                     return faint(ui, "No program here plays it.");
                 }
                 for (id, name) in programs {
-                    if ui
-                        .link(egui::RichText::new(name).text_style(ui_text()))
-                        .clicked()
-                    {
-                        acts.push(Act::Open(Item::Local(*id)));
-                    }
+                    opens(ui, *id, name, acts);
                 }
             });
         }
@@ -1110,32 +1105,43 @@ fn build_card(ui: &mut egui::Ui, build: &Build, acts: &mut Vec<Act>) {
     });
 }
 
-/// The name of an asset, shortened to the room there is, as a link that opens it.
+/// The name of an asset in a card's list, shortened to the room there is: a link that
+/// opens it, in the ink of ordinary text and underlined under the pointer.
+///
+/// ⚠️ Not in the link color, which is also the color of an error: a list of names in it
+/// reads as a list of failures.
 fn opens(ui: &mut egui::Ui, id: u64, name: &str, acts: &mut Vec<Act>) {
-    let ink = ui.visuals().hyperlink_color;
+    let ink = ui.visuals().text_color();
     let named = egui::RichText::new(name).text_style(ui_text()).color(ink);
-    let link = ui.add(
-        egui::Label::new(named)
-            .truncate()
-            .sense(egui::Sense::click()),
-    );
+    let label = egui::Label::new(named)
+        .truncate()
+        .sense(egui::Sense::click());
+    let (at, galley, link) = label.layout_in_ui(ui);
+    link.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Link, ui.is_enabled(), galley.text())
+    });
     let link = link.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if ui.is_rect_visible(link.rect) {
+        let underline = match link.hovered() || link.has_focus() {
+            true => egui::Stroke::new(1.0_f32, ink),
+            false => egui::Stroke::NONE,
+        };
+        egui::text_selection::LabelSelectionState::label_text_selection(
+            ui, &link, at, galley, ink, underline,
+        );
+    }
     if link.on_hover_text(name).clicked() {
         acts.push(Act::Open(Item::Local(id)));
     }
 }
 
-/// A WAV a piano library was built from that is gone: its name, marked as a missing
-/// sound is, and under it that it is missing.
+/// A WAV a piano library was built from that is gone: its name, dimmed since it does not
+/// open and marked as a missing sound is, and under it that it is missing.
 fn gone(ui: &mut egui::Ui, name: &str) {
-    let quiet = ui.visuals().weak_text_color();
+    let warns = warn(ui.visuals());
     ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new("!")
-                .text_style(ui_text())
-                .color(warn(ui.visuals())),
-        );
-        let named = egui::RichText::new(name).text_style(ui_text());
+        ui.label(egui::RichText::new("!").text_style(ui_text()).color(warns));
+        let named = egui::RichText::new(name).text_style(ui_text()).weak();
         ui.add(egui::Label::new(named).truncate())
             .on_hover_text(name);
     });
@@ -1143,7 +1149,7 @@ fn gone(ui: &mut egui::Ui, name: &str) {
         ui.label(
             egui::RichText::new("missing")
                 .text_style(ui_text())
-                .color(quiet),
+                .color(warns),
         );
     });
 }
@@ -1992,6 +1998,55 @@ mod tests {
         let top = |title: &str| testing::where_(&said, title).top();
         assert!(top("Build") < top("Morph"), "above the document's cards");
         assert!(top("Morph") < top("Selection"));
+    }
+
+    #[test]
+    fn a_program_in_the_played_by_card_opens_on_a_click() {
+        let ctx = context();
+        let sounds = Sounds::PlayedBy(vec![(3, "Sunday Organ".into()), (4, "Warm Keys".into())]);
+        let drawn = |events| {
+            let mut acts = Vec::new();
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let output = testing::run(&ctx, input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| sounds_card(ui, &sounds, &mut acts));
+            });
+            (testing::painted(&output), acts)
+        };
+        drawn(Vec::new());
+        let (said, _) = drawn(Vec::new());
+        let at = testing::where_(&said, "Warm Keys").center();
+        assert_eq!(drawn(testing::click(at)).1, [Act::Open(Item::Local(4))]);
+    }
+
+    /// In a list, only what is wrong is marked: a name that opens draws as ordinary text
+    /// does, and one that is gone dimmer, with a warning.
+    #[test]
+    fn a_listed_wav_draws_as_text_and_a_missing_one_dimmed_with_a_warning() {
+        let ctx = context();
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            ctx.set_theme(theme);
+            let build = Build::Library {
+                id: 9,
+                wavs: vec![
+                    (Some(7), "Take-C3.wav".into()),
+                    (None, "Take-C4.wav".into()),
+                ],
+            };
+            build_drawn(&ctx, &build, Vec::new());
+            let (said, _) = build_drawn(&ctx, &build, Vec::new());
+            let visuals = &ctx.style().visuals;
+            for (word, ink) in [
+                ("Take-C3.wav", visuals.text_color()),
+                ("Take-C4.wav", visuals.weak_text_color()),
+                ("missing", warn(visuals)),
+            ] {
+                let drawn = said.iter().find(|held| held.text == word).unwrap().ink;
+                assert_eq!(drawn, ink, "{word} in {theme:?}");
+            }
+        }
     }
 
     #[test]
