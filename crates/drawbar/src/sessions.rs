@@ -459,6 +459,28 @@ pub fn opening(id: u64, workspace: &Workspace, folders: &Folders, sessions: &Ses
     folder.map_or(Opening::Alone, Opening::Session)
 }
 
+/// Open `id` as [`opening`] says, or bring its tab forward. Where that is not known yet it
+/// opens once it is, the status line saying so meanwhile.
+pub fn open(
+    id: u64,
+    tabs: &mut crate::tabs::Tabs,
+    workspace: &Workspace,
+    folders: &Folders,
+    sessions: &Sessions,
+    log: &mut Log,
+) {
+    tabs.waiting = None;
+    tabs.waiting_folder = None;
+    match opening(id, workspace, folders, sessions) {
+        Opening::Session(folder) => tabs.open_session(folder, id),
+        Opening::Alone => tabs.open(id),
+        Opening::Reading => {
+            tabs.waiting = Some(id);
+            log.show(opening_said(workspace, id));
+        }
+    }
+}
+
 /// Ask for the read of a WAV directly in `dir` whose shape only a read tells, as one
 /// whose file the library could not skim: one at a time.
 pub(crate) fn read_unknown(dir: &LibPath, workspace: &Workspace, sessions: &Sessions) {
@@ -474,7 +496,7 @@ pub(crate) fn read_unknown(dir: &LibPath, workspace: &Workspace, sessions: &Sess
 }
 
 /// What the status line says while the WAV `id` is read before it opens.
-pub fn opening_said(workspace: &Workspace, id: u64) -> String {
+fn opening_said(workspace: &Workspace, id: u64) -> String {
     let name = workspace.get(id).map_or("", |entity| entity.name.as_str());
     format!("Opening “{name}”…")
 }

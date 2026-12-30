@@ -46,6 +46,16 @@ pub enum Spot {
     Keyboard,
 }
 
+impl Spot {
+    /// The document it shows, if any: a session's picked WAV.
+    fn document(self) -> Option<u64> {
+        match self {
+            Spot::Document(id) | Spot::Session { picked: id, .. } => Some(id),
+            Spot::Library | Spot::Keyboard => None,
+        }
+    }
+}
+
 pub struct Tabs {
     /// ⚠️ [`Spot::Library`] is first and stays there: the center falls back to it, so
     /// nothing closes or moves it.
@@ -96,12 +106,14 @@ impl Default for Tabs {
 }
 
 impl Tabs {
-    /// Open a document, or bring its existing tab forward.
+    /// Open a document, or bring its existing tab forward: a session's, where `id` is the
+    /// WAV it shows.
     pub fn open(&mut self, id: u64) {
-        if !self.holds(id) {
+        let held = (self.open.iter().copied()).find(|spot| spot.document() == Some(id));
+        self.active = held.unwrap_or_else(|| {
             self.open.push(Spot::Document(id));
-        }
-        self.active = Spot::Document(id);
+            Spot::Document(id)
+        });
     }
 
     /// Open the session in `folder` on its WAV `picked`, or bring its tab forward on it.
@@ -187,10 +199,7 @@ impl Tabs {
 
     /// The document the center shows, if any: a session's picked WAV.
     pub fn active(&self) -> Option<u64> {
-        match self.active {
-            Spot::Document(id) | Spot::Session { picked: id, .. } => Some(id),
-            Spot::Library | Spot::Keyboard => None,
-        }
+        self.active.document()
     }
 
     /// The active document, or else the last document tab in the strip.
@@ -222,10 +231,7 @@ impl Tabs {
 
     /// The documents a tab is open on, active or not.
     pub fn documents(&self) -> impl Iterator<Item = u64> + '_ {
-        self.open.iter().filter_map(|spot| match spot {
-            Spot::Document(id) | Spot::Session { picked: id, .. } => Some(*id),
-            Spot::Library | Spot::Keyboard => None,
-        })
+        self.open.iter().filter_map(|spot| spot.document())
     }
 
     /// Whether a tab is open on this document, active or not.
@@ -662,6 +668,20 @@ mod tests {
     }
 
     /// Closing the last document falls back to the library.
+    #[test]
+    fn opening_the_wav_a_session_shows_brings_the_sessions_tab_forward() {
+        let mut tabs = Tabs::default();
+        tabs.open_session(9, 1);
+        tabs.open(4);
+        tabs.open(1);
+        let session = Spot::Session {
+            folder: 9,
+            picked: 1,
+        };
+        assert_eq!(tabs.showing(), session);
+        assert_eq!(tabs.open, [Spot::Library, session, Spot::Document(4)]);
+    }
+
     #[test]
     fn closing_the_active_tab_falls_back_to_another() {
         let mut tabs = Tabs::default();

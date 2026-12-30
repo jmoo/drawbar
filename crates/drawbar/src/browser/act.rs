@@ -758,17 +758,8 @@ pub fn apply(
             }
             Act::Open(Item::Tag(_)) => {}
             Act::Open(Item::Local(id)) => {
-                use crate::sessions::Opening;
-                tabs.waiting = None;
-                tabs.waiting_folder = None;
-                match crate::sessions::opening(id, workspace, &browser.folders, &browser.sessions) {
-                    Opening::Session(folder) => tabs.open_session(folder, id),
-                    Opening::Alone => tabs.open(id),
-                    Opening::Reading => {
-                        tabs.waiting = Some(id);
-                        log.show(crate::sessions::opening_said(workspace, id));
-                    }
-                }
+                let folders = &browser.folders;
+                crate::sessions::open(id, tabs, workspace, folders, &browser.sessions, log);
             }
             // ⚠️ One view per slot prevents divergent copies queued back to one address.
             Act::Open(Item::Slot { class, at }) => match workspace.view_of(class, at) {

@@ -3318,6 +3318,96 @@ mod tests {
         assert_eq!(app.timeline.shown(), shown);
     }
 
+    /// The app with the session `Ivy` of two WAVs, its tab open on the first, and the ids
+    /// of its folder and WAVs.
+    fn in_session() -> (egui::Context, DrawbarApp, u64, [u64; 2]) {
+        use drawbar_format::{take::folder::SetShape, wav};
+        let (ctx, mut app) = keyed();
+        let dir = crate::store::LibPath::parse("Ivy").unwrap();
+        let settings = wav::Settings {
+            shape: Some(SetShape::PerNote),
+            ..wav::Settings::default()
+        };
+        let ids = [("Ivy_C3.wav", 48), ("Ivy_D3.wav", 50)].map(|(name, note)| {
+            let take = crate::newpiano::tests::take(&[(note, -6.0)]);
+            let bytes = wav::with_settings(&take, &settings).unwrap();
+            let origin = crate::workspace::Origin::Fresh;
+            let id = app
+                .workspace
+                .ingest(name.to_string(), origin, bytes, &mut app.log);
+            app.workspace.place(id, dir.join(name));
+            id
+        });
+        let root = crate::store::LibPath::root();
+        app.browser
+            .folders
+            .named_or_made(&root, "Ivy", &app.workspace)
+            .unwrap();
+        let folder = app.browser.folders.id_of(&dir).unwrap();
+        app.tabs.open_session(folder, ids[0]);
+        (0..3).for_each(|_| _ = input(&ctx, &mut app, Vec::new()));
+        (ctx, app, folder, ids)
+    }
+
+    /// Mark a hit in the WAV `id`, as an edit of it does.
+    fn mark_hit(ctx: &egui::Context, app: &mut DrawbarApp, id: u64) {
+        use drawbar_format::wav;
+        let marks = wav::Marks {
+            regions: vec![wav::Region {
+                start: 0,
+                frames: 1000,
+                label: "048-b0-v00".into(),
+            }],
+            loops: Vec::new(),
+        };
+        let marked = wav::with_marks(&bytes(app, id), &marks).unwrap();
+        let cause = crate::workspace::Cause::User;
+        app.workspace.replace_bytes(id, marked, cause, &mut app.log);
+        input(ctx, app, Vec::new());
+        assert!(app.workspace.get(id).unwrap().is_unsaved());
+    }
+
+    #[test]
+    fn undo_and_redo_in_a_session_leave_its_tab_in_front_of_one_to_its_right() {
+        let (ctx, mut app, folder, [picked, _]) = in_session();
+        let program = crate::workspace::Fresh::Program;
+        let other = app.workspace.create(program, &mut app.log).unwrap();
+        app.tabs.open(other);
+        app.tabs.open_session(folder, picked);
+        input(&ctx, &mut app, Vec::new());
+        let before = bytes(&app, picked);
+        mark_hit(&ctx, &mut app, picked);
+        let marked = bytes(&app, picked);
+
+        for (redo, holds) in [(false, before), (true, marked)] {
+            input(&ctx, &mut app, vec![undo_key(redo)]);
+            input(&ctx, &mut app, Vec::new());
+            assert!(bytes(&app, picked) == holds, "redo {redo}: the edit moved");
+            assert_eq!(
+                app.tabs.showing(),
+                Spot::Session { folder, picked },
+                "redo {redo}"
+            );
+        }
+    }
+
+    #[test]
+    fn undo_of_an_edit_of_another_wav_of_the_session_picks_it_in_the_sessions_tab() {
+        let (ctx, mut app, folder, [first, second]) = in_session();
+        let before = bytes(&app, first);
+        mark_hit(&ctx, &mut app, first);
+        app.tabs.open_session(folder, second);
+        input(&ctx, &mut app, Vec::new());
+
+        input(&ctx, &mut app, vec![undo_key(false)]);
+        input(&ctx, &mut app, Vec::new());
+
+        assert!(bytes(&app, first) == before, "the edit was taken back");
+        let picked = first;
+        assert_eq!(app.tabs.showing(), Spot::Session { folder, picked });
+        assert_eq!(app.tabs.documents().count(), 1, "the session's tab alone");
+    }
+
     #[test]
     fn undo_of_an_edit_brings_its_document_to_the_front() {
         let (ctx, mut app) = keyed();
