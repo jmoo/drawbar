@@ -378,6 +378,9 @@ pub struct Store {
     /// Assets to remove now what was copied or saved of them over another has landed
     /// ([`Store::take_left`]).
     left: Vec<u64>,
+    /// The assets let go of an edit whose copy landed, for their editors to let go of it
+    /// too ([`Store::take_let_go`]).
+    let_go: Vec<u64>,
     /// Whether the window had focus at the last [`Store::focus`].
     focused: bool,
     scan: Scan,
@@ -557,6 +560,7 @@ impl Store {
             brought: BTreeSet::new(),
             opening_copy: false,
             left: Vec::new(),
+            let_go: Vec::new(),
         }
     }
 
@@ -631,6 +635,12 @@ impl Store {
     /// remove as the user would.
     pub fn take_left(&mut self) -> Vec<u64> {
         std::mem::take(&mut self.left)
+    }
+
+    /// The assets that let go of an edit since the last call, because a copy that keeps it
+    /// landed. ⚠️ An editor still holding that edit would mark the asset unsaved again.
+    pub fn take_let_go(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.let_go)
     }
 
     /// Whether anything sent to the disk has not landed yet: a command the backend has not
@@ -4561,7 +4571,15 @@ impl Store {
                 if let Some(leaving) = workspace.moved_over(id) {
                     leave(&mut self.left, leaving, workspace, log);
                 }
-                return log.say(format!("“{name}” is on this computer."));
+                let Some(source) = workspace.kept_beside(id) else {
+                    return log.say(format!("“{name}” is on this computer."));
+                };
+                // An edit made since the copy was asked for is in no copy, so it stays.
+                if workspace.unchanged(&source) {
+                    workspace.drop_edits(source.from, Cause::Follow);
+                    self.let_go.push(source.from);
+                }
+                return log.say(format!("Your edits are kept as “{name}”."));
             }
             Err(Failure::Moved) if record.fingerprint.is_none() => {
                 // A file took the name first. The asset takes another at the next sync.

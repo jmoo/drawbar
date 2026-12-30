@@ -1420,22 +1420,21 @@ fn keep_both(browser: &mut Browser, workspace: &mut Workspace, log: &mut Log, id
         return;
     }
     let name = browser.folders.free(&dir, &entity.name, workspace);
-    let origin = entity.origin.clone();
-    // One resting in its file is copied by the library, with the edit held of it.
-    if let Some(copy) = workspace.copy_of(id) {
-        let len = entity.size();
-        workspace.arrive(dir.join(&name), origin, copy, len);
-    } else {
-        let mine = match workspace.whole(id) {
-            Ok(mine) => mine.into_owned(),
-            Err(e) => {
-                log.error(format!("{}: {e}", entity.name));
-                return log.trouble(format!("“{}” could not be read.", entity.name));
-            }
-        };
-        let copy = workspace.ingest(name.clone(), origin, mine, log);
-        workspace.place(copy, dir.join(&name));
+    let (origin, theirs) = (entity.origin.clone(), entity.name.clone());
+    // One resting in its file is copied by the library, with the edit held of it, which
+    // stays until the copy has landed.
+    if workspace.keep_beside(dir.join(&name), id) {
+        return;
     }
+    let mine = match workspace.whole(id) {
+        Ok(mine) => mine.into_owned(),
+        Err(e) => {
+            log.error(format!("{theirs}: {e}"));
+            return log.trouble(format!("“{theirs}” could not be read."));
+        }
+    };
+    let copy = workspace.ingest(name.clone(), origin, mine, log);
+    workspace.place(copy, dir.join(&name));
     workspace.drop_edits(id, Cause::Follow);
     log.say(format!("Your edits are kept as “{name}”."));
 }

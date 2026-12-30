@@ -886,7 +886,7 @@ impl Document {
     }
 
     /// Let go of every edit of `id` its editors hold, which the workspace drops too.
-    fn let_go(&mut self, id: u64, workspace: &Workspace) {
+    pub fn let_go(&mut self, id: u64, workspace: &Workspace) {
         self.samples.forget(id);
         if let Some(entity) = workspace.get(id) {
             self.piano.adopt(entity, None);
@@ -6910,8 +6910,8 @@ mod tests {
         open.shows_its_body("after the revert");
     }
 
-    /// Keep both moves the edit to a copy: the asset takes its file as it is, which no
-    /// undo takes back, and no editor goes on holding the edit.
+    /// Keep both moves the edit to a copy: once the copy has landed the asset takes its
+    /// file as it is, which no undo takes back, and no editor goes on holding the edit.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn keep_both_leaves_the_asset_at_its_file_and_notes_nothing() {
@@ -6919,15 +6919,22 @@ mod tests {
         let mut open = resting_sample(&dir, &[("name", "Vibes")]);
         open.workspace.take_notes();
         open.act(vec![crate::browser::Act::KeepBoth(open.id)]);
+        let copies: Vec<u64> = open.workspace.arrivals().map(|(id, _)| id).collect();
+        let [copy] = copies[..] else {
+            panic!("one copy is on its way: {copies:?}");
+        };
+        open.frame(Vec::new());
+        assert!(open.entity().is_unsaved(), "the copy has not landed");
+        assert_eq!(open.state().name, "Vibes");
+
+        let kept = open.workspace.kept_beside(copy).expect("it keeps the edit");
+        assert_eq!(kept.from, open.id);
+        open.workspace.drop_edits(kept.from, Cause::Follow);
+        open.document.let_go(kept.from, &open.workspace);
         assert_eq!(open.workspace.take_notes(), []);
+        open.frame(Vec::new());
         assert!(open.workspace.edit(open.id).is_none());
         assert!(!open.document.pends(open.id, &open.workspace) && !open.entity().is_unsaved());
-        assert_eq!(
-            open.workspace.arrivals().count(),
-            1,
-            "the copy is on its way"
-        );
-        open.frame(Vec::new());
         assert_eq!(open.state().name, "Marimba");
     }
 

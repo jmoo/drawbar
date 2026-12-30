@@ -1864,6 +1864,9 @@ pub struct Workspace {
     /// The asset each arriving copy moves over the file of another comes from, by the
     /// asset it lands on. It goes only once its copy has landed.
     moving_over: std::collections::BTreeMap<u64, Leaving>,
+    /// The asset whose edit each arriving copy keeps, by the copy. It holds the edit until
+    /// the copy has landed.
+    keeping: std::collections::BTreeMap<u64, Leaving>,
     /// The asset each overwrite with bytes held whole comes from, by the asset it
     /// overwrites, with the stamp of the save that writes them. It goes only once that
     /// save has landed.
@@ -2042,6 +2045,7 @@ impl Workspace {
             fetched: Default::default(),
             bundling: None,
             moving_over: Default::default(),
+            keeping: Default::default(),
             saving_over: Default::default(),
             writing: Default::default(),
             picked: Vec::new(),
@@ -3673,6 +3677,27 @@ impl Workspace {
         self.moving_over.remove(&id)
     }
 
+    /// Copy the file the asset `from` rests in, with any edit held of it, to a new asset at
+    /// `path`. ⚠️ `from` holds the edit until the copy has landed: see
+    /// [`Workspace::kept_beside`]. Returns `false`, and copies nothing, where `from` rests
+    /// in no file a copy can be made of.
+    pub fn keep_beside(&mut self, path: LibPath, from: u64) -> bool {
+        let (Some(copy), Some(source)) = (self.copy_of(from), self.get(from)) else {
+            return false;
+        };
+        let (origin, len) = (source.origin.clone(), source.size());
+        let leaving = self.leaving(from);
+        let id = self.arrive(path, origin, copy, len);
+        self.keeping.extend(leaving.map(|leaving| (id, leaving)));
+        true
+    }
+
+    /// The asset whose edit the landed copy `id` keeps, as it was when the copy was asked
+    /// for.
+    pub fn kept_beside(&mut self, id: u64) -> Option<Leaving> {
+        self.keeping.remove(&id)
+    }
+
     /// `from` as it is now, about to be copied or saved over another asset.
     fn leaving(&self, from: u64) -> Option<Leaving> {
         Some(Leaving {
@@ -5126,6 +5151,7 @@ impl Workspace {
         self.arriving.remove(&id);
         self.built_asks.remove(&id);
         self.moving_over.remove(&id);
+        self.keeping.remove(&id);
         self.saving_over.remove(&id);
         self.writing.remove(&id);
         self.edits.remove(&id);
@@ -5167,6 +5193,7 @@ impl Workspace {
         self.sent.retain(|id, _| held(*id));
         self.replaced.retain(|id| held(*id));
         self.moving_over.retain(|id, _| held(*id));
+        self.keeping.retain(|id, _| held(*id));
         self.saving_over.retain(|id, _| held(*id));
         self.writing.retain(|id, _| held(*id));
         self.undecoded.retain(|id| held(*id));

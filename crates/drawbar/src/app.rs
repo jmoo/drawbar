@@ -1282,6 +1282,9 @@ impl eframe::App for DrawbarApp {
                 self.shell.filter.keep_tags(&self.browser.tags);
                 let left = store.take_left().into_iter();
                 arrived.extend(left.map(browser::Act::Remove));
+                for id in store.take_let_go() {
+                    self.document.let_go(id, &self.workspace);
+                }
                 for written in store.take_written() {
                     self.session_tabs.written(&written, &self.workspace);
                 }
@@ -2271,6 +2274,29 @@ mod tests {
         input(&ctx, &mut app, Vec::new());
         assert_eq!(undo_line(&app), ("Undo Edit “Marimba.nsmp”".into(), true));
         (ctx, app, id)
+    }
+
+    /// Keep both leaves the edit in its open document until the copy has landed, and the
+    /// document then shows the file as it is.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn keep_both_of_an_open_document_lets_its_edit_go_once_the_copy_lands() {
+        let root = crate::testing::Temp::new();
+        let (ctx, mut app, id) = edited_sample(&root);
+        act(&ctx, &mut app, vec![browser::Act::KeepBoth(id)]);
+        assert!(app.workspace.get(id).unwrap().is_unsaved());
+        until(&ctx, &mut app, "the copy lands", |app| {
+            idle(app) && app.workspace.arrivals().next().is_none()
+        });
+        for _ in 0..3 {
+            input(&ctx, &mut app, Vec::new());
+        }
+        assert!(root.at("Marimba 2.nsmp").exists());
+        assert!(!app.workspace.get(id).unwrap().is_unsaved());
+        assert!(matches!(
+            app.document.working(&app.workspace, id),
+            Some(crate::workspace::Working::Edit { edit: None, .. })
+        ));
     }
 
     fn save_key() -> egui::Event {

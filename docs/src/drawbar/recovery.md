@@ -32,7 +32,7 @@ which version to use:
 |---|---|
 | **Keep mine** | Keeps your edits. Your next save can replace the changed copy. |
 | **Take theirs** | Uses the other version and drops your edits. |
-| **Keep both** | Keeps your edits as a separate file on this computer, so you can compare before deciding. |
+| **Keep both** | Keeps your edits as a separate file on this computer, so you can compare before deciding. If that file cannot be written, your edits stay where they were. |
 
 ![drawbar's question over the library after a file changed during an edit: “Glass Pad” changed on disk. Its answers are Keep mine, Keep both and Take theirs.](../assets/changed-on-disk-light.png#gh-light-mode-only)
 ![drawbar's question over the library after a file changed during an edit: “Glass Pad” changed on disk. Its answers are Keep mine, Keep both and Take theirs.](../assets/changed-on-disk-dark.png#gh-dark-mode-only)

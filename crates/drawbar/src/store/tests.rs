@@ -4865,8 +4865,55 @@ fn keep_both_writes_a_resting_samples_edit_beside_its_file() {
         "the file is taken as it is"
     );
     assert!(workspace.edit_of(id).is_none());
+    assert_eq!(session.said("Your edits are kept as “Zoned 2.nsmp”."), 1);
     let mine = session.named("Zoned 2.nsmp");
     assert!(session.bench.workspace.get(mine).unwrap().rests().is_some());
+}
+
+/// Keep both in a folder nothing may be added to: the copy is not made, so the edit stays.
+#[cfg(unix)]
+#[test]
+fn keep_both_whose_copy_fails_leaves_the_edit_where_it_was() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = Temp::new();
+    let (mut session, id, bytes) = resting_sample(&root);
+    session.edit_resting(id, &bytes);
+    assert!(
+        session.bench.workspace.edit_of(id).is_some(),
+        "an edit is held"
+    );
+    let mode = |mode| fs::set_permissions(&root.0, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    session.bench.act(vec![crate::browser::Act::KeepBoth(id)]);
+    session.sync();
+    mode(0o755);
+
+    assert!(!root.at("Zoned 2.nsmp").exists(), "no copy was made");
+    assert!(root.read("Zoned.nsmp") == bytes);
+    assert_eq!(session.said("Your edits are kept"), 0);
+    assert_eq!(session.said("“Zoned 2.nsmp” was not made"), 1);
+    let workspace = &session.bench.workspace;
+    assert!(workspace.edit_of(id).is_some(), "the edit is still held");
+    assert!(workspace.get(id).unwrap().is_unsaved());
+}
+
+/// An edit made while Keep both's copy is on its way is in no copy, so it stays.
+#[test]
+fn an_edit_made_while_keep_both_copies_stays_on_the_original() {
+    let root = Temp::new();
+    let (mut session, id, bytes) = resting_sample(&root);
+    let edited = session.edit_resting(id, &bytes);
+    session.bench.act(vec![crate::browser::Act::KeepBoth(id)]);
+    let later = crate::rewrite::Edit::Sample(vec![("name".into(), "Later".into())]);
+    let workspace = &mut session.bench.workspace;
+    workspace.hold_edit(id, Some(later.clone()), Cause::User);
+    session.sync();
+
+    assert!(root.read("Zoned 2.nsmp") == edited);
+    let workspace = &session.bench.workspace;
+    assert_eq!(workspace.edit(id), Some(&later));
+    assert!(workspace.get(id).unwrap().is_unsaved());
 }
 
 /// A sample instrument resting in its file, renamed onto a taken name and overwriting
