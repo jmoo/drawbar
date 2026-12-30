@@ -16,7 +16,7 @@ pub(crate) fn detected_value(marks: &wav::Marks) -> String {
 }
 
 /// The marks a [`DETECTED`] set's value holds.
-pub(super) fn detected_marks(value: &str) -> Result<wav::Marks, String> {
+pub(crate) fn detected_marks(value: &str) -> Result<wav::Marks, String> {
     let mut marks = wav::Marks::default();
     for line in value.lines().filter(|line| !line.trim().is_empty()) {
         let bad = || format!("{DETECTED}: {line:?} is no region or loop");
@@ -96,6 +96,7 @@ pub(super) fn piece_slug(piece: hit::Piece) -> &'static str {
     match piece {
         hit::Piece::Hit => "hit",
         hit::Piece::Loop => "loop",
+        hit::Piece::Fade => "fade",
         hit::Piece::Release => "release",
     }
 }
@@ -189,16 +190,34 @@ pub(super) fn pieced(
             let mark = take::mark(&region.label, 0..0);
             mark.hit == Some(hit) && part.is_none_or(|part| mark.part == part)
         };
+        // A loop in one of the deleted regions and in no stroke region that stays, as a
+        // looped resonance or release holds.
+        let held = |found: &wav::Loop, part: Option<take::Part>| {
+            let mut holding = marks.regions.iter().filter(|region| region.holds(found));
+            let ours = holding.clone().any(|region| of(region, part));
+            ours && !holding
+                .any(|region| !of(region, part) && take::mark(&region.label, 0..0).hit.is_some())
+        };
         match piece {
             "hit" => {
                 out.regions.retain(|region| !of(region, None));
-                out.loops.retain(|found| !inside(found));
+                out.loops
+                    .retain(|found| !inside(found) && !held(found, None));
             }
             "loop" => out.loops.retain(|found| !inside(found)),
-            "release" => out
+            "fade" => out
                 .regions
-                .retain(|region| !of(region, Some(take::Part::Release))),
-            _ => return Err(format!("{path}: {piece} is not a hit, a loop or a release")),
+                .retain(|region| !of(region, Some(take::Part::Fade))),
+            "release" => {
+                let release = Some(take::Part::Release);
+                out.regions.retain(|region| !of(region, release));
+                out.loops.retain(|found| !held(found, release));
+            }
+            _ => {
+                return Err(format!(
+                    "{path}: {piece} is not a hit, a loop, a fade or a release"
+                ))
+            }
         }
         Ok(out.clone())
     };

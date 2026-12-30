@@ -25,6 +25,7 @@ pub(super) fn refused(cmd: &Cmd) -> Refusing {
         Cmd::Discard(_) | Cmd::DiscardSlot(_) => Refusing::Kept,
         Cmd::ReadSlot(slot) => Refusing::Slot(slot.clone()),
         Cmd::Read { files, .. } => Refusing::Read(files.iter().map(|(id, ..)| *id).collect()),
+        Cmd::Skim(files) => Refusing::Skim(files.iter().map(|(id, _)| *id).collect()),
         Cmd::Restore(_) => Refusing::Restore,
     };
     refusing
@@ -41,6 +42,7 @@ pub(super) enum Refusing {
     Kept,
     Slot(Slot),
     Read(Vec<u64>),
+    Skim(Vec<u64>),
     Restore,
 }
 
@@ -97,6 +99,11 @@ impl Refusing {
             Refusing::Restore => vec![Event::Restored(Err(why.to_string()))],
             Refusing::Read(ids) => vec![Event::Read(
                 ids.into_iter().map(|id| (id, Err(failed()))).collect(),
+            )],
+            Refusing::Skim(ids) => vec![Event::Skimmed(
+                ids.into_iter()
+                    .map(|id| (id, Err(why.to_string())))
+                    .collect(),
             )],
             Refusing::Intent(label, owing) => {
                 let owed = owing.into_iter().map(|owing| match owing {

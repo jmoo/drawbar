@@ -21,8 +21,12 @@ use crate::store::wire;
 #[derive(Serialize, Deserialize)]
 pub enum Task {
     Noise(FindNoise),
-    Piano(Box<crate::newproject::Coding>),
     Detect(FindHits),
+    ReadSet(crate::newpiano::ReadSet),
+    Replan(crate::newpiano::Replan),
+    DetectEach(crate::detecting::DetectEach),
+    MeasureWav(crate::pianobuild::MeasureWav),
+    CutWav(crate::pianobuild::CutWav),
 }
 
 /// A piece of work [`hand`] runs: a [`Task`] and what it answers.
@@ -51,8 +55,12 @@ pub fn hand<W: Work>(ctx: &egui::Context, work: W) -> Job<W::Answer> {
 pub(crate) fn answer(task: Task, progress: &Progress) -> Result<wire::Message, String> {
     match task {
         Task::Noise(work) => wire::encode(&work.run(progress)),
-        Task::Piano(work) => wire::encode(&work.run(progress)),
         Task::Detect(work) => wire::encode(&work.run(progress)),
+        Task::ReadSet(work) => wire::encode(&work.run(progress)),
+        Task::Replan(work) => wire::encode(&work.run(progress)),
+        Task::DetectEach(work) => wire::encode(&work.run(progress)),
+        Task::MeasureWav(work) => wire::encode(&work.run(progress)),
+        Task::CutWav(work) => wire::encode(&work.run(progress)),
     }
 }
 

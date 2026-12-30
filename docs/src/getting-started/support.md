@@ -90,20 +90,21 @@ keys.
   set by the library kind and loop fade. Hand-built loops of the same layout
   also sustained on a Stage 4. Loops found and crossfaded as drawbar does now
   have not been played on hardware.
-- **Release.** A built note fell 40 dB within about 29 to 40 ms (31.6 on average)
-  of key-up at the fade most kinds are built with, 88 ms at an electric piano's,
-  and up to about a quarter-second at the slowest fade in an upright's bass; a
-  release faded over about 0.8 s. Uprights, grands and Wurlitzers are built with
-  the fades their kind's vendor libraries hold, longest in the bass. Release
-  playback followed the note's level at key-up, about 35 dB below it in the 6.x
-  test. Releases in WAVs of their own kept their recorded balance, and played
-  about 3.4 dB further under their attacks than their trims set.
+- **Release.** At key-up, a built grand's lowest notes fell 40 dB in 321 ms, middle
+  C in 181 ms and C6 in 114 ms, the same in every take. Judging by those times,
+  the fade most kinds are built with takes about 40 ms, an electric piano's about
+  a tenth of a second, and a release's about a second. Uprights and Wurlitzers are
+  built with the fades their kind's vendor libraries hold, longest in the bass,
+  and grands with slower ones than a vendor grand's. Release playback followed
+  the note's level at key-up, about 35 dB below it in the 6.x test. Releases in
+  WAVs of their own kept their recorded balance, and played about 3.4 dB further
+  under their attacks than their trims set.
 
 Some values were chosen by ear rather than measured. On an Electro 7: how slowly a
-built electric piano fades at key-up, and how far releases with no attack in the same
-WAV sit under their attacks. On sample sets, not on hardware: where a file holding one
-note is cut at its key-up, how long a loop is and where it is placed, its crossfade,
-and how near the floor it may end.
+built electric piano or grand fades at key-up, and how far releases with no attack
+in the same WAV sit under their attacks. On sample sets, not on hardware: where a
+file holding one note is cut at its key-up, how long a loop is and where it is
+placed, its crossfade, and how near the floor it may end.
 
 Renamed or retuned pianos, remapped keys and narrowed key ranges have yet to
 be played on hardware. [Trim or build a piano](../drawbar/pianos.md).

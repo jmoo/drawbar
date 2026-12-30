@@ -101,7 +101,8 @@ drawbar-cli piano verify wurli.npno
 its listing for misidentified pitches, skipped strikes and poor loop matches.
 You can open that WAV in drawbar to [hear and adjust the cuts](../drawbar/recording.md#check-a-hit-by-ear)
 before building. Each WAV `prep` writes says what kind of set it was prepared
-in. PCM takes from
+in, so a folder of them opens in drawbar as a
+[session](../drawbar/recording.md#a-folder-of-recordings). PCM takes from
 8 to 32 bits and floating-point takes are accepted. A take at another rate is
 resampled to 35,002 Hz.
 
@@ -122,14 +123,21 @@ drawbar-cli piano build regions/loud.wav regions/medium.wav regions/soft.wav --k
 
 **A folder of one-note recordings.** Run `drawbar-cli piano prep "Upright Piano/" -o regions/`.
 It searches subfolders, groups hits by pitch and level, and prints the build
-command for the files it prepared. Where the files are numbered as one series, such
-as `Piano_000.wav` to `Piano_044.wav`, and most pitches rise evenly with the number,
+command for the files it prepared. Where every file's name ends in a note name,
+before any take number such as `_4`, `_v2` or `_rr1`, as `Steel_083_B5_4.wav`
+does, each file is that note whatever its pitch reads. `prep` says so, and its
+listing marks each file whose pitch reads another note. Where the files are
+numbered as one series, such as `Piano_000.wav` to `Piano_044.wav`, and most pitches rise evenly with the number,
 a pitch that breaks the series takes the note the series puts there: a top note's
 hammer knock or a low note's missing fundamental is otherwise read as another note.
 Two files of one note close in level are both
 kept as layers where they are named as one series, such as `Grand-C5v00.wav` and
 `Grand-C5v01.wav` or a set's `_rr1` and `_rr2`: their tone can still differ.
-Otherwise the quieter is left out. Check the listing for files it left out.
+Otherwise the quieter is left out. Where every file is named as an attack
+stroke, such as `060-b0-v30.wav`, the names give each file's note and layer
+instead of its pitch and level; a file named as a key-off (`060-b2-l00.wav`) is
+left out. `--layers` keeps each note's loudest layers either way. `prep` says
+when names place the set, and the listing names each file it left out and why.
 
 **One take per range.** Record each range of the keyboard as its own take, every
 note of it at every level, and add `--ranges`. Each take is prepped as a single take

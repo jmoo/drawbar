@@ -25,9 +25,11 @@ pub mod capability;
 pub mod controls;
 mod field;
 mod header;
+pub(crate) use header::skip_hits;
 pub(crate) use header::PASSES;
 mod hit;
 pub mod keys;
+pub(crate) mod overview;
 pub(crate) mod panel;
 pub(crate) mod piano;
 mod project;
@@ -44,7 +46,7 @@ use controls::{Ctx, Sets};
 
 pub(crate) use header::action;
 pub use header::{Cell, Click, Extras, Face, Ink, Loud, SizeLine, Stage, StateLine, Tone};
-pub use sample::note_picker;
+pub use sample::{note_field, note_picker};
 
 /// The body's scroll id. See [`crate::tabs::SCROLL`].
 pub const SCROLL: &str = "document_body";
@@ -314,6 +316,21 @@ pub struct Document {
     /// Acts waiting for the edits of assets resting in their files to be saved into
     /// those files.
     saving: Vec<Saving>,
+    /// Whether the document is a WAV shown under its session's overview: the session's own
+    /// row then holds Detect and Build, and the WAV shows its picked hit's editor alone.
+    pub(crate) in_session: bool,
+    /// In a session, the hits its other WAVs mark, each with the file name of the WAV that
+    /// marks it, so a hit is not named as one of them.
+    pub(crate) taken: Vec<(overview::Hit, String)>,
+    /// In a session, whether its held notes decay, as its row says.
+    pub(crate) decays: Option<bool>,
+    /// In a session, the releases its other WAVs mark, each with the WAV marking it, by id.
+    pub(crate) releases: Vec<(overview::Hit, u64)>,
+    /// In a session, how far under its root's loudest attack the build plays each release
+    /// of it in a WAV that does not mark its attack, by hit and WAV id.
+    pub(crate) release_unders: Vec<((overview::Hit, u64), f64)>,
+    /// A pick the overview asked of a WAV, applied once that WAV is open.
+    picking: Option<(u64, overview::Pick)>,
 }
 
 /// An act waiting for edits to be saved: each asset it carries that held one, with the
@@ -326,6 +343,31 @@ struct Saving {
 }
 
 impl Document {
+    /// Which way the open WAV of a session stepped past its first or last hit, once.
+    pub fn take_step(&mut self) -> Option<bool> {
+        self.open.as_mut()?.wav.as_mut()?.stepped.take()
+    }
+
+    /// The hit the WAV `id` has picked, where it is the document open.
+    pub fn hit_of(&self, id: u64) -> Option<overview::Hit> {
+        let open = self.open.as_ref().filter(|open| open.id == id)?;
+        open.wav.as_ref()?.view.picked
+    }
+
+    /// Whether the picked hit's note or layer box holds a name being typed, or one left
+    /// refused, in the WAV `id` where it is the document open: Escape cancels it.
+    pub fn names_hit(&self, id: u64) -> bool {
+        (self.open.as_ref().filter(|open| open.id == id))
+            .and_then(|open| open.wav.as_ref())
+            .is_some_and(|wav| wav.close.naming())
+    }
+
+    /// Pick `pick` in the WAV `id` once it is open, as a click in its session's overview
+    /// asks.
+    pub fn pick(&mut self, id: u64, pick: overview::Pick) {
+        self.picking = Some((id, pick));
+    }
+
     /// Draw the open tab's document: the header full bleed, and the body under it.
     pub fn ui(
         &mut self,
@@ -360,6 +402,12 @@ impl Document {
         let shape = asset.shape;
 
         if self.opened() != Some(id) {
+            // In a session the hit view keeps its zoom from one WAV to the next, as it
+            // does from one hit to the next in one WAV.
+            let zoom = (self.open.as_ref())
+                .and_then(|open| open.wav.as_ref())
+                .and_then(wav::State::zoom)
+                .filter(|_| self.in_session);
             self.park();
             let parked = self.parked.remove(&id);
             self.open = Some(Opened::new(
@@ -368,6 +416,10 @@ impl Document {
                 self.renaming(asset.entity),
                 parked,
             ));
+            let opened = self.open.as_mut().and_then(|open| open.wav.as_mut());
+            if let (Some(zoom), Some(state)) = (zoom, opened) {
+                state.zoom_to(zoom);
+            }
             self.advanced.leave();
             // ⚠️ Leaving the tab stops playback: a WAV still playing over another
             // document has no control on screen to stop it.
@@ -431,11 +483,11 @@ impl Document {
                 },
                 None => header::Extras::default(),
             },
+            Shape::Wav if self.in_session => header::Extras::default(),
             Shape::Wav => match self.open.as_ref().and_then(|open| open.wav.as_ref()) {
                 Some(held) if !viewing => header::Extras {
                     loud: Some(wav::detect_loud(held)),
                     limit: Some(held.detect.limit),
-                    piano: Some(held.builds()),
                     ..header::Extras::default()
                 },
                 _ => extras(asset, device, workspace, pending),
@@ -448,6 +500,54 @@ impl Document {
             | Shape::Undecoded => extras(asset, device, workspace, pending),
         };
 
+        if let Some(held) = (self.open.as_mut())
+            .filter(|open| self.picking.is_some_and(|(at, _)| at == open.id))
+            .and_then(|open| open.wav.as_mut())
+        {
+            if let Some((_, pick)) = self.picking.take() {
+                held.pick(pick);
+            }
+        }
+        if let Some(held) = self.open.as_mut().and_then(|open| open.wav.as_mut()) {
+            held.in_session = self.in_session;
+            held.taken = match self.in_session {
+                true => self.taken.clone(),
+                false => Vec::new(),
+            };
+            held.session_decays = self.decays.filter(|_| self.in_session);
+            // A hit whose take marks it no release plays with the key-off the build pairs
+            // with it, in this WAV or another: the key-off is read again only where it
+            // changed.
+            let taken: Vec<_> = self.taken.iter().map(|(hit, _)| *hit).collect();
+            let lender = (self.in_session)
+                .then(|| held.lender(id, &taken, &self.releases))
+                .flatten()
+                .and_then(|(hit, id)| Some((workspace.get(id)?, hit)));
+            match lender {
+                Some((entity, hit)) => {
+                    let from = (workspace.kept_stamp(entity.id)).map(|at| (entity.id, at, hit));
+                    if held.borrowed.as_ref().map(|borrowed| borrowed.from) != from {
+                        held.borrowed = wav::borrow(workspace, entity.id, hit);
+                    }
+                    let under = (self.release_unders.iter())
+                        .find(|(at, _)| *at == (hit, entity.id))
+                        .map(|(_, under)| *under);
+                    if let (Some(borrowed), Some(under)) = (held.borrowed.as_mut(), under) {
+                        borrowed.under = under;
+                    }
+                }
+                None => held.borrowed = None,
+            }
+            // A session of one note per WAV finds an added hit's key-up only where a damper
+            // fell, as its own shape line says.
+            let per_note = held.shape() == Some(drawbar_format::take::folder::SetShape::PerNote);
+            held.detect.one_note = self.in_session && per_note;
+            // A WAV picked in a session shows its first hit, as the overview stands in for
+            // the lane it would be picked from.
+            if self.in_session {
+                held.pick_first();
+            }
+        }
         let renaming = self.renaming(entity);
         let Some(open) = self.open.as_mut() else {
             return Wants::default();
@@ -579,21 +679,6 @@ impl Document {
         }
         if act.export {
             self.export(ui.ctx(), id, workspace, log);
-        }
-        if act.piano {
-            // The take as it is now, unsaved edits and all, as if picked from disk.
-            let laid = workspace.whole(id).map(std::borrow::Cow::into_owned);
-            match (workspace.get(id), laid) {
-                (Some(held), Ok(bytes)) => {
-                    let files = vec![(held.name.clone(), bytes)];
-                    workspace.draft_from(crate::newproject::Making::Piano, files);
-                    if let Some(draft) = workspace.draft_mut() {
-                        draft.from = vec![id];
-                    }
-                }
-                (Some(held), Err(e)) => log.error(format!("{}: {e}", held.name)),
-                (None, _) => {}
-            }
         }
         // The take's cards in the dock ran earlier this frame.
         sets.append(&mut self.docked);
@@ -3121,7 +3206,13 @@ mod tests {
                         ui.make_persistent_id(egui::Id::new(PAGE))
                             .with(egui::Id::new(SCROLL)),
                     ));
-                    tabs.ui(ui, &workspace, true, &mut Vec::new());
+                    tabs.ui(
+                        ui,
+                        &workspace,
+                        &crate::folders::Folders::default(),
+                        true,
+                        &mut Vec::new(),
+                    );
                     ui.separator();
                     document.ui(
                         ui,
@@ -4146,9 +4237,12 @@ mod tests {
         }
         assert_eq!(
             said.iter().filter(|word| *word == "G4 v00").count(),
-            2,
-            "named in the take and over the hit: {said:?}"
+            1,
+            "named in the take: {said:?}"
         );
+        for shown in ["Note", "G4", "Layer", "00"] {
+            assert!(said.iter().any(|word| word == shown), "{shown}: {said:?}");
+        }
         let picked = open.state().wav.as_ref().unwrap().view.picked;
         assert_eq!(
             picked,
@@ -4177,49 +4271,264 @@ mod tests {
         assert_eq!(view.shown(rate * 60.0), shown, "and the view");
     }
 
-    /// Build piano library… starts a piano draft holding the take as it is now; on a
-    /// take that marks no sample it is shown but does nothing.
+    /// A layer typed in the Layer box renames the hit when the Note box is clicked next,
+    /// and a note typed then renames it too. Enter in the frame of the last keystroke
+    /// commits that keystroke.
     #[test]
-    fn build_piano_library_drafts_a_library_from_the_open_take() {
+    fn a_name_typed_in_either_box_renames_the_hit_however_the_box_is_left() {
+        use drawbar_format::formats::npno::encode::LayerTag;
         use drawbar_format::wav as prep;
-        let rate = 35_002u32;
         let audio = prep::Audio {
-            rate,
+            rate: 35_002,
             channels: 1,
-            samples: (0..rate * 8)
-                .map(|i| 0.3 * (i as f32 * 0.05).sin())
-                .collect(),
+            samples: vec![0.1; 35_002 * 40],
         };
-        let raw = prep::write(&audio, prep::Encoding::Int { bits: 24 }).unwrap();
-        let mut plain = Open::file("Raw take.wav", raw.clone());
-        plain.twice();
-        let said = plain.painted(Vec::new());
-        plain.frame(testing::click(
-            testing::where_(&said, header::BUILD_PIANO).center(),
-        ));
-        assert!(
-            plain.workspace.draft_mut().is_none(),
-            "no samples, no draft"
-        );
-
+        let bytes = prep::write(&audio, prep::Encoding::Int { bits: 24 }).unwrap();
         let marks = prep::Marks {
             regions: vec![prep::Region {
-                start: rate,
-                frames: 4 * rate,
-                label: "060-b0-v22".into(),
+                start: 35_002 * 10,
+                frames: 35_002 * 20,
+                label: "067-b0-v00".into(),
             }],
-            loops: vec![],
+            loops: Vec::new(),
         };
-        let bytes = prep::with_marks(&raw, &marks).unwrap();
+        let bytes = prep::with_marks(&bytes, &marks).unwrap();
         let mut open = Open::file("Wurli take.wav", bytes);
         open.twice();
         let said = open.painted(Vec::new());
-        open.frame(testing::click(
-            testing::where_(&said, header::BUILD_PIANO).center(),
-        ));
-        let draft = open.workspace.draft_mut().expect("a draft");
-        assert_eq!(draft.making, crate::newproject::Making::Piano);
-        assert_eq!(draft.refusal(), None);
+        open.frame(testing::click(testing::where_(&said, "G4 v00").center()));
+        open.twice();
+        let picked = |open: &mut Open| open.state().wav.as_ref().unwrap().view.picked;
+        assert_eq!(picked(&mut open), Some((67, LayerTag::Value(0))));
+        let retyped = |typed: &str| {
+            let mut events = vec![testing::key(egui::Key::End)];
+            events.extend((0..3).map(|_| testing::key(egui::Key::Backspace)));
+            events.push(egui::Event::Text(typed.into()));
+            events
+        };
+
+        let said = open.painted(Vec::new());
+        open.frame(testing::click(testing::where_(&said, "00").center()));
+        open.frame(retyped("05"));
+        let said = open.painted(Vec::new());
+        open.frame(testing::click(testing::where_(&said, "G4").center()));
+        open.twice();
+        assert_eq!(
+            picked(&mut open),
+            Some((67, LayerTag::Value(5))),
+            "the layer"
+        );
+
+        open.frame(retyped("A3"));
+        let said = open.painted(Vec::new());
+        open.frame(testing::click(testing::where_(&said, "05").center()));
+        open.twice();
+        assert_eq!(
+            picked(&mut open),
+            Some((57, LayerTag::Value(5))),
+            "then the note"
+        );
+
+        let mut entered = retyped("07");
+        entered.push(testing::key(egui::Key::Enter));
+        open.frame(entered);
+        open.twice();
+        assert_eq!(
+            picked(&mut open),
+            Some((57, LayerTag::Value(7))),
+            "Enter with the last keystroke"
+        );
+    }
+
+    /// A name typed in one box that another hit has stays typed, and is taken once the
+    /// other box frees it; picking another hit or Escape forgets it.
+    #[test]
+    fn a_refused_name_stays_typed_until_the_other_box_frees_it() {
+        use drawbar_format::formats::npno::encode::LayerTag::Value;
+        use drawbar_format::wav as prep;
+        let rate = 35_002;
+        let audio = prep::Audio {
+            rate,
+            channels: 1,
+            samples: vec![0.1; rate as usize * 40],
+        };
+        let bytes = prep::write(&audio, prep::Encoding::Int { bits: 24 }).unwrap();
+        let region = |at: u32, label: &str| prep::Region {
+            start: rate * at,
+            frames: rate * 5,
+            label: label.into(),
+        };
+        let marks = prep::Marks {
+            regions: vec![
+                region(1, "060-b0-v00"),
+                region(11, "060-b0-v80"),
+                region(21, "057-b0-v00"),
+            ],
+            loops: Vec::new(),
+        };
+        let bytes = prep::with_marks(&bytes, &marks).unwrap();
+        let mut open = Open::file("Wurli take.wav", bytes);
+        open.twice();
+        let picked = |open: &mut Open| open.state().wav.as_ref().unwrap().view.picked;
+        let click = |open: &mut Open, word: &str| {
+            let said = open.painted(Vec::new());
+            open.frame(testing::click(testing::where_(&said, word).center()));
+            open.twice();
+        };
+        let retype = |open: &mut Open, typed: &str, leave: egui::Key| {
+            let mut events = vec![testing::key(egui::Key::End)];
+            events.extend((0..3).map(|_| testing::key(egui::Key::Backspace)));
+            events.push(egui::Event::Text(typed.into()));
+            events.push(testing::key(leave));
+            open.frame(events);
+            open.twice();
+        };
+        let says = |open: &mut Open, word: &str| open.words().iter().any(|said| said == word);
+        let refused = "the take already marks A3 v00";
+
+        click(&mut open, "C4 v00");
+        click(&mut open, "C4");
+        retype(&mut open, "A3", egui::Key::Enter);
+        assert_eq!(picked(&mut open), Some((60, Value(0))), "A3 v00 is taken");
+        let said = open.words();
+        assert!(
+            says(&mut open, "A3") && says(&mut open, refused),
+            "{said:?}"
+        );
+
+        click(&mut open, "C4 v80");
+        assert!(
+            !says(&mut open, "A3") && !says(&mut open, refused),
+            "another hit"
+        );
+
+        click(&mut open, "C4 v00");
+        click(&mut open, "C4");
+        retype(&mut open, "A3", egui::Key::Enter);
+        click(&mut open, "A3");
+        open.frame(vec![testing::key(egui::Key::Escape)]);
+        open.twice();
+        assert!(says(&mut open, "C4") && !says(&mut open, refused), "Escape");
+
+        click(&mut open, "C4");
+        retype(&mut open, "A3", egui::Key::Enter);
+        click(&mut open, "00");
+        retype(&mut open, "80", egui::Key::Enter);
+        assert_eq!(picked(&mut open), Some((57, Value(80))));
+    }
+
+    /// Add ▸ Hit names a hit for the WAV it is in, beside the layers the session's other
+    /// WAVs mark.
+    #[test]
+    fn a_hit_added_in_a_session_takes_its_wav_s_name_among_the_other_wavs_layers() {
+        use drawbar_format::formats::npno::encode::LayerTag::Value;
+        use drawbar_format::wav as prep;
+        let rate = 35_002;
+        let samples = (0..rate * 4)
+            .map(|i| {
+                let t = i as f32 / rate as f32 - 1.0;
+                f32::from(u8::from(t > 0.0)) * 0.3 * (std::f32::consts::TAU * 440.0 * t).sin()
+            })
+            .collect();
+        let audio = prep::Audio {
+            rate,
+            channels: 1,
+            samples,
+        };
+        let bytes = prep::write(&audio, prep::Encoding::Int { bits: 24 }).unwrap();
+        let mut open = Open::file("105-b0-l02.wav", bytes);
+        open.document.in_session = true;
+        open.document.taken = vec![
+            ((105, Value(0)), "105-b0-l01.wav".into()),
+            ((105, Value(50)), "105-b0-l03.wav".into()),
+        ];
+        open.twice();
+        open.state().wav.as_mut().unwrap().view.place = Some(rate);
+        open.twice();
+        for word in ["Add", "Hit"] {
+            let said = open.painted(Vec::new());
+            open.frame(testing::click(testing::where_(&said, word).center()));
+            open.twice();
+        }
+        let picked = open.state().wav.as_ref().unwrap().view.picked;
+        assert_eq!(picked, Some((105, Value(25))));
+    }
+
+    /// The hit editor shows a name typed and refused, or the hit's own: once the other
+    /// hit of that name is gone, or at Escape with neither box in use, the hit's own.
+    #[test]
+    fn a_refused_name_left_typed_is_never_shown_as_the_hit_s_own() {
+        use drawbar_format::formats::npno::encode::LayerTag::{Index, Value};
+        use drawbar_format::wav as prep;
+        let rate = 35_002;
+        let audio = prep::Audio {
+            rate,
+            channels: 1,
+            samples: vec![0.1; rate as usize * 40],
+        };
+        let bytes = prep::write(&audio, prep::Encoding::Int { bits: 24 }).unwrap();
+        let region = |at: u32, label: &str| prep::Region {
+            start: rate * at,
+            frames: rate * 5,
+            label: label.into(),
+        };
+        let marks = prep::Marks {
+            regions: vec![
+                region(1, "060-b0-v00"),
+                region(11, "060-b0-v40"),
+                region(21, "057-b0-v00"),
+                region(31, "062-b0-l00"),
+            ],
+            loops: Vec::new(),
+        };
+        let bytes = prep::with_marks(&bytes, &marks).unwrap();
+        let mut open = Open::file("Wurli take.wav", bytes);
+        open.twice();
+        let picked = |open: &mut Open| open.state().wav.as_ref().unwrap().view.picked;
+        let click = |open: &mut Open, word: &str| {
+            let said = open.painted(Vec::new());
+            open.frame(testing::click(testing::where_(&said, word).center()));
+            open.twice();
+        };
+        let retype = |open: &mut Open, typed: &str| {
+            let mut events = vec![testing::key(egui::Key::End)];
+            events.extend((0..3).map(|_| testing::key(egui::Key::Backspace)));
+            events.push(egui::Event::Text(typed.into()));
+            events.push(testing::key(egui::Key::Enter));
+            open.frame(events);
+            open.twice();
+        };
+        let says = |open: &mut Open, word: &str| open.words().iter().any(|said| said == word);
+
+        click(&mut open, "C4 v00");
+        click(&mut open, "C4");
+        retype(&mut open, "A3");
+        assert!(says(&mut open, "A3"));
+        open.frame(vec![testing::key(egui::Key::Escape)]);
+        open.twice();
+        assert!(says(&mut open, "C4") && !says(&mut open, "A3"), "Escape");
+
+        click(&mut open, "C4");
+        retype(&mut open, "A3");
+        assert!(says(&mut open, "A3"));
+        let gone = format!("{}057-b0-v00/hit", wav::DELETED);
+        open.document.docked.push((gone, String::new()));
+        open.twice();
+        open.twice();
+        assert!(
+            says(&mut open, "C4") && !says(&mut open, "A3"),
+            "A3 is free"
+        );
+        assert_eq!(picked(&mut open), Some((60, Value(0))));
+
+        // D4's layers are named by index, so a layer named by value is refused there.
+        click(&mut open, "C4");
+        retype(&mut open, "D4");
+        assert_eq!(picked(&mut open), Some((60, Value(0))));
+        assert!(says(&mut open, "D4"), "stays typed");
+        click(&mut open, "00");
+        retype(&mut open, "l01");
+        assert_eq!(picked(&mut open), Some((62, Index(1))));
     }
 
     /// A take shows its category, the kind it is heard and built as, kept across a gain,
@@ -4331,6 +4640,72 @@ mod tests {
             said.iter().any(|word| word == "Reed piano"),
             "a gain keeps the kind: {said:?}"
         );
+    }
+
+    /// What Clean audio found never pushes the arrows off the row, in a narrow window as in
+    /// a wide one: it is cut short where it does not fit, and with too little room left
+    /// the arrows take the next row.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_arrows_stay_in_the_row_beside_what_clean_audio_found() {
+        use drawbar_format::wav as prep;
+        let rate = 35_002u32;
+        let audio = prep::Audio {
+            rate,
+            channels: 1,
+            samples: (0..rate * 6)
+                .map(|i| match i < rate * 3 {
+                    true => 0.3 * (i as f32 * 0.05).sin(),
+                    false => 0.0,
+                })
+                .collect(),
+        };
+        let raw = prep::write(&audio, prep::Encoding::Int { bits: 24 }).unwrap();
+        let marks = prep::Marks {
+            regions: vec![prep::Region {
+                start: 0,
+                frames: 3 * rate,
+                label: "060-b0-v22".into(),
+            }],
+            loops: Vec::new(),
+        };
+        let mut open = Open::file("Wurli take.wav", prep::with_marks(&raw, &marks).unwrap());
+        open.twice();
+        let said = open.painted(Vec::new());
+        open.frame(testing::click(testing::where_(&said, "C4 v22").center()));
+        let not_found = audition::not_cleaned(audition::NOT_FOUND);
+        let mut words = open.twice();
+        for _ in 0..1_000 {
+            if words.contains(&not_found) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            words = open.twice();
+        }
+        assert!(words.contains(&not_found), "{words:?}");
+        for width in [736.0, 640.0, 560.0, 480.0, 300.0] {
+            open.width = width;
+            open.twice();
+            let said = open.painted(Vec::new());
+            let (back, on) = (testing::where_(&said, "←"), testing::where_(&said, "→"));
+            assert!(
+                on.right() <= width && back.left() >= 0.0,
+                "{width}: ← {back:?}, → {on:?}"
+            );
+            for word in said
+                .iter()
+                .filter(|word| word.text == audition::CLEAN_AUDIO)
+            {
+                assert!(
+                    back.left() >= word.rect.right() || back.top() >= word.rect.bottom(),
+                    "{width}: Clean audio {:?}, ← {back:?}",
+                    word.rect
+                );
+            }
+            if width == 736.0 {
+                testing::where_(&said, &not_found);
+            }
+        }
     }
 
     /// A three-zone project from the `drawbar-format` fixtures, written by this project's

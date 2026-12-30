@@ -36,6 +36,12 @@ const CLOSE: f32 = 18.0;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Spot {
     Document(u64),
+    /// A folder of WAVs that is a session: its overview over the take editor of the WAV
+    /// `picked`, both by id.
+    Session {
+        folder: u64,
+        picked: u64,
+    },
     Library,
     Keyboard,
 }
@@ -50,6 +56,15 @@ pub struct Tabs {
     keyboard: Option<ObjectClass>,
     /// The tab last scrolled into view, so a tab that comes forward is scrolled to once.
     seen: Option<Spot>,
+    /// The folder of a session tab whose × was clicked, while the app asks what becomes of
+    /// its WAVs' unsaved edits.
+    pub closing: Option<u64>,
+    /// A WAV clicked open before it was read: it opens once it is, in its session's tab
+    /// where it states one. See [`crate::sessions::opening`].
+    pub waiting: Option<u64>,
+    /// A session folder double-clicked open before its WAVs were read: it opens once
+    /// they are. See [`crate::sessions::open_folder`].
+    pub waiting_folder: Option<u64>,
     /// The document tab whose name is being typed in place.
     naming: Option<Naming>,
     /// The tab whose name the last click in the strip landed on.
@@ -71,6 +86,9 @@ impl Default for Tabs {
             active: Spot::Library,
             keyboard: None,
             seen: None,
+            closing: None,
+            waiting: None,
+            waiting_folder: None,
             naming: None,
             clicked: None,
         }
@@ -86,6 +104,20 @@ impl Tabs {
         self.active = Spot::Document(id);
     }
 
+    /// Open the session in `folder` on its WAV `picked`, or bring its tab forward on it.
+    pub fn open_session(&mut self, folder: u64, picked: u64) {
+        let spot = Spot::Session { folder, picked };
+        let held = self
+            .open
+            .iter_mut()
+            .find(|held| matches!(held, Spot::Session { folder: f, .. } if *f == folder));
+        match held {
+            Some(held) => *held = spot,
+            None => self.open.push(spot),
+        }
+        self.active = spot;
+    }
+
     /// Bring a tab forward, opening the keyboard if needed.
     ///
     /// ⚠️ There is one keyboard, so showing it opens it. The library is always open, and
@@ -95,7 +127,7 @@ impl Tabs {
         match (held, spot) {
             (true, _) => {}
             (false, Spot::Keyboard) => self.open.push(Spot::Keyboard),
-            (false, Spot::Library | Spot::Document(_)) => return,
+            (false, Spot::Library | Spot::Document(_) | Spot::Session { .. }) => return,
         }
         self.active = spot;
     }
@@ -153,10 +185,10 @@ impl Tabs {
         self.open.last().copied().unwrap_or(Spot::Library)
     }
 
-    /// The document the center shows, if any.
+    /// The document the center shows, if any: a session's picked WAV.
     pub fn active(&self) -> Option<u64> {
         match self.active {
-            Spot::Document(id) => Some(id),
+            Spot::Document(id) | Spot::Session { picked: id, .. } => Some(id),
             Spot::Library | Spot::Keyboard => None,
         }
     }
@@ -165,29 +197,48 @@ impl Tabs {
     pub fn last_document(&self) -> Option<u64> {
         self.active().or_else(|| {
             self.open.iter().rev().find_map(|spot| match spot {
-                Spot::Document(id) => Some(*id),
+                Spot::Document(id) | Spot::Session { picked: id, .. } => Some(*id),
                 Spot::Library | Spot::Keyboard => None,
             })
+        })
+    }
+
+    /// Close the tab of the session in `folder`.
+    pub fn close_session(&mut self, folder: u64) {
+        let held = (self.open.iter().copied())
+            .find(|spot| matches!(spot, Spot::Session { folder: f, .. } if *f == folder));
+        if let Some(spot) = held {
+            self.close(spot);
+        }
+    }
+
+    /// The folders a session tab is open on.
+    pub fn sessions(&self) -> impl Iterator<Item = u64> + '_ {
+        self.open.iter().filter_map(|spot| match spot {
+            Spot::Session { folder, .. } => Some(*folder),
+            Spot::Document(_) | Spot::Library | Spot::Keyboard => None,
         })
     }
 
     /// The documents a tab is open on, active or not.
     pub fn documents(&self) -> impl Iterator<Item = u64> + '_ {
         self.open.iter().filter_map(|spot| match spot {
-            Spot::Document(id) => Some(*id),
+            Spot::Document(id) | Spot::Session { picked: id, .. } => Some(*id),
             Spot::Library | Spot::Keyboard => None,
         })
     }
 
     /// Whether a tab is open on this document, active or not.
     pub fn holds(&self, id: u64) -> bool {
-        self.open.contains(&Spot::Document(id))
+        self.documents().any(|held| held == id)
     }
 
     /// Drop tabs whose asset is no longer on this computer.
     pub fn prune(&mut self, workspace: &Workspace) {
         self.open.retain(|spot| match spot {
-            Spot::Document(id) => workspace.entities().iter().any(|e| e.id == *id),
+            Spot::Document(id) | Spot::Session { picked: id, .. } => {
+                workspace.entities().iter().any(|e| e.id == *id)
+            }
             Spot::Library | Spot::Keyboard => true,
         });
         if !self.open.contains(&self.active) {
@@ -206,6 +257,7 @@ impl Tabs {
         &mut self,
         ui: &mut egui::Ui,
         workspace: &Workspace,
+        folders: &crate::folders::Folders,
         followed: bool,
         acts: &mut Vec<Act>,
     ) {
@@ -225,7 +277,7 @@ impl Tabs {
                 ui.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
                 ui.horizontal_centered(|ui| {
                     for (index, spot) in self.open.iter().copied().enumerate() {
-                        let Some(face) = face(spot, workspace) else {
+                        let Some(face) = face(spot, workspace, folders) else {
                             continue;
                         };
                         if let Some(naming) = self
@@ -307,8 +359,10 @@ impl Tabs {
         if let Some(spot) = activate {
             self.active = spot;
         }
-        if let Some(spot) = close {
-            self.close(spot);
+        match close {
+            Some(Spot::Session { folder, .. }) => self.closing = Some(folder),
+            Some(spot) => self.close(spot),
+            None => {}
         }
         if let Some((from, x)) = dropped {
             if let Some(to) = landing(&painted, x) {
@@ -364,8 +418,23 @@ struct Face {
     renames: bool,
 }
 
-fn face(spot: Spot, workspace: &Workspace) -> Option<Face> {
+fn face(spot: Spot, workspace: &Workspace, folders: &crate::folders::Folders) -> Option<Face> {
     match spot {
+        Spot::Session { folder, .. } => {
+            let dir = folders.path_of(folder)?;
+            let wavs = crate::sessions::wavs_in(dir, workspace);
+            let unsaved = (wavs.iter())
+                .filter_map(|id| workspace.get(*id))
+                .any(|entity| entity.is_unsaved());
+            Some(Face {
+                glyph: crate::browser::Kind::Session.glyph(),
+                name: dir.leaf().to_string(),
+                unsaved,
+                hint: Some(dir.to_string()),
+                shut: true,
+                renames: false,
+            })
+        }
         Spot::Library => Some(Face {
             glyph: Glyph::LibraryBig,
             name: "Library".into(),
@@ -533,6 +602,49 @@ fn width(ui: &egui::Ui, face: &Face) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session's tab wears the glyph the library marks sessions with.
+    #[test]
+    fn a_sessions_tab_wears_the_session_glyph() {
+        let workspace = Workspace::new(crate::testing::context());
+        let mut folders = crate::folders::Folders::default();
+        let root = crate::store::LibPath::root();
+        folders.named_or_made(&root, "Ivy", &workspace).unwrap();
+        let ivy = folders.id_of(&root.join("Ivy")).unwrap();
+        let spot = Spot::Session {
+            folder: ivy,
+            picked: 1,
+        };
+        let face = face(spot, &workspace, &folders).unwrap();
+        assert_eq!(face.glyph, crate::browser::Kind::Session.glyph());
+    }
+
+    /// A session has one tab, which moves to the WAV picked, and the center's document is
+    /// that WAV.
+    #[test]
+    fn a_session_opens_once_and_follows_its_pick() {
+        let mut tabs = Tabs::default();
+        tabs.open_session(9, 1);
+        tabs.open(4);
+        tabs.open_session(9, 2);
+        assert_eq!(
+            tabs.showing(),
+            Spot::Session {
+                folder: 9,
+                picked: 2
+            }
+        );
+        assert_eq!(tabs.active(), Some(2));
+        assert_eq!(
+            tabs.sessions().collect::<Vec<_>>(),
+            [9],
+            "one tab for the session"
+        );
+        assert!(tabs.holds(2) && !tabs.holds(1));
+        tabs.close_session(9);
+        assert_eq!(tabs.sessions().count(), 0, "closed by its folder");
+        assert_eq!(tabs.showing(), Spot::Document(4));
+    }
     use crate::testing::{self, Bench};
 
     fn workspace() -> Workspace {
@@ -808,7 +920,7 @@ mod tests {
             testing::run(&ctx, testing::screen(size, events), |ctx| {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new())
-                    .show(ctx, |ui| tabs.ui(ui, ws, true, acts));
+                    .show(ctx, |ui| tabs.ui(ui, ws, &Default::default(), true, acts));
             })
         };
         let first = frame(tabs, Vec::new(), &mut acts);
@@ -939,7 +1051,9 @@ mod tests {
             testing::run(&ctx, testing::screen(size, events), |ctx| {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new())
-                    .show(ctx, |ui| tabs.ui(ui, &ws, true, &mut Vec::new()));
+                    .show(ctx, |ui| {
+                        tabs.ui(ui, &ws, &Default::default(), true, &mut Vec::new())
+                    });
             })
         };
         let painted = testing::painted(&frame(Vec::new()));
@@ -961,7 +1075,13 @@ mod tests {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new())
                 .show(ctx, |ui| {
-                    tabs.ui(ui, ws, true, &mut Vec::new());
+                    tabs.ui(
+                        ui,
+                        ws,
+                        &crate::folders::Folders::default(),
+                        true,
+                        &mut Vec::new(),
+                    );
                 });
         })
     }
@@ -979,7 +1099,13 @@ mod tests {
                     testing::screen(egui::vec2(600.0, 40.0), Vec::new()),
                     |ctx| {
                         egui::CentralPanel::default().show(ctx, |ui| {
-                            tabs.ui(ui, &ws, followed, &mut Vec::new());
+                            tabs.ui(
+                                ui,
+                                &ws,
+                                &crate::folders::Folders::default(),
+                                followed,
+                                &mut Vec::new(),
+                            );
                         });
                     },
                 ));

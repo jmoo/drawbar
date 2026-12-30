@@ -64,6 +64,10 @@ pub struct Take<'a> {
     /// Whether it holds one note recorded alone, as a sample set's files do, which may
     /// ring on with no key-up: its key-up is a [`detect::damped_keyup`].
     pub one_note: bool,
+    /// Whether that note dies away within its recording
+    /// ([`crate::take::sustain::plays_whole`]): where no key-up is found, its attack runs
+    /// to the recording's end.
+    pub whole: bool,
 }
 
 /// One hit's strokes, in samples of the take.
@@ -101,10 +105,11 @@ fn rise_out_of(quiet: &[f64]) -> Option<usize> {
 ///
 /// The attack starts at the strike, found on the take before any filtering moves it,
 /// less the end of any key noise loud enough to hear, and the pre-roll. It ends at the
-/// key-up, or where the take rises out of the quiet after the note has died into it,
-/// and is at most [`CutOptions::max_seconds`] long. The release runs from just before
-/// the key-up to where it sinks into the quiet before its hit. A key-off that stands
-/// clear of neither that quiet nor the floor has no release.
+/// key-up, at the take's end in a [`Take::whole`] note with no key-up, or where the
+/// take rises out of the quiet after the note has died into it, and is at most
+/// [`CutOptions::max_seconds`] long. The release runs from just before the key-up to
+/// where it sinks into the quiet before its hit. A key-off that stands clear of neither
+/// that quiet nor the floor has no release.
 pub fn cut(take: &Take<'_>, hit: &Hit, options: &CutOptions) -> Cuts {
     let (rate, x, env) = (take.rate, take.x, take.env);
     let w = env.width;
@@ -153,6 +158,7 @@ pub fn cut(take: &Take<'_>, hit: &Hit, options: &CutOptions) -> Cuts {
     let mut keyup = keyup_of(env, after, hit.next.saturating_sub(frames(0.05)));
     let mut end = match keyup {
         Some(at) => at * w,
+        None if take.whole => x.len(),
         None => {
             let mut end = stop.saturating_sub(samples(0.05, rate));
             let span = after.min(hit.next)..hit.next.min(quiet.len());
@@ -235,6 +241,7 @@ mod tests {
             env: &env,
             quiet: &quiet,
             one_note: false,
+            whole: false,
         };
         detect::hits(&x, rate, &env)
             .iter()

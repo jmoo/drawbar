@@ -28,6 +28,9 @@ pub struct Summary {
     pub verdict: Verdict,
     /// For a sample instrument, its generation. See [`LocalEntity::generation`].
     pub generation: Option<&'static str>,
+    /// For a piano library, the category code it states. See
+    /// `document::piano::library_says`.
+    pub piano_kind: Option<u8>,
     /// For a Sample Editor project, the WAVs it names, as it names them with `/` between
     /// folders: relative to the project's folder in every project the editor writes.
     pub wavs: Vec<String>,
@@ -53,6 +56,7 @@ impl Summary {
             plays: entity.plays.clone(),
             verdict,
             generation: entity.generation(),
+            piano_kind: crate::document::piano::library_says(entity, |library| library.kind_code()),
             wavs: match decoded {
                 Some(Entity::SampleProject(project)) => project
                     .audio_files()
@@ -73,6 +77,7 @@ impl Summary {
             plays: Vec::new(),
             verdict: Verdict::NotApplicable,
             generation: None,
+            piano_kind: None,
             wavs: Vec::new(),
         }
     }

@@ -27,6 +27,20 @@ pub const KEYUP_HELD_DOWN: f64 = 0.5;
 /// How far over the floor a key-up in a note recorded alone starts, in dB: a high note
 /// that has all but died needs no release.
 pub const KEYUP_ALONE_OVER_DB: f64 = 20.0;
+/// How far a key-up in a note recorded alone falls over [`KEYUP_SPAN`] at least, in dB, or
+/// in proportion over what is left of a file that ends sooner. A piano's fast first decay
+/// and a fade a sample set ends its notes with fell 14 dB at most there, and dampers in
+/// sample sets 23 dB or more. Measured on sample sets; not confirmed on hardware.
+pub const KEYUP_ALONE_DROP_DB: f64 = 20.0;
+/// How far under the file's loudest a key-up in a note recorded alone starts at most, in
+/// dB. A sample set's closing fade started 48 dB or more under it, and dampers in sample
+/// sets 35 to 38 dB. Measured on sample sets; not confirmed on hardware.
+pub const KEYUP_ALONE_UNDER_DB: f64 = 45.0;
+/// How soon after its fall a note recorded alone comes within [`KEYUP_ALONE_OVER_DB`] of
+/// the floor, in seconds, or would at the rate it falls where the file stops sooner. A
+/// piano's fast first decay rang on for seconds after, and dampers in sample sets left the
+/// note within one. Measured on sample sets; not confirmed on hardware.
+pub const KEYUP_ALONE_ENDS: f64 = 1.5;
 
 /// The key-up starts where the level leaves the note's slow decay by this much.
 pub const KEYUP_LEAVE_DB: f64 = 3.0;
@@ -204,6 +218,19 @@ impl Envelope {
             .collect()
     }
 
+    /// The levels of each two neighboring frames of `frames` together, but for those
+    /// with digital silence. A frame is half a cycle of 50 Hz, whose even harmonics put
+    /// every other frame of a steady hum over the one before: two together are level.
+    fn heard_in_pairs(&self, frames: std::ops::Range<usize>) -> Vec<f64> {
+        (self.db[frames].windows(2))
+            .filter(|pair| pair.iter().all(|&d| d > DIGITAL_SILENCE_DB))
+            .map(|pair| {
+                let power = |d: f64| 10f64.powf(d / 10.0);
+                10.0 * ((power(pair[0]) + power(pair[1])) / 2.0).log10()
+            })
+            .collect()
+    }
+
     /// The stretches its rest may be by level, quietest first, by the rule
     /// [`Envelope::read`] states. Medians, so a fade, a click or the filter's
     /// ringing into zero padding moves none of it.
@@ -222,7 +249,7 @@ impl Envelope {
         let halves: Vec<(usize, f64)> = (loudest_at..self.db.len().saturating_sub(span / 2))
             .step_by(step)
             .filter_map(|at| {
-                let heard = self.heard(at..at + span / 2);
+                let heard = self.heard_in_pairs(at..at + span / 2);
                 (!heard.is_empty()).then(|| (at, median(&heard)))
             })
             .collect();
@@ -234,19 +261,21 @@ impl Envelope {
         while from + span <= self.db.len() {
             let window = from..from + span;
             from += step;
+            let heard = self.heard(window.clone());
             let (first, second) = (
-                self.heard(window.start..window.start + span / 2),
-                self.heard(window.start + span / 2..window.end),
+                self.heard_in_pairs(window.start..window.start + span / 2),
+                self.heard_in_pairs(window.start + span / 2..window.end),
             );
-            if ((first.len() + second.len()) as f64) < HEARD_SHARE * span as f64
+            if (heard.len() as f64) < HEARD_SHARE * span as f64
                 || first.is_empty()
                 || second.is_empty()
             {
                 continue;
             }
-            let level = median(&self.heard(window.clone()));
+            let level = median(&heard);
+            let paired = median(&self.heard_in_pairs(window.clone()));
             let flat = (median(&first) - median(&second)).abs() <= LEVEL_DB;
-            if flat && level <= loudest - FALL_DB && !falls_after(&window, level) {
+            if flat && level <= loudest - FALL_DB && !falls_after(&window, paired) {
                 level_ones.push((level, window));
             }
         }
@@ -511,51 +540,76 @@ pub(crate) fn line(from: usize, values: &[f64]) -> (f64, f64) {
 /// start after the damper's thump, so the key-up is where the level leaves the note's
 /// slow decay before it.
 pub fn keyup(env: &Envelope, start: usize, stop: usize) -> Option<usize> {
-    keyup_where(env, start, stop, |_| true)
+    let starts = start..stop.saturating_sub(frames(KEYUP_SPAN));
+    keyup_where(env, starts, stop.saturating_sub(1), |_, _| true)
 }
 
 /// The frame a key is released in, as [`keyup`] finds it, in a note recorded alone,
 /// which may ring on into the floor with no key-up at all: the fall must also be twice as
-/// steep as the note's fall over the [`KEYUP_SPAN`] before it, and stay
-/// [`KEYUP_STAYS_DOWN_DB`] under where it began for [`KEYUP_HELD_DOWN`] after. A beating
-/// note's dip comes back up, and a high note falls into the floor as steeply as it
-/// began. Heard on sample sets; not confirmed on hardware.
+/// steep as the note's fall over the [`KEYUP_SPAN`] before it, fall at least
+/// [`KEYUP_ALONE_DROP_DB`], and stay [`KEYUP_STAYS_DOWN_DB`] under where it began for
+/// [`KEYUP_HELD_DOWN`] after; and it must start within [`KEYUP_ALONE_UNDER_DB`] of the
+/// file's loudest and leave the note near the floor within [`KEYUP_ALONE_ENDS`]. A beating
+/// note's dip comes back up, a high note falls into the floor as steeply as it began, a
+/// piano's fast first decay falls too little and rings on, and a sample set's closing fade
+/// falls too little and too far under the note. A fall closer to `stop` than
+/// [`KEYUP_SPAN`] is measured over what is left before it, so a note trimmed soon after
+/// its damper keeps its key-up. Heard on sample sets; not confirmed on hardware.
 pub fn damped_keyup(env: &Envelope, start: usize, stop: usize) -> Option<usize> {
     let db = &env.db;
     let span = frames(KEYUP_SPAN);
     let floor = env.floor();
-    keyup_where(env, start, stop, |i| {
+    let last = stop.min(db.len()).saturating_sub(1);
+    // From the file's start: the search starts after the strike.
+    let loudest = (db.iter().take(last + 1).copied()).fold(f64::NEG_INFINITY, f64::max);
+    keyup_where(env, start..last, last, |i, end| {
         let Some(before) = i.checked_sub(span).map(|b| db[b] - db[i]) else {
             return false;
         };
-        let drop = db[i] - db[i + span];
-        let mut after = i + span..(i + span + frames(KEYUP_HELD_DOWN)).min(db.len());
+        let drop = db[i] - db[end];
+        let least = KEYUP_ALONE_DROP_DB * (end - i) as f64 / span as f64;
+        let mut after = end..(i + span + frames(KEYUP_HELD_DOWN)).min(db.len());
+        // Where the file stops before the note must have ended, its fall so far is taken on
+        // to then.
+        let ends = end + frames(KEYUP_ALONE_ENDS);
+        let seen = ends.min(db.len() - 1);
+        let reached = db[i] - (db[i] - db[seen]) * (ends - i) as f64 / (seen - i) as f64;
+        let ended = reached < floor + KEYUP_ALONE_OVER_DB
+            || (end..=seen).any(|k| db[k] < floor + KEYUP_ALONE_OVER_DB);
         db[i] > floor + KEYUP_ALONE_OVER_DB
+            && db[i] >= loudest - KEYUP_ALONE_UNDER_DB
+            && ended
+            && drop >= least
             && drop >= 2.0 * before
             && after.all(|k| db[k] < db[i] - KEYUP_STAYS_DOWN_DB)
     })
 }
 
+/// The key-up among falls starting over `starts`, each fall at `i` measured to `end`,
+/// the frame [`KEYUP_SPAN`] after it or `last`, whichever is first; `accept(i, end)`
+/// decides whether a fall may be one.
 fn keyup_where(
     env: &Envelope,
-    start: usize,
-    stop: usize,
-    accept: impl Fn(usize) -> bool,
+    starts: std::ops::Range<usize>,
+    last: usize,
+    accept: impl Fn(usize, usize) -> bool,
 ) -> Option<usize> {
     let db = &env.db;
     let span = frames(KEYUP_SPAN);
     let floor = env.floor();
-    let fits = |i: usize| db[i] > floor + 15.0 && accept(i);
+    let end = |i: usize| (i + span).min(last);
+    let fall = |i: usize| db[i] - db[end(i)];
+    let fits = |i: usize| db[i] > floor + 15.0 && accept(i, end(i));
     let mut best = KEYUP_DROP_DB;
     let mut at = None;
-    for i in start..stop.saturating_sub(span) {
-        let drop = db[i] - db[i + span];
-        if drop >= best && fits(i) {
-            (best, at) = (drop, Some(i));
+    let start = starts.start;
+    for i in starts {
+        if fall(i) >= best && fits(i) {
+            (best, at) = (fall(i), Some(i));
         }
     }
     let mut at = at?;
-    if let Some(first) = (start..at).find(|&i| db[i] - db[i + span] >= best - 3.0 && fits(i)) {
+    if let Some(first) = (start..at).find(|&i| fall(i) >= best - 3.0 && fits(i)) {
         at = first;
     }
     Some(keyup_onset(db, start, at, span))
@@ -784,6 +838,20 @@ pub(crate) mod tests {
         assert!((found[0].onset as f64 * FRAME - 2.0).abs() <= 0.02);
     }
 
+    /// Interference that jumps 40 dB from frame to frame is as level, two frames
+    /// together, as a rest, but the file falls further after it: its rest is the steady
+    /// hum that follows.
+    #[test]
+    fn a_rest_after_jumping_interference_is_still_the_rest() {
+        let mut env = Envelope::of(&[], 1000);
+        (env.width, env.floor) = (10, Floor::OneNote);
+        env.db = vec![-10.0; 100];
+        env.db.extend((0..150).flat_map(|_| [-50.0, -89.2]));
+        env.db.extend([-60.8; 800]);
+        let rest = env.rests_by_level().into_iter().next().expect("a rest");
+        assert!(rest.start >= 380, "{rest:?}");
+    }
+
     #[test]
     fn a_key_up_is_found_where_the_damper_starts() {
         let rate = 35_002;
@@ -802,8 +870,9 @@ pub(crate) mod tests {
     }
 
     /// In a note recorded alone, a damper's fall that stays down is a key-up; a beating
-    /// note's dip that comes back, and a high note that falls into the floor as steeply
-    /// as it began, are not, though [`keyup`] takes both.
+    /// note's dip that comes back, a high note that falls into the floor as steeply as it
+    /// began, a piano's fast first decay, a sample set's closing fade far under the note,
+    /// and a fall that leaves the note ringing are not, though [`keyup`] takes them all.
     #[test]
     fn a_note_recorded_alone_has_a_key_up_only_where_a_damper_fell() {
         let steady = |n: usize, db: f64| std::iter::repeat_n(db, n);
@@ -815,10 +884,33 @@ pub(crate) mod tests {
             .collect(),
         );
         let falling = levels((0..200).map(|i| -20.0 - 0.6 * f64::from(i)).collect());
+        // A piano's fast first decay: 14 dB in 0.2 s, then a slow one.
+        let first_decay = levels(
+            (steady(50, -20.0).chain((0..20).map(|i| -20.0 - 0.7 * f64::from(i))))
+                .chain((0..130).map(|i| -34.0 - 0.05 * f64::from(i)))
+                .collect(),
+        );
+        // A fade a sample set closes its note with, 51 dB under the note's loudest.
+        let closing = levels(
+            (steady(10, -4.0).chain(steady(110, -55.0)))
+                .chain(steady(180, -90.0))
+                .collect(),
+        );
+        // A fall that leaves the note ringing well over the floor.
+        let rings_on = levels(steady(100, -30.0).chain(steady(300, -52.0)).collect());
+        let empty = levels(Vec::new());
+        let nothing = Envelope {
+            db: Vec::new(),
+            ..empty
+        };
+        assert_eq!(damped_keyup(&nothing, 0, 0), None, "no frames");
         for (what, env, found) in [
             ("damper", &damped, true),
             ("dip", &dip, false),
             ("steady fall", &falling, false),
+            ("first decay", &first_decay, false),
+            ("closing fade", &closing, false),
+            ("rings on", &rings_on, false),
         ] {
             assert!(keyup(env, 0, 200).is_some(), "{what}: any fall");
             assert_eq!(damped_keyup(env, 0, 200).is_some(), found, "{what}");

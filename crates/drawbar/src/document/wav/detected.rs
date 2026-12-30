@@ -49,10 +49,13 @@ pub struct Detect {
     pub found: Option<Result<(crate::work::Detected, f64), String>>,
     /// Whether Detect waits for the user to confirm it may replace the take's regions.
     pub(super) asking: bool,
+    /// Whether the take is one of a session's WAVs of one note each: a hit added finds its
+    /// key-up only where a damper fell.
+    pub(in crate::document) one_note: bool,
 }
 
 /// What Detect asks before it replaces a take's regions.
-pub const DETECT_REPLACES: &str = "Detect will replace any hits already defined";
+pub(super) const DETECT_REPLACES: &str = "Detect will replace any hits already defined";
 
 /// How wide the Detect question is at most, in points, as the browser's are.
 pub(super) const DETECT_ASK_WIDTH: f32 = 440.0;
@@ -64,6 +67,7 @@ impl Default for Detect {
             running: None,
             found: None,
             asking: false,
+            one_note: false,
         }
     }
 }
@@ -119,28 +123,35 @@ impl Detect {
         self.found = Some(Ok((found, limit)));
     }
 
-    /// What the last search found, in words.
+    /// What the last search found, in words; nothing while one runs, as Detect's button
+    /// says so.
     pub fn said(&self) -> Option<String> {
         if self.running() {
-            return Some("finding the take's hits…".to_string());
+            return None;
         }
-        let skipped =
-            |n: usize, limit: f64| format!("{n} skipped, {limit:.0} dB or less over noise");
         Some(match self.found.as_ref()? {
             Err(why) => why.clone(),
-            Ok((found, limit)) if found.kept == 0 => format!(
-                "No hits marked · {} · regions unchanged",
-                skipped(found.too_quiet, *limit)
-            ),
-            Ok((found, limit)) => format!(
-                "{} of {}{}",
-                crate::strings::counted(found.kept, "hit", "hits"),
-                crate::strings::counted(found.notes, "note", "notes"),
-                match found.too_quiet {
-                    0 => String::new(),
-                    n => format!(" · {}", skipped(n, *limit)),
-                }
-            ),
+            Ok((found, limit)) => said(found, *limit),
         })
+    }
+}
+
+/// What Detect found, under a too-quiet `limit`, as its line says it.
+pub(crate) fn said(found: &crate::work::Detected, limit: f64) -> String {
+    let skipped = |n: usize| format!("{n} skipped, {limit:.0} dB or less over noise");
+    match found.kept {
+        0 => format!(
+            "No hits marked · {} · regions unchanged",
+            skipped(found.too_quiet)
+        ),
+        _ => format!(
+            "{} of {}{}",
+            crate::strings::counted(found.kept, "hit", "hits"),
+            crate::strings::counted(found.notes, "note", "notes"),
+            match found.too_quiet {
+                0 => String::new(),
+                n => format!(" · {}", skipped(n)),
+            }
+        ),
     }
 }

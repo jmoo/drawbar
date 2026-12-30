@@ -1263,10 +1263,11 @@ impl DrawbarApp {
 
     /// The browser card: this computer and the instrument. Not drawn at all while hidden.
     pub(crate) fn browser_card(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
-        self.shell.filter.keep_kinds(&crate::browser::kinds_present(
-            &self.workspace,
-            &self.device.state,
-        ));
+        let browser = &mut self.browser;
+        if (browser.sessions).refresh(&browser.folders, &self.workspace) {
+            ctx.request_repaint();
+        }
+        (self.shell.filter).keep_kinds(&browser.kinds(&self.workspace, &self.device.state));
         // ⚠️ Set while the browser is hidden too: the library's table and the keyboard
         // click through the same selection.
         self.browser.followed = self.described().is_none() || self.picks_front();
@@ -3461,6 +3462,56 @@ mod tests {
         let _ = settled(&ctx, &mut app, SCREEN);
         let _ = frame_of(&ctx, &mut app, SCREEN, vec![escape()]);
         assert_eq!(picked(&app), 0, "with nothing open, Escape lets go");
+    }
+
+    /// Escape in a hit's Note or Layer box cancels only the box, and the selection stays;
+    /// with neither box in use, it lets go of the selection.
+    #[test]
+    fn escape_in_a_hit_s_name_box_keeps_the_selection() {
+        use drawbar_format::wav as prep;
+        let audio = prep::Audio {
+            rate: 35_002,
+            channels: 1,
+            samples: vec![0.1; 35_002 * 6],
+        };
+        let marks = prep::Marks {
+            regions: vec![prep::Region {
+                start: 0,
+                frames: 35_002 * 3,
+                label: "060-b0-v22".into(),
+            }],
+            loops: Vec::new(),
+        };
+        let raw = prep::write(&audio, prep::Encoding::Int { bits: 16 }).unwrap();
+        let bytes = prep::with_marks(&raw, &marks).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx, None);
+        let origin = crate::workspace::Origin::File("take.wav".into());
+        let id = (app.workspace).ingest("take.wav".into(), origin, bytes, &mut app.log);
+        app.tabs.open(id);
+        let picked = |app: &DrawbarApp| app.browser.picked().items().count();
+        let click = |app: &mut DrawbarApp, word: &str| {
+            let at = testing::where_(&settled(&ctx, app, SCREEN).words, word).center();
+            let _ = frame_of(&ctx, app, SCREEN, testing::click(at));
+        };
+        let escape = || vec![pressed(egui::Key::Escape, egui::Modifiers::NONE)];
+        click(&mut app, "C4 v22");
+        app.browser.check(crate::browser::Item::Local(id));
+        for (box_, typed) in [("22", "40"), ("C4", "A3")] {
+            click(&mut app, box_);
+            let _ = frame_of(
+                &ctx,
+                &mut app,
+                SCREEN,
+                vec![egui::Event::Text(typed.into())],
+            );
+            let _ = frame_of(&ctx, &mut app, SCREEN, escape());
+            assert_eq!(picked(&app), 1, "Escape in {box_} keeps the selection");
+            let words = settled(&ctx, &mut app, SCREEN).words;
+            assert!(words.iter().any(|word| word.text == box_), "{box_} is back");
+        }
+        let _ = frame_of(&ctx, &mut app, SCREEN, escape());
+        assert_eq!(picked(&app), 0, "with neither box in use, Escape lets go");
     }
 
     /// What was hidden comes back hidden in the next session's window.
