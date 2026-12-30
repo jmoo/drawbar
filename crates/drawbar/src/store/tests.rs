@@ -13838,6 +13838,7 @@ fn electro(serial: &str) -> Keyboard {
     Keyboard {
         model: "Nord Electro 5".into(),
         serial: Some(serial.into()),
+        kind: None,
     }
 }
 
@@ -14023,6 +14024,42 @@ fn a_file_sent_to_a_slot_is_linked_there_after_a_reopen() {
     let entity = again.bench.workspace.get(again.named(&name)).unwrap();
     let held = entity.held_on(&keyboard).expect("still linked");
     assert_eq!(held.spot, Spot::at(at));
+}
+
+#[test]
+fn links_stored_without_a_kind_are_kept_for_the_first_keyboard_attached_and_no_other_kind() {
+    let root = Temp::new();
+    for name in ["Grand.ne5p", "Tine.ne5p"] {
+        fs::write(root.at(name), Fresh::Program.bytes().unwrap()).unwrap();
+    }
+    let of = |kind| Keyboard {
+        model: "Nord Electro 5".into(),
+        serial: None,
+        kind,
+    };
+    let agreed = program_at(6).agreed(Print { crc: 8, len: 121 }, "");
+    let mut older = Session::listed(&root);
+    let (grand, tine) = (older.named("Grand.ne5p"), older.named("Tine.ne5p"));
+    older.link(grand, &of(None), program_at(6));
+    older.link(grand, &of(None), agreed.clone());
+    older.unlink(tine, &of(None), true);
+    older.close();
+
+    let mut session = Session::listed(&root);
+    session.bench.device.pretend_attached();
+    session.bench.device.pretend_kind(Some(0));
+    session.heard();
+    session.decided();
+    session.close();
+
+    let again = Session::listed(&root);
+    let entity = |name| again.bench.workspace.get(again.named(name)).unwrap();
+    let (grand, tine) = (entity("Grand.ne5p"), entity("Tine.ne5p"));
+    assert_eq!((grand.links.len(), tine.links.len()), (1, 1));
+    assert_eq!(grand.held_on(&of(Some(0))), Some(&agreed));
+    assert!(tine.kept_off(&of(Some(0))));
+    assert_eq!(grand.link_on(&of(Some(2))), None);
+    assert_eq!(tine.link_on(&of(Some(2))), None);
 }
 
 #[test]
@@ -14676,6 +14713,7 @@ fn a_piano_synced_under_its_name_keeps_its_member_and_under_another_name_gains_o
     let keyboard = Keyboard {
         model: "Nord Electro 5".into(),
         serial: None,
+        kind: None,
     };
     let piano = |name: &str, crc| {
         let at = Location { bank: 0, slot: 0 };

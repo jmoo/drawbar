@@ -904,6 +904,7 @@ mod tests {
             let keyboard = crate::link::Keyboard {
                 model: "Nord Electro 5".into(),
                 serial: None,
+                kind: None,
             };
             let held = crate::link::Held::new(class, at, "", print).unwrap();
             self.workspace.link(id, &keyboard, held);

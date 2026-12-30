@@ -1160,9 +1160,15 @@ impl LocalEntity {
             .is_some_and(|link| link.held.is_none())
     }
 
-    /// What is stored for it on `keyboard`: a link to a slot, or that it is kept off.
+    /// What is stored for it on `keyboard`: a link to a slot, or that it is kept off. One
+    /// stored for exactly that keyboard, else the last for one that
+    /// [`may be`](Keyboard::may_be) it.
     pub fn link_on(&self, keyboard: &Keyboard) -> Option<&Link> {
-        self.links.iter().find(|link| link.keyboard == *keyboard)
+        let exact = self.links.iter().find(|link| link.keyboard == *keyboard);
+        exact.or_else(|| {
+            let mut links = self.links.iter();
+            links.rfind(|link| link.keyboard.may_be(keyboard))
+        })
     }
 
     /// What a slot holding its saved bytes would report. See [`Baseline::print`].
@@ -2304,43 +2310,34 @@ impl Workspace {
         if !self.get(id).is_some_and(|entity| entity.kept) {
             return;
         }
-        let there = |link: &Link| {
-            let other = link.held.as_ref().filter(|_| link.keyboard == *keyboard);
+        let there = |entity: &&LocalEntity| {
+            let other = entity.held_on(keyboard);
             other.is_some_and(|other| other.class() == held.class() && other.spot == held.spot)
         };
         let others = self.entities.iter().filter(|entity| entity.id != id);
-        let others = others.filter(|entity| entity.links.iter().any(there));
-        let others: Vec<u64> = others.map(|entity| entity.id).collect();
+        let others: Vec<u64> = others.filter(there).map(|entity| entity.id).collect();
         for other in others {
-            self.change_links(other, keyboard, |links| links.retain(|link| !there(link)));
+            self.unlink(other, keyboard);
         }
-        let keyboard = keyboard.clone();
-        self.set_link(
-            id,
-            Link {
-                keyboard,
-                held: Some(held),
-            },
-        );
+        self.set_link(id, keyboard, Some(Some(held)));
     }
 
     /// Unlink an asset from `keyboard`.
     pub fn unlink(&mut self, id: u64, keyboard: &Keyboard) {
-        self.change_links(id, keyboard, |links| {
-            links.retain(|link| link.keyboard != *keyboard)
-        });
+        self.set_link(id, keyboard, None);
     }
 
     /// Keep an asset off `keyboard`: nothing links it there again on its own.
     pub fn keep_off(&mut self, id: u64, keyboard: &Keyboard) {
-        let keyboard = keyboard.clone();
-        self.set_link(
-            id,
-            Link {
-                keyboard,
-                held: None,
-            },
-        );
+        self.set_link(id, keyboard, Some(None));
+    }
+
+    /// Store with `keyboard`'s kind what an asset holds there under none.
+    pub fn claim_link(&mut self, id: u64, keyboard: &Keyboard) {
+        let link = self.get(id).and_then(|entity| entity.link_on(keyboard));
+        if let Some(held) = link.map(|link| link.held.clone()) {
+            self.set_link(id, keyboard, Some(held));
+        }
     }
 
     /// The asset linked to the slot of `class` at `spot` on `keyboard`.
@@ -2376,39 +2373,41 @@ impl Workspace {
             })
             .collect();
         for (id, held) in moved {
-            self.change_links(id, keyboard, |links| {
-                links.retain(|link| link.keyboard != *keyboard);
-                links.extend(held.map(|held| Link {
-                    keyboard: keyboard.clone(),
-                    held: Some(held),
-                }));
-            });
+            self.set_link(id, keyboard, held.map(Some));
         }
     }
 
-    /// Give an asset `link` in place of any link it had on that keyboard.
-    fn set_link(&mut self, id: u64, link: Link) {
-        let keyboard = link.keyboard.clone();
-        self.change_links(id, &keyboard, |links| {
-            links.retain(|held| held.keyboard != link.keyboard);
-            links.push(link);
-        });
-    }
-
-    /// Change an asset's links on `keyboard`, and on no other.
-    fn change_links(&mut self, id: u64, keyboard: &Keyboard, change: impl FnOnce(&mut Vec<Link>)) {
+    /// Store `held` for an asset on `keyboard` in place of what [`LocalEntity::link_on`]
+    /// says is stored there, or nothing. A kind either of the two knows is kept, and what
+    /// is stored for no known kind goes once `keyboard`'s is known.
+    fn set_link(&mut self, id: u64, keyboard: &Keyboard, held: Option<Option<link::Held>>) {
         let Some(entity) = self.get_mut(id).filter(|entity| entity.kept) else {
             return;
         };
-        let mut links = entity.links.clone();
-        change(&mut links);
+        let was = entity.link_on(keyboard).map(|link| link.keyboard.clone());
+        let known = was.as_ref().and_then(|was| was.kind);
+        let keyboard = Keyboard {
+            kind: keyboard.kind.or(known),
+            ..keyboard.clone()
+        };
+        let goes = |link: &Link| {
+            let of = &link.keyboard;
+            Some(of) == was.as_ref() || (of.kind.is_none() && of.may_be(&keyboard))
+        };
+        let (gone, mut links): (Vec<Link>, Vec<Link>) =
+            entity.links.iter().cloned().partition(goes);
+        links.extend(held.map(|held| Link {
+            keyboard: keyboard.clone(),
+            held,
+        }));
         links.sort();
         if links == entity.links {
             return;
         }
         entity.links = links;
         let asked = self.link_asks.entry(id).or_default();
-        asked.insert(keyboard.clone());
+        asked.extend(gone.into_iter().map(|link| link.keyboard));
+        asked.insert(keyboard);
         self.revision += 1;
     }
 
@@ -7419,6 +7418,7 @@ mod tests {
         Keyboard {
             model: "Nord Electro 5".into(),
             serial: Some(serial.into()),
+            kind: None,
         }
     }
 
@@ -7482,6 +7482,75 @@ mod tests {
             !workspace.get(id).unwrap().kept_off(&here),
             "a link replaces it"
         );
+    }
+
+    fn of_kind(kind: Option<u16>) -> Keyboard {
+        Keyboard {
+            model: "Nord Electro 7".into(),
+            serial: None,
+            kind,
+        }
+    }
+
+    #[test]
+    fn two_keyboards_of_one_name_and_different_kinds_have_links_of_their_own() {
+        let (mut workspace, _, [first, second]) = two_programs();
+        let (small, hammer) = (of_kind(Some(0)), of_kind(Some(2)));
+        workspace.link(first, &small, program_at(6));
+        assert_eq!(workspace.get(first).unwrap().link_on(&hammer), None);
+
+        workspace.link(second, &hammer, program_at(6));
+        workspace.link(first, &hammer, program_at(7));
+        workspace.unlink(second, &small);
+        let held = |id: u64, keyboard| workspace.get(id).unwrap().held_on(keyboard).cloned();
+        assert_eq!(held(first, &small), Some(program_at(6)));
+        assert_eq!(held(first, &hammer), Some(program_at(7)));
+        assert_eq!(held(second, &hammer), Some(program_at(6)));
+    }
+
+    #[test]
+    fn a_link_stored_without_a_kind_is_any_kinds_until_one_takes_it() {
+        let (mut workspace, _, [id, other]) = two_programs();
+        let (small, hammer) = (of_kind(Some(0)), of_kind(Some(2)));
+        workspace.link(id, &of_kind(None), program_at(6));
+        workspace.keep_off(other, &of_kind(None));
+        workspace.take_link_asks();
+        let entity = workspace.get(id).unwrap();
+        assert_eq!(entity.held_on(&small), Some(&program_at(6)));
+        assert_eq!(entity.held_on(&hammer), Some(&program_at(6)));
+
+        workspace.claim_link(id, &small);
+        workspace.claim_link(other, &small);
+        let entity = workspace.get(id).unwrap();
+        assert_eq!(entity.links.len(), 1);
+        assert_eq!(entity.held_on(&small), Some(&program_at(6)));
+        assert_eq!(entity.link_on(&hammer), None);
+        let kept_off = workspace.get(other).unwrap();
+        assert!(kept_off.kept_off(&small) && !kept_off.kept_off(&hammer));
+        let both: std::collections::BTreeSet<Keyboard> = [of_kind(None), small].into();
+        assert_eq!(
+            workspace.take_link_asks(),
+            [(id, both.clone()), (other, both)].into(),
+            "the one stored without a kind goes and the one with it is kept"
+        );
+    }
+
+    #[test]
+    fn a_keyboard_whose_kind_was_not_read_uses_the_link_of_its_model_and_keeps_its_kind() {
+        let (mut workspace, _, [id, _]) = two_programs();
+        let (small, unread) = (of_kind(Some(0)), of_kind(None));
+        workspace.link(id, &small, program_at(6));
+        let entity = workspace.get(id).unwrap();
+        assert_eq!(entity.held_on(&unread), Some(&program_at(6)));
+
+        workspace.link(id, &unread, program_at(7));
+        let entity = workspace.get(id).unwrap();
+        assert_eq!(entity.links.len(), 1);
+        assert_eq!(entity.held_on(&small), Some(&program_at(7)));
+        assert_eq!(entity.link_on(&of_kind(Some(2))), None);
+
+        workspace.unlink(id, &unread);
+        assert_eq!(workspace.get(id).unwrap().links, []);
     }
 
     #[test]

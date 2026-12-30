@@ -358,7 +358,7 @@ pub fn refit(workspace: &Workspace, state: &DeviceState, queue: &mut Queue, log:
         let elsewhere = held
             .keyboard
             .as_ref()
-            .is_some_and(|keyboard| attached.is_some_and(|attached| attached != keyboard));
+            .is_some_and(|keyboard| attached.is_some_and(|attached| !attached.may_be(keyboard)));
         let refusal = match (fit(state, entity), elsewhere) {
             (Fit::Refuses(why), _) => Some(why),
             (_, true) => Some("It was placed for another keyboard.".to_string()),

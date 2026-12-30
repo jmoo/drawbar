@@ -12,13 +12,30 @@ use crate::store::keys::{class_code, class_of};
 /// How many earlier checksums a link keeps.
 pub const PAST: usize = 8;
 
-/// A keyboard as a library knows one: its model and its serial number. One that reports
-/// no serial is every keyboard of its model.
+/// A keyboard as a library knows one: its model, its serial number and its kind. One that
+/// reports no serial is every keyboard of its model and kind.
+///
+/// ⚠️ Equality tells apart a keyboard stored with its kind and one stored without. Whether
+/// a stored one can be the one attached is [`Keyboard::may_be`].
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
 pub struct Keyboard {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub serial: Option<String>,
+    /// What tells apart the models that share a product name, as
+    /// [`DeviceCard::kind`](crate::device::DeviceCard::kind) reports it. `None` where it
+    /// could not be read, and in a link stored without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<u16>,
+}
+
+impl Keyboard {
+    /// Whether this and `other` can be one keyboard: a kind that is not known is any.
+    pub fn may_be(&self, other: &Keyboard) -> bool {
+        let kinds = self.kind.zip(other.kind);
+        (&self.model, &self.serial) == (&other.model, &other.serial)
+            && kinds.is_none_or(|(ours, theirs)| ours == theirs)
+    }
 }
 
 /// A wire body as a slot reports it: its CRC-32 and its length.
@@ -386,6 +403,7 @@ mod tests {
             keyboard: Keyboard {
                 model: "Nord Electro 5".into(),
                 serial: None,
+                kind: None,
             },
             held: Some(program(V1).agreed(V2, "Tine")),
         };
@@ -398,6 +416,31 @@ mod tests {
         assert_eq!(serde_json::from_str::<Link>(&newer).unwrap(), link);
         let off = r#"{"keyboard":{"model":"Nord Electro 5","serial":"A1"},"held":null}"#;
         assert_eq!(serde_json::from_str::<Link>(off).unwrap().held, None);
+    }
+
+    #[test]
+    fn a_kind_that_is_not_known_may_be_any_and_two_known_ones_must_match() {
+        let of = |kind| Keyboard {
+            model: "Nord Electro 7".into(),
+            serial: None,
+            kind,
+        };
+        assert!(of(Some(0)).may_be(&of(Some(0))));
+        assert!(!of(Some(0)).may_be(&of(Some(2))));
+        assert!(of(None).may_be(&of(Some(2))) && of(Some(2)).may_be(&of(None)));
+        let other = Keyboard {
+            model: "Nord Electro 5".into(),
+            ..of(None)
+        };
+        assert!(!other.may_be(&of(None)));
+    }
+
+    #[test]
+    fn a_kind_is_stored_beside_the_model() {
+        let stored = r#"{"model":"Nord Electro 7","kind":2}"#;
+        let keyboard: Keyboard = serde_json::from_str(stored).unwrap();
+        assert_eq!(keyboard.kind, Some(2));
+        assert_eq!(serde_json::to_string(&keyboard).unwrap(), stored);
     }
 
     #[test]
