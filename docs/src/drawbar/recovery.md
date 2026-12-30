@@ -138,7 +138,8 @@ slot replaces it for good.
 Use this when a program vanished right after you renamed it or sent it with a
 symbol in its name, and you know which slot held it. The keyboard's list,
 drawbar and `drawbar-cli` all show a hidden program as an empty slot. In a slot
-that really is empty, the steps below make a new, unwanted program.
+that really is empty, the steps below make a new, empty program, which you then
+have to delete.
 
 You need [`drawbar-cli`](../drawbar-cli/instrument.md), in a version after 0.12.0.
 Close drawbar first, so the command can reach the keyboard. Then give the slot a
@@ -149,17 +150,15 @@ drawbar-cli program rename --hidden 6:13 "J Bach"
 ```
 
 The command says what it is about to do and asks. Press Enter to cancel or type
-`y` to go ahead. It then shows the name the slot lists.
-
-Load the program on the keyboard. If it is yours, it is back under the new name.
-If it isn't, the slot was empty and the keyboard made an empty program with that
-name. Remove it with:
+`y` to go ahead. It then says whether your program was brought back under the new
+name. If nothing was hidden there, it says that the keyboard made an empty
+program with that name. Remove it with:
 
 ```sh
 drawbar-cli program delete 6:13
 ```
 
-This is known to work for programs. It hasn't been tried with songs.
+For a song, use `setlist` in place of `program` in both commands.
 
 ## Kept apart
 

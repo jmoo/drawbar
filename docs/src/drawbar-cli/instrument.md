@@ -44,8 +44,8 @@ say so: `J.Bach` becomes `J-Bach`.
 `rename` stops at a slot listed as empty. If a program vanished from the slot
 after it was given a name with a symbol in it, `rename --hidden` can
 [bring it back](../drawbar/recovery.md#a-program-is-hidden-in-its-slot). If the
-slot really was empty, the keyboard makes an empty program there, which
-`drawbar-cli program delete` removes.
+slot really was empty, the keyboard makes an empty program there. The command
+then says so and fails, and `drawbar-cli program delete` removes it.
 
 ## Organize slots
 
