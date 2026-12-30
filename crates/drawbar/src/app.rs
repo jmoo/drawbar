@@ -59,6 +59,12 @@ pub fn caption(visuals: &egui::Visuals) -> egui::Color32 {
     }
 }
 
+/// The text color of something named that is not there: plainly dimmer than the body text
+/// beside it, and still readable.
+pub fn gone(visuals: &egui::Visuals) -> egui::Color32 {
+    visuals.text_color().gamma_multiply(0.62)
+}
+
 /// The unlit half of a control, kept visible against either panel.
 pub fn unlit(visuals: &egui::Visuals) -> egui::Color32 {
     match visuals.dark_mode {
@@ -4147,6 +4153,17 @@ mod tests {
             assert!(weak >= 3.0, "{where_} weak: {weak:.2}:1");
             let body = contrast(visuals.text_color(), panel);
             assert!(body >= 4.5, "{where_} body: {body:.2}:1");
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_gone_is_plainly_dimmer_than_one_that_is_here_and_still_legible() {
+        for visuals in [dark(), light()] {
+            let (where_, panel) = (named(&visuals), visuals.panel_fill);
+            let dimmed = contrast(gone(&visuals), panel);
+            assert!(dimmed >= 4.5, "{where_} gone: {dimmed:.2}:1");
+            let here = contrast(visuals.text_color(), panel);
+            assert!(here >= 2.0 * dimmed, "{where_}: {here:.2}:1, {dimmed:.2}:1");
         }
     }
 

@@ -1060,7 +1060,7 @@ fn build_card(ui: &mut egui::Ui, build: &Build, acts: &mut Vec<Act>) {
     };
     card(ui, head, |ui| match build {
         Build::Library { id, wavs } => {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 crate::panel::tonal(ui);
                 if ui.button(crate::pianobuild::REBUILD).clicked() {
                     acts.push(Act::RebuildPiano(*id));
@@ -1074,6 +1074,7 @@ fn build_card(ui: &mut egui::Ui, build: &Build, acts: &mut Vec<Act>) {
             egui::ScrollArea::vertical()
                 .id_salt("built_from")
                 .max_height(LISTED * LINE)
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
                     for (wav, name) in wavs {
                         match wav {
@@ -1113,44 +1114,55 @@ fn build_card(ui: &mut egui::Ui, build: &Build, acts: &mut Vec<Act>) {
 fn opens(ui: &mut egui::Ui, id: u64, name: &str, acts: &mut Vec<Act>) {
     let ink = ui.visuals().text_color();
     let named = egui::RichText::new(name).text_style(ui_text()).color(ink);
+    // Text that can be selected shows the text cursor, whatever its response asks for.
     let label = egui::Label::new(named)
         .truncate()
+        .selectable(false)
         .sense(egui::Sense::click());
     let (at, galley, link) = label.layout_in_ui(ui);
     link.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Link, ui.is_enabled(), galley.text())
     });
-    let link = link.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let mut link = link.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if galley.elided {
+        link = link.on_hover_text(name);
+    }
     if ui.is_rect_visible(link.rect) {
         let underline = match link.hovered() || link.has_focus() {
             true => egui::Stroke::new(1.0_f32, ink),
             false => egui::Stroke::NONE,
         };
-        egui::text_selection::LabelSelectionState::label_text_selection(
-            ui, &link, at, galley, ink, underline,
-        );
+        let text = egui::epaint::TextShape::new(at, galley, ink);
+        ui.painter().add(text.with_underline(underline));
     }
-    if link.on_hover_text(name).clicked() {
+    if link.clicked() {
         acts.push(Act::Open(Item::Local(id)));
     }
 }
 
 /// A WAV a piano library was built from that is gone: its name, dimmed since it does not
-/// open and marked as a missing sound is, and under it that it is missing.
+/// open and marked as a missing sound is, and beside it that it is missing. The name is
+/// shortened to the room that leaves.
 fn gone(ui: &mut egui::Ui, name: &str) {
+    let ink = crate::app::gone(ui.visuals());
     let warns = warn(ui.visuals());
+    let said = |text: &str, ink| egui::RichText::new(text).text_style(ui_text()).color(ink);
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("!").text_style(ui_text()).color(warns));
-        let named = egui::RichText::new(name).text_style(ui_text()).weak();
-        ui.add(egui::Label::new(named).truncate())
-            .on_hover_text(name);
-    });
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new("missing")
-                .text_style(ui_text())
-                .color(warns),
+        ui.style_mut().interaction.selectable_labels = false;
+        ui.label(said("!", warns));
+        let extend = Some(egui::TextWrapMode::Extend);
+        let missing = egui::WidgetText::from(said("missing", warns)).into_galley(
+            ui,
+            extend,
+            f32::INFINITY,
+            ui_text(),
         );
+        let room = ui.available_width() - missing.size().x - ui.spacing().item_spacing.x;
+        ui.scope(|ui| {
+            ui.set_max_width(room.max(0.0));
+            ui.add(egui::Label::new(said(name, ink)).truncate());
+        });
+        ui.label(missing);
     });
 }
 
@@ -2040,12 +2052,88 @@ mod tests {
             let visuals = &ctx.style().visuals;
             for (word, ink) in [
                 ("Take-C3.wav", visuals.text_color()),
-                ("Take-C4.wav", visuals.weak_text_color()),
+                ("Take-C4.wav", crate::app::gone(visuals)),
                 ("missing", warn(visuals)),
             ] {
                 let drawn = said.iter().find(|held| held.text == word).unwrap().ink;
                 assert_eq!(drawn, ink, "{word} in {theme:?}");
             }
+        }
+    }
+
+    /// A library's Build card in a dock `width` wide, over a WAV named `here` and one
+    /// named `gone` that is missing, with the pointer on the first word starting `over`:
+    /// what it painted, the cursor, and whether a tooltip was open.
+    fn build_hovered(
+        width: f32,
+        [here, gone]: [&str; 2],
+        over: &str,
+    ) -> (Vec<testing::Word>, egui::CursorIcon, bool) {
+        let ctx = context();
+        ctx.style_mut(|style| style.interaction.tooltip_delay = 0.0);
+        let build = Build::Library {
+            id: 9,
+            wavs: vec![(Some(7), here.into()), (None, gone.into())],
+        };
+        let frame = |events| {
+            let input = testing::screen(egui::vec2(800.0, 400.0), events);
+            testing::run(&ctx, input, |ctx| {
+                egui::SidePanel::right("inspector")
+                    .exact_width(width)
+                    .show(ctx, |ui| build_card(ui, &build, &mut Vec::new()));
+            })
+        };
+        frame(Vec::new());
+        let said = testing::painted(&frame(Vec::new()));
+        let word = said.iter().find(|word| word.text.starts_with(over));
+        let at = word.expect("the word is painted").rect.center();
+        frame(vec![egui::Event::PointerMoved(at)]);
+        let output = frame(Vec::new());
+        let cursor = output.platform_output.cursor_icon;
+        (said, cursor, testing::tooltip_open(&ctx))
+    }
+
+    const LONG: [&str; 2] = [
+        "Royal Grand 3D YaS6 XL 5.4 Extended Release C3 loud",
+        "Upright 3D YaS6 XL 5.4 Extended Release C3 loud",
+    ];
+
+    #[test]
+    fn a_listed_name_shows_the_hand_and_a_missing_one_the_default_cursor() {
+        let names = ["Take-C3.wav", "Take-C4.wav"];
+        for (over, cursor) in [
+            (names[0], egui::CursorIcon::PointingHand),
+            (names[1], egui::CursorIcon::Default),
+            ("missing", egui::CursorIcon::Default),
+        ] {
+            let shown = build_hovered(crate::shell::INSPECTOR, names, over).1;
+            assert_eq!(shown, cursor, "{over}");
+        }
+    }
+
+    #[test]
+    fn only_a_shortened_name_says_itself_whole_on_hover() {
+        let short = ["Take-C3.wav", "Take-C4.wav"];
+        for (names, tooltip) in [(short, false), (LONG, true)] {
+            for over in names {
+                let shown = build_hovered(crate::shell::SIDE_LEAST, names, &over[..5]).2;
+                assert_eq!(shown, tooltip, "{over}");
+            }
+        }
+    }
+
+    #[test]
+    fn missing_stands_beside_the_name_which_is_shortened_first() {
+        let width = crate::shell::SIDE_LEAST;
+        for gone in ["C4", LONG[1]] {
+            let (said, ..) = build_hovered(width, ["C3", gone], "missing");
+            let find = |text: &str| said.iter().find(|word| word.text == text).unwrap();
+            let (name, missing) = (find(gone), find("missing"));
+            assert_eq!(name.galley.elided, gone == LONG[1], "{gone}");
+            assert!(!missing.galley.elided);
+            assert!(name.rect.y_range().contains(missing.rect.center().y));
+            assert!(name.rect.right() <= missing.rect.left(), "{gone}");
+            assert!(missing.rect.right() <= missing.clip.right(), "{gone}");
         }
     }
 
