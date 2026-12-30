@@ -58,9 +58,9 @@ With Nix and flakes enabled, you can run the desktop app with
 <a class="button" href="https://drawbar.app/download/drawbar-cli-linux-x86_64">drawbar-cli for Linux x86-64</a>
 <a class="button" href="https://drawbar.app/download/drawbar-cli-linux-aarch64">drawbar-cli for Linux ARM64</a>
 
-On Windows, rename the download `drawbar-cli.exe` and put it in a directory on your
-`PATH`. On Linux, choose the archive for your processor, unpack it, and put
-`drawbar-cli` on your `PATH`. Earlier versions are on the
+On Windows, extract the zip and put `drawbar-cli.exe` in a directory on your `PATH`. On
+Linux, choose the archive for your processor, unpack it, and put `drawbar-cli` on your
+`PATH`. Earlier versions are on the
 [drawbar-cli releases](https://github.com/jmoo/drawbar/releases?q=drawbar-cli-v) page.
 
 With Rust installed, use `cargo install drawbar-cli`. With Nix and flakes enabled,

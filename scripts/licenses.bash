@@ -32,7 +32,8 @@ about() {
 }
 
 drawbar_about="$(about "$drawbar/Cargo.toml")"
-cli_about="$(about "$cli/Cargo.toml" x86_64-unknown-linux-musl aarch64-unknown-linux-musl)"
+cli_about="$(about "$cli/Cargo.toml" x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
+  x86_64-pc-windows-gnu)"
 
 # licenses.tsv supplies the text of a crate whose package carries none, fetched from
 # the upstream file its `source` column names.
@@ -273,7 +274,7 @@ derived="$(jq -n \
   {covers: "Stage 4 field tables", page: "https://ns4decode.netlify.app", license: "MIT", text: $randy}
 ]')"
 
-# A crate is listed as `- name version` on a line of its own; the tarball's build finds
+# A crate is listed as `- name version` on a line of its own; the archive's build finds
 # every crate it links that way.
 groups <<<"$cli_entries" | jq -r --argjson derived "$derived" --argjson canon "$canon" \
   --argjson free "$(jq "$defs"'

@@ -1,13 +1,15 @@
 # The GitHub Pages tree: the browser build at the root, the guide under /docs,
 # and the download redirects under /download.
 # Copies, not links: the tree leaves the store as a tarball.
-# `web` and `drawbarCliVersion` are parameters so the deployed tree can pair released
-# builds with this checkout's guide; scripts/site.bash overrides them, and passes
-# the release before `web` as `previous`.
+# `web`, `drawbarCliVersion` and `drawbarCliAssets`, that release's scripts/assets.tsv,
+# are parameters so the deployed tree can pair released builds with this checkout's
+# guide; scripts/site.bash overrides them, and passes the release before `web` as
+# `previous`.
 {
   docs,
   lib,
   mkDownloads,
+  drawbarCliAssets ? ../scripts/assets.tsv,
   drawbarCliVersion ? workspace.manifests.drawbar-cli.version,
   previous ? null,
   runCommand,
@@ -24,8 +26,14 @@ runCommand "drawbar-site-${web.version}"
     cp -rL ${docs}/. "$out/docs/"
     cp -rL ${
       mkDownloads {
-        drawbar = web.version;
-        drawbar-cli = drawbarCliVersion;
+        drawbar = {
+          assets = ../scripts/assets.tsv;
+          inherit (web) version;
+        };
+        drawbar-cli = {
+          assets = drawbarCliAssets;
+          version = drawbarCliVersion;
+        };
       }
     }/. "$out/"
 

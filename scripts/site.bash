@@ -58,13 +58,15 @@ expr="$(printf '
   let
     system = builtins.currentSystem;
     here = builtins.getFlake "git+file://%s";
-    app = tag: (builtins.getFlake "git+file://%s?ref=refs/tags/${tag}").packages.${system}.drawbar-web;
+    release = tag: builtins.getFlake "git+file://%s?ref=refs/tags/${tag}";
+    app = tag: (release tag).packages.${system}.drawbar-web;
   in
   here.legacyPackages.${system}.drawbarPackages.site.override {
+    drawbarCliAssets = "${release "%s"}/scripts/assets.tsv";
     drawbarCliVersion = "%s";
     previous = if "%s" == "" then null else app "%s";
     web = app "%s";
-  }' "$repo" "$repo" "${drawbar_cli_tag#drawbar-cli-v}" "$previous" "$previous" "$tag")"
+  }' "$repo" "$repo" "$drawbar_cli_tag" "${drawbar_cli_tag#drawbar-cli-v}" "$previous" "$previous" "$tag")"
 
 echo "site: app from $tag (keeping ${previous:-no earlier release}), downloads from $tag and $drawbar_cli_tag, guide from $(git -C "$repo" rev-parse --short HEAD) -> $out"
 

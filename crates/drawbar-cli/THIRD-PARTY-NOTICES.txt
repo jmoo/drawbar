@@ -281,6 +281,9 @@ Rust crates under MIT
 Copyright (c) 2014 Alex Crichton
 - cfg-if 1.0.4
 
+Copyright (c) 2014 Chris Wong
+- errno 0.3.14
+
 Copyright (c) 2014 Mathijs van de Nes
 - zip 9.0.5
 
@@ -337,12 +340,24 @@ Copyright (c) Individual contributors
 - anstyle 1.0.14
 - anstyle-parse 1.0.0
 - anstyle-query 1.1.5
+- anstyle-wincon 3.0.11
 - clap 4.6.6
 - clap_builder 4.6.6
 - clap_derive 4.6.4
 - clap_lex 1.1.0
 - colorchoice 1.0.5
 - is_terminal_polyfill 1.70.2
+- once_cell_polyfill 1.70.2
+
+Copyright (c) Microsoft Corporation.
+- windows-link 0.2.1
+- windows-sys 0.48.0
+- windows-sys 0.59.0
+- windows-sys 0.61.2
+- windows-targets 0.48.5
+- windows-targets 0.52.6
+- windows_x86_64_gnu 0.48.5
+- windows_x86_64_gnu 0.52.6
 
 Copyright (c) The Rust Project Developers
 - libc 0.2.189
@@ -352,6 +367,7 @@ Copyright (c) [2021] [Marvin Countryman]
 
 No copyright line in the license file:
 - atomic-waker 1.1.2
+- encode_unicode 1.0.0
 - itoa 1.0.18
 - linux-raw-sys 0.4.15
 - nusb 0.1.14
