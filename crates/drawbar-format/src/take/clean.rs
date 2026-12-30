@@ -209,16 +209,26 @@ impl Stft {
     }
 }
 
+/// The sample `x`, one stroke's region at `rate`, is struck at: the start of its first
+/// frame within [`detect::RISE_DB`] of its loudest, as [`detect::onsets`] reads a
+/// one-note file's.
+fn strike(x: &[f64], rate: u32) -> usize {
+    let env = Envelope::of(x, rate);
+    let loudest = env.db.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let at = (env.db.iter()).position(|&d| d >= loudest - detect::RISE_DB);
+    at.unwrap_or(0) * env.width
+}
+
 /// `channels` through a low-pass that follows the note's own top end down as it dies, so
 /// the hiss above it goes with it, with `hiss` the take's as [`Noise::hiss`] holds it.
 ///
 /// Per 1/6 octave from 500 Hz, the note is there while its power, on the channels' mean
 /// and smoothed over 30 ms, stands [`HISS_SNR_DB`] over the hiss in that band. The
-/// cutoff is the top of the highest band where it is, never rising again after the
-/// first 50 ms so the strike keeps all its treble, gliding down over 50 ms, never under
-/// 1.5 × `f0`, and rolling off at 24 dB an octave. Nothing is removed where the note is
-/// above the hiss. Treble boost and Dyno had made that hiss very loud. Confirmed on
-/// hardware.
+/// cutoff is the top of the highest band where it is, never rising again from 50 ms
+/// after the [`strike`], so the strike keeps all its treble however late in the region
+/// it falls, gliding down over 50 ms, never under 1.5 × `f0`, and rolling off at 24 dB
+/// an octave. Nothing is removed where the note is above the hiss. Treble boost and
+/// Dyno had made that hiss very loud. Confirmed on hardware.
 fn follow(channels: Vec<Vec<f64>>, hiss: &[f64], rate: u32, f0: f64) -> Vec<Vec<f64>> {
     let len = channels[0].len();
     let padded: Vec<Vec<f64>> = channels
@@ -271,15 +281,15 @@ fn follow(channels: Vec<Vec<f64>>, hiss: &[f64], rate: u32, f0: f64) -> Vec<Vec<
             }
         }
     }
-    let settle = ((0.05 * f64::from(rate) / hop) as usize).min(frames);
-    let strike = top[..settle].iter().copied().fold(0.0, f64::max);
-    let mut lowest = f64::INFINITY;
+    let struck = strike(&mono, rate) as f64;
+    let settle = (((struck + 0.05 * f64::from(rate)) / hop) as usize).min(frames);
+    let from = ((struck / hop) as usize).min(settle);
+    let mut lowest = (top[from..settle].iter().copied())
+        .reduce(f64::max)
+        .unwrap_or(f64::INFINITY);
     for t in top.iter_mut().skip(settle) {
         lowest = lowest.min(*t);
-        *t = match settle {
-            0 => lowest,
-            _ => lowest.min(strike),
-        };
+        *t = lowest;
     }
     let glide = (hop / (0.05 * f64::from(rate))).min(1.0);
     let mut cutoff: Vec<f64> = top.iter().map(|t| t.ln()).collect();
@@ -571,5 +581,68 @@ mod tests {
             (kept - 1.0).abs() < 0.05,
             "the fundamental in the tail: {kept}"
         );
+    }
+
+    /// However long a region runs before its strike, in silence or in hiss, the note
+    /// keeps its partials, and the hiss before it is still taken out.
+    #[test]
+    fn a_note_struck_late_in_its_region_keeps_its_partials() {
+        let rate = 35_002;
+        let f0 = 130.8;
+        let floor = hiss(rate as usize * 2, -80.0);
+        let noise = Noise::measured(rate, None, &floor, &Envelope::of(&floor, rate));
+        let noisy = hiss(rate as usize * 3, -80.0);
+        let region = |lead: usize, before: f64| -> Vec<f64> {
+            (noisy.iter().enumerate())
+                .map(|(i, n)| match i.checked_sub(lead) {
+                    None => n * before,
+                    Some(i) => {
+                        let t = i as f64 / f64::from(rate);
+                        let partials: f64 = (1..=8)
+                            .map(|k| (2.0 * PI * f0 * f64::from(k) * t).sin() / f64::from(k))
+                            .sum();
+                        n + 0.25 * partials * 10f64.powf(-13.0 * t / 20.0)
+                    }
+                })
+                .collect()
+        };
+        let partials = |x: &[f64], lead: usize| -> Vec<f64> {
+            let span = &x[lead + detect::samples(0.1, rate)..][..rate as usize];
+            (1..=8)
+                .map(|k| {
+                    let (re, im) = (span.iter().zip(detect::hann(span.len())).enumerate()).fold(
+                        (0.0, 0.0),
+                        |(re, im), (i, (v, w))| {
+                            let turn = 2.0 * PI * f0 * f64::from(k) * i as f64 / f64::from(rate);
+                            (re + v * w * turn.cos(), im + v * w * turn.sin())
+                        },
+                    );
+                    20.0 * f64::hypot(re, im).log10()
+                })
+                .collect()
+        };
+        let at_once = partials(&noise.stroke_mono(&region(0, 1.0), 0, noisy.len(), f0), 0);
+        for ms in [0, 20, 50, 70, 100, 300] {
+            for (before, said) in [(0.0, "silence"), (1.0, "hiss")] {
+                let lead = rate as usize * ms / 1000;
+                let x = region(lead, before);
+                let y = noise.stroke_mono(&x, 0, x.len(), f0);
+                let change: Vec<f64> = (partials(&y, lead).iter().zip(&at_once))
+                    .map(|(late, at_once)| late - at_once)
+                    .collect();
+                assert!(
+                    change.iter().all(|db| db.abs() < 1.0),
+                    "{ms} ms of {said} changed partials 1 to 8 by {change:.1?} dB"
+                );
+                let clear = lead.saturating_sub(HISS_N);
+                if before > 0.0 && clear > 0 {
+                    let left = 20.0 * (rms(&y[..clear]) / rms(&x[..clear])).log10();
+                    assert!(
+                        left < -10.0,
+                        "{left:.1} dB of the hiss left before the strike"
+                    );
+                }
+            }
+        }
     }
 }

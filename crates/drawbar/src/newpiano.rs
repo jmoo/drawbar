@@ -3315,4 +3315,43 @@ pub(crate) mod tests {
         assert_eq!(leaves[0], "Grand.wav");
         assert_ne!(leaves[0], leaves[1]);
     }
+
+    /// [`take`] strikes 0.5 s in: a WAV named as a stroke, marked as New marks it and
+    /// cut as a build cuts it, keeps the partials it was recorded with.
+    #[test]
+    fn a_wav_named_as_a_stroke_and_struck_late_keeps_its_partials() {
+        use drawbar_format::formats::npno::Version;
+        use drawbar_format::take::build::{prepared, Take};
+        let (name, bytes) = ("048-b0-v00.wav", take(&[(48, -6.0)]));
+        let marks = super::named_whole(name, &bytes).unwrap();
+        let marks = crate::document::wav::detected_marks(&marks).unwrap();
+        let audio = wav::read(&bytes).unwrap();
+        let settings = wav::Settings::default();
+        let built = prepared(
+            &[Take::stated(name, &audio, &marks, &settings)],
+            Version::V6,
+            true,
+        )
+        .unwrap();
+        let stroke = built.iter().find(|p| p.stroke.shift == 0).unwrap();
+        let level = |x: &[f32], k: u32| {
+            let rate = 44_100;
+            let f = 440.0 * 2f64.powf((48.0 - 69.0) / 12.0) * f64::from(k);
+            let x = &x[rate * 6 / 10..][..rate / 2];
+            let (re, im) = x.iter().enumerate().fold((0.0, 0.0), |(re, im), (i, v)| {
+                let turn = std::f64::consts::TAU * i as f64;
+                let v = f64::from(*v) * (1.0 - (turn / x.len() as f64).cos());
+                let w = turn * f / rate as f64;
+                (re + v * w.cos(), im + v * w.sin())
+            });
+            20.0 * f64::hypot(re, im).log10()
+        };
+        let change: Vec<f64> = (1..=4)
+            .map(|k| level(&stroke.stroke.audio, k) - level(&audio.samples, k))
+            .collect();
+        assert!(
+            change.iter().all(|db| db.abs() < 1.0),
+            "partials 1 to 4 changed {change:.1?} dB"
+        );
+    }
 }
