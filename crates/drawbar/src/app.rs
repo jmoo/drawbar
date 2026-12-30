@@ -3463,6 +3463,20 @@ mod tests {
     }
 
     #[test]
+    fn view_document_brings_a_session_forward_and_is_checked_on_it() {
+        use crate::menu::Command;
+        let (ctx, mut app, folder, [picked, _]) = in_session();
+        app.tabs.show(Spot::Library);
+        let mut window = eframe::Frame::_new_kittest();
+        let mut acts = Vec::new();
+        app.run(&ctx, &mut window, Command::Document, &mut acts);
+        act(&ctx, &mut app, acts);
+        assert_eq!(app.tabs.showing(), Spot::Session { folder, picked });
+        let offer = app.offer_now(&ctx, Command::Document).unwrap();
+        assert_eq!(offer.checked, Some(true));
+    }
+
+    #[test]
     fn undo_of_an_edit_brings_its_document_to_the_front() {
         let (ctx, mut app) = keyed();
         let (edited, _) = in_front(&ctx, &mut app, crate::workspace::Fresh::Program);

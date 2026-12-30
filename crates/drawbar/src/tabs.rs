@@ -213,14 +213,12 @@ impl Tabs {
         self.active.document()
     }
 
-    /// The active document, or else the last document tab in the strip.
-    pub fn last_document(&self) -> Option<u64> {
-        self.active().or_else(|| {
-            self.open.iter().rev().find_map(|spot| match spot {
-                Spot::Document(id) | Spot::Session { picked: id, .. } => Some(*id),
-                Spot::Library | Spot::Keyboard => None,
-            })
-        })
+    /// The tab in front where it shows a document, or else the last tab in the strip that
+    /// does: a session's among them.
+    pub fn last_document(&self) -> Option<Spot> {
+        std::iter::once(self.active)
+            .chain(self.open.iter().rev().copied())
+            .find(|spot| spot.document().is_some())
     }
 
     /// Close the tab of the session in `folder`.
@@ -819,7 +817,7 @@ mod tests {
         assert_eq!(tabs.showing(), Spot::Library);
         // The center shows the library, so no document is active.
         assert_eq!(tabs.active(), None);
-        assert_eq!(tabs.last_document(), Some(1));
+        assert_eq!(tabs.last_document(), Some(Spot::Document(1)));
     }
 
     /// Only `open` makes a document tab; `show` leaves the front tab unchanged.
