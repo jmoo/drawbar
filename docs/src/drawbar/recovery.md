@@ -24,9 +24,9 @@ read-only library. To get an edit back:
 
 After a crash, the last few seconds may be missing. If your browser asks whether
 to leave after an edit, stay a moment so drawbar can finish keeping it. It also
-asks while drawbar is changing something on the instrument, and while the
-**Piano from recordings** sheet holds WAVs: stay until the transfer is done, or
-until you have chosen **Create**.
+asks while drawbar is sending to the instrument or copying from it, and while a
+**New** sheet holds WAVs you picked: stay until the transfer is done, or until
+you have chosen **Create**.
 
 When a file on disk or a slot has changed since you edited it, drawbar asks
 which version to use:

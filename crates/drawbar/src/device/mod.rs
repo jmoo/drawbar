@@ -347,24 +347,28 @@ impl DeviceCmd {
         }
     }
 
-    /// Whether this writes to the instrument's slots, so that stopping it partway can leave
-    /// one empty or incomplete.
-    fn changes_slots(&self) -> bool {
+    /// Whether leaving should wait for this to finish: a write, which cut short can leave a
+    /// slot empty or incomplete, or a read the user asked for.
+    ///
+    /// ⚠️ Every command but [`DeviceCmd::Disconnect`] holds a session open, and one never
+    /// closed can make every slot read as empty. The reads drawbar starts by itself are
+    /// left out all the same: they follow every connection and every write.
+    fn must_finish(&self) -> bool {
         match self {
             DeviceCmd::Put { .. }
             | DeviceCmd::SendAll { .. }
             | DeviceCmd::Move { .. }
             | DeviceCmd::Duplicate { .. }
             | DeviceCmd::Delete { .. }
-            | DeviceCmd::Rename { .. } => true,
+            | DeviceCmd::Rename { .. }
+            | DeviceCmd::Get { .. }
+            | DeviceCmd::CopyAll { .. }
+            | DeviceCmd::Gather { .. }
+            | DeviceCmd::Select { .. } => true,
             DeviceCmd::ScanClass { .. }
             | DeviceCmd::ScanBank { .. }
             | DeviceCmd::SlotInfo { .. }
             | DeviceCmd::Deps { .. }
-            | DeviceCmd::Get { .. }
-            | DeviceCmd::CopyAll { .. }
-            | DeviceCmd::Gather { .. }
-            | DeviceCmd::Select { .. }
             | DeviceCmd::Reload { .. }
             | DeviceCmd::Disconnect => false,
         }
@@ -1828,8 +1832,8 @@ struct Running {
     reload: Option<DeviceCmd>,
     /// What the command writes: a view back to its slot, or a Sync's batch.
     writing: Option<Writing>,
-    /// Whether the command changes the instrument's slots.
-    changes_slots: bool,
+    /// Whether leaving should wait for the command. See [`DeviceCmd::must_finish`].
+    must_finish: bool,
     /// A rescan or reload the app queued after a change. Its success stays off the status
     /// line, which keeps saying what the change did.
     follow_up: bool,
@@ -2119,7 +2123,7 @@ impl Device {
                 DeviceCmd::SendAll { .. } => Some(Writing::Batch),
                 _ => None,
             },
-            changes_slots: cmd.changes_slots(),
+            must_finish: cmd.must_finish(),
             follow_up: matches!(cmd, DeviceCmd::ScanBank { .. } | DeviceCmd::Reload { .. }),
             respot,
             pulling: match &cmd {
@@ -2328,12 +2332,11 @@ impl Device {
             || self.pending.iter().any(|(cmd, _)| writes(cmd))
     }
 
-    /// Whether a command that changes the instrument's slots is running or waiting to run:
-    /// a send, or a move, copy, deletion or rename.
-    pub fn changing(&self) -> bool {
+    /// Whether a write, or a read the user asked for, is running or waiting to run.
+    pub fn must_finish(&self) -> bool {
         let running = self.running.as_ref();
-        running.is_some_and(|running| running.changes_slots)
-            || self.pending.iter().any(|(cmd, _)| cmd.changes_slots())
+        running.is_some_and(|running| running.must_finish)
+            || self.pending.iter().any(|(cmd, _)| cmd.must_finish())
     }
 
     /// Log each slot just read whose body differs from what the asset linked to it was

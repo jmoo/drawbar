@@ -1529,14 +1529,14 @@ impl eframe::App for DrawbarApp {
 
 impl DrawbarApp {
     /// Whether the page going away now would lose something: an edit the library has not
-    /// kept, a change to the instrument cut short, or the WAVs in an open New ▸ Piano from
-    /// recordings… sheet.
+    /// kept, a write to the instrument or a read the user asked for, cut short, or the WAVs
+    /// picked for an open New sheet.
     #[cfg(any(test, target_arch = "wasm32"))]
     fn leaving_loses(&self) -> bool {
         let store = self.store.as_ref();
         store.is_some_and(|store| store.losing(&self.workspace, &self.browser))
-            || self.device.changing()
-            || self.workspace.holds_piano_wavs()
+            || self.device.must_finish()
+            || self.workspace.holds_picked_wavs()
     }
 
     /// The Sync sheet, and an Undo pressed in the activity log.
@@ -2140,7 +2140,7 @@ mod tests {
     }
 
     #[test]
-    fn leaving_loses_a_change_to_the_instrument_running_or_waiting_but_not_a_read() {
+    fn leaving_loses_a_write_or_a_read_asked_for_but_not_drawbars_own_reading() {
         use crate::device::{DeviceCmd, DeviceEvent, Expect, Outgoing, Payload, Purpose};
         use drawbar_usb::{Location, ObjectClass};
 
@@ -2148,7 +2148,7 @@ mod tests {
         let (at, to) = (Location::from_user(7, 1), Location::from_user(7, 2));
         let name = || "Grand".to_string();
         let payload = || Payload::Bytes(crate::workspace::Fresh::Program.bytes().unwrap());
-        let changes = [
+        let asked = [
             DeviceCmd::Put {
                 id: 1,
                 class,
@@ -2183,27 +2183,39 @@ mod tests {
                 at,
                 name: name(),
             },
-        ];
-        let reads = [
-            DeviceCmd::ScanClass { class },
             DeviceCmd::Get {
                 class,
                 at,
-                why: Purpose::Compare,
+                why: Purpose::View,
             },
             DeviceCmd::CopyAll {
                 class,
                 slots: vec![at],
             },
+            DeviceCmd::Gather {
+                roots: vec![(class, at)],
+                also: Vec::new(),
+                request: 1,
+            },
             DeviceCmd::Select { class, at },
         ];
-        let changes = changes.into_iter().map(|cmd| (cmd, true));
+        let own = [
+            DeviceCmd::ScanClass { class },
+            DeviceCmd::ScanBank { class, bank: 7 },
+            DeviceCmd::SlotInfo { class, at },
+            DeviceCmd::Deps { class, at },
+            DeviceCmd::Reload {
+                class,
+                written: vec![at],
+            },
+        ];
+        let asked = asked.into_iter().map(|cmd| (cmd, true));
         let polled = |app: &mut DrawbarApp| {
             let (log, workspace) = (&mut app.log, &mut app.workspace);
             app.device
                 .poll(log, workspace, &mut app.tabs, &mut app.queue);
         };
-        for (cmd, asks) in changes.chain(reads.into_iter().map(|cmd| (cmd, false))) {
+        for (cmd, asks) in asked.chain(own.into_iter().map(|cmd| (cmd, false))) {
             let label = cmd.label();
             let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
             let mut app = DrawbarApp::with_library(&cc, None);
@@ -2219,7 +2231,10 @@ mod tests {
 
             app.device.pretend(DeviceEvent::Finished);
             polled(&mut app);
-            assert!(!app.leaving_loses(), "{label}: only reads follow it");
+            assert!(
+                !app.leaving_loses(),
+                "{label}: only drawbar's own reading follows it"
+            );
         }
     }
 
@@ -2236,6 +2251,22 @@ mod tests {
 
         app.workspace.take_piano_setup();
         assert!(!app.leaving_loses(), "made or canceled");
+    }
+
+    #[test]
+    fn leaving_loses_the_wavs_picked_for_a_sample_instrument_or_project() {
+        use crate::newproject::Making;
+
+        for making in [Making::Instrument, Making::Project] {
+            let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+            let mut app = DrawbarApp::with_library(&cc, None);
+            let files = vec![("Pad-C3.wav".into(), crate::testing::wav_bytes())];
+            app.workspace.draft_from(making, files);
+            assert!(app.leaving_loses(), "picked");
+
+            app.workspace.take_draft();
+            assert!(!app.leaving_loses(), "made or canceled");
+        }
     }
 
     #[test]
