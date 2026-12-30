@@ -1864,9 +1864,9 @@ pub struct Workspace {
     /// The asset each arriving copy moves over the file of another comes from, by the
     /// asset it lands on. It goes only once its copy has landed.
     moving_over: std::collections::BTreeMap<u64, Leaving>,
-    /// The asset whose edit each arriving copy keeps, by the copy. It holds the edit until
-    /// the copy has landed.
-    keeping: std::collections::BTreeMap<u64, Leaving>,
+    /// The asset whose edit each copy keeps, by the copy, with the stamp the copy was made
+    /// under. It holds the edit until the copy is in its own file.
+    keeping: std::collections::BTreeMap<u64, (Leaving, u64)>,
     /// The asset each overwrite with bytes held whole comes from, by the asset it
     /// overwrites, with the stamp of the save that writes them. It goes only once that
     /// save has landed.
@@ -3677,25 +3677,24 @@ impl Workspace {
         self.moving_over.remove(&id)
     }
 
-    /// Copy the file the asset `from` rests in, with any edit held of it, to a new asset at
-    /// `path`. ⚠️ `from` holds the edit until the copy has landed: see
-    /// [`Workspace::kept_beside`]. Returns `false`, and copies nothing, where `from` rests
-    /// in no file a copy can be made of.
-    pub fn keep_beside(&mut self, path: LibPath, from: u64) -> bool {
-        let (Some(copy), Some(source)) = (self.copy_of(from), self.get(from)) else {
-            return false;
-        };
-        let (origin, len) = (source.origin.clone(), source.size());
-        let leaving = self.leaving(from);
-        let id = self.arrive(path, origin, copy, len);
-        self.keeping.extend(leaving.map(|leaving| (id, leaving)));
-        true
+    /// Let the asset `copy` keep the edit held of `from`. ⚠️ `from` holds the edit until the
+    /// copy is in its own file: see [`Workspace::keep_landed`].
+    pub fn keep_in(&mut self, copy: u64, from: u64) {
+        let made = self.get(copy).map(|entity| entity.saved.stamp());
+        if let Some(keeping) = self.leaving(from).zip(made) {
+            self.keeping.insert(copy, keeping);
+        }
     }
 
-    /// The asset whose edit the landed copy `id` keeps, as it was when the copy was asked
-    /// for.
-    pub fn kept_beside(&mut self, id: u64) -> Option<Leaving> {
-        self.keeping.remove(&id)
+    /// The file of the copy `id` was written with what it was saved as under `saved`. Where
+    /// it was made to keep an edit, let go of that edit in the asset it was made of, and
+    /// return that asset. An edit made there since stays, as does one being saved, and one
+    /// the copy no longer holds as it was made.
+    pub fn keep_landed(&mut self, id: u64, saved: u64) -> Option<u64> {
+        let (source, made) = self.keeping.remove(&id)?;
+        let kept = saved == made && self.unchanged(&source) && !self.saving_edit(source.from);
+        kept.then(|| self.drop_edits(source.from, Cause::Follow))?;
+        Some(source.from)
     }
 
     /// `from` as it is now, about to be copied or saved over another asset.
@@ -3793,7 +3792,7 @@ impl Workspace {
         let copies = self.arriving.iter();
         copies
             .filter(move |(_, from)| {
-                matches!(from, CopyOf::Asset(source) | CopyOf::Edited(source, _) if *source == id)
+                matches!(from, CopyOf::Asset(source) | CopyOf::Edited { source, .. } if *source == id)
             })
             .map(|(copy, _)| *copy)
     }
@@ -3814,8 +3813,13 @@ impl Workspace {
         let Some(rewrite) = held.edit.over(file).ok()? else {
             return Some(CopyOf::Asset(id));
         };
-        let pieces = rewrite.pieces(file).ok()?;
-        Some(CopyOf::Edited(id, Arc::new(pieces)))
+        let pieces = Arc::new(rewrite.pieces(file).ok()?);
+        Some(CopyOf::Edited {
+            source: id,
+            edit: held.edit.clone(),
+            over: file.serial,
+            pieces,
+        })
     }
 
     /// Let go of what an asset holds, unread again as a file of `len` bytes under a new

@@ -1269,10 +1269,11 @@ fn a_file_changed_outside_under_an_unsaved_edit_asks_whose_to_keep() {
     session.bench.act(acts);
     assert_eq!(
         session.bench.log.status().1,
-        "Your edits are kept as “untitled 2.ne5p”."
+        "Copying your edits to “untitled 2.ne5p”…"
     );
-    assert_eq!(session.said("back as it was last saved"), 0);
     session.sync();
+    assert_eq!(session.said("Your edits are kept as “untitled 2.ne5p”."), 1);
+    assert_eq!(session.said("back as it was last saved"), 0);
     assert_eq!(root.read("untitled.ne5p"), theirs);
     assert_eq!(root.read("untitled 2.ne5p"), mine);
     let entity = session.bench.workspace.get(id).unwrap();
@@ -4896,6 +4897,160 @@ fn keep_both_whose_copy_fails_leaves_the_edit_where_it_was() {
     let workspace = &session.bench.workspace;
     assert!(workspace.edit_of(id).is_some(), "the edit is still held");
     assert!(workspace.get(id).unwrap().is_unsaved());
+}
+
+/// Keep both of a program, held whole, in a folder nothing may be added to: the edit stays
+/// until a save of the copy lands.
+#[cfg(unix)]
+#[test]
+fn keep_both_of_a_program_holds_the_edit_until_its_copy_is_written() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = Temp::new();
+    let program = Fresh::Program.bytes().unwrap();
+    fs::write(root.at("a.ne5p"), &program).unwrap();
+    let mut session = Session::open(&root);
+    let id = session.named("a.ne5p");
+    let edited = session.edit(id, "24");
+    let mode = |mode| fs::set_permissions(&root.0, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    session.bench.act(vec![crate::browser::Act::KeepBoth(id)]);
+    session.sync();
+    mode(0o755);
+
+    assert!(!root.at("a 2.ne5p").exists(), "no copy was written");
+    assert!(session.bench.workspace.get(id).unwrap().is_unsaved());
+    assert!(session.bytes(id) == edited);
+    assert_eq!(session.said("Your edits are kept"), 0);
+
+    let copy = session.named("a 2.ne5p");
+    session.bench.workspace.mark_saved(copy);
+    session.sync();
+    assert!(root.read("a 2.ne5p") == edited);
+    assert!(!session.bench.workspace.get(id).unwrap().is_unsaved());
+    assert!(session.bytes(id) == program);
+    assert_eq!(session.said("Your edits are kept as “a 2.ne5p”."), 1);
+}
+
+/// A copy of a program edited before its first save lands no longer holds the edit it was
+/// made to keep, so the original does.
+#[cfg(unix)]
+#[test]
+fn a_copy_edited_before_it_is_written_leaves_the_edit_on_the_original() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = Temp::new();
+    fs::write(root.at("a.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let mut session = Session::open(&root);
+    let id = session.named("a.ne5p");
+    let edited = session.edit(id, "24");
+    let mode = |mode| fs::set_permissions(&root.0, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    session.bench.act(vec![crate::browser::Act::KeepBoth(id)]);
+    session.sync();
+    mode(0o755);
+    let copy = session.named("a 2.ne5p");
+    session.save(copy, &with_gain(&edited, "40"));
+    session.sync();
+
+    assert!(root.read("a 2.ne5p") == with_gain(&edited, "40"));
+    assert!(session.bench.workspace.get(id).unwrap().is_unsaved());
+    assert!(session.bytes(id) == edited);
+}
+
+/// A save asked of the original while Keep both's copy is out still writes the edit into
+/// the original's file, though the copy lands first.
+#[test]
+fn a_save_asked_while_keep_both_copies_is_still_made() {
+    let root = Temp::new();
+    let (mut session, id, bytes) = resting_sample(&root);
+    let edited = session.edit_resting(id, &bytes);
+    session.bench.act(vec![crate::browser::Act::KeepBoth(id)]);
+    let Bench {
+        workspace, browser, ..
+    } = &mut session.bench;
+    assert!(session.store.sync(workspace, browser, Pass::Last));
+    assert!(workspace.save_edit(id));
+    session.settle();
+    assert!(root.read("Zoned 2.nsmp") == edited, "the copy landed");
+    session.sync();
+
+    assert!(root.read("Zoned.nsmp") == edited, "the save was made");
+    assert!(!session.bench.workspace.get(id).unwrap().is_unsaved());
+}
+
+/// The file of an instrument is saved over outside between Keep both and its copy: the
+/// copy is the edit made over the file as it is now.
+#[test]
+fn keep_both_of_a_file_changed_again_copies_the_edit_over_what_it_holds_now() {
+    use crate::rewrite::Edit;
+    use drawbar_format::formats::nsmp::codec::Layout;
+
+    let sample = |frames| crate::testing::zoned_sample(Layout::V2, frames);
+    let vibes = Edit::Sample(vec![("name".into(), "Vibes".into())]);
+    let trimmed = Edit::Piano(crate::document::piano::Plan::trimmed("Trimmed", 60, 0));
+    let piano = crate::testing::piano;
+    for (tag, before, after, edit) in [
+        ("nsmp", sample(92), sample(184), vibes),
+        ("npno", piano(1), piano(2), trimmed),
+    ] {
+        let root = Temp::new();
+        let (name, copy) = (format!("Sound.{tag}"), format!("Sound 2.{tag}"));
+        fs::write(root.at(&name), &before).unwrap();
+        let mut session = Session::listed(&root);
+        session.ask_all();
+        let id = session.only();
+        let workspace = &mut session.bench.workspace;
+        workspace.hold_edit(id, Some(edit), Cause::User);
+        assert!(workspace.edit_of(id).is_some(), "{tag}: it applies");
+
+        write_later(&root, &name, &after);
+        session.bench.act(vec![crate::browser::Act::KeepBoth(id)]);
+        session.refocus();
+        let (over, rewrite) = session
+            .bench
+            .workspace
+            .edit_of(id)
+            .expect("it still applies");
+        let pieces = rewrite.pieces(over).unwrap();
+        let expected = crate::testing::streamed(&pieces, &after).0.unwrap();
+        session.sync();
+        assert!(root.at(&copy).exists(), "{tag}: the copy landed");
+        assert!(
+            root.read(&copy) == expected,
+            "{tag}: over the file as it is"
+        );
+        assert!(
+            session.bench.workspace.edit(id).is_none(),
+            "{tag}: kept there"
+        );
+    }
+}
+
+/// As above, over a file the edit no longer applies to: no copy is made, and the edit stays.
+#[test]
+fn keep_both_of_an_edit_that_no_longer_applies_makes_no_copy() {
+    let root = Temp::new();
+    let (mut session, id, _) = resting_sample(&root);
+    let edit = crate::rewrite::Edit::Sample(vec![("zone2.root_key".into(), "D2".into())]);
+    let workspace = &mut session.bench.workspace;
+    workspace.hold_edit(id, Some(edit.clone()), Cause::User);
+    assert!(workspace.edit_of(id).is_some(), "it applies");
+
+    write_later(&root, "Zoned.nsmp", &crate::testing::sample_bytes());
+    session.bench.act(vec![crate::browser::Act::KeepBoth(id)]);
+    session.refocus();
+    assert!(
+        session.bench.workspace.edit_of(id).is_none(),
+        "it no longer applies"
+    );
+    session.autosave_unanswered();
+    session.poll();
+
+    assert!(!root.at("Zoned 2.nsmp").exists());
+    assert_eq!(session.said("“Zoned 2.nsmp” was not made"), 1);
+    assert_eq!(session.bench.workspace.edit(id), Some(&edit));
+    assert_eq!(session.bench.workspace.arrivals().count(), 0);
 }
 
 /// An edit made while Keep both's copy is on its way is in no copy, so it stays.
@@ -9405,6 +9560,43 @@ fn of_two_windows_edits_the_newer_outlives_a_run_that_never_read_the_file() {
         assert_eq!(unread.said("the newer is shown"), windows - 1);
         unread.close();
 
+        let last = Session::open(&root);
+        assert!(
+            last.bytes(last.named("a.ne5p")) == newer,
+            "{windows} window(s) kept an edit: the newer came back"
+        );
+    }
+}
+
+/// Two windows' edits of one file that goes missing before it is read: the newer edit is
+/// still there once the file is back, as one window's is.
+#[test]
+fn of_two_windows_edits_the_newer_outlives_its_file_going_missing_unread() {
+    for windows in [1, 2] {
+        let root = Temp::new();
+        let program = Fresh::Program.bytes().unwrap();
+        fs::write(root.at("a.ne5p"), &program).unwrap();
+        let mut first = Session::open(&root);
+        let mut second = Session::open(&root);
+        if windows == 2 {
+            let a = first.named("a.ne5p");
+            first.edit(a, "12");
+        }
+        first.close();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let a = second.named("a.ne5p");
+        let newer = second.edit(a, "24");
+        second.close();
+
+        let mut unread = Session::listed(&root);
+        fs::rename(root.at("a.ne5p"), root.0.with_extension("away")).unwrap();
+        unread.refresh();
+        unread.settle();
+        assert_eq!(unread.said("is still kept, for when its file is back"), 1);
+        unread.autosave();
+        unread.close();
+
+        fs::rename(root.0.with_extension("away"), root.at("a.ne5p")).unwrap();
         let last = Session::open(&root);
         assert!(
             last.bytes(last.named("a.ne5p")) == newer,

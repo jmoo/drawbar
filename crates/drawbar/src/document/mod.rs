@@ -2000,6 +2000,16 @@ mod tests {
             );
         }
 
+        /// The copy Keep both made of the asset is written, as the store and the app take it
+        /// in.
+        fn copy_lands(&mut self) {
+            let copy = self.workspace.listed().map(|entity| entity.id).max();
+            let copy = copy.filter(|copy| *copy != self.id).expect("a copy");
+            let made = self.workspace.get(copy).unwrap().saved.stamp();
+            assert_eq!(self.workspace.keep_landed(copy, made), Some(self.id));
+            self.document.let_go(self.id, &self.workspace);
+        }
+
         /// Whether the document holds an edit its bytes do not.
         fn pends(&self) -> bool {
             self.document.pends(self.id, &self.workspace)
@@ -5115,6 +5125,10 @@ mod tests {
         open.twice();
 
         assert_eq!(copies(&open), ["XTest Piano"], "the copy holds the rename");
+        assert_eq!(stored_name(&open), "XTest Piano", "until it is written");
+        assert!(open.entity().is_unsaved());
+        open.copy_lands();
+        open.twice();
         let (renamed, _) = open.document.piano.renaming(open.entity());
         assert_eq!(renamed, None, "the original keeps its saved name");
         assert!(!open.pends());
@@ -6910,27 +6924,21 @@ mod tests {
         open.shows_its_body("after the revert");
     }
 
-    /// Keep both moves the edit to a copy: once the copy has landed the asset takes its
-    /// file as it is, which no undo takes back, and no editor goes on holding the edit.
+    /// Keep both moves the edit to a copy: the document shows the edit until the copy has
+    /// landed, and then the asset's file as it is, with nothing noted for an undo.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn keep_both_leaves_the_asset_at_its_file_and_notes_nothing() {
+    fn keep_both_shows_the_edit_until_its_copy_lands_and_then_the_file() {
         let dir = testing::Temp::new();
         let mut open = resting_sample(&dir, &[("name", "Vibes")]);
         open.workspace.take_notes();
         open.act(vec![crate::browser::Act::KeepBoth(open.id)]);
-        let copies: Vec<u64> = open.workspace.arrivals().map(|(id, _)| id).collect();
-        let [copy] = copies[..] else {
-            panic!("one copy is on its way: {copies:?}");
-        };
+        assert_eq!(open.workspace.arrivals().count(), 1, "a copy is on its way");
         open.frame(Vec::new());
         assert!(open.entity().is_unsaved(), "the copy has not landed");
         assert_eq!(open.state().name, "Vibes");
 
-        let kept = open.workspace.kept_beside(copy).expect("it keeps the edit");
-        assert_eq!(kept.from, open.id);
-        open.workspace.drop_edits(kept.from, Cause::Follow);
-        open.document.let_go(kept.from, &open.workspace);
+        open.copy_lands();
         assert_eq!(open.workspace.take_notes(), []);
         open.frame(Vec::new());
         assert!(open.workspace.edit(open.id).is_none());
@@ -6988,6 +6996,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(named.name.contains('X'), "{}", named.name);
+        open.copy_lands();
         open.frame(Vec::new());
         assert!(!renames(&open) && !open.entity().is_unsaved());
     }
