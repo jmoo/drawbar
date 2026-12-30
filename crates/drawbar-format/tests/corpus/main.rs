@@ -302,9 +302,14 @@ fn bundle_writes_back(bytes: &[u8]) -> Result<(), String> {
 /// rendering so that any new one still fails. Each entry repeats a fact
 /// documented on its component.
 fn known_unexplained(field: &str, value: &str) -> bool {
-    // A Stage 4 stores 1 for a delay effect that the panel shows as off. See
-    // `DelayEffectStage4`.
-    field.ends_with(".delay_effects") && value == "unknown (1)"
+    match value {
+        // A Stage 4 stores 1 for a delay effect that the panel shows as off. See
+        // `DelayEffectStage4`.
+        "unknown (1)" => field.ends_with(".delay_effects"),
+        // An Electro 7 waveform not read off an instrument. See `AnalogWaveAElectro7`.
+        "unknown (5)" => field == "synth_data.analog_a_waveform",
+        _ => false,
+    }
 }
 
 /// The trials for one tree, named `<label>/<path under root>`. The mutation
