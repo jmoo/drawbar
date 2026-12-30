@@ -758,8 +758,8 @@ pub struct LocalEntity {
     /// the local list and goes when its tab closes. [`Workspace::keep`] promotes a view,
     /// and [`Workspace::close_views`] promotes one that holds changes.
     pub kept: bool,
-    /// The name of the slot a view shows, as it was read or as the last write of the view
-    /// left it. `None` for an asset that never was a view.
+    /// The name of the slot a view shows, as it was read, or as the last write of the view
+    /// or a rename of the slot left it. `None` for an asset that never was a view.
     ///
     /// ⚠️ [`LocalEntity::name`] is what the next write calls the slot, which a rename here
     /// moves away from this.
@@ -2246,8 +2246,8 @@ impl Workspace {
         id
     }
 
-    /// Note the name of the slot a view shows, as a read of it reports or a write of the
-    /// view leaves it.
+    /// Note the name of the slot a view shows, as a read of it reports, or a write of the
+    /// view or a rename of the slot leaves it.
     pub fn note_slot_name(&mut self, id: u64, name: &str) {
         if let Some(entity) = self.get_mut(id).filter(|entity| !entity.kept) {
             entity.slot_name = Some(name.trim().to_string());
