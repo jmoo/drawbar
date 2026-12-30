@@ -65,8 +65,9 @@ impl Settings {
         if let Some(shape) = self.shape {
             lines.push_str(&format!("shape={}\n", shape.name()));
         }
-        let kept = (self.others.iter())
-            .filter(|line| (line.split_once('=')).is_none_or(|(key, _)| !self.states(key)));
+        let kept = (self.others.iter()).filter(|line| {
+            (line.split_once('=')).is_none_or(|(key, _)| self.states(key) != Some(true))
+        });
         for line in kept {
             lines.push_str(line);
             lines.push('\n');
@@ -74,16 +75,32 @@ impl Settings {
         lines
     }
 
-    /// Whether the setting `key` names is stated.
-    fn states(&self, key: &str) -> bool {
+    /// Whether the setting `key` names is stated, none where `key` names no setting this
+    /// version knows.
+    fn states(&self, key: &str) -> Option<bool> {
         match key {
-            "kind" => self.kind.is_some(),
-            "clean" => self.clean.is_some(),
-            "decays" => self.decays.is_some(),
-            "floor" => self.floor.is_some(),
-            "shape" => self.shape.is_some(),
-            _ => false,
+            "kind" => Some(self.kind.is_some()),
+            "clean" => Some(self.clean.is_some()),
+            "decays" => Some(self.decays.is_some()),
+            "floor" => Some(self.floor.is_some()),
+            "shape" => Some(self.shape.is_some()),
+            _ => None,
         }
+    }
+
+    /// The first line kept of a setting this version knows, stating a value it does not:
+    /// the setting reads as not stated, though the take states it.
+    pub fn unknown_value(&self) -> Option<&str> {
+        let unknown = |line: &&String| {
+            (line.split_once('=')).is_some_and(|(key, _)| self.states(key) == Some(false))
+        };
+        self.others.iter().find(unknown).map(String::as_str)
+    }
+
+    /// State `floor`, or no floor, in place of any line kept of one.
+    pub fn set_floor(&mut self, floor: Option<Floor>) {
+        self.floor = floor;
+        self.others.retain(|line| !line.starts_with("floor="));
     }
 
     /// The settings `text` states as [`Settings::lines`] writes them. A line whose key or
@@ -110,7 +127,7 @@ impl Settings {
                 "shape" => settings.shape = SetShape::named(value),
                 _ => {}
             }
-            if !settings.states(key) {
+            if settings.states(key) != Some(true) {
                 settings.others.push(line.to_string());
             }
         }
@@ -279,6 +296,7 @@ mod tests {
                 ..Settings::default()
             };
             assert_eq!(read_settings(&odd).unwrap(), expected, "{line}");
+            assert_eq!(expected.unknown_value(), Some(line));
             let skimmed = crate::wav::skim(&mut std::io::Cursor::new(&odd)).unwrap();
             assert_eq!(skimmed.settings, expected, "{line}");
             assert_eq!(skimmed.marks, read_marks(&take()).unwrap(), "{line}");
@@ -312,6 +330,14 @@ mod tests {
             b"clean=on\ndecays=off\nfloor=take\nshape=per-note\ntempo=fast\n"
         );
         assert_eq!(read_settings(&saved).unwrap(), settings);
+        assert_eq!(settings.unknown_value(), None);
+    }
+
+    #[test]
+    fn a_floor_set_to_none_leaves_no_line_of_one() {
+        let mut settings = Settings::parse("floor=loud\ntempo=fast\n").unwrap();
+        settings.set_floor(None);
+        assert_eq!(settings.lines(), "tempo=fast\n");
     }
 
     #[test]

@@ -195,7 +195,8 @@ A folder is a session when at least one WAV directly in it states a shape
 (`shape=` in its settings) and every WAV that states one states the same. Its
 WAVs are the ones that state it. A setting or value written by a later version
 counts as not stated, and is kept when the WAV is saved; **Add** replaces a shape
-it does not know with the session's. **New ▸ Piano from recordings…**, **Add** and
+it does not know with the session's. A build refuses a WAV that states a cleaning,
+decay, floor or shape it does not know, and names the WAV and the value. **New ▸ Piano from recordings…**, **Add** and
 `drawbar-cli piano prep` write the shape, with the category and, for one note
 per WAV, the one-note floor. **New** also writes whether held notes decay
 (`decays=`). The session's tab and the Build sheet start **Don't decay long

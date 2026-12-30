@@ -469,13 +469,13 @@ impl Setup {
             };
             // The shape line makes the folder a session of its WAVs, and the
             // category and decay are the session's, chosen once.
-            let settings = wav::Settings {
+            let mut settings = wav::Settings {
                 shape: Some(shape.into()),
                 kind: Some(self.kind.word().to_string()),
                 decays: Some(self.decays),
-                floor: (shape == Shape::PerNote).then_some(Floor::OneNote),
                 ..wav::read_settings(&copy).map_err(error)?
             };
+            settings.set_floor((shape == Shape::PerNote).then_some(Floor::OneNote));
             copies.push(wav::with_settings(&copy, &settings).map_err(error)?);
         }
         let name = names::portable(self.name.trim());
