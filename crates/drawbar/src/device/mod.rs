@@ -347,6 +347,32 @@ impl DeviceCmd {
         }
     }
 
+    /// Whether leaving should wait for this to finish: a write, which cut short can leave a
+    /// slot empty or incomplete, a read the user asked for, or what either leaves to do.
+    ///
+    /// ⚠️ Every command but [`DeviceCmd::Disconnect`] holds a session open, and one never
+    /// closed can make every slot read as empty. A class's listing is left out all the
+    /// same: drawbar starts one for every class at each connection.
+    fn must_finish(&self) -> bool {
+        match self {
+            DeviceCmd::Put { .. }
+            | DeviceCmd::SendAll { .. }
+            | DeviceCmd::Move { .. }
+            | DeviceCmd::Duplicate { .. }
+            | DeviceCmd::Delete { .. }
+            | DeviceCmd::Rename { .. }
+            | DeviceCmd::Get { .. }
+            | DeviceCmd::CopyAll { .. }
+            | DeviceCmd::Gather { .. }
+            | DeviceCmd::Select { .. }
+            | DeviceCmd::SlotInfo { .. }
+            | DeviceCmd::Deps { .. }
+            | DeviceCmd::Reload { .. }
+            | DeviceCmd::ScanBank { .. } => true,
+            DeviceCmd::ScanClass { .. } | DeviceCmd::Disconnect => false,
+        }
+    }
+
     /// What telemetry calls this operation. `None` for a release, which asks nothing of
     /// the instrument.
     pub fn metric(&self) -> Option<crate::telemetry::Op> {
@@ -1805,6 +1831,8 @@ struct Running {
     reload: Option<DeviceCmd>,
     /// What the command writes: a view back to its slot, or a Sync's batch.
     writing: Option<Writing>,
+    /// Whether leaving should wait for the command. See [`DeviceCmd::must_finish`].
+    must_finish: bool,
     /// A rescan or reload the app queued after a change. Its success stays off the status
     /// line, which keeps saying what the change did.
     follow_up: bool,
@@ -2094,6 +2122,7 @@ impl Device {
                 DeviceCmd::SendAll { .. } => Some(Writing::Batch),
                 _ => None,
             },
+            must_finish: cmd.must_finish(),
             follow_up: matches!(cmd, DeviceCmd::ScanBank { .. } | DeviceCmd::Reload { .. }),
             respot,
             pulling: match &cmd {
@@ -2300,6 +2329,14 @@ impl Device {
         let running = self.running.as_ref();
         running.is_some_and(|running| running.writing.is_some())
             || self.pending.iter().any(|(cmd, _)| writes(cmd))
+    }
+
+    /// Whether a write, a read the user asked for, or what either leaves to do is running
+    /// or waiting to run.
+    pub fn must_finish(&self) -> bool {
+        let running = self.running.as_ref();
+        running.is_some_and(|running| running.must_finish)
+            || self.pending.iter().any(|(cmd, _)| cmd.must_finish())
     }
 
     /// Log each slot just read whose body differs from what the asset linked to it was

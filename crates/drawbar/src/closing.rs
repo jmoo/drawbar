@@ -1,9 +1,10 @@
-//! A tab closing while the library would lose an edit.
+//! A tab closing or reloading while that would lose something.
 //!
-//! A closing tab cannot finish drawbar's asynchronous writes, so a `beforeunload`
-//! listener that cancels the event makes the browser ask whether to leave, and staying
-//! lets the writes land. A browser asks only once the page has been interacted with, and
-//! may skip the question when the tab is discarded or the browser quits.
+//! A closing tab cannot finish drawbar's asynchronous writes or a transfer to the
+//! instrument, so a `beforeunload` listener that cancels the event makes the browser ask
+//! whether to leave, and staying lets them finish. A browser asks only once the page has
+//! been interacted with, and may skip the question when the tab is discarded or the
+//! browser quits.
 
 use std::cell::Cell;
 
@@ -15,7 +16,7 @@ thread_local! {
     static LISTENING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Ask before the tab closes from now on while `losing` is set.
+/// Ask before the tab closes or reloads from now on while `losing` is set.
 pub fn ask_while(losing: bool) {
     LOSING.set(losing);
     if LISTENING.replace(true) {

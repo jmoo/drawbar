@@ -1090,3 +1090,18 @@ async fn a_dropped_job_s_worker_ends_and_the_next_job_runs() {
         work::Answer::Answered(FoundNoise(_))
     ));
 }
+
+#[wasm_bindgen_test]
+fn leaving_the_page_is_questioned_only_while_it_would_lose_something() {
+    use drawbar::closing::ask_while;
+    let window = web_sys::window().unwrap();
+    let questioned = || {
+        let event = web_sys::Event::new("beforeunload").unwrap();
+        event.init_event_with_bubbles_and_cancelable("beforeunload", false, true);
+        !window.dispatch_event(&event).unwrap()
+    };
+    ask_while(true);
+    assert!(questioned());
+    ask_while(false);
+    assert!(!questioned());
+}

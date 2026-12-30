@@ -189,7 +189,6 @@ impl Setup {
     }
 
     /// Whether any WAV is in the sheet.
-    #[cfg(test)]
     pub fn has_wavs(&self) -> bool {
         !self.files.is_empty()
     }
