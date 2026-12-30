@@ -869,13 +869,18 @@ const KBD_TOUCH: u8 = 0;
 ///
 /// A key sounds the softest layer whose threshold its velocity reaches
 /// ([`velocity::top_velocity`]), so a softer layer plays up to its own top and the louder one
-/// from the next velocity up. A layer no velocity ever reaches gets an empty range.
+/// from the next velocity up. The layer with the lowest threshold plays to velocity 127. A
+/// layer no velocity ever reaches gets an empty range.
 fn spans(layers: &[(u8, u16)]) -> Vec<(u8, RangeInclusive<u8>)> {
     let touch = velocity::Touch::try_from(KBD_TOUCH).expect("a KBD Touch the panel offers");
     let mut out: Vec<(u8, RangeInclusive<u8>)> = Vec::with_capacity(layers.len());
+    let lowest = layers.iter().map(|(_, threshold)| *threshold).min();
     let mut below = 0u8;
     for &(value, threshold) in layers.iter().rev() {
-        let top = velocity::top_velocity(threshold, touch);
+        let top = match Some(threshold) == lowest {
+            true => 127,
+            false => velocity::top_velocity(threshold, touch),
+        };
         out.push((value, below.saturating_add(1)..=top));
         below = below.max(top);
     }
@@ -4128,6 +4133,11 @@ mod tests {
         assert_eq!(
             spans(&every_layer(v6, &[0, 68, 135])),
             [(0, 97..=127), (68, 57..=96), (135, 1..=56)]
+        );
+        assert_eq!(
+            spans(&[(19, 10), (40, 30)]),
+            [(19, 100..=127), (40, 1..=99)],
+            "the loudest layer plays to the top, whatever its value"
         );
         let flat = spans(&[(0, 0), (30, 0)]);
         assert!(flat[0].1.is_empty(), "{flat:?}");
