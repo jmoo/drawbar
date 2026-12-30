@@ -6,7 +6,8 @@ extension is a script: the sweep walks these directories without knowing what is
 and walks the private corpus the same way under `--features corpus`.
 
 Any instrument file committed here, or carried in a script, is synthetic or was made by
-hand on the instrument's panel. Factory content is never committed.
+hand on the instrument's panel. No factory program or sound file is committed. Listings
+in scripts can carry slot names and the names of library sounds.
 `program/prog_8-14.ne5p` was made by hand on the panel: a silent organ program, the
 baseline for a drawbar sweep. `program/put_7-10_overwrite.script` and
 `program/read_prog_bank8_loc14.script` carry its body.
