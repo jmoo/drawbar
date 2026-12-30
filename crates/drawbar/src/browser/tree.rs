@@ -1093,7 +1093,7 @@ impl Browser {
         let response = drawn.response.on_hover_text(format!("Hidden: {why}."));
         menu::context(&response, |ui| {
             if ui.button("Delete…").clicked() {
-                self.ask_delete(path.leaf(), Act::DeleteHidden(path.clone()), false);
+                self.ask_delete(path.leaf(), Act::DeleteHidden(path.clone()), None);
                 ui.close();
             }
         });

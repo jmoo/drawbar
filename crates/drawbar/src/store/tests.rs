@@ -8303,6 +8303,25 @@ fn a_lost_row_keeps_its_id_until_it_is_forgotten() {
     assert_eq!(lost(&again), Vec::<u64>::new());
 }
 
+#[test]
+fn undo_after_deleting_a_missing_edited_file_brings_back_no_file() {
+    let root = Temp::new();
+    let mut session = Session::open(&root);
+    let id = session.create();
+    session.sync();
+    session.edit(id, "96");
+    fs::remove_file(root.at("untitled.ne5p")).unwrap();
+    session.refocus();
+    assert!(session.bench.browser.folders.missing.contains(&id));
+
+    session.bench.act(vec![crate::browser::Act::Remove(id)]);
+    session.decided();
+    session.settle();
+    session.undo();
+    session.settle();
+    assert!(!root.at("untitled.ne5p").exists());
+}
+
 /// A tagged asset whose file went while the library was open is missing, and deleting it
 /// lets the library go of it with its tags: no lost row stands in for it.
 #[test]
