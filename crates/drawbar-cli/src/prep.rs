@@ -668,11 +668,14 @@ fn marked(
         false => loaded.bytes,
     };
     let mut written = wav::with_marks(&audio, &marks).map_err(|e| named(&e))?;
-    let mut settings = wav::read_settings(&written).map_err(|e| named(&e))?;
+    let held = wav::read_settings(&written).map_err(|e| named(&e))?;
     let floor = (shape == SetShape::PerNote).then_some(Floor::OneNote);
-    if (settings.floor, settings.shape) != (floor, Some(shape)) {
-        settings.floor = floor;
-        settings.shape = Some(shape);
+    let mut settings = wav::Settings {
+        shape: Some(shape),
+        ..held.clone()
+    };
+    settings.set_floor(floor);
+    if settings != held {
         written = wav::with_settings(&written, &settings).map_err(|e| named(&e))?;
     }
     Ok((written, marks))
@@ -1241,9 +1244,8 @@ mod tests {
             .unwrap();
         assert!(stroke.sustain().is_some(), "loops");
         let (audio, marks, settings) = crate::wav::take(&path).unwrap();
-        let inputs = [drawbar_format::take::build::Take::stated(
-            take, &audio, &marks, &settings,
-        )];
+        let inputs =
+            [drawbar_format::take::build::Take::stated(take, &audio, &marks, &settings).unwrap()];
         let prepared = drawbar_format::take::build::prepared(
             &inputs,
             drawbar_format::formats::npno::Version::V6,
@@ -1462,9 +1464,12 @@ mod tests {
         );
 
         // The same file prepped again as a take of its own reads its floor as a take's,
-        // and says so.
+        // and says so, whatever floor it stated.
         let again = dir.join("again.wav");
-        let one = out.join("1.wav");
+        let one = dir.join("one.wav");
+        let bytes = std::fs::read(out.join("1.wav")).unwrap();
+        let later = wav::Settings::parse("floor=loud").unwrap();
+        std::fs::write(&one, wav::with_settings(&bytes, &later).unwrap()).unwrap();
         prep(
             &Ui::piped(),
             prep_args(&[one.to_str().unwrap(), "-o", again.to_str().unwrap()]),
@@ -1472,6 +1477,7 @@ mod tests {
         .unwrap();
         let settings = wav::read_settings(&std::fs::read(&again).unwrap()).unwrap();
         assert_eq!(settings.floor, None, "a take's floor, not the folder's");
+        assert_eq!(settings.unknown_value(), None, "nor the one it stated");
         assert_eq!(settings.shape, Some(SetShape::Take));
 
         let written = ["1.wav", "2.wav", "high/3.wav"].map(|n| out.join(n));
