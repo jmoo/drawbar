@@ -54,7 +54,7 @@ dependents_of() {
 latest_tag() { git -C "$repo" tag --list "$1-v*" --sort=-v:refname | head -n1; }
 
 # The last `Release-note:` of the commit body on stdin, on one line. A note runs to
-# a blank line or a trailer such as `Co-authored-by:`; `none` is one line.
+# a blank line, a breaking-change footer or a trailer listed here; `none` is one line.
 release_note() {
   # A body written on github.com ends its lines in CRLF.
   tr -d '\r' | awk '
@@ -64,7 +64,8 @@ release_note() {
       open = tolower($1) != "none" || NF > 1
       next
     }
-    /^[[:space:]]*$/ || /^[A-Za-z0-9]+(-[A-Za-z0-9]+)+:/ || /^BREAKING CHANGE:/ { open = 0 }
+    /^[[:space:]]*$/ || /^BREAKING[ -]CHANGE:/ { open = 0 }
+    tolower($0) ~ /^(claude-session|co-authored-by|signed-off-by):/ { open = 0 }
     open { note = note " " $0 }
     END {
       gsub(/[[:space:]]+/, " ", note)

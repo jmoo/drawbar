@@ -360,8 +360,10 @@ Release notes, including drawbar's What changed sheet, list each commit by its
 description. In a `feat`, `fix`, or `perf` title, describe what a user notices,
 not how the code changed. A `Release-note:` line in the PR description replaces
 the description, and the squash commit carries it. The note may wrap over several
-lines; it ends at a blank line or a trailer such as `Co-authored-by:`. When there
-are several, the last one counts. `Release-note: none` leaves out a commit that
+lines. Leave a blank line after it: only a blank line, `BREAKING CHANGE:`,
+`Co-authored-by:`, `Signed-off-by:`, or `Claude-Session:` ends it, and any other
+line directly under it, such as `Closes #1`, becomes part of it. When there are
+several notes, the last one counts. `Release-note: none` leaves out a commit that
 breaks nothing. The sheet shows only `feat`, `fix`, and `perf`.
 
 Each crate's version lives only in its `Cargo.toml`. `scripts/bump.bash` derives

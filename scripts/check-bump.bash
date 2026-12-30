@@ -181,7 +181,8 @@ change() {
 change 'fix(app): return the corrected value' $'Some detail.\r\nRelease-note: Values read correctly again.\r'
 change 'refactor(app): tidy the internals' 'Release-note: none'
 change 'fix(app): wrap a note' $'Release-note: An earlier note\nloses to the last.\n\nRelease-note: A long note\r\nkeeps every\r\n  line of it.\r\n\r\nMore detail.'
-change 'fix(app): end a note at a trailer' $'Release-note: A trailer ends\na note.\nCo-authored-by: A <a@example.invalid>'
+change 'fix(app): end a note at a trailer' $'Release-note: A trailer ends\na note.\nCo-Authored-By: A <a@example.invalid>'
+change 'fix(app): wrap before a crate name' $'Release-note: A crate name such as\ndrawbar-cli: does not end a note.'
 change 'fix(app): end a note at a breaking change' $'Release-note: So does\na footer.\nBREAKING CHANGE: the API moved.'
 change 'chore(app): leave out a commit' $'Release-note: none\nCloses #1'
 change 'refactor(app)!: rename the public API' 'Release-note: none'
@@ -193,6 +194,7 @@ expected='### Features
 
 ### Bug fixes
 - ⚠️ **app:** So does a footer.
+- **app:** A crate name such as drawbar-cli: does not end a note.
 - **app:** A trailer ends a note.
 - **app:** A long note keeps every line of it.
 - **app:** Values read correctly again.
