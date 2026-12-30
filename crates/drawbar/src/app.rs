@@ -922,7 +922,8 @@ impl DrawbarApp {
         }
         self.browser.leave_library();
         self.shell.filter.keep_tags(&self.browser.tags);
-        self.tabs.prune(&self.workspace);
+        let (folders, sessions) = (&self.browser.folders, &self.browser.sessions);
+        self.tabs.prune(&self.workspace, folders, sessions);
     }
 
     /// Let go of the library open now and open it again, asking first, as
@@ -1325,7 +1326,8 @@ impl eframe::App for DrawbarApp {
                 }
             }
         }
-        self.tabs.prune(&self.workspace);
+        let (folders, sessions) = (&self.browser.folders, &self.browser.sessions);
+        self.tabs.prune(&self.workspace, folders, sessions);
         let kept = self
             .workspace
             .close_views(|id| self.tabs.holds(id), &self.queue, &mut self.log);
@@ -3432,6 +3434,32 @@ mod tests {
             0,
             "nothing unsaved, no question"
         );
+    }
+
+    #[test]
+    fn removing_the_wav_a_session_shows_moves_its_tab_to_another_until_none_is_left() {
+        let (ctx, mut app, folder, ids) = in_session();
+        for (gone, left) in [(ids[0], Some(ids[1])), (ids[1], None)] {
+            app.workspace.remove(gone, &mut app.log);
+            (0..3).for_each(|_| _ = input(&ctx, &mut app, Vec::new()));
+            let shown = left.map_or(Spot::Library, |picked| Spot::Session { folder, picked });
+            assert_eq!(app.tabs.showing(), shown, "after {gone} went");
+        }
+        assert_eq!(
+            app.tabs.documents().count(),
+            0,
+            "no tab is left on the folder"
+        );
+    }
+
+    #[test]
+    fn removing_the_folder_of_a_session_leaves_its_wav_in_a_tab_of_its_own() {
+        let (ctx, mut app, folder, [picked, _]) = in_session();
+        act(&ctx, &mut app, vec![browser::Act::RemoveFolder(folder)]);
+        input(&ctx, &mut app, Vec::new());
+        assert_eq!(app.browser.folders.path_of(folder), None, "it was removed");
+        assert_eq!(app.tabs.showing(), Spot::Document(picked));
+        assert_eq!(app.tabs.sessions().count(), 0);
     }
 
     #[test]

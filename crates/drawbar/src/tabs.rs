@@ -9,7 +9,9 @@ use drawbar_usb::ObjectClass;
 use eframe::egui;
 
 use crate::browser::{renamed, settled, Act, Kind};
+use crate::folders::Folders;
 use crate::icon::{painted, Glyph};
+use crate::sessions::Sessions;
 use crate::shell::new_button;
 use crate::workspace::Workspace;
 
@@ -248,17 +250,23 @@ impl Tabs {
         self.documents().any(|held| held == id)
     }
 
-    /// Drop tabs whose asset is no longer on this computer.
-    pub fn prune(&mut self, workspace: &Workspace) {
-        self.open.retain(|spot| match spot {
-            Spot::Document(id) | Spot::Session { picked: id, .. } => {
-                workspace.entities().iter().any(|e| e.id == *id)
+    /// Drop tabs whose asset is no longer on this computer. A session's tab moves to
+    /// another WAV of its folder where its own went, and becomes that WAV's tab where the
+    /// folder went.
+    pub fn prune(&mut self, workspace: &Workspace, folders: &Folders, sessions: &Sessions) {
+        let mut active = None;
+        for spot in std::mem::take(&mut self.open) {
+            let Some(now) = standing(spot, workspace, folders, sessions) else {
+                continue;
+            };
+            if spot == self.active {
+                active = Some(now);
             }
-            Spot::Library | Spot::Keyboard => true,
-        });
-        if !self.open.contains(&self.active) {
-            self.active = self.fallback();
+            if !self.open.contains(&now) {
+                self.open.push(now);
+            }
         }
+        self.active = active.unwrap_or_else(|| self.fallback());
     }
 
     /// The row of tabs, in the `Ui` the shell gives it between the two panel toggles.
@@ -272,7 +280,7 @@ impl Tabs {
         &mut self,
         ui: &mut egui::Ui,
         workspace: &Workspace,
-        folders: &crate::folders::Folders,
+        folders: &Folders,
         followed: bool,
         acts: &mut Vec<Act>,
     ) {
@@ -385,6 +393,27 @@ impl Tabs {
     }
 }
 
+/// What the tab on `spot` shows now, none where nothing is left of it.
+fn standing(
+    spot: Spot,
+    workspace: &Workspace,
+    folders: &Folders,
+    sessions: &Sessions,
+) -> Option<Spot> {
+    let here = |id: u64| workspace.get(id).is_some();
+    match spot {
+        Spot::Library | Spot::Keyboard => Some(spot),
+        Spot::Document(id) => here(id).then_some(spot),
+        Spot::Session { folder, picked } => match folders.path_of(folder) {
+            None => here(picked).then_some(Spot::Document(picked)),
+            Some(_) if here(picked) => Some(spot),
+            Some(dir) => crate::sessions::first_in(dir, workspace, sessions)
+                .or_else(|| crate::sessions::wavs_in(dir, workspace).first().copied())
+                .map(|picked| Spot::Session { folder, picked }),
+        },
+    }
+}
+
 /// How many times the primary button was let go over `rect` this frame.
 fn clicks_on(ui: &egui::Ui, rect: egui::Rect) -> usize {
     let released = |event: &&egui::Event| {
@@ -431,7 +460,7 @@ struct Face {
     renames: bool,
 }
 
-fn face(spot: Spot, workspace: &Workspace, folders: &crate::folders::Folders) -> Option<Face> {
+fn face(spot: Spot, workspace: &Workspace, folders: &Folders) -> Option<Face> {
     match spot {
         Spot::Session { folder, .. } => {
             let dir = folders.path_of(folder)?;
@@ -620,7 +649,7 @@ mod tests {
     #[test]
     fn a_sessions_tab_wears_the_session_glyph() {
         let workspace = Workspace::new(crate::testing::context());
-        let mut folders = crate::folders::Folders::default();
+        let mut folders = Folders::default();
         let root = crate::store::LibPath::root();
         folders.named_or_made(&root, "Ivy", &workspace).unwrap();
         let ivy = folders.id_of(&root.join("Ivy")).unwrap();
@@ -1102,13 +1131,7 @@ mod tests {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new())
                 .show(ctx, |ui| {
-                    tabs.ui(
-                        ui,
-                        ws,
-                        &crate::folders::Folders::default(),
-                        true,
-                        &mut Vec::new(),
-                    );
+                    tabs.ui(ui, ws, &Folders::default(), true, &mut Vec::new());
                 });
         })
     }
@@ -1126,13 +1149,7 @@ mod tests {
                     testing::screen(egui::vec2(600.0, 40.0), Vec::new()),
                     |ctx| {
                         egui::CentralPanel::default().show(ctx, |ui| {
-                            tabs.ui(
-                                ui,
-                                &ws,
-                                &crate::folders::Folders::default(),
-                                followed,
-                                &mut Vec::new(),
-                            );
+                            tabs.ui(ui, &ws, &Folders::default(), followed, &mut Vec::new());
                         });
                     },
                 ));
@@ -1157,7 +1174,8 @@ mod tests {
             .unwrap();
         tabs.open(id);
         ws.remove(id, &mut log);
-        tabs.prune(&ws);
+        let folders = Folders::default();
+        tabs.prune(&ws, &folders, &Sessions::default());
         assert!(!tabs.holds(id));
         assert_eq!(tabs.showing(), Spot::Library);
     }
