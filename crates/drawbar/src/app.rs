@@ -922,7 +922,8 @@ impl DrawbarApp {
         }
         self.browser.leave_library();
         self.shell.filter.keep_tags(&self.browser.tags);
-        self.tabs.prune(&self.workspace);
+        let (folders, sessions) = (&self.browser.folders, &self.browser.sessions);
+        self.tabs.prune(&self.workspace, folders, sessions);
     }
 
     /// Let go of the library open now and open it again, asking first, as
@@ -1282,6 +1283,9 @@ impl eframe::App for DrawbarApp {
                 self.shell.filter.keep_tags(&self.browser.tags);
                 let left = store.take_left().into_iter();
                 arrived.extend(left.map(browser::Act::Remove));
+                for id in store.take_let_go() {
+                    self.document.let_go(id, &self.workspace);
+                }
                 for written in store.take_written() {
                     self.session_tabs.written(&written, &self.workspace);
                 }
@@ -1325,7 +1329,8 @@ impl eframe::App for DrawbarApp {
                 }
             }
         }
-        self.tabs.prune(&self.workspace);
+        let (folders, sessions) = (&self.browser.folders, &self.browser.sessions);
+        self.tabs.prune(&self.workspace, folders, sessions);
         let kept = self
             .workspace
             .close_views(|id| self.tabs.holds(id), &self.queue, &mut self.log);
@@ -1523,15 +1528,22 @@ impl eframe::App for DrawbarApp {
 
         self.keep_up(ctx);
         #[cfg(target_arch = "wasm32")]
-        crate::closing::ask_while(
-            self.store
-                .as_ref()
-                .is_some_and(|store| store.losing(&self.workspace, &self.browser)),
-        );
+        crate::closing::ask_while(self.leaving_loses());
     }
 }
 
 impl DrawbarApp {
+    /// Whether the page going away now would lose something: an edit the library has not
+    /// kept, a write to the instrument or a read the user asked for, cut short, or the WAVs
+    /// picked for an open New sheet.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn leaving_loses(&self) -> bool {
+        let store = self.store.as_ref();
+        store.is_some_and(|store| store.losing(&self.workspace, &self.browser))
+            || self.device.must_finish()
+            || self.workspace.holds_picked_wavs()
+    }
+
     /// The Sync sheet, and an Undo pressed in the activity log.
     fn asks(&mut self, ctx: &egui::Context, acts: &mut Vec<browser::Act>) {
         let sync = self
@@ -1670,7 +1682,7 @@ impl DrawbarApp {
         });
     }
 
-    /// Close the session tab whose × was clicked: at once where none of its WAVs holds an
+    /// Close the session tab the user is closing: at once where none of its WAVs holds an
     /// unsaved edit, and otherwise once asked whether to save or discard them all.
     fn close_session(&mut self, ctx: &egui::Context, acts: &mut Vec<browser::Act>) {
         let Some(folder) = self.tabs.closing else {
@@ -2133,6 +2145,146 @@ mod tests {
     }
 
     #[test]
+    fn leaving_loses_a_write_or_a_read_asked_for_until_all_it_leaves_to_do_is_done() {
+        use crate::device::{DeviceCmd, DeviceEvent, Expect, Outgoing, Payload, Purpose};
+        use drawbar_usb::{Location, ObjectClass};
+
+        let class = ObjectClass::Program;
+        let (at, to) = (Location::from_user(7, 1), Location::from_user(7, 2));
+        let name = || "Grand".to_string();
+        let payload = || Payload::Bytes(crate::workspace::Fresh::Program.bytes().unwrap());
+        let asked = [
+            DeviceCmd::Put {
+                id: 1,
+                class,
+                at,
+                name: name(),
+                payload: payload(),
+                expect: Expect::Vacant,
+            },
+            DeviceCmd::SendAll {
+                class,
+                items: vec![Outgoing {
+                    id: 1,
+                    at,
+                    name: name(),
+                    payload: payload(),
+                    expect: Expect::Vacant,
+                }],
+            },
+            DeviceCmd::Move {
+                class,
+                from: at,
+                to,
+            },
+            DeviceCmd::Duplicate {
+                class,
+                from: at,
+                to,
+            },
+            DeviceCmd::Delete { class, at },
+            DeviceCmd::Rename {
+                class,
+                at,
+                name: name(),
+            },
+            DeviceCmd::Get {
+                class,
+                at,
+                why: Purpose::View,
+            },
+            DeviceCmd::CopyAll {
+                class,
+                slots: vec![at],
+            },
+            DeviceCmd::Gather {
+                roots: vec![(class, at)],
+                also: Vec::new(),
+                request: 1,
+            },
+            DeviceCmd::Select { class, at },
+            DeviceCmd::SlotInfo { class, at },
+            DeviceCmd::Deps { class, at },
+        ];
+        let polled = |app: &mut DrawbarApp| {
+            let (log, workspace) = (&mut app.log, &mut app.workspace);
+            app.device
+                .poll(log, workspace, &mut app.tabs, &mut app.queue);
+        };
+        for cmd in asked {
+            let label = cmd.label();
+            let reloads = matches!(
+                cmd,
+                DeviceCmd::Put { .. } | DeviceCmd::SendAll { .. } | DeviceCmd::Rename { .. }
+            );
+            let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+            let mut app = DrawbarApp::with_library(&cc, None);
+            app.device.pretend_attached();
+            app.device.pretend_focused(class, at);
+            polled(&mut app);
+            assert!(!app.leaving_loses(), "{label}: attached and idle");
+
+            app.device.send(cmd, &mut app.log);
+            let mut reloaded = false;
+            while let Some(next) = app.device.queued().front().copied() {
+                reloaded |= matches!(next, DeviceCmd::Reload { .. });
+                let step = next.label();
+                assert!(app.leaving_loses(), "{label}: {step} waiting");
+                app.device.pump();
+                assert!(app.leaving_loses(), "{label}: {step} running");
+                app.device.pretend(DeviceEvent::Finished);
+                polled(&mut app);
+            }
+            assert_eq!(reloaded, reloads, "{label}: the panel's reload follows");
+            assert!(!app.leaving_loses(), "{label}: nothing left to do");
+        }
+    }
+
+    #[test]
+    fn leaving_loses_nothing_while_drawbar_lists_the_instrument() {
+        let class = drawbar_usb::ObjectClass::Program;
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = DrawbarApp::with_library(&cc, None);
+        app.device.pretend_attached();
+        app.device.read_class(class);
+        assert!(!app.leaving_loses(), "waiting");
+        app.device.pump();
+        assert!(app.device.state.in_flight.is_some(), "running");
+        assert!(!app.leaving_loses(), "running");
+    }
+
+    #[test]
+    fn leaving_loses_the_wavs_in_an_open_piano_from_recordings_sheet() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = DrawbarApp::with_library(&cc, None);
+        app.workspace.new_piano_setup();
+        assert!(!app.leaving_loses(), "no WAVs yet");
+
+        let setup = app.workspace.piano_setup_mut().unwrap();
+        setup.add(vec![("Grand-C3.wav".into(), Vec::new())]);
+        assert!(app.leaving_loses(), "a WAV added");
+
+        app.workspace.take_piano_setup();
+        assert!(!app.leaving_loses(), "made or canceled");
+    }
+
+    #[test]
+    fn leaving_loses_the_wavs_picked_for_a_sample_instrument_or_project() {
+        use crate::newproject::Making;
+
+        for making in [Making::Instrument, Making::Project] {
+            let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+            let mut app = DrawbarApp::with_library(&cc, None);
+            let files = vec![("Pad-C3.wav".into(), crate::testing::wav_bytes())];
+            app.workspace.draft_from(making, files);
+            assert!(app.leaving_loses(), "picked");
+
+            app.workspace.take_draft();
+            assert!(!app.leaving_loses(), "made or canceled");
+        }
+    }
+
+    #[test]
     fn a_library_imports_only_into_one_holding_no_file_hidden_ones_included() {
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
@@ -2244,33 +2396,81 @@ mod tests {
     /// an edit held over the file it rests in.
     #[cfg(not(target_arch = "wasm32"))]
     fn edited_sample(root: &crate::testing::Temp) -> (egui::Context, DrawbarApp, u64) {
-        std::fs::write(root.at("Marimba.nsmp"), crate::testing::sample_bytes()).unwrap();
+        let vibes = crate::rewrite::Edit::Sample(vec![("name".into(), "Vibes".into())]);
+        edited_file(root, "Marimba.nsmp", crate::testing::sample_bytes(), vibes)
+    }
+
+    /// `bytes` as the file `name` of a library over `root`, read and in front, with `edit`
+    /// held over it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn edited_file(
+        root: &crate::testing::Temp,
+        name: &str,
+        bytes: Vec<u8>,
+        edit: crate::rewrite::Edit,
+    ) -> (egui::Context, DrawbarApp, u64) {
+        std::fs::write(root.at(name), bytes).unwrap();
         let (ctx, mut app) = opened_over(root);
         app.platform = crate::platform::Platform::Web;
         let named = |app: &DrawbarApp| {
             let mut listed = app.workspace.listed();
             listed
-                .find(|entity| entity.name == "Marimba.nsmp")
+                .find(|entity| entity.name == name)
                 .map(|entity| entity.id)
         };
-        until(&ctx, &mut app, "the library lists the sample", |app| {
+        until(&ctx, &mut app, "the library lists it", |app| {
             named(app).is_some()
         });
         let id = named(&app).expect("listed");
         app.tabs.open(id);
-        until(&ctx, &mut app, "the sample is read", |app| {
-            idle(app)
-                && app
-                    .workspace
-                    .get(id)
-                    .is_some_and(|entity| entity.rests().is_some())
+        until(&ctx, &mut app, "it is read", |app| {
+            idle(app) && app.workspace.get(id).is_some_and(|entity| !entity.unread())
         });
-        let vibes = crate::rewrite::Edit::Sample(vec![("name".into(), "Vibes".into())]);
         app.workspace
-            .hold_edit(id, Some(vibes), crate::workspace::Cause::User);
+            .hold_edit(id, Some(edit), crate::workspace::Cause::User);
         input(&ctx, &mut app, Vec::new());
-        assert_eq!(undo_line(&app), ("Undo Edit “Marimba.nsmp”".into(), true));
+        assert_eq!(undo_line(&app), (format!("Undo Edit “{name}”"), true));
         (ctx, app, id)
+    }
+
+    /// Keep both leaves the edit in its open document until the copy has landed, and the
+    /// document then shows the file as it is, with no step for it to undo.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn keep_both_of_an_open_document_lets_its_edit_go_once_the_copy_lands() {
+        use crate::rewrite::Edit;
+
+        let vibes = Edit::Sample(vec![("name".into(), "Vibes".into())]);
+        let trimmed = Edit::Piano(crate::document::piano::Plan::trimmed("Trimmed", 60, 0));
+        let cleaned = Edit::Wav(crate::document::wav::Take::new(
+            drawbar_format::wav::Marks::default(),
+            drawbar_format::wav::Settings {
+                clean: Some(true),
+                ..Default::default()
+            },
+        ));
+        for (tag, bytes, edit) in [
+            ("nsmp", crate::testing::sample_bytes(), vibes),
+            ("npno", crate::testing::piano(1), trimmed),
+            ("wav", crate::testing::wav_bytes(), cleaned),
+        ] {
+            let root = crate::testing::Temp::new();
+            let name = format!("Sound.{tag}");
+            let (ctx, mut app, id) = edited_file(&root, &name, bytes.clone(), edit.clone());
+            act(&ctx, &mut app, vec![browser::Act::KeepBoth(id)]);
+            assert_eq!(app.workspace.edit(id), Some(&edit), "{tag}: held");
+            until(&ctx, &mut app, "the copy lands", |app| {
+                idle(app) && !app.workspace.get(id).unwrap().is_unsaved()
+            });
+            for _ in 0..3 {
+                input(&ctx, &mut app, Vec::new());
+            }
+            assert!(root.at(&format!("Sound 2.{tag}")).exists(), "{tag}");
+            assert!(root.read(&name) == bytes, "{tag}: theirs is left as it is");
+            assert!(!app.workspace.get(id).unwrap().is_unsaved(), "{tag}");
+            assert_ne!(app.workspace.edit(id), Some(&edit), "{tag}: let go");
+            assert_eq!(steps(&app), (2, 0), "{tag}: the edit and the copy");
+        }
     }
 
     fn save_key() -> egui::Event {
@@ -3316,6 +3516,193 @@ mod tests {
         input(&ctx, &mut app, Vec::new());
 
         assert_eq!(app.timeline.shown(), shown);
+    }
+
+    /// The app with the session `Ivy` of two WAVs, its tab open on the first, and the ids
+    /// of its folder and WAVs.
+    fn in_session() -> (egui::Context, DrawbarApp, u64, [u64; 2]) {
+        use drawbar_format::{take::folder::SetShape, wav};
+        let (ctx, mut app) = keyed();
+        let dir = crate::store::LibPath::parse("Ivy").unwrap();
+        let settings = wav::Settings {
+            shape: Some(SetShape::PerNote),
+            ..wav::Settings::default()
+        };
+        let ids = [("Ivy_C3.wav", 48), ("Ivy_D3.wav", 50)].map(|(name, note)| {
+            let take = crate::newpiano::tests::take(&[(note, -6.0)]);
+            let bytes = wav::with_settings(&take, &settings).unwrap();
+            let origin = crate::workspace::Origin::Fresh;
+            let id = app
+                .workspace
+                .ingest(name.to_string(), origin, bytes, &mut app.log);
+            app.workspace.place(id, dir.join(name));
+            id
+        });
+        let root = crate::store::LibPath::root();
+        app.browser
+            .folders
+            .named_or_made(&root, "Ivy", &app.workspace)
+            .unwrap();
+        let folder = app.browser.folders.id_of(&dir).unwrap();
+        app.tabs.open_session(folder, ids[0]);
+        (0..3).for_each(|_| _ = input(&ctx, &mut app, Vec::new()));
+        (ctx, app, folder, ids)
+    }
+
+    /// Mark a hit in the WAV `id`, as an edit of it does.
+    fn mark_hit(ctx: &egui::Context, app: &mut DrawbarApp, id: u64) {
+        use drawbar_format::wav;
+        let marks = wav::Marks {
+            regions: vec![wav::Region {
+                start: 0,
+                frames: 1000,
+                label: "048-b0-v00".into(),
+            }],
+            loops: Vec::new(),
+        };
+        let marked = wav::with_marks(&bytes(app, id), &marks).unwrap();
+        let cause = crate::workspace::Cause::User;
+        app.workspace.replace_bytes(id, marked, cause, &mut app.log);
+        input(ctx, app, Vec::new());
+        assert!(app.workspace.get(id).unwrap().is_unsaved());
+    }
+
+    #[test]
+    fn undo_and_redo_in_a_session_leave_its_tab_in_front_of_one_to_its_right() {
+        let (ctx, mut app, folder, [picked, _]) = in_session();
+        let program = crate::workspace::Fresh::Program;
+        let other = app.workspace.create(program, &mut app.log).unwrap();
+        app.tabs.open(other);
+        app.tabs.open_session(folder, picked);
+        input(&ctx, &mut app, Vec::new());
+        let before = bytes(&app, picked);
+        mark_hit(&ctx, &mut app, picked);
+        let marked = bytes(&app, picked);
+
+        for (redo, holds) in [(false, before), (true, marked)] {
+            input(&ctx, &mut app, vec![undo_key(redo)]);
+            input(&ctx, &mut app, Vec::new());
+            assert!(bytes(&app, picked) == holds, "redo {redo}: the edit moved");
+            assert_eq!(
+                app.tabs.showing(),
+                Spot::Session { folder, picked },
+                "redo {redo}"
+            );
+        }
+    }
+
+    #[test]
+    fn undo_of_an_edit_of_another_wav_of_the_session_picks_it_in_the_sessions_tab() {
+        let (ctx, mut app, folder, [first, second]) = in_session();
+        let before = bytes(&app, first);
+        mark_hit(&ctx, &mut app, first);
+        app.tabs.open_session(folder, second);
+        input(&ctx, &mut app, Vec::new());
+
+        input(&ctx, &mut app, vec![undo_key(false)]);
+        input(&ctx, &mut app, Vec::new());
+
+        assert!(bytes(&app, first) == before, "the edit was taken back");
+        let picked = first;
+        assert_eq!(app.tabs.showing(), Spot::Session { folder, picked });
+        assert_eq!(app.tabs.documents().count(), 1, "the session's tab alone");
+    }
+
+    /// A WAV of a session can have a tab of its own too, as one opened before it joined.
+    #[test]
+    fn undo_of_an_edit_stays_in_the_wavs_own_tab_or_the_sessions_whichever_is_in_front() {
+        let (ctx, mut app, folder, [picked, other]) = in_session();
+        let own = Spot::Document(picked);
+        let session = Spot::Session { folder, picked };
+        app.tabs.open_session(folder, other);
+        app.tabs.open(picked);
+        let cases = [
+            (other, own, own),
+            (picked, own, own),
+            (picked, session, session),
+            (picked, Spot::Library, own),
+        ];
+        for (shown, front, after) in cases {
+            app.tabs.open_session(folder, shown);
+            app.tabs.show(front);
+            input(&ctx, &mut app, Vec::new());
+            let before = bytes(&app, picked);
+            mark_hit(&ctx, &mut app, picked);
+
+            input(&ctx, &mut app, vec![undo_key(false)]);
+            input(&ctx, &mut app, Vec::new());
+
+            let case = format!("the session on WAV {shown}, {front:?} in front");
+            assert!(bytes(&app, picked) == before, "{case}: taken back");
+            assert_eq!(app.tabs.showing(), after, "{case}");
+            assert_eq!(app.tabs.documents().count(), 2, "{case}: no tab is added");
+        }
+    }
+
+    #[test]
+    fn close_tab_asks_before_closing_a_session_with_unsaved_wavs() {
+        let (ctx, mut app, folder, [picked, _]) = in_session();
+        let close = |app: &mut DrawbarApp| {
+            let mut window = eframe::Frame::_new_kittest();
+            let mut acts = Vec::new();
+            app.run(&ctx, &mut window, crate::menu::Command::CloseTab, &mut acts);
+            act(&ctx, app, acts);
+            (0..2).for_each(|_| _ = input(&ctx, app, Vec::new()));
+        };
+        mark_hit(&ctx, &mut app, picked);
+        close(&mut app);
+        assert_eq!(app.tabs.showing(), Spot::Session { folder, picked });
+        assert_eq!(app.tabs.closing, Some(folder), "the session asked about");
+        assert!(app.workspace.get(picked).unwrap().is_unsaved());
+
+        app.tabs.closing = None;
+        app.workspace.revert(picked, &mut app.log);
+        close(&mut app);
+        assert_eq!(
+            app.tabs.sessions().count(),
+            0,
+            "nothing unsaved, no question"
+        );
+    }
+
+    #[test]
+    fn removing_the_wav_a_session_shows_moves_its_tab_to_another_until_none_is_left() {
+        let (ctx, mut app, folder, ids) = in_session();
+        for (gone, left) in [(ids[0], Some(ids[1])), (ids[1], None)] {
+            app.workspace.remove(gone, &mut app.log);
+            (0..3).for_each(|_| _ = input(&ctx, &mut app, Vec::new()));
+            let shown = left.map_or(Spot::Library, |picked| Spot::Session { folder, picked });
+            assert_eq!(app.tabs.showing(), shown, "after {gone} went");
+        }
+        assert_eq!(
+            app.tabs.documents().count(),
+            0,
+            "no tab is left on the folder"
+        );
+    }
+
+    #[test]
+    fn removing_the_folder_of_a_session_leaves_its_wav_in_a_tab_of_its_own() {
+        let (ctx, mut app, folder, [picked, _]) = in_session();
+        act(&ctx, &mut app, vec![browser::Act::RemoveFolder(folder)]);
+        input(&ctx, &mut app, Vec::new());
+        assert_eq!(app.browser.folders.path_of(folder), None, "it was removed");
+        assert_eq!(app.tabs.showing(), Spot::Document(picked));
+        assert_eq!(app.tabs.sessions().count(), 0);
+    }
+
+    #[test]
+    fn view_document_brings_a_session_forward_and_is_checked_on_it() {
+        use crate::menu::Command;
+        let (ctx, mut app, folder, [picked, _]) = in_session();
+        app.tabs.show(Spot::Library);
+        let mut window = eframe::Frame::_new_kittest();
+        let mut acts = Vec::new();
+        app.run(&ctx, &mut window, Command::Document, &mut acts);
+        act(&ctx, &mut app, acts);
+        assert_eq!(app.tabs.showing(), Spot::Session { folder, picked });
+        let offer = app.offer_now(&ctx, Command::Document).unwrap();
+        assert_eq!(offer.checked, Some(true));
     }
 
     #[test]

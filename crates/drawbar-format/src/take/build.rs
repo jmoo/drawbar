@@ -154,20 +154,26 @@ fn in_stroke_order(strokes: &mut [Stroke]) {
 
 impl<'a> Take<'a> {
     /// The take at `file` as its `settings` say it is built: cleaned unless its editor
-    /// set it to raw, its noise floor read as prep read it.
+    /// set it to raw, its noise floor read as prep read it. Settings stating a value this
+    /// version does not know are refused, as the take would not be built as they say.
     pub fn stated(
         file: &'a str,
         audio: &'a Audio,
         marks: &'a Marks,
         settings: &wav::Settings,
-    ) -> Take<'a> {
-        Take {
+    ) -> Result<Take<'a>> {
+        if let Some(line) = settings.unknown_value() {
+            return malformed(format!(
+                "states {line}, which this version does not know how to build"
+            ));
+        }
+        Ok(Take {
             file,
             audio,
             marks,
             clean: settings.clean != Some(false),
             floor: settings.floor.unwrap_or_default(),
-        }
+        })
     }
 }
 
@@ -1258,9 +1264,9 @@ mod tests {
             ..wav::Settings::default()
         };
         let takes = [
-            Take::stated("attacks.wav", &attacks, &attack_marks, &raw),
-            Take::stated("060 up.wav", &loud, &loud_marks, &raw),
-            Take::stated("064 up.wav", &soft, &soft_marks, &raw),
+            Take::stated("attacks.wav", &attacks, &attack_marks, &raw).unwrap(),
+            Take::stated("060 up.wav", &loud, &loud_marks, &raw).unwrap(),
+            Take::stated("064 up.wav", &soft, &soft_marks, &raw).unwrap(),
         ];
         let prepared = prepared(&takes, Version::V6, true).unwrap();
         let recordings: Vec<Recording> = (prepared.iter())
@@ -1342,6 +1348,30 @@ mod tests {
         assert!(err.to_string().contains("no kind of instrument"), "{err}");
     }
 
+    #[test]
+    fn a_take_stating_a_value_this_version_does_not_know_is_not_built() {
+        let audio = Audio {
+            rate: 35_002,
+            channels: 1,
+            samples: vec![0.1; 1_000],
+        };
+        let marks = Marks::default();
+        let stated = |lines: &str| {
+            let settings = wav::Settings::parse(lines).unwrap();
+            Take::stated("take.wav", &audio, &marks, &settings).map(|_| ())
+        };
+        for line in [
+            "floor=loud",
+            "clean=light",
+            "decays=slow",
+            "shape=per-pedal",
+        ] {
+            let err = stated(line).unwrap_err().to_string();
+            assert!(err.contains(line), "{err}");
+        }
+        assert!(stated("tempo=fast\nfloor=one-note").is_ok());
+    }
+
     /// A take whose regions name one layer twice is refused before anything is built.
     #[test]
     fn a_layer_named_twice_is_refused() {
@@ -1373,7 +1403,8 @@ mod tests {
                 clean: Some(false),
                 ..wav::Settings::default()
             },
-        )];
+        )
+        .unwrap()];
         let err = prepared(&takes, Version::V6, true).err().expect("refused");
         assert!(err.to_string().contains("twice"), "{err}");
     }

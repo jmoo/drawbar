@@ -1184,22 +1184,27 @@ fn send_linking<T: Transport + Recorded>(
 
     if let (Some(backup), false) = (&backup, in_place) {
         ui.note(format!("deleting {} to make room", shown(at)));
+        let mut deleted = false;
         if let Err(e) = transact(
             device,
             format!("{} delete {}", noun(class), addr(at)),
-            |d| drawbar_usb::block_on(delete_for_replacement(d, class, at)),
+            |d| drawbar_usb::block_on(delete_for_replacement(d, class, at, &mut deleted)),
         ) {
-            // ⚠️ A status means the instrument declined before the DELETE landed, so the
-            // occupant is still there. Any other failure (a close that did not answer, a
-            // read that timed out) may have come after the delete, and the backup file is
-            // then the only copy of the slot's contents.
-            if let drawbar_usb::Error::DeviceStatus(_) = e {
+            // ⚠️ The occupant is known to be there still only where the instrument answered
+            // with a status before the DELETE landed. After any other failure, and after a
+            // status that refuses the session's close, the backup file may be the only copy
+            // of the slot's contents.
+            if let (drawbar_usb::Error::DeviceStatus(_), false) = (&e, deleted) {
                 discard(ui, Some(backup));
                 return Err(format!("deleting {}: {}", shown(at), explain(e, at)));
             }
+            let lost = match deleted {
+                true => "was deleted, but the command stopped there",
+                false => "may have been deleted",
+            };
             return Err(spill(
                 backup,
-                format!("{} may have been deleted: {}", shown(at), explain(e, at)),
+                format!("{} {lost}: {}", shown(at), explain(e, at)),
             ));
         }
     }
@@ -1474,14 +1479,20 @@ fn spill(backup: &Backup, lost: String) -> String {
 }
 
 /// Validate the write allocation before removing an occupant that may need restoring.
+/// `deleted` is set once the instrument has accepted the delete, whatever fails after it.
 async fn delete_for_replacement<T: Transport>(
     device: &mut Device<T>,
     class: ObjectClass,
     at: Location,
+    deleted: &mut bool,
 ) -> drawbar_usb::Result<()> {
     device.geometry().await?.allocation_unit(class)?;
     device
-        .destructive(class, async |s| usb_op::delete(s, at).await)
+        .destructive(class, async |s| {
+            usb_op::delete(s, at).await?;
+            *deleted = true;
+            Ok(())
+        })
         .await
 }
 
@@ -2561,10 +2572,15 @@ mod tests {
                     .geometry()
                     .await
                     .expect("the tables themselves are readable");
-                let error =
-                    delete_for_replacement(&mut device, class, Location { bank: 0, slot: 0 })
-                        .await
-                        .expect_err("an unusable write allocation must leave the occupant alone");
+                let mut deleted = false;
+                let error = delete_for_replacement(
+                    &mut device,
+                    class,
+                    Location { bank: 0, slot: 0 },
+                    &mut deleted,
+                )
+                .await
+                .expect_err("an unusable write allocation must leave the occupant alone");
                 assert!(
                     matches!(
                         error,
@@ -2572,6 +2588,7 @@ mod tests {
                     ),
                     "{class:?}: {error}"
                 );
+                assert!(!deleted, "{class:?}: nothing was deleted");
             });
             assert!(
                 device.transport().is_exhausted(),
@@ -2959,9 +2976,34 @@ mod tests {
             steps.extend_from_slice(&put[4][..7]);
 
             let err = send_over(steps, &dir).unwrap_err();
-            assert!(err.contains("may have been deleted"), "{err}");
+            assert!(err.contains("slot 10 was deleted"), "{err}");
             assert!(err.contains("were saved to"), "{err}");
             assert_eq!(rescued(&dir), [RESCUE]);
+        }
+
+        /// A status that refuses the session's close, or its goodbye, says nothing of the
+        /// `DELETE` before it, which landed.
+        #[test]
+        fn a_close_refused_after_the_delete_landed_spills_the_occupant() {
+            let put = recorded();
+            let closing: Vec<usize> = (7..put[4].len())
+                .filter(|at| matches!(put[4][*at], Step::In(_)))
+                .collect();
+            assert_eq!(closing.len(), 2, "the close's reply and the goodbye's");
+            for at in closing {
+                let dir = crate::edit::tests::scratch(&format!("send-close-refused-{at}"));
+                let mut delete = put[4].clone();
+                let mut refusal = Message::decode_response(reply(&delete[at])).expect("the reply");
+                refusal.args = 5u32.to_be_bytes().to_vec();
+                delete[at] = Step::In(refusal.encode());
+                let mut steps: Vec<Step> = put[..4].concat();
+                steps.extend(delete);
+
+                let err = send_over(steps, &dir).unwrap_err();
+                assert_eq!(rescued(&dir), [RESCUE], "{err}");
+                assert!(err.contains("slot 10 was deleted"), "{err}");
+                assert!(err.contains("were saved to"), "{err}");
+            }
         }
 
         /// The replay, recording what `dir` holds the first time `watch` is sent, or

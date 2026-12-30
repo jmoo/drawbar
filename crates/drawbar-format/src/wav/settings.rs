@@ -12,8 +12,9 @@ use crate::take::folder::SetShape;
 /// The chunk the settings sit in.
 const ID: &[u8; 4] = b"npno";
 
-/// What a take states about how it is built, each `None` where it states nothing.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What a take states about how it is built, each `None` where it states nothing. Two are
+/// equal where they write the same [`Settings::lines`].
+#[derive(Clone, Debug, Default)]
 pub struct Settings {
     /// The kind of instrument, as `drawbar-cli piano build --kind` names it: `wurlitzer`.
     pub kind: Option<String>,
@@ -27,10 +28,19 @@ pub struct Settings {
     pub floor: Option<Floor>,
     /// What the set it was made in is, which makes the folder it sits in a set.
     pub shape: Option<SetShape>,
-    /// The `key=value` lines this version does not know, in their order, written back
-    /// after the ones it does.
+    /// The `key=value` lines whose key or value this version does not know, in their
+    /// order, written back after the ones it does. A line of a setting stated above is
+    /// not written: the statement replaces it.
     pub others: Vec<String>,
 }
+
+impl PartialEq for Settings {
+    fn eq(&self, other: &Settings) -> bool {
+        self.lines() == other.lines()
+    }
+}
+
+impl Eq for Settings {}
 
 impl Settings {
     /// The `key=value` lines the `npno` chunk holds, each ended by a newline, which
@@ -55,17 +65,48 @@ impl Settings {
         if let Some(shape) = self.shape {
             lines.push_str(&format!("shape={}\n", shape.name()));
         }
-        for line in &self.others {
+        let kept = (self.others.iter()).filter(|line| {
+            (line.split_once('=')).is_none_or(|(key, _)| self.states(key) != Some(true))
+        });
+        for line in kept {
             lines.push_str(line);
             lines.push('\n');
         }
         lines
     }
 
-    /// The settings `text` states as [`Settings::lines`] writes them. A line this
-    /// version does not know is kept in [`Settings::others`], so a later one's settings
-    /// neither stop a take from reading nor are lost when it saves; a known one that does
-    /// not read is refused.
+    /// Whether the setting `key` names is stated, none where `key` names no setting this
+    /// version knows.
+    fn states(&self, key: &str) -> Option<bool> {
+        match key {
+            "kind" => Some(self.kind.is_some()),
+            "clean" => Some(self.clean.is_some()),
+            "decays" => Some(self.decays.is_some()),
+            "floor" => Some(self.floor.is_some()),
+            "shape" => Some(self.shape.is_some()),
+            _ => None,
+        }
+    }
+
+    /// The first line kept of a setting this version knows, stating a value it does not:
+    /// the setting reads as not stated, though the take states it.
+    pub fn unknown_value(&self) -> Option<&str> {
+        let unknown = |line: &&String| {
+            (line.split_once('=')).is_some_and(|(key, _)| self.states(key) == Some(false))
+        };
+        self.others.iter().find(unknown).map(String::as_str)
+    }
+
+    /// State `floor`, or no floor, in place of any line kept of one.
+    pub fn set_floor(&mut self, floor: Option<Floor>) {
+        self.floor = floor;
+        self.others.retain(|line| !line.starts_with("floor="));
+    }
+
+    /// The settings `text` states as [`Settings::lines`] writes them. A line whose key or
+    /// value this version does not know states nothing here and is kept in
+    /// [`Settings::others`], so a later one's settings neither stop a take from reading
+    /// nor are lost when it saves. A line that is not `key=value` is refused.
     pub fn parse(text: &str) -> Result<Settings, Error> {
         let mut settings = Settings::default();
         for line in text.lines().filter(|line| !line.is_empty()) {
@@ -74,28 +115,20 @@ impl Settings {
             };
             match key {
                 "kind" => settings.kind = Some(value.to_string()),
-                "clean" => settings.clean = Some(on_off("clean", value)?),
-                "decays" => settings.decays = Some(on_off("decays", value)?),
+                "clean" => settings.clean = on_off(value),
+                "decays" => settings.decays = on_off(value),
                 "floor" => {
-                    settings.floor = Some(match value {
-                        "take" => Floor::Take,
-                        "one-note" => Floor::OneNote,
-                        _ => {
-                            return malformed(format!(
-                                "npno chunk says floor={value}, not take or one-note"
-                            ))
-                        }
-                    })
+                    settings.floor = match value {
+                        "take" => Some(Floor::Take),
+                        "one-note" => Some(Floor::OneNote),
+                        _ => None,
+                    }
                 }
-                "shape" => {
-                    let Some(shape) = SetShape::named(value) else {
-                        return malformed(format!(
-                            "npno chunk says shape={value}, not a set's shape"
-                        ));
-                    };
-                    settings.shape = Some(shape);
-                }
-                _ => settings.others.push(line.to_string()),
+                "shape" => settings.shape = SetShape::named(value),
+                _ => {}
+            }
+            if settings.states(key) != Some(true) {
+                settings.others.push(line.to_string());
             }
         }
         Ok(settings)
@@ -149,12 +182,11 @@ impl<'a> Head<'a> {
     }
 }
 
-/// `on` or `off`, as `key` says it.
-fn on_off(key: &str, value: &str) -> Result<bool, Error> {
+fn on_off(value: &str) -> Option<bool> {
     match value {
-        "on" => Ok(true),
-        "off" => Ok(false),
-        _ => malformed(format!("npno chunk says {key}={value}, not on or off")),
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
     }
 }
 
@@ -186,6 +218,15 @@ mod tests {
             loops: Vec::new(),
         };
         with_marks(&bytes, &marks).unwrap()
+    }
+
+    /// [`take`] with an `npno` chunk of `lines`.
+    fn stating(lines: &str) -> Vec<u8> {
+        let mut bytes = take();
+        push_chunk(&mut bytes, ID, lines.as_bytes());
+        let riff = (bytes.len() - 8) as u32;
+        bytes[4..8].copy_from_slice(&riff.to_le_bytes());
+        bytes
     }
 
     #[test]
@@ -223,27 +264,9 @@ mod tests {
     #[test]
     fn a_line_a_later_version_wrote_does_not_stop_a_read_and_a_bad_one_is_refused() {
         let bytes = take();
-        let mut odd = bytes[..].to_vec();
-        push_chunk(&mut odd, ID, b"kind=grand\ntempo=fast\n");
-        let riff = (odd.len() - 8) as u32;
-        odd[4..8].copy_from_slice(&riff.to_le_bytes());
+        let odd = stating("kind=grand\ntempo=fast\n");
         assert_eq!(read_settings(&odd).unwrap().kind.as_deref(), Some("grand"));
-
-        let mut bad = bytes[..].to_vec();
-        push_chunk(&mut bad, ID, b"clean=maybe\n");
-        let riff = (bad.len() - 8) as u32;
-        bad[4..8].copy_from_slice(&riff.to_le_bytes());
-        assert!(read_settings(&bad).is_err());
-        let mut bad = bytes[..].to_vec();
-        push_chunk(&mut bad, ID, b"floor=loud\n");
-        let riff = (bad.len() - 8) as u32;
-        bad[4..8].copy_from_slice(&riff.to_le_bytes());
-        assert!(read_settings(&bad).is_err());
-        let mut bad = bytes[..].to_vec();
-        push_chunk(&mut bad, ID, b"shape=pile\n");
-        let riff = (bad.len() - 8) as u32;
-        bad[4..8].copy_from_slice(&riff.to_le_bytes());
-        assert!(read_settings(&bad).is_err());
+        assert!(read_settings(&stating("kind=grand\ntempo\n")).is_err());
         let refused = Settings {
             kind: Some("a=b".into()),
             ..Settings::default()
@@ -256,6 +279,65 @@ mod tests {
             };
             assert!(with_settings(&bytes, &refused).is_err(), "{line:?}");
         }
+    }
+
+    #[test]
+    fn a_value_a_later_version_wrote_leaves_its_setting_unstated_and_the_rest_reads() {
+        for line in [
+            "shape=per-pedal",
+            "decays=slow",
+            "clean=light",
+            "floor=loud",
+        ] {
+            let odd = stating(&format!("kind=grand\n{line}\n"));
+            let expected = Settings {
+                kind: Some("grand".into()),
+                others: vec![line.into()],
+                ..Settings::default()
+            };
+            assert_eq!(read_settings(&odd).unwrap(), expected, "{line}");
+            assert_eq!(expected.unknown_value(), Some(line));
+            let skimmed = crate::wav::skim(&mut std::io::Cursor::new(&odd)).unwrap();
+            assert_eq!(skimmed.settings, expected, "{line}");
+            assert_eq!(skimmed.marks, read_marks(&take()).unwrap(), "{line}");
+            assert_eq!(read(&odd).unwrap(), read(&take()).unwrap(), "{line}");
+
+            let edited = Settings {
+                kind: Some("upright".into()),
+                ..expected
+            };
+            let saved = with_settings(&odd, &edited).unwrap();
+            assert_eq!(
+                &saved[Head::body_of(&saved, ID)],
+                format!("kind=upright\n{line}\n").as_bytes()
+            );
+        }
+    }
+
+    #[test]
+    fn a_setting_stated_here_replaces_the_line_kept_of_it() {
+        let odd = stating("shape=per-pedal\ndecays=slow\nclean=light\nfloor=loud\ntempo=fast\n");
+        let settings = Settings {
+            clean: Some(true),
+            decays: Some(false),
+            floor: Some(Floor::Take),
+            shape: Some(SetShape::PerNote),
+            ..read_settings(&odd).unwrap()
+        };
+        let saved = with_settings(&odd, &settings).unwrap();
+        assert_eq!(
+            &saved[Head::body_of(&saved, ID)],
+            b"clean=on\ndecays=off\nfloor=take\nshape=per-note\ntempo=fast\n"
+        );
+        assert_eq!(read_settings(&saved).unwrap(), settings);
+        assert_eq!(settings.unknown_value(), None);
+    }
+
+    #[test]
+    fn a_floor_set_to_none_leaves_no_line_of_one() {
+        let mut settings = Settings::parse("floor=loud\ntempo=fast\n").unwrap();
+        settings.set_floor(None);
+        assert_eq!(settings.lines(), "tempo=fast\n");
     }
 
     #[test]

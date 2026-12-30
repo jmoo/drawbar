@@ -38,6 +38,7 @@ pub struct Program {
     /// instrument reports 107 and the librarian exports 110, in both places.
     /// Inferred from specimens; not confirmed on hardware.
     #[bits(0..=31)]
+    #[read_only("the header holds this version too, and the two must agree")]
     pub version_echo: u32,
 
     #[at(4..37)]
@@ -261,12 +262,13 @@ mod tests {
     }
 
     #[test]
-    fn a_library_id_and_a_sample_number_read_but_are_not_set() {
+    fn an_id_a_sample_number_and_the_version_echo_read_but_are_not_set() {
         let mut file = program(&[]);
         file.body.piano.model_id = PianoRef::from_bits(0xdead_beef).unwrap();
         let before = <[u8; BODY_LEN]>::from(&file.body);
         let fields = Registry::fields(&file);
         for path in [
+            "version_echo",
             "piano.model_id",
             "synth_data.sample_id",
             "synth_data.sample_number",

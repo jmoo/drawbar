@@ -375,7 +375,7 @@ impl Read {
         drop(bytes);
         let take = take_build::Take {
             clean: self.clean,
-            ..take_build::Take::stated(&self.name, &audio, &marks, &settings)
+            ..take_build::Take::stated(&self.name, &audio, &marks, &settings).map_err(named)?
         };
         f(&take).map_err(named)
     }
@@ -1285,6 +1285,30 @@ mod tests {
         let sheet = Sheet::of(dir, "Ivy", ids, Vec::new(), stated(&workspace));
         let refused = built(&sheet, &workspace).unwrap_err();
         assert_eq!(refused, "Ivy_E4.wav did not read: it is too big");
+    }
+
+    /// A WAV stating a value this version does not know still reads, and stops the build
+    /// by name.
+    #[test]
+    fn a_wav_stating_an_unknown_value_stops_the_build() {
+        for line in [
+            "floor=loud",
+            "clean=light",
+            "decays=slow",
+            "shape=per-pedal",
+        ] {
+            let settings = wav::Settings::parse(line).unwrap();
+            let bytes = marked(60, "060-b0-v00", &settings);
+            let (workspace, ids, dir) = library(vec![("Ivy_C4.wav", bytes)]);
+            let stated = stated(&workspace);
+            assert_eq!(stated[0].1, settings, "read");
+            let sheet = Sheet::of(dir, "Ivy", ids, Vec::new(), stated);
+            let refused = built(&sheet, &workspace).unwrap_err();
+            assert!(
+                refused.starts_with("Ivy_C4.wav: ") && refused.contains(line),
+                "{refused}"
+            );
+        }
     }
 
     /// Built a WAV at a time, a session's library is the one built from all its WAVs at

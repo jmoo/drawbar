@@ -208,10 +208,16 @@ pub struct Setting {
     pub value: String,
 }
 
-/// The decode of zeroed bytes: program `1:1`, with Live and set list mode off.
+/// The decode of zeroed bytes, except the biased fields, which start at 0 semitones,
+/// 0 cents and 0 dB: program `1:1`, with Live and set list mode off.
 impl Default for Settings {
     fn default() -> Self {
-        Settings::try_from([0; BODY_LEN]).expect("every settings field decodes totally")
+        let mut settings =
+            Settings::try_from([0; BODY_LEN]).expect("every settings field decodes totally");
+        settings.global_transpose = GlobalTranspose::default();
+        settings.fine_tune = FineTune::default();
+        settings.piano_string_resonance = ResonanceLevel::default();
+        settings
     }
 }
 
@@ -637,6 +643,14 @@ mod tests {
         let mut again = Vec::new();
         back.write_to(&mut Cursor::new(&mut again)).unwrap();
         assert_eq!(bytes, again);
+    }
+
+    #[test]
+    fn new_settings_leave_the_tuning_and_the_string_resonance_neutral() {
+        let settings = new();
+        assert_eq!(settings.global_transpose.inner(), 0);
+        assert_eq!(settings.fine_tune.inner(), 0);
+        assert_eq!(settings.piano_string_resonance.inner(), 0);
     }
 
     #[test]

@@ -1010,8 +1010,10 @@ fn take_strokes<'a>(
     let inputs: Vec<build::Take> = names
         .iter()
         .zip(takes)
-        .map(|(file, (audio, marks, settings))| build::Take::stated(file, audio, marks, settings))
-        .collect();
+        .map(|(file, (audio, marks, settings))| {
+            build::Take::stated(file, audio, marks, settings).map_err(|e| format!("{file}: {e}"))
+        })
+        .collect::<Result<_, String>>()?;
     for take in inputs.iter().filter(|take| !take.clean) {
         ui.note(format!("{}: built as recorded, not cleaned", take.file));
     }
@@ -1672,7 +1674,7 @@ mod tests {
 
         let (take, marks, settings) = crate::wav::take(&path).unwrap();
         let name = path.display().to_string();
-        let inputs = [build::Take::stated(&name, &take, &marks, &settings)];
+        let inputs = [build::Take::stated(&name, &take, &marks, &settings).unwrap()];
         let prepared = build::prepared(&inputs, Version::V6, true).unwrap();
         let recordings: Vec<encode::Recording> =
             prepared.iter().map(|p| p.recording().unwrap().0).collect();
@@ -1759,7 +1761,7 @@ mod tests {
     /// A take states its kind and whether it is cleaned, as drawbar's take editor saves
     /// them: a build files the library as that kind where `--kind` says none, builds a
     /// take set to raw from its regions as recorded, and refuses takes whose kinds
-    /// disagree.
+    /// disagree, or one stating a value this version does not know.
     #[test]
     fn a_take_s_own_settings_choose_its_kind_and_whether_it_is_cleaned() {
         let dir = crate::edit::tests::scratch("piano-take-settings");
@@ -1858,6 +1860,14 @@ mod tests {
         let refused = built(&[&path, &other], &dir.join("both.npno")).unwrap_err();
         assert!(
             refused.contains("electric-piano") && refused.contains("grand"),
+            "{refused}"
+        );
+        let later = dir.join("later.wav");
+        write_take(&later, &audio, &softer);
+        stated(&later, &wav::Settings::parse("floor=loud").unwrap());
+        let refused = built(&[&path, &later], &dir.join("later.npno")).unwrap_err();
+        assert!(
+            refused.contains("later.wav") && refused.contains("floor=loud"),
             "{refused}"
         );
         let out = dir.join("chosen.npno");

@@ -41,10 +41,14 @@ pub const HIGHEST_THRESHOLD: u16 = (REACH[0].len() as u16 - 1) * REACH_STEP;
 /// reaches, and of strokes with one threshold the last. The threshold is
 /// [`Stroke::threshold`](crate::formats::npno::Stroke::threshold) in a 6.x library and
 /// [`Version::threshold`](crate::formats::npno::Version::threshold) in a 5.x one. So a
-/// layer plays from 1 up to this velocity, less what softer layers take. Measured every
-/// ten thresholds, interpolated between them, and within two velocities of where a layer
-/// switches. KBD Touch changes where the layers switch, not
+/// layer plays up to this velocity, from just above what softer layers take. Measured
+/// every ten thresholds, interpolated between them, and within two velocities of where a
+/// layer switches. KBD Touch changes where the layers switch, not
 /// how loud velocity 127 plays. Confirmed on hardware.
+///
+/// ⚠️ This is not where the loudest layer stops: a velocity above every layer's top plays
+/// the layer with the lowest threshold, so that layer plays up to 127 whatever its
+/// threshold. Confirmed on hardware for 6.x libraries at KBD Touch 0.
 pub fn top_velocity(threshold: u16, touch: Touch) -> u8 {
     if threshold > HIGHEST_THRESHOLD {
         return 0;

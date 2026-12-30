@@ -53,9 +53,30 @@ dependents_of() {
 # Newest `<crate>-v*` tag, or nothing when the crate has never been released.
 latest_tag() { git -C "$repo" tag --list "$1-v*" --sort=-v:refname | head -n1; }
 
+# The last `Release-note:` of the commit body on stdin, on one line. A note runs to
+# a blank line, a breaking-change footer or a trailer listed here; `none` is one line.
+release_note() {
+  # A body written on github.com ends its lines in CRLF.
+  tr -d '\r' | awk '
+    /^Release-note:/ {
+      sub(/^Release-note:[[:space:]]*/, "")
+      note = $0
+      open = tolower($1) != "none" || NF > 1
+      next
+    }
+    /^[[:space:]]*$/ || /^BREAKING[ -]CHANGE:/ { open = 0 }
+    tolower($0) ~ /^(claude-session|co-authored-by|signed-off-by):/ { open = 0 }
+    open { note = note " " $0 }
+    END {
+      gsub(/[[:space:]]+/, " ", note)
+      gsub(/^ | $/, "", note)
+      print note
+    }'
+}
+
 # Conventional commits touching `$1` since `$2` through `$3` (HEAD by default).
 # Output: sha, type, breaking flag, scope, description, release note; unmatched
-# subjects are `other`. The note is the last `Release-note:` line of the body.
+# subjects are `other`.
 conventional='^([a-z]+)(\(([^)]+)\))?(!)?:[[:space:]]+(.*)$'
 commits_for() {
   local crate=$1 since=${2:-} until=${3:-HEAD} range note
@@ -71,8 +92,7 @@ commits_for() {
         description=${BASH_REMATCH[5]}
       fi
       grep -Eq '^BREAKING[ -]CHANGE:' <<<"$body" && breaking=1
-      # A body written on github.com ends its lines in CRLF.
-      note="$(tr -d '\r' <<<"$body" | sed -n 's/^Release-note:[[:space:]]*//p' | tail -n1 | tr '\t' ' ')"
+      note="$(release_note <<<"$body")"
       printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$sha" "$type" "$breaking" "$scope" "$description" "$note"
     done
 }

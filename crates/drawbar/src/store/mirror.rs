@@ -27,7 +27,9 @@ use crate::browser::{Browser, Rescuing};
 use crate::folders::{Folders, Op, Where};
 use crate::link::Link;
 use crate::log::Log;
+use crate::ondisk::OnDisk;
 use crate::queue::Queue;
+use crate::rewrite::{Edit, Pieces};
 use crate::tags::Asked;
 use crate::timeline::{self, Taken, Timeline};
 use crate::workspace::{
@@ -378,6 +380,12 @@ pub struct Store {
     /// Assets to remove now what was copied or saved of them over another has landed
     /// ([`Store::take_left`]).
     left: Vec<u64>,
+    /// The copies of an edit that no longer applies to its file, each with its path and why,
+    /// which the next poll gives up.
+    unmade: Vec<(u64, LibPath, String)>,
+    /// The assets let go of an edit whose copy landed, for their editors to let go of it
+    /// too ([`Store::take_let_go`]).
+    let_go: Vec<u64>,
     /// Whether the window had focus at the last [`Store::focus`].
     focused: bool,
     scan: Scan,
@@ -557,6 +565,8 @@ impl Store {
             brought: BTreeSet::new(),
             opening_copy: false,
             left: Vec::new(),
+            unmade: Vec::new(),
+            let_go: Vec::new(),
         }
     }
 
@@ -631,6 +641,12 @@ impl Store {
     /// remove as the user would.
     pub fn take_left(&mut self) -> Vec<u64> {
         std::mem::take(&mut self.left)
+    }
+
+    /// The assets that let go of an edit since the last call, because a copy that keeps it
+    /// landed. ⚠️ An editor still holding that edit would mark the asset unsaved again.
+    pub fn take_let_go(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.let_go)
     }
 
     /// Whether anything sent to the disk has not landed yet: a command the backend has not
@@ -745,7 +761,8 @@ impl Store {
             .superseded
             .keys()
             .copied()
-            .filter(|id| !unsaved(id) && !saving(id))
+            // ⚠️ A draft still to be restored may be kept under the same key.
+            .filter(|id| !unsaved(id) && !saving(id) && !self.restoring.contains_key(id))
             .collect();
         for id in settled {
             for kept in self.superseded.remove(&id).unwrap_or_default() {
@@ -1199,6 +1216,11 @@ impl Store {
         let mut released = false;
         while let Some(event) = self.backend.try_recv() {
             released |= self.react(event, workspace, browser, queue, timeline, log);
+        }
+        for (id, path, why) in std::mem::take(&mut self.unmade) {
+            if workspace.arriving(id).is_some() {
+                self.imported(id, path, Err(Failure::Io(why)), workspace, browser, log);
+            }
         }
         for id in std::mem::take(&mut self.refused) {
             let Some(entity) = workspace.get(id) else {
@@ -4071,6 +4093,8 @@ impl Store {
         // The draft stays in this install's own state, and an open that finds the file
         // again puts it back.
         if self.restoring.remove(&id).is_some() {
+            // ⚠️ An older draft let go of may be kept under the same key.
+            self.superseded.remove(&id);
             log.say(format!(
                 "The unsaved edit of “{name}” is still kept, for when its file is back."
             ));
@@ -4121,9 +4145,14 @@ impl Store {
                 record.fingerprint = Some(print);
                 record.missing = false;
                 record.holds = Holds::Whole;
+                let saved = record.saved;
                 browser.folders.missing.remove(&id);
                 workspace.save_landed(id);
                 self.saved_draft(id, workspace);
+                if let Some(source) = workspace.keep_landed(id, saved) {
+                    self.let_go.push(source);
+                    log.say(format!("Your edits are kept as “{name}”."));
+                }
                 return;
             }
             Err(Failure::Moved) if record.fingerprint.is_none() => {
@@ -4533,6 +4562,7 @@ impl Store {
             return;
         };
         record.saving = false;
+        let saved = record.saved;
         let name = path.leaf().to_string();
         let why = match result {
             Ok(found) => {
@@ -4560,7 +4590,13 @@ impl Store {
                 if let Some(leaving) = workspace.moved_over(id) {
                     leave(&mut self.left, leaving, workspace, log);
                 }
-                return log.say(format!("“{name}” is on this computer."));
+                return match workspace.keep_landed(id, saved) {
+                    Some(source) => {
+                        self.let_go.push(source);
+                        log.say(format!("Your edits are kept as “{name}”."));
+                    }
+                    None => log.say(format!("“{name}” is on this computer.")),
+                };
             }
             Err(Failure::Moved) if record.fingerprint.is_none() => {
                 // A file took the name first. The asset takes another at the next sync.
@@ -4827,7 +4863,7 @@ impl Store {
                 done = false;
                 continue;
             }
-            let sent = self.import(entity, &path, &from, held);
+            let sent = self.import(entity, &path, &from, workspace, held);
             if sent {
                 self.delete_with(id, workspace);
             }
@@ -5240,12 +5276,14 @@ impl Store {
         entity: &LocalEntity,
         path: &LibPath,
         from: &CopyOf,
+        workspace: &Workspace,
         held: &[(LibPath, LibPath)],
     ) -> bool {
         let from = match from {
             CopyOf::Outside(file) => Source::Outside(file.clone()),
             CopyOf::Part(part) => Source::Part(part.clone()),
-            CopyOf::Asset(source) | CopyOf::Edited(source, _) => {
+            CopyOf::Asset(source) | CopyOf::Edited { source, .. } => {
+                let asset = workspace.get(*source);
                 let source = self.records.get(source).filter(|source| !source.saving);
                 let found =
                     source.and_then(|source| Some((source.path.clone()?, source.fingerprint?)));
@@ -5253,8 +5291,34 @@ impl Store {
                     (Some((at, _)), _) if unsettled(self.moving.iter().chain(held), &at) => {
                         return false;
                     }
-                    (Some((at, print)), CopyOf::Edited(_, pieces)) => {
-                        Source::Edited(at, print, pieces.clone())
+                    (
+                        Some((at, print)),
+                        CopyOf::Edited {
+                            edit, over, pieces, ..
+                        },
+                    ) => {
+                        // The file its fingerprint names is not read yet.
+                        if let Some(asset) = asset.filter(|asset| asset.unread()) {
+                            workspace.hurry(asset.id);
+                            return false;
+                        }
+                        let laid = match asset.map(LocalEntity::rests) {
+                            Some(Some(file)) if file.serial != *over => laid_over(edit, file),
+                            Some(None) => Err("its file is no longer an instrument".to_string()),
+                            Some(Some(_)) | None => Ok(Some(pieces.clone())),
+                        };
+                        match laid {
+                            Ok(Some(pieces)) => Source::Edited(at, print, pieces),
+                            Ok(None) => Source::Library(at, print),
+                            Err(why) => {
+                                self.records
+                                    .entry(entity.id)
+                                    .or_insert_with(|| Record::of_file(path.clone(), None));
+                                self.unmade.push((entity.id, path.clone(), why));
+                                workspace.ctx().request_repaint();
+                                return false;
+                            }
+                        }
                     }
                     (Some((at, print)), _) => Source::Library(at, print),
                     (None, _) => return false,
@@ -5285,6 +5349,16 @@ impl Store {
         });
         true
     }
+}
+
+/// The pieces of `file` that lay out `edit` of it: `None` where it changes nothing there, and
+/// why not where it does not apply.
+fn laid_over(edit: &Edit, file: &OnDisk) -> Result<Option<Arc<Pieces>>, String> {
+    let rewrite = edit.over(file)?;
+    let pieces = rewrite.map(|rewrite| rewrite.pieces(file)).transpose();
+    pieces
+        .map(|pieces| pieces.map(Arc::new))
+        .map_err(|e| e.to_string())
 }
 
 /// What the Edit menu calls settling another drawbar's unfinished change as `how`.

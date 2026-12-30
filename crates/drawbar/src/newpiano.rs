@@ -8,7 +8,8 @@
 //! the note of each recording of one note; the rest is fixed in the session's tab.
 //!
 //! ⚠️ The originals are never written. Each copy carries the marks the dialog found, so the
-//! session opens on them; a WAV nothing was found in is copied as it is.
+//! session opens on them. A WAV left unmarked is copied without the strokes it marked, so a
+//! build leaves it out; a finished stroke that marks its own keeps them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -87,7 +88,7 @@ const UNMARKED: &str = "left unmarked";
 pub enum Shape {
     /// One recording of the whole instrument.
     Take,
-    /// A few recordings, each playing every note once at one level, the loudest first.
+    /// A few recordings, each playing every note once at one level, which ranks them.
     PerLayer,
     /// A few recordings, each playing its own notes at every level.
     PerRange,
@@ -188,7 +189,6 @@ impl Setup {
     }
 
     /// Whether any WAV is in the sheet.
-    #[cfg(test)]
     pub fn has_wavs(&self) -> bool {
         !self.files.is_empty()
     }
@@ -451,31 +451,29 @@ impl Setup {
                     wav::with_marks(bytes, &marks).map_err(error)?
                 }
                 // Left out of the set: a stroke it marked before would still build.
-                (None, Shape::PerNote) => {
-                    let held = wav::read_marks(bytes).map_err(error)?;
-                    match held.regions.is_empty() {
-                        true => bytes.clone(),
-                        false => wav::with_marks(
-                            bytes,
-                            &Marks {
-                                regions: Vec::new(),
-                                loops: held.loops,
-                            },
-                        )
-                        .map_err(error)?,
+                (None, Shape::Take | Shape::PerLayer | Shape::PerRange | Shape::PerNote) => {
+                    let mut held = wav::read_marks(bytes).map_err(error)?;
+                    match crate::document::wav::marks_a_stroke(&held) {
+                        false => bytes.clone(),
+                        true => {
+                            let stroke = crate::document::wav::names_a_stroke;
+                            held.regions.retain(|region| !stroke(&region.label));
+                            wav::with_marks(bytes, &held).map_err(error)?
+                        }
                     }
                 }
-                (None, _) => bytes.clone(),
+                // A finished stroke's own marks stand.
+                (None, Shape::Strokes) => bytes.clone(),
             };
             // The shape line makes the folder a session of its WAVs, and the
             // category and decay are the session's, chosen once.
-            let settings = wav::Settings {
+            let mut settings = wav::Settings {
                 shape: Some(shape.into()),
                 kind: Some(self.kind.word().to_string()),
                 decays: Some(self.decays),
-                floor: (shape == Shape::PerNote).then_some(Floor::OneNote),
                 ..wav::read_settings(&copy).map_err(error)?
             };
+            settings.set_floor((shape == Shape::PerNote).then_some(Floor::OneNote));
             copies.push(wav::with_settings(&copy, &settings).map_err(error)?);
         }
         let name = names::portable(self.name.trim());
@@ -1096,11 +1094,22 @@ fn found_each(
     if shape == Shape::PerNote {
         return one_each(files, have, pins, limit, known, &reading);
     }
+    let layers = match shape {
+        Shape::PerLayer => {
+            let level = |plan: &Result<Plan, String>| crate::detecting::level(plan.as_ref().ok()?);
+            crate::detecting::by_level(&alone.iter().map(level).collect::<Vec<_>>())
+        }
+        _ => vec![None; count],
+    };
+    let of = layers.iter().flatten().count();
+    let layer = |i: usize| layers[i].map(|layer| (layer, of));
     let planned = match shape {
-        Shape::PerLayer => planned(files, &reading, |i| set::of_layers(&options, i, count)),
+        Shape::PerLayer => planned(files, &reading, |i| match layer(i) {
+            Some((layer, of)) => set::of_layers(&options, layer, of),
+            None => options.clone(),
+        }),
         _ => alone,
     };
-    let layer = |i| (shape == Shape::PerLayer).then_some((i, count));
     let rows = (planned.iter().enumerate())
         .map(|(i, planned)| match planned {
             Err(why) => unread(why),
@@ -2516,6 +2525,31 @@ pub(crate) mod tests {
         );
     }
 
+    /// The names sort soft first, as a file picker gives them, and the quiet take that
+    /// marks nothing is no layer.
+    #[test]
+    fn layers_are_ranked_by_level_whatever_order_the_takes_come_in() {
+        let files = picked(&[
+            ("Grand-0-quiet.wav", take(&[(48, -70.0), (55, -70.0)])),
+            ("Grand-1-soft.wav", take(&[(48, -24.0), (55, -24.0)])),
+            ("Grand-2-loud.wav", take(&[(48, -6.0), (55, -6.0)])),
+        ]);
+        let few = Some(Have::Few);
+        let found = super::found(&files, few, &[], plan::MIN_SNR_DB, &Progress::default());
+        assert_eq!(found.shape, Shape::PerLayer);
+        assert_eq!(found.marks[0], None);
+        let first = |at: usize| {
+            let marks = found.marks[at].as_deref().expect("marked");
+            let marks = crate::document::wav::detected_marks(marks).unwrap();
+            marks.regions[0].label.clone()
+        };
+        assert_eq!([first(1), first(2)], ["048-b0-v40", "048-b0-v00"]);
+        let rows = said(&found);
+        assert!(rows[0].ends_with(UNMARKED), "{rows:?}");
+        assert!(rows[1].ends_with("layer 2 of 2"), "{rows:?}");
+        assert!(rows[2].ends_with("layer 1 of 2"), "{rows:?}");
+    }
+
     #[test]
     fn takes_over_other_notes_are_ranges_and_a_shared_note_is_refused() {
         let low = take(&[(48, -6.0), (48, -24.0), (50, -6.0), (50, -24.0)]);
@@ -3228,43 +3262,74 @@ pub(crate) mod tests {
     }
 
     /// A WAV the sheet says is left unmarked is copied with none of the strokes it marked
-    /// before, so a build leaves it out.
+    /// before, so a build leaves it out, whatever the set's shape.
     #[test]
     fn a_wav_left_unmarked_is_copied_without_its_old_strokes() {
-        let mut workspace = Workspace::new(crate::testing::context());
-        let mut folders = Folders::default();
+        let region = |label: &str| wav::Region {
+            start: 0,
+            frames: 44_100,
+            label: label.into(),
+        };
         let old = Marks {
-            regions: vec![wav::Region {
-                start: 0,
-                frames: 44_100,
-                label: "050-b0-v00".into(),
-            }],
+            regions: ["050-b0-v00", "050-b0-v00-fade", "noise"]
+                .map(region)
+                .to_vec(),
             loops: Vec::new(),
         };
-        let quiet = wav::with_marks(&take(&[(50, -70.0)]), &old).unwrap();
-        let files = picked(&[
-            ("Grand-C3.wav", take(&[(48, -6.0)])),
-            ("Grand-D3.wav", quiet),
-        ]);
-        let mut setup = Setup::over(files);
-        setup.found = Some(super::found(
-            &setup.files,
-            Some(Have::PerNote),
-            &[],
-            plan::MIN_SNR_DB,
-            &Progress::default(),
-        ));
-        let row = &setup.found.as_ref().unwrap().rows[1];
-        assert!(row.said.ends_with(UNMARKED), "{row:?}");
-        setup
-            .make(&mut workspace, &mut folders, &mut Log::default())
-            .unwrap();
-        let copy = (workspace.listed())
-            .find(|entity| entity.name == "Grand-D3.wav")
-            .map(|entity| entity.bytes.to_vec())
-            .unwrap();
-        let marks = wav::read_marks(&copy).unwrap();
-        assert!(marks.regions.is_empty(), "{:?}", marks.regions);
+        let marked = |hits: &[(u8, f64)]| wav::with_marks(&take(hits), &old).unwrap();
+        let quiet = marked(&[(50, -70.0), (55, -70.0)]);
+        let (few, per_note) = (Some(Have::Few), Some(Have::PerNote));
+        let sets = [
+            (
+                Shape::PerNote,
+                per_note,
+                vec![take(&[(48, -6.0)]), marked(&[(50, -70.0)])],
+            ),
+            (
+                Shape::PerLayer,
+                few,
+                vec![
+                    take(&[(50, -6.0), (55, -6.0)]),
+                    take(&[(50, -24.0), (55, -24.0)]),
+                    quiet.clone(),
+                ],
+            ),
+            (
+                Shape::PerRange,
+                few,
+                vec![take(&[(48, -6.0), (52, -6.0)]), quiet.clone()],
+            ),
+            (Shape::Take, None, vec![quiet]),
+        ];
+        for (shape, have, wavs) in sets {
+            let mut workspace = Workspace::new(crate::testing::context());
+            let mut folders = Folders::default();
+            let last = wavs.len() - 1;
+            let files = (wavs.into_iter().enumerate())
+                .map(|(at, bytes)| (format!("Take {at}.wav"), bytes))
+                .collect();
+            let mut setup = Setup::over(files);
+            setup.found = Some(super::found(
+                &setup.files,
+                have,
+                &[],
+                plan::MIN_SNR_DB,
+                &Progress::default(),
+            ));
+            let found = setup.found.as_ref().unwrap();
+            assert_eq!(found.shape, shape);
+            let row = &found.rows[last];
+            assert!(row.said.ends_with(UNMARKED), "{shape:?}: {row:?}");
+            setup
+                .make(&mut workspace, &mut folders, &mut Log::default())
+                .unwrap();
+            let copy = (workspace.listed())
+                .find(|entity| entity.name == format!("Take {last}.wav"))
+                .map(|entity| entity.bytes.to_vec())
+                .unwrap();
+            let marks = wav::read_marks(&copy).unwrap();
+            assert_eq!(marks.regions, [region("noise")], "{shape:?}");
+        }
     }
 
     /// ⚠️ A quiet take the default limit leaves out is found by Detect run again with a

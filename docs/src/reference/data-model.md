@@ -108,7 +108,9 @@ and made again over the file at the next open. So is the plan of a piano library
 held in memory that its bytes do not hold yet, where the body it edits is the one
 in its file. Each keep is a new file that never changes, and the latest keep of
 an edit wins, so the windows and tabs of one install share edits without locks
-(`store/unsaved.rs`). A library that cannot be written keeps its unsaved edits
+(`store/unsaved.rs`). An edit kept by a later version in a form this one does not
+read is reported, and stays on disk until this version keeps an edit of the same
+asset. A library that cannot be written keeps its unsaved edits
 the same way.
 
 Before a write to the instrument replaces a slot's occupant, drawbar reads the

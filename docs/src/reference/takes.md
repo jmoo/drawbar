@@ -194,7 +194,10 @@ most of the velocity range.
 
 A folder is a session when at least one WAV directly in it states a shape
 (`shape=` in its settings) and every WAV that states one states the same. Its
-WAVs are the ones that state it. **New ▸ Piano from recordings…**, **Add** and
+WAVs are the ones that state it. A setting or value written by a later version
+counts as not stated, and is kept when the WAV is saved; **Add** replaces a shape
+it does not know with the session's. A build refuses a WAV that states a cleaning,
+decay, floor or shape it does not know, and names the WAV and the value. **New ▸ Piano from recordings…**, **Add** and
 `drawbar-cli piano prep` write the shape, with the category and, for one note
 per WAV, the one-note floor. **New** also writes whether held notes decay
 (`decays=`). The session's tab and the Build sheet start **Don't decay long
@@ -225,14 +228,15 @@ in folder order.
 Marked WAVs keep their hits; an unmarked WAV becomes another layer of their
 notes, placed by its level, or by its name as above. With one note per WAV a
 marked WAV counts as the note it marks; with one WAV per layer each WAV's level is
-measured first. A new layer takes a value between its louder and softer neighbors; where none
-is free, every layer of that note takes a new value in loudness order, which
-changes only the marked WAVs' labels. Where a note's marked layers are named by
-index, its new layers are too, in loudness order. A new layer's key-off is named
-as its attack, unless the note's marked key-offs use the other form; then it takes
-theirs, in loudness order among them. Finished strokes are marked as
-their names say. **Detect again** runs on the selected WAV alone, and clears its
-hits where it finds none.
+measured first. A new layer takes a value between its louder and softer
+neighbors, or 0 where it is the note's loudest. Where no value is free, every
+layer of that note takes a new one in loudness order, which changes only the
+marked WAVs' labels. Where a note's marked layers are named by index, its new
+layers are too, in loudness order. A new layer's key-off is named as its attack,
+unless the note's marked key-offs use the other form; then it takes theirs, in
+loudness order among them. Finished strokes are marked as their names say.
+**Detect again** runs on the selected WAV alone, and clears its hits where it
+finds none.
 
 **Detect** and **Add** write each changed WAV's marks and settings into its file
 at once, rewriting the chunks around its audio, as one change that one **Undo**

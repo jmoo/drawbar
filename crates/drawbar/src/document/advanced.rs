@@ -811,6 +811,7 @@ mod tests {
             doc: None,
         };
         for path in [
+            "version_echo",
             "piano.model_id",
             "synth_data.sample_id",
             "synth_data.sample_number",
@@ -883,6 +884,7 @@ mod tests {
         assert_eq!(editable[WRITES], "click to type a value");
         assert!(editable[BLANK].contains("accepts"), "{editable:?}");
         for path in [
+            "version_echo",
             "piano.model_id",
             "synth_data.sample_id",
             "synth_data.sample_number",
