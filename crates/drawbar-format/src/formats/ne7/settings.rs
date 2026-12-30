@@ -8,7 +8,7 @@
 //! 1.14, then the settings read back. A menu choice is stored as a number, and the
 //! fields keep that number: no position is named here.
 
-use super::TwosComplement;
+use super::{OrUnknown, TwosComplement};
 use crate::cbin::Cbin;
 use crate::components::Selector;
 use crate::error::Error;
@@ -24,22 +24,22 @@ pub const BODY_LEN: usize = 212;
 pub(super) const CHUNKS: [u8; 2] = [3, 203];
 
 /// Half-step global transposition. The panel offers `-6..=6` and shows 0 as Off.
-pub type GlobalTranspose = TwosComplement<4, { Unit::Semitones.code() }, -8, 7>;
+pub type GlobalTranspose = OrUnknown<TwosComplement<4, { Unit::Semitones.code() }, -6, 6>>;
 
 /// Master tuning offset in cents. The panel offers `-50..=50`.
-pub type FineTune = TwosComplement<8, { Unit::None.code() }, -128, 127>;
+pub type FineTune = OrUnknown<TwosComplement<8, { Unit::None.code() }, -50, 50>>;
 
 /// A piano level offset in dB. The panel offers `-6..=6`.
-pub type ResonanceLevel = TwosComplement<4, { Unit::Decibels.code() }, -8, 7>;
+pub type ResonanceLevel = OrUnknown<TwosComplement<4, { Unit::Decibels.code() }, -6, 6>>;
 
 /// A MIDI channel as the panel numbers it, `1..=16`, with 0 for off.
-pub type MidiChannel = RangedU8<31>;
+pub type MidiChannel = OrUnknown<RangedU8<16>>;
 
 /// The 212-byte settings body.
 ///
 /// Reads and writes byte-exactly. A read verifies the container checksum, gates on
-/// [`KNOWN_VERSIONS`], refuses a chunk whose length byte is not the layout's, and
-/// range-checks every field; unclaimed bits survive a re-encode.
+/// [`KNOWN_VERSIONS`] and refuses a chunk whose length byte is not the layout's. A stored
+/// value past the panel's range is kept, and unclaimed bits survive a re-encode.
 /// Changing one setting on the panel moves only the bits its field claims. Confirmed on
 /// hardware.
 #[drawbar_bits_derive::bitbody(212)]
@@ -47,6 +47,7 @@ pub struct Settings {
     /// The header's schema version again.
     /// Inferred from specimens; not confirmed on hardware.
     #[bits(0..=31)]
+    #[read_only("the header holds this version too, and the two must agree")]
     pub version_echo: u32,
 
     // Confirmed on hardware.
@@ -203,54 +204,124 @@ mod tests {
     #[test]
     fn a_transpose_of_minus_six_stores_ten() {
         let down = settings(&[(9, 0b0101_0000)]);
-        assert_eq!(down.global_transpose, -6);
+        assert_eq!(down.global_transpose.known().unwrap(), -6);
 
         let mut up = settings(&[]);
-        up.global_transpose = GlobalTranspose::new(6).unwrap();
+        up.global_transpose = TwosComplement::new(6).unwrap().into();
         assert_eq!(raw(&up)[9], 0b0011_0000);
     }
 
     #[test]
     fn a_fine_tune_of_minus_fifty_cents_stores_206_across_two_bytes() {
         let flat = settings(&[(9, 0b0000_0110), (10, 0b0111_0000)]);
-        assert_eq!(flat.fine_tune, -50);
+        assert_eq!(flat.fine_tune.known().unwrap(), -50);
 
         let mut sharp = settings(&[]);
-        sharp.fine_tune = FineTune::new(50).unwrap();
+        sharp.fine_tune = TwosComplement::new(50).unwrap().into();
         assert_eq!(raw(&sharp)[9..=10], [0b0000_0001, 0b1001_0000]);
     }
 
     #[test]
     fn a_string_resonance_of_minus_six_db_stores_ten() {
         let quiet = settings(&[(18, 0b0101_0000)]);
-        assert_eq!(quiet.piano_string_resonance, -6);
+        assert_eq!(quiet.piano_string_resonance.known().unwrap(), -6);
         assert_eq!(quiet.piano_string_resonance.to_string(), "-6");
     }
 
     #[test]
     fn a_channel_stores_its_panel_number_and_off_stores_zero() {
         let sixteen = settings(&[(11, 0b1000_0000)]);
-        assert_eq!(sixteen.global_channel, 16);
-        assert_eq!(sixteen.aux_kb_channel, 0);
+        assert_eq!(sixteen.global_channel.known().unwrap(), 16);
+        assert_eq!(sixteen.aux_kb_channel.known().unwrap(), 0);
 
         let aux_two = settings(&[(12, 0b1000_0000)]);
-        assert_eq!(aux_two.global_channel, 0);
-        assert_eq!(aux_two.aux_kb_channel, 2);
+        assert_eq!(aux_two.global_channel.known().unwrap(), 0);
+        assert_eq!(aux_two.aux_kb_channel.known().unwrap(), 2);
+    }
+
+    /// Each bounded field with the ends of the panel's range.
+    const BOUNDED: [(&str, i64, i64); 6] = [
+        ("global_transpose", -6, 6),
+        ("fine_tune", -50, 50),
+        ("global_channel", 0, 16),
+        ("aux_kb_channel", 0, 16),
+        ("piano_pedal_noise_level", -6, 6),
+        ("piano_string_resonance", -6, 6),
+    ];
+
+    fn shown(settings: &Settings, path: &str) -> String {
+        let mut fields = settings.field_values().into_iter();
+        fields.find(|field| field.name == path).unwrap().value
     }
 
     #[test]
-    fn a_twos_complement_value_outside_its_slot_is_refused() {
-        assert!(GlobalTranspose::new(-8).is_ok());
-        assert!(GlobalTranspose::new(7).is_ok());
-        assert!(GlobalTranspose::new(8).is_err());
-        assert!(GlobalTranspose::new(-9).is_err());
-        assert!(FineTune::new(i8::MIN).is_ok());
+    fn the_version_echo_reads_but_is_not_set() {
+        let mut settings = settings(&[(3, 45)]);
+        let before = raw(&settings);
+        assert_eq!(shown(&settings, "version_echo"), "45");
+        let why = settings.set_field("version_echo", "57").unwrap_err();
+        assert!(why.to_string().contains("is read only"), "{why}");
+        assert_eq!(raw(&settings), before);
     }
 
     #[test]
-    fn every_twos_complement_pattern_re_encodes_to_itself() {
+    fn a_setting_takes_the_panels_range_and_refuses_one_step_past_it() {
+        for (path, low, high) in BOUNDED {
+            let mut settings = settings(&[]);
+            for end in [low, high] {
+                settings.set_field(path, &end.to_string()).unwrap();
+                assert_eq!(shown(&settings, path), end.to_string(), "{path}");
+            }
+            for past in [low - 1, high + 1] {
+                let refused = settings.set_field(path, &past.to_string()).unwrap_err();
+                assert_eq!(
+                    refused.to_string(),
+                    format!("\"{past}\" is not a value of {path} (accepts {low} .. {high})"),
+                );
+                assert_eq!(shown(&settings, path), high.to_string(), "{path}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stored_value_past_the_panels_range_is_shown_and_survives_an_unrelated_edit() {
+        let raw_in = raw(&settings(&[
+            (9, 0b0011_1001),
+            (10, 0b1001_1000),
+            (11, 0b1000_1111),
+            (12, 0b1100_0000),
+            (17, 0b0000_0100),
+            (18, 0b0100_0000),
+        ]));
+        let mut held = Settings::try_from(raw_in).unwrap();
+        for (path, value) in [
+            ("global_transpose", "unknown (7)"),
+            ("fine_tune", "unknown (51)"),
+            ("global_channel", "unknown (17)"),
+            ("aux_kb_channel", "unknown (31)"),
+            ("piano_pedal_noise_level", "unknown (8)"),
+            ("piano_string_resonance", "unknown (8)"),
+        ] {
+            assert_eq!(shown(&held, path), value, "{path}");
+            held.set_field(path, value).unwrap();
+        }
+        assert!(held.global_channel.is_unknown());
+        assert_eq!(held.global_channel.known(), None);
+
+        held.set_field("memory_protect_enabled", "true").unwrap();
+        let mut expected = raw_in;
+        expected[9] |= 0b1000_0000;
+        assert_eq!(raw(&held), expected);
+    }
+
+    #[test]
+    fn every_stored_pattern_of_a_bounded_setting_re_encodes_to_itself() {
         for bits in 0..16 {
             let value = GlobalTranspose::from_bits(bits).unwrap();
+            assert_eq!(value.to_bits(), bits, "{value:?}");
+        }
+        for bits in 0..32 {
+            let value = MidiChannel::from_bits(bits).unwrap();
             assert_eq!(value.to_bits(), bits, "{value:?}");
         }
         for bits in 0..256 {
