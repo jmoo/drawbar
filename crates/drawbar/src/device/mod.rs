@@ -1729,8 +1729,8 @@ pub fn name_taken(
     taken.map(|(held, _)| held)
 }
 
-/// The slot of a library a walk found holding the name a write of this asset would give.
-/// `None` for a slot class, which takes any number of objects of one name.
+/// The slot of a library a walk found under the name a write of this asset would give, the
+/// lowest where several are. The names must be equal to the letter. `None` for a slot class, which takes any number of objects of one name.
 pub(crate) fn namesake<'s>(
     state: &'s DeviceState,
     class: ObjectClass,
@@ -2266,13 +2266,6 @@ impl Device {
             })
             .collect();
         self.state.banks.insert((class, bank), slots);
-    }
-
-    /// Have a slot already filled in, counted from one, report the checksum `crc`.
-    #[cfg(test)]
-    pub fn pretend_checksum(&mut self, class: ObjectClass, bank: u32, slot: usize, crc: u32) {
-        let held = self.state.banks.get_mut(&(class, bank)).unwrap();
-        held[slot - 1].as_mut().unwrap().crc32 = Some(crc);
     }
 
     /// Fill in a bank as a walk of a piano or sample library would have: a name and a
