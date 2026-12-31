@@ -8,14 +8,19 @@ say how to use them.
 ## Finding the strokes
 
 `prep` measures the take's floor with its mains hum taken out. It finds every hit
-and names its note. Given a note list, a hit goes to the note in the list its
-pitch is nearest, and listed notes no hit was kept for are named in a warning. Where
-no listed note is within 3 semitones, the pitch may have been read an octave off, and
-a listed note octaves away can take the hit. With no list, a hit is named by its own
-pitch, and a note read an octave off the notes played either side of it is put back
-in line. By level, a note's hits within `--min-layer-gap` dB of a louder one are dropped, and the rest are
-spread evenly in dB. With `--order played`, the first hits played are kept, the
-first the loudest.
+and names its note. Given a note list, the whole take is matched to it at once, in
+the list's order: each hit plays the same note as the hit before it or a later one,
+and the notes are chosen so that the pitches fit them best overall. A pitch read an
+octave off can still find its note, each octave counting as 2 semitones, and the
+listing warns of it. It also warns of a hit whose pitch is off its note's, as one
+played out of order is, and of a listed note no hit was kept for.
+
+With no list, a hit is named by its own pitch, and a note read an octave off the notes
+played either side of it is put back in line.
+
+By level, a note's hits within `--min-layer-gap` dB of a louder one are dropped, and
+the rest are spread evenly in dB. With `--order played`, the first hits played are
+kept, the first the loudest.
 
 A take's floor is the level a tenth of its 10 ms frames are under. A one-note file of
 a folder holds its note for most of its length, so its floor is read on its rest
