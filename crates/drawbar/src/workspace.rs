@@ -4572,12 +4572,7 @@ impl Workspace {
 
     /// [`Workspace::drop_edits`] as the user's, and say so where it changed anything.
     pub fn revert(&mut self, id: u64, log: &mut Log) {
-        self.revert_as(id, Cause::User, log);
-    }
-
-    /// [`Workspace::revert`] for `cause`.
-    pub fn revert_as(&mut self, id: u64, cause: Cause, log: &mut Log) {
-        if !self.drop_edits(id, cause) {
+        if !self.drop_edits(id, Cause::User) {
             return;
         }
         if let Some(entity) = self.get(id) {
@@ -5118,6 +5113,18 @@ impl Workspace {
     /// user holds: [`Workspace::replace_bytes`], noting nothing.
     pub fn lay_out(&mut self, id: u64, bytes: impl Into<Bytes>, log: &mut Log) {
         self.replace_bytes(id, bytes, Cause::Follow, log);
+    }
+
+    /// Put back a body an asset held under `stamp`, under that stamp again, so an edit
+    /// made over it is over it still. Notes nothing.
+    pub fn put_back(&mut self, id: u64, body: Bytes, stamp: u64) {
+        self.respell(id, body);
+        if let Some(entity) = self.get_mut(id) {
+            if entity.stamp != entity.saved.stamp {
+                entity.stamp = stamp;
+            }
+        }
+        self.revision += 1;
     }
 
     /// Put different bytes under one id, rebuild everything derived from them, and return

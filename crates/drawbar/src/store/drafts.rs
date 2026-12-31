@@ -6,6 +6,7 @@ use crate::rewrite::Edit;
 
 /// What a draft holds.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Draft {
     Bytes(Vec<u8>),
     Edit(Edit),

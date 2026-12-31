@@ -730,11 +730,14 @@ impl Document {
         };
         match checked {
             Ok(resting) => {
+                if let Some(before) = self.working(workspace, id).filter(|_| !resting) {
+                    workspace.note(id, before, false);
+                }
                 let body = workspace
                     .get(id)
                     .and_then(|entity| self.piano.commit(entity, plan.clone()));
-                if let Some(body) = body {
-                    workspace.lay_out(id, body, log);
+                if let Some((body, over)) = body {
+                    workspace.put_back(id, body, over);
                 }
                 self.refused(None);
                 // A library resting in its file is saved by writing the plan through it.
@@ -805,24 +808,25 @@ impl Document {
     /// What the editor holds of the document `id`: all of its content, so two documents
     /// holding equal working copies show and save the same thing. `None` while unread.
     ///
-    /// A piano library held whole has none: its plan is this editor's alone, and reaches
-    /// the body only once something needs it laid out, so its content is no one value.
+    /// A piano library held whole holds its plan over the body the plan edits, whether or
+    /// not that plan has been laid out.
     pub fn working(&self, workspace: &Workspace, id: u64) -> Option<Working> {
-        match workspace.get(id) {
-            Some(entity) if piano::held_whole(entity) => None,
-            _ => workspace.working(id),
+        let entity = workspace.get(id).filter(|entity| !entity.unread())?;
+        match piano::held_whole(entity) {
+            true => self.piano.working(entity, workspace.saves_asked(id)),
+            false => workspace.working(id),
         }
     }
 
     /// Whether the document `id` holds exactly `working`, which takes the document's body
     /// where it holds an equal one in another allocation.
     pub fn holds(&self, workspace: &Workspace, id: u64, working: &mut Working) -> bool {
-        let Some(entity) = workspace
-            .get(id)
-            .filter(|entity| !entity.unread() && !piano::held_whole(entity))
-        else {
+        let Some(entity) = workspace.get(id).filter(|entity| !entity.unread()) else {
             return false;
         };
+        if piano::held_whole(entity) {
+            return self.working(workspace, id).as_ref() == Some(&*working);
+        }
         match (entity.rests(), &mut *working) {
             (None, Working::Body(held)) => {
                 workspace.take(id).is_none() && shares(held, &entity.bytes)
@@ -864,27 +868,33 @@ impl Document {
         if self.holds(workspace, id, &mut working.clone()) {
             return true;
         }
-        if !holdable(workspace, id, working) || !workspace.hold(id, working, log) {
+        if holdable(workspace, id, working) {
+            if !workspace.hold(id, working, log) {
+                return false;
+            }
+            self.take_up(id, workspace);
+        } else if !matches!(working, Working::Edit { over, edit: Some(Edit::Piano(plan)) }
+            if self.piano.restore(id, *over, plan, workspace))
+        {
             return false;
         }
-        self.take_up(id, workspace);
         self.replaced(id);
         self.note_pending(id, workspace);
         self.holds(workspace, id, &mut working.clone())
     }
 
     /// Drop every edit of `id`, in its editors and its bytes, as the user's revert, noted
-    /// as the document held it. A document with no working copy notes nothing.
+    /// as the document held it.
     fn revert(&mut self, id: u64, workspace: &mut Workspace, log: &mut Log) {
-        let cause = match self.working(workspace, id) {
-            Some(before) => {
-                workspace.note(id, before, true);
-                Cause::User
-            }
-            None => Cause::Follow,
+        let before = match workspace.get(id).filter(|held| piano::held_whole(held)) {
+            Some(entity) => self.piano.reverting(entity),
+            None => self.working(workspace, id),
         };
+        if let Some(before) = before {
+            workspace.note(id, before, true);
+        }
         self.let_go(id, workspace);
-        workspace.revert_as(id, cause, log);
+        workspace.revert(id, log);
         self.note_pending(id, workspace);
     }
 
@@ -1595,10 +1605,10 @@ fn saving(workspace: &Workspace, entity: &LocalEntity) -> bool {
 }
 
 /// Whether the document `id` can be made to hold exactly `working`, decided before
-/// anything changes. A piano library held whole holds no working copy, and a piano
-/// library takes no body back: its body would hold no plan. An edit is held over the file
-/// of the baseline it names, where it changes that file, and a body where the file the
-/// document rests in does not hold it already.
+/// anything changes. A piano library takes no body back: its body would hold no plan. An
+/// edit is held over the file of the baseline it names, where it changes that file, and a
+/// body where the file the document rests in does not hold it already. A plan over a body
+/// held whole is for [`piano::State::restore`] to decide.
 fn holdable(workspace: &Workspace, id: u64, working: &Working) -> bool {
     let Some(entity) = workspace.get(id).filter(|entity| !entity.unread()) else {
         return false;
@@ -1617,7 +1627,7 @@ fn holdable(workspace: &Workspace, id: u64, working: &Working) -> bool {
                 edit.as_ref()
                     .is_none_or(|edit| !matches!(edit.over(file), Ok(None)))
             };
-            !piano::held_whole(entity) && file.is_some_and(|file| changes(file))
+            file.is_some_and(|file| changes(file))
         }
     }
 }
@@ -6614,25 +6624,54 @@ mod tests {
         open
     }
 
-    /// A document with no working copy has no step to take back, so reverting it notes
-    /// nothing, though the revert leaves it resting in its file.
+    /// The body a kept draft holds is in no file, so the step of a revert that lets it go
+    /// carries it, and Undo, Redo and Undo again each hold what they name.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn a_revert_of_a_piano_held_whole_notes_nothing() {
-        let dir = testing::Temp::new();
-        let mut open = drafted_piano(&dir);
-        open.workspace.take_notes();
-        let Open {
-            document,
-            workspace,
-            log,
-            id,
-            ..
-        } = &mut open;
-        document.revert(*id, workspace, log);
-        let noted = open.workspace.take_notes().len();
-        assert_eq!(noted, 0, "the revert noted {noted}");
-        assert!(open.entity().rests().is_some() && !renames(&open));
+    fn a_revert_of_a_drafted_piano_undoes_to_the_draft_and_its_plan() {
+        for laid in [false, true] {
+            let dir = testing::Temp::new();
+            let mut open = drafted_piano(&dir);
+            let edited = open.working();
+            if laid {
+                open.lay_out();
+                assert!(open.working() == edited, "a lay-out changes nothing held");
+            }
+            open.workspace.take_notes();
+            let Open {
+                document,
+                workspace,
+                log,
+                id,
+                ..
+            } = &mut open;
+            document.revert(*id, workspace, log);
+            let noted = open.workspace.take_notes();
+            let [note] = noted.as_slice() else {
+                panic!("{} notes", noted.len());
+            };
+            assert!(note.revert && note.before == edited);
+            let reverted = open.working();
+            assert!(open.entity().rests().is_some() && !renames(&open));
+
+            open.holds(&note.before);
+            open.frame(Vec::new());
+            assert!(renames(&open) && open.entity().is_unsaved());
+            assert!(
+                open.working() == edited,
+                "the steps before the revert match"
+            );
+            open.holds(&reverted);
+            open.frame(Vec::new());
+            assert!(open.entity().rests().is_some() && !open.entity().is_unsaved());
+            open.holds(&note.before);
+            open.lay_out();
+            let draft = piano::rebuild(&piano_bytes(), &piano::Plan::trimmed("Test Piano", 60, 0));
+            let renamed = piano::Plan::trimmed("XTest Piano", 60, 0);
+            let wanted = piano::rebuild(&piano_bytes(), &renamed).unwrap();
+            assert!(draft.unwrap() != wanted);
+            assert!(*open.entity().bytes == *wanted, "the draft, renamed");
+        }
     }
 
     impl Open {
@@ -6671,9 +6710,11 @@ mod tests {
     fn a_hold_the_document_cannot_take_changes_nothing() {
         let dir = testing::Temp::new();
         let mut open = drafted_piano(&dir);
-        let over = open.entity().saved.stamp();
-        let edit = Working::Edit { over, edit: None };
-        open.refuses(edit, "an edit of a piano held whole");
+        let elsewhere = Working::Edit {
+            over: open.entity().saved.stamp() + 1_000,
+            edit: Some(Edit::Piano(piano::Plan::trimmed("A", 60, 0))),
+        };
+        open.refuses(elsewhere, "a plan over a body the piano does not hold");
         let body = Working::Body(open.entity().saved.bytes().clone());
         open.refuses(body, "a body of a piano held whole");
 
@@ -6752,21 +6793,71 @@ mod tests {
         assert!(renames(&open) && open.entity().is_unsaved());
     }
 
-    /// The plan of a piano library held whole is the editor's alone, laid out into the
-    /// body only when something needs it, so its edits are no steps Undo takes back.
+    /// An export or a send lays a plan out into the body, which is still the edit it was:
+    /// a step recorded before the lay-out applies after it.
     #[test]
-    fn a_piano_held_whole_has_no_working_copy() {
-        let mut open = Open::file("Test Piano.npno", piano_bytes());
-        open.frame(Vec::new());
-        open.workspace.take_notes();
-        renamed_piano(&mut open);
-        let id = open.id;
-        assert_eq!(open.document.working(&open.workspace, id), None);
-        assert_eq!(open.workspace.take_notes(), [], "a plan edit notes nothing");
-        let saved = Working::Body(open.entity().saved.bytes().clone());
-        assert!(!open.hold(&saved), "and nothing is put back");
-        open.frame(Vec::new());
-        assert!(renames(&open) && open.document.pends(id, &open.workspace));
+    fn a_piano_held_whole_holds_its_plan_back_across_a_lay_out() {
+        for laid in [false, true] {
+            let mut open = Open::file("Test Piano.npno", piano_bytes());
+            open.frame(Vec::new());
+            open.workspace.take_notes();
+            let before = open.working();
+            renamed_piano(&mut open);
+            let after = open.working();
+            let revert = false;
+            let id = open.id;
+            let note = crate::workspace::Note {
+                id,
+                before: before.clone(),
+                revert,
+            };
+            assert_eq!(open.workspace.take_notes(), [note]);
+            if laid {
+                open.lay_out();
+            }
+
+            open.holds(&before);
+            open.frame(Vec::new());
+            assert!(!renames(&open) && !open.entity().is_unsaved());
+            assert!(*open.entity().bytes == *piano_bytes());
+            open.holds(&after);
+            open.frame(Vec::new());
+            assert!(renames(&open) && open.entity().is_unsaved());
+            open.shows_its_body("after the redo");
+        }
+    }
+
+    /// A landed save moves what a plan is over, so no step from before it applies. A
+    /// refused one gives the plan back, and its steps with it.
+    #[test]
+    fn a_step_of_a_piano_held_whole_outlives_a_refused_save_and_no_landed_one() {
+        for landed in [false, true] {
+            let mut open = filed_piano();
+            let before = open.working();
+            renamed_piano(&mut open);
+            let after = open.working();
+            open.lay_out();
+            open.workspace.mark_saved(open.id);
+            assert!(open.working() == after, "until the save is answered");
+            open.frame(Vec::new());
+            assert!(open.working() == after, "until the save is answered");
+            open.workspace.take_file_asks();
+            open.workspace.send_save(open.id, true);
+            match landed {
+                true => open.workspace.save_landed(open.id),
+                false => assert!(!open.workspace.unsave(open.id)),
+            }
+            open.frame(Vec::new());
+            if landed {
+                assert!(open.working() != after);
+                open.refuses(before, "a plan over the body before the save");
+                continue;
+            }
+            assert!(open.working() == after);
+            open.holds(&before);
+            open.frame(Vec::new());
+            assert!(!renames(&open) && !open.entity().is_unsaved());
+        }
     }
 
     #[test]

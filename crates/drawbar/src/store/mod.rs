@@ -468,6 +468,7 @@ impl Part {
 
 /// What a file copied into the library is a copy of, as the app asks for it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)]
 pub enum CopyOf {
     /// A file outside the library.
     Outside(#[serde(with = "wire::outside")] Outside),
