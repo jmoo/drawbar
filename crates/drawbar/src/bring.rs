@@ -800,8 +800,13 @@ impl Asks {
 }
 
 /// Read the whole keyboard, and show the sheet with `picked` picked where it is a row.
-pub fn open(device: &mut Device, picked: Option<u64>) {
+/// While the keyboard is [`unsure`](crate::device::DeviceState::unsure), only say why not.
+pub fn open(device: &mut Device, picked: Option<u64>, log: &mut Log) {
     if !device.state.connected() {
+        return;
+    }
+    if device.state.unsure() {
+        log.trouble(crate::device::UNSURE);
         return;
     }
     device.resync();
@@ -811,12 +816,17 @@ pub fn open(device: &mut Device, picked: Option<u64>) {
 
 /// Open the sheet once per attach, once the walk allows, where the keyboard's side has
 /// something to say; and close a pressed one whose read found nothing to sync, saying
-/// so. Call when the instrument or the list may have changed.
+/// so. While the attached keyboard is [`unsure`](crate::device::DeviceState::unsure) no
+/// sheet stays. Call when the instrument or the list may have changed.
 ///
 /// ⚠️ Nothing opens while a write is running or waiting: a send changes the slots it
 /// would list.
 pub fn follow(device: &mut Device, workspace: &Workspace, queue: &Queue, log: &mut Log) {
     let state = &device.state;
+    if state.unsure() {
+        device.asks.sheet = None;
+        return;
+    }
     if let Some(sheet) = &device.asks.sheet {
         let pressed = matches!(sheet.opened, Opened::Pressed { .. });
         if pressed && sheet.read(state) && rows(state, workspace, queue).is_empty() {
@@ -1078,7 +1088,7 @@ pub fn apply(device: &mut Device, workspace: &mut Workspace, log: &mut Log) {
             display_name(name)
         ));
     }
-    open(device, Some(first.row.id));
+    open(device, Some(first.row.id), log);
 }
 
 /// `going` without each step that goes only with others that no longer do: a move whose
@@ -1296,7 +1306,7 @@ pub fn landed(
         "“{file}” was not synced: it changed since the sheet showed it."
     ));
     if device.asks.sheet.is_none() {
-        open(device, Some(pull.id));
+        open(device, Some(pull.id), log);
     }
 }
 

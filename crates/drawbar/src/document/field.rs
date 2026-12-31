@@ -1194,7 +1194,7 @@ fn selector(ui: &mut egui::Ui, field: &Field, legal: &[String]) -> Option<String
         ui.spacing_mut().item_spacing.x = 4.0;
         if strings::unrecognized(&field.value).is_some() {
             icon(ui, Glyph::CircleHelp, 11.0, app::warn(ui.visuals()))
-                .on_hover_text("the file holds a position the panel cannot produce");
+                .on_hover_text("drawbar has no name for this stored value");
         }
         egui::ComboBox::from_id_salt(&field.path)
             .selected_text(

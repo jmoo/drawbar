@@ -135,18 +135,30 @@ such as `J.Bach` or `Mix_v2`. The keyboard then shows the slot as empty, and so
 does drawbar, though the program is still there. Sending another sound to that
 slot replaces it for good.
 
-If you may have done this, check the slot before you fill it. Neither the
-keyboard's list nor drawbar's can tell a hidden program from an empty slot, but
-[`drawbar-cli`](../drawbar-cli/instrument.md) can, from the version after 0.12.0.
+Use this when a program vanished right after you renamed it or sent it with a
+symbol in its name, and you know which slot held it. The keyboard's list,
+drawbar and `drawbar-cli` all show a hidden program as an empty slot. In a slot
+that really is empty, the steps below make a new, empty program, which you then
+have to delete.
+
+You need [`drawbar-cli`](../drawbar-cli/instrument.md), in a version after 0.12.0.
 Close drawbar first, so the command can reach the keyboard. Then give the slot a
 name made of letters, numbers, spaces and hyphens. For bank 6, slot 13:
 
 ```sh
-drawbar-cli program rename 6:13 "J Bach"
+drawbar-cli program rename --hidden 6:13 "J Bach"
 ```
 
-If a program was hidden there, it is back under the new name. If the slot is
-empty, the command says so. For a song, use `setlist` in place of `program`.
+The command says what it is about to do and asks. Press Enter to cancel or type
+`y` to go ahead. It then says whether your program was brought back under the new
+name. If nothing was hidden there, it says that the keyboard made an empty
+program with that name. Remove it with:
+
+```sh
+drawbar-cli program delete 6:13
+```
+
+For a song, use `setlist` in place of `program` in both commands.
 
 ## Kept apart
 

@@ -2130,7 +2130,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = app(&ctx, None);
         attach(&mut app);
-        crate::bring::open(&mut app.device, None);
+        crate::bring::open(&mut app.device, None, &mut app.log);
         let _ = settled(&ctx, &mut app, SCREEN);
         assert!(crate::menu::covered(&ctx), "the sheet is a modal");
 
@@ -2726,32 +2726,29 @@ mod tests {
         assert_eq!(app.tabs.showing(), Spot::Document(id));
     }
 
+    /// A click at the start of the header's name box, which shows `name`.
+    fn on_name_box(ctx: &egui::Context, app: &mut DrawbarApp, name: &str) -> Vec<egui::Event> {
+        let _ = drawn(ctx, app);
+        let shown = drawn(ctx, app);
+        // The tab's title is the same word, above the document.
+        let name_box = shown
+            .words
+            .iter()
+            .filter(|word| word.text == name && shown.center.contains_rect(word.rect))
+            .map(|word| word.rect)
+            .max_by(|a, b| a.top().total_cmp(&b.top()))
+            .expect("the name box");
+        testing::click(egui::pos2(name_box.left() + 1.0, name_box.center().y))
+    }
+
     /// ⚠️ A kept asset's name is its file's: a name the box gave the asset alone would be
     /// gone when the library is next opened.
     #[test]
     fn typing_in_an_open_files_name_box_renames_its_file() {
         let ctx = egui::Context::default();
-        let mut app = app(&ctx, None);
-        let id = app
-            .workspace
-            .create(crate::workspace::Fresh::Program, &mut app.log)
-            .unwrap();
-        crate::folders::place_new(&mut app.workspace, &app.browser.folders);
-        app.tabs.open(id);
-        let _ = drawn(&ctx, &mut app);
-        let shown = drawn(&ctx, &mut app);
-        // The tab's title is the same word, above the document.
-        let name_box = shown
-            .words
-            .iter()
-            .filter(|word| word.text == "untitled" && shown.center.contains_rect(word.rect))
-            .map(|word| word.rect)
-            .max_by(|a, b| a.top().total_cmp(&b.top()))
-            .expect("the name box");
-
-        let start = egui::pos2(name_box.left() + 1.0, name_box.center().y);
+        let (mut app, _, id) = on_a_files_tab(&ctx);
         for events in [
-            testing::click(start),
+            on_name_box(&ctx, &mut app, "untitled"),
             vec![egui::Event::Text("X".into())],
             vec![testing::key(egui::Key::Enter)],
         ] {
@@ -2763,6 +2760,64 @@ mod tests {
             path,
             Some(crate::store::LibPath::root().join("Xuntitled.ne5p"))
         );
+    }
+
+    #[test]
+    fn escape_in_an_open_files_name_box_renames_nothing() {
+        let ctx = egui::Context::default();
+        let (mut app, _, id) = on_a_files_tab(&ctx);
+        for events in [
+            on_name_box(&ctx, &mut app, "untitled"),
+            vec![egui::Event::Text("X".into())],
+        ] {
+            let _ = frame_of(&ctx, &mut app, SCREEN, events);
+        }
+        let shows = |app: &mut DrawbarApp, name: &str| {
+            let shown = drawn(&ctx, app);
+            shown.words.iter().any(|word| word.text == name)
+        };
+        assert!(shows(&mut app, "Xuntitled"), "the box takes the typing");
+
+        let escape = vec![testing::key(egui::Key::Escape)];
+        let _ = frame_of(&ctx, &mut app, SCREEN, escape);
+
+        let path = app.workspace.get(id).and_then(|entity| entity.path.clone());
+        assert_eq!(
+            path,
+            Some(crate::store::LibPath::root().join("untitled.ne5p"))
+        );
+        assert!(!shows(&mut app, "Xuntitled"), "the box shows the old name");
+    }
+
+    #[test]
+    fn undo_in_a_name_box_brings_back_no_name_from_another_file() {
+        let ctx = egui::Context::default();
+        let (mut app, _, first) = on_a_files_tab(&ctx);
+        for events in [
+            on_name_box(&ctx, &mut app, "untitled"),
+            vec![egui::Event::Text("X".into())],
+            vec![testing::key(egui::Key::Enter)],
+        ] {
+            let _ = frame_of(&ctx, &mut app, SCREEN, events);
+        }
+        let second = app
+            .workspace
+            .create(crate::workspace::Fresh::Program, &mut app.log)
+            .unwrap();
+        app.workspace.rename(second, "Gig.ne5p".into());
+        app.tabs.open(second);
+
+        for events in [
+            on_name_box(&ctx, &mut app, "Gig"),
+            vec![pressed(egui::Key::Z, egui::Modifiers::COMMAND)],
+            vec![testing::key(egui::Key::Enter)],
+        ] {
+            let _ = frame_of(&ctx, &mut app, SCREEN, events);
+        }
+
+        let name = |id| app.workspace.get(id).map(|entity| entity.name.clone());
+        assert_eq!(name(first).as_deref(), Some("Xuntitled.ne5p"));
+        assert_eq!(name(second).as_deref(), Some("Gig.ne5p"));
     }
 
     /// An app with a new program open, the click that lands on its tab's name, and its id.
@@ -2888,7 +2943,7 @@ mod tests {
             &mut app.log,
         );
         crate::queue::enqueue(waiting.0, waiting.1, waiting.2, waiting.3, id, class, at);
-        crate::bring::open(&mut app.device, None);
+        crate::bring::open(&mut app.device, None, &mut app.log);
         let _ = settled(&ctx, &mut app, SCREEN);
         let sync = crate::bring::Rows::of(&app.device.state, &app.workspace, &app.queue);
         crate::bring::accept(&mut app.device, &sync, &app.workspace);
@@ -2931,7 +2986,7 @@ mod tests {
         );
         crate::queue::enqueue(waiting.0, waiting.1, waiting.2, waiting.3, other, class, at);
 
-        crate::bring::open(&mut app.device, None);
+        crate::bring::open(&mut app.device, None, &mut app.log);
         let _ = settled(&ctx, &mut app, SCREEN);
         let _ = frame_of(&ctx, &mut app, SCREEN, vec![save()]);
         assert!(app.device.asks.sheet.is_some(), "the sheet stays up");
@@ -3435,7 +3490,7 @@ mod tests {
         let picked = |app: &DrawbarApp| app.browser.picked().items().count();
         let _ = settled(&ctx, &mut app, SCREEN);
         app.browser.check(crate::browser::Item::Local(id));
-        crate::bring::open(&mut app.device, None);
+        crate::bring::open(&mut app.device, None, &mut app.log);
         let _ = settled(&ctx, &mut app, SCREEN);
         let _ = frame_of(&ctx, &mut app, SCREEN, vec![escape()]);
         assert!(app.device.asks.sheet.is_none(), "Escape closes the sheet");

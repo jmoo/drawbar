@@ -52,12 +52,23 @@ the WAVs a piano library was built from, and the library's list of tags. toshoka
 entity exists only for a file with something to say, so a library of untouched
 files keeps nothing about them.
 
-A link names a keyboard by its model and serial number, and records the checksums
-its file and its slot have shared, newest first. The library keeps it as it was made
-under `links`, and what it holds since its file and slot agreed again under
-`links agreed`. A file has one link per keyboard.
-Where two drawbars each left one, every drawbar shows the same one, and the next
-change to the file's link on that keyboard leaves at most one.
+A link names a keyboard by its model and serial number. One that reports no serial
+number is named by its model and its kind, a number the instrument reports.
+
+A link stored without a kind may be any keyboard's of its model. Once a keyboard's
+slots are read, it takes each such link whose slot holds a version the link knows,
+or a piano or sample of the length it knows, and the link is stored with its kind.
+The others stay as they are, and so does a file kept off a keyboard.
+
+The browser app cannot read the kind, so it uses the links of any keyboard of the
+model. Where a library has links for several kinds, Sync is off there, no send is
+placed, and no link is made or changed.
+
+A link also records the checksums its file and its slot have shared, newest first.
+The library keeps it as it was made under `links`, and what it holds since its file
+and slot agreed again under `links agreed`. A file has one link per keyboard. Where
+two drawbars each left one, every drawbar shows the same one, and the next change to
+the file's link on that keyboard leaves at most one.
 
 A piano library keeps the WAVs it was built from under `built from`, each by its
 entity and its file name at the build. The entity follows the WAV through renames

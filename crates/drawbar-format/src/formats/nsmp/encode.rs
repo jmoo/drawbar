@@ -802,8 +802,9 @@ pub fn default_secondary_start(frames: usize, loops: Option<Loop>) -> f64 {
     let stop = frames as f64;
     nsmpproj::repaired_secondary_start(
         nsmpproj::default_secondary_start(stop),
+        0.0,
         stop,
-        loops.map(|l| nsmpproj::repaired_loop_start(l.start as f64)),
+        loops.map(|l| nsmpproj::repaired_loop_start(l.start as f64, 0.0)),
     )
 }
 

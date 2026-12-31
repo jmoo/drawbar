@@ -12,7 +12,8 @@ you can check every sound, and which way it goes, first.
 
 The copy is linked to the slot it came from. Saving it writes the file and
 nothing on the instrument; **Sync** writes it to that slot. Opening the slot
-itself is different: **Save** there writes the slot at once.
+itself is different: **Save** there writes the slot at once. If the slot holds
+another sound by then, **Save** writes nothing and the log says so.
 
 To copy programs or songs with the sounds they depend on, [export a bundle](bundles.md).
 
@@ -35,6 +36,13 @@ linked file with its slot.
    slot. A piano starts in a bank for its kind, such as **Upright**, where the
    keyboard has one. So does a piano Sync sends along with a program that plays
    it.
+
+   The keyboard keeps one piano or sample of each name. **Send to…** starts one
+   on the slot that already has its name, so a new version replaces the old one.
+   It never starts on a slot holding a different name, even the slot the file
+   came from. If no slot is free, the file isn't added to Sync, and the status
+   line at the bottom of the window says so. To replace what a slot holds, drag
+   the file onto it.
 2. Click **Sync** in the top bar, or choose **Instrument ▸ Sync…**. The button
    counts the sounds that differ. drawbar reads the keyboard and lists each
    one: `↑` writes a sound to the keyboard, and `↓` brings one to this
@@ -62,28 +70,32 @@ own. A write to the keyboard has no undo.
 
 If you change a file back to an earlier version and its slot still holds what
 you last synced, the next Sync lights `↑` for it. If the slot has changed too,
-check the row: it can light `↓` or wait for your pick.
+check the row: it can light `↓` or wait for your pick. If it's the slot you put
+back to an earlier version, and not the file, the row waits for your pick too.
 
 **Edit ▸ Undo** of a file Sync brought in works the same way: the next Sync
 lights `↑`, and choosing **Sync** writes your file over the keyboard's version.
 That can't be undone. If you made that version on the panel, it may be the only
 copy, so click `↓` to keep it.
 
-### Two keyboards of the same model
+### If you have two keyboards
 
-Some keyboards don't report a serial number, so drawbar can't tell two of the
-same model apart and compares your files with whichever one is connected. Say
-you sync new versions of your programs to one, then connect the other, which
-still has the old ones. The Sync list opens by itself with those programs marked
-`!`, and nothing happens to them until you choose.
+Two keyboards can share a USB name, such as an Electro 7 61 and an Electro 7 HP. The
+desktop app keeps separate links for each. The browser app can't tell which one is
+attached, so for a library linked to both, Sync is off there and nothing can be placed
+on a slot.
+
+Other pairs look the same to drawbar, such as two of exactly the same model that
+report no serial number. They share one set of links, so your files are compared
+with whichever one is connected. Say you sync new versions of your programs to
+one, then connect the other, which still has the old ones. The Sync list opens
+by itself with no arrow lit for those programs, and nothing happens to them
+until you choose.
 
 Click `↑` to send the new version to this keyboard, or `↓` to bring the old one
 back to this computer, then choose **Sync**. Each program needs its own click.
 Choosing once settles it: drawbar asks again only if the file or its slot
 changes, or if you connect a keyboard that still holds the other version.
-
-A slot you put back to an earlier version on a single keyboard waits for you in
-the same way.
 
 ## When a sync stops
 

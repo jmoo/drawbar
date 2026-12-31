@@ -8,12 +8,11 @@ use super::drag::{Item, Kind};
 use super::Browser;
 use crate::builds::Builds;
 use crate::device::{
-    fit, read_only, write_warning, Device, DeviceCmd, DeviceState, Expect, Fetched, Fit, Outgoing,
-    Payload, Purpose,
+    fit, namesake, read_only, write_warning, Device, DeviceCmd, DeviceState, Expect, Fetched, Fit,
+    Outgoing, Payload, Purpose,
 };
 use crate::filter::Narrow;
 use crate::folders::{Clash, Occupant};
-use crate::link::Print;
 use crate::log::Log;
 use crate::newproject::Making;
 use crate::queue::{enqueue, retarget, Occupancy, Queue};
@@ -798,7 +797,7 @@ pub fn apply(
             Act::SendTo(id) => {
                 send_to(workspace, device, queue, log, id);
                 if queue.holds(id) {
-                    crate::bring::open(device, Some(id));
+                    crate::bring::open(device, Some(id), log);
                 }
             }
             Act::Link { id, class, at } => link_to(workspace, &device.state, log, id, class, at),
@@ -806,7 +805,7 @@ pub fn apply(
             Act::Retarget { id, class, at } => {
                 retarget(workspace, device, queue, log, id, class, at)
             }
-            Act::Sync(picked) => crate::bring::open(device, picked),
+            Act::Sync(picked) => crate::bring::open(device, picked, log),
             Act::Unqueue(id) => {
                 queue.forget(id);
                 if let Some(entity) = workspace.get(id) {
@@ -1295,7 +1294,7 @@ fn slot_rename(
         false => name,
     };
     let held = match state.connected() {
-        true => still_holds(state, class, at, entity.saved_print()).map(|_| ()),
+        true => still_holds(state, class, at, entity).map(|_| ()),
         false => Err("no keyboard is attached".to_string()),
     };
     Some(match held {
@@ -1311,27 +1310,29 @@ fn slot_rename(
     })
 }
 
-/// What the slot `at` holds, or, where it is unread or reports a checksum or length other
-/// than `print`'s, why a view last agreeing with it at `print` must not change it.
+/// What the slot `at` holds, or why the view `entity` of it must not change it: the slot is
+/// unread, empty, or not what the view was read as or last written as. That is told by its
+/// checksum and length, or, where it reports no checksum, by its name and length.
 fn still_holds(
     state: &DeviceState,
     class: ObjectClass,
     at: Location,
-    print: Option<Print>,
+    entity: &LocalEntity,
 ) -> Result<Expect, String> {
     let where_ = place(class, at);
     let Some(holds) = state.slot(class, at) else {
         return Err(format!("{where_} has not been read"));
     };
     let expect = Expect::of(holds);
-    let unchanged = match &expect {
-        Expect::Holds {
-            crc: Some(crc),
-            len,
-            ..
-        } => print.is_some_and(|print| (*crc, *len) == (print.crc, print.len)),
-        Expect::Holds { crc: None, .. } => true,
-        Expect::Vacant => false,
+    let unchanged = match (&expect, entity.saved_print()) {
+        (Expect::Holds { crc, len, name }, Some(print)) => {
+            let same = match crc {
+                Some(crc) => *crc == print.crc,
+                None => entity.slot_name() == Some(name),
+            };
+            *len == print.len && same
+        }
+        (Expect::Holds { .. }, None) | (Expect::Vacant, _) => false,
     };
     match unchanged {
         true => Ok(expect),
@@ -1686,6 +1687,8 @@ pub(crate) enum Bound {
     At(ObjectClass, Location),
     /// Its folder is on the instrument, but no slot there has been read and found empty.
     Full(ObjectClass),
+    /// This slot of its library has its name, which no other slot may be given.
+    Taken(ObjectClass, Location),
     /// The attached instrument does not take this format, and this is why.
     Refused(String),
     /// Nothing the instrument declares takes this kind, or this app will not write into
@@ -1720,12 +1723,15 @@ pub(crate) fn bound_for(entity: &LocalEntity, state: &DeviceState, queue: &Queue
 /// one another asset waits for, the slot it came off, whatever that holds; else one holding
 /// a sound of its name; else a free one, for a piano only in a bank of its kind. Failing
 /// all of those, where [`bound_at`] files it, or, where the whole folder has been read and
-/// holds no free slot, as live slots never do, the first slot named. A piano is never put
-/// over another so.
+/// holds no free slot, as live slots never do, the first slot named.
+///
+/// A piano or sample goes to the slot anywhere in its library that has its name
+/// ([`namesake`]), whatever version that slot holds, and never to one holding another
+/// name.
 ///
 /// ⚠️ A header names a slot even for a file that never came off one, as a new file or a
 /// library built here names the first, so a header alone picks a slot holding another sound
-/// only where no slot is free, and a new file's name never picks one.
+/// only where no slot is free, and a new file's name never picks one outside a library.
 pub(crate) fn first_pick(entity: &LocalEntity, state: &DeviceState, queue: &Queue) -> Bound {
     if let Some(held) = queue.entry(entity.id) {
         return Bound::At(held.class, held.at);
@@ -1737,16 +1743,16 @@ pub(crate) fn first_pick(entity: &LocalEntity, state: &DeviceState, queue: &Queu
         .map(banks_of)
         .filter(|banks| !banks.is_empty());
     let home = Kind::of(entity).home();
+    let waited = |class, at| (queue.waiting(class, at)).is_some_and(|held| held.id != entity.id);
     let named: Vec<Location> = (home.into_iter())
         .flat_map(|class| {
             crate::device::named_slots(entity, class)
                 .filter(move |at| state.slot(class, *at).is_some())
                 .filter(move |at| Some((class, *at)) != linked)
-                .filter(move |at| {
-                    (queue.waiting(class, *at)).is_none_or(|held| held.id == entity.id)
-                })
+                .filter(move |at| !waited(class, *at))
         })
         .collect();
+    let same_name = home.and_then(|class| Some((class, namesake(state, class, entity)?.0)));
     let wanted = home.and_then(|class| {
         let came_off = |at: Location| match entity.origin {
             Origin::Device {
@@ -1757,6 +1763,7 @@ pub(crate) fn first_pick(entity: &LocalEntity, state: &DeviceState, queue: &Queu
             Origin::File(_) | Origin::Fresh => false,
         };
         let rank = |at: Location| match state.slot(class, at)? {
+            Some(_) if class.is_library() => None,
             _ if came_off(at) => Some(0),
             Some(held) => (label.as_deref() == Some(held.name.trim())).then_some(1),
             None => banks
@@ -1768,10 +1775,12 @@ pub(crate) fn first_pick(entity: &LocalEntity, state: &DeviceState, queue: &Queu
             .min_by_key(|(rank, _)| *rank)
             .map(|(_, at)| (class, at))
     });
+    let wanted = match same_name {
+        Some(slot) => (Some(slot) != linked && !waited(slot.0, slot.1)).then_some(slot),
+        None => wanted,
+    };
     match (bound_at(entity, state, queue, wanted), named.first()) {
-        (Bound::Full(class), Some(at))
-            if class != ObjectClass::Piano && state.read_whole(class) =>
-        {
+        (Bound::Full(class), Some(at)) if !class.is_library() && state.read_whole(class) => {
             Bound::At(class, *at)
         }
         (bound, _) => bound,
@@ -1779,7 +1788,7 @@ pub(crate) fn first_pick(entity: &LocalEntity, state: &DeviceState, queue: &Queu
 }
 
 /// `wanted` for an asset the attached instrument takes, or else where [`filed_at`] files
-/// it.
+/// it, unless its library has a slot of its name.
 fn bound_at(
     entity: &LocalEntity,
     state: &DeviceState,
@@ -1797,6 +1806,9 @@ fn bound_at(
     else {
         return Bound::Nowhere;
     };
+    if let Some((at, _)) = namesake(state, class, entity) {
+        return Bound::Taken(class, at);
+    }
     match filed_at(entity, state, class, &queue.waiting_in(class)) {
         Some(at) => Bound::At(class, at),
         None => Bound::Full(class),
@@ -1887,8 +1899,13 @@ fn send_to(workspace: &Workspace, device: &mut Device, queue: &mut Queue, log: &
 fn unqueued(name: &str, bound: Bound, state: &DeviceState) -> Option<String> {
     match bound {
         Bound::Full(class) => Some(format!(
-            "“{name}” was not added to Sync: no slot of {} is both read and still free.",
+            "“{name}” was not added to Sync: no slot of {} is both read and still free. Drag \
+             it onto a slot to replace what is there.",
             state.folder_name(class)
+        )),
+        Bound::Taken(class, at) => Some(format!(
+            "“{name}” was not added to Sync. {}",
+            crate::queue::taken(class, at)
         )),
         Bound::Refused(why) => Some(format!("“{name}” was not added to Sync. {why}")),
         Bound::At(..) | Bound::Nowhere => None,
@@ -1974,7 +1991,7 @@ fn queue_all(
                 enqueue(workspace, device, queue, log, id, class, at);
             }
             Bound::Nowhere => nowhere += 1,
-            Bound::Full(_) | Bound::Refused(_) => {
+            Bound::Full(_) | Bound::Taken(..) | Bound::Refused(_) => {
                 log.say(unqueued(&name, bound, &device.state).unwrap_or_default())
             }
         }
@@ -2061,10 +2078,10 @@ fn save_doc(
         }
     };
     // The slot must still hold what the view was read as, or last saved as.
-    let Some(print) = entity.saved_print() else {
+    if entity.saved_print().is_none() {
         return log.trouble(format!("“{}” cannot be saved to its slot.", entity.name));
-    };
-    let expect = match still_holds(&device.state, class, at, Some(print)) {
+    }
+    let expect = match still_holds(&device.state, class, at, entity) {
         Ok(expect) => expect,
         Err(why) => return log.trouble(format!("“{}” was not saved: {why}.", entity.name)),
     };
@@ -2547,14 +2564,15 @@ mod tests {
         let refused = "“Africa Split.ne5p” was not saved: Programs 7:4 changed on the keyboard.";
         assert_eq!(saved(&mut bench), (None, refused.to_string()));
 
-        let unsummed = Some(("", read_as.len));
+        bench.workspace.note_slot_name(id, "Africa Split");
+        let unsummed = Some(("Africa Split", read_as.len));
         bench
             .device
             .pretend_lengths(ObjectClass::Program, 7, &slot(unsummed));
         let reported = Expect::Holds {
             crc: None,
             len: read_as.len,
-            name: String::new(),
+            name: "Africa Split".into(),
         };
         assert_eq!(saved(&mut bench).0, Some(reported), "what the walk read");
 
@@ -2595,6 +2613,138 @@ mod tests {
             "“Scan.pdf” and “scan.pdf” in the top level of the library count as one name. \
              “scan.pdf” is a hidden file."
         );
+    }
+
+    /// A sample opened off Samples 7:4, which lists it as `Zoned` with no checksum, and
+    /// edited, with the length its slot reports.
+    fn edited_sample_view(bench: &mut Bench) -> (u64, u32) {
+        use drawbar_format::formats::nsmp::codec::Layout;
+
+        let class = ObjectClass::Sample;
+        let bytes = crate::testing::zoned_sample(Layout::V2, 92);
+        let body_len = crate::workspace::print_of(&bytes).expect("a container").len;
+        bench.device.pretend_partitions(&crate::device::ELECTRO5);
+        lists_sample(bench, "Zoned", body_len);
+        bench.device.pretend(crate::device::DeviceEvent::Got {
+            info: drawbar_usb::wire::ProgramInfo {
+                body_len,
+                ..crate::device::reported(at(3), "Zoned")
+            },
+            origin: Origin::Device { class, at: at(3) },
+            bytes: bytes.clone(),
+            why: Purpose::View,
+        });
+        poll(bench);
+        let id = bench.tabs.active().expect("a view opens in a tab");
+        let sets = [("name".to_string(), "Vibes".to_string())];
+        let edited = crate::document::sample::apply(&bytes, &sets).unwrap();
+        bench
+            .workspace
+            .replace_bytes(id, edited, Cause::User, &mut bench.log);
+        (id, body_len)
+    }
+
+    /// A walk finds Samples 7:4 holding `name`, `len` bytes long.
+    fn lists_sample(bench: &mut Bench, name: &str, len: u32) {
+        let slots = [None, None, None, Some((name, len))];
+        bench.device.pretend_lengths(ObjectClass::Sample, 7, &slots);
+    }
+
+    /// What the last write queued expects its slot to hold.
+    fn put_expects(bench: &Bench) -> Option<Expect> {
+        let queued = bench.device.queued();
+        queued.into_iter().rev().find_map(|cmd| match cmd {
+            DeviceCmd::Put { expect, .. } => Some(expect.clone()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_sample_view_is_not_saved_over_another_sample_its_slot_holds_now() {
+        for (name, longer) in [("Someone Else", 5000), ("Someone Else", 0), ("Zoned", 5000)] {
+            let mut bench = Bench::new();
+            let (id, len) = edited_sample_view(&mut bench);
+            lists_sample(&mut bench, name, len + longer);
+            bench.act(vec![Act::SaveDoc(id)]);
+            assert_eq!(put_expects(&bench), None, "{name}, {longer} bytes longer");
+            let refused = "“Zoned” was not saved: Samples 7:4 changed on the keyboard.";
+            assert_eq!(bench.log.status().1, refused);
+            assert!(bench.workspace.get(id).unwrap().is_unsaved());
+        }
+    }
+
+    #[test]
+    fn a_sample_view_saves_to_its_slot_again_once_renamed_and_written() {
+        let mut bench = Bench::new();
+        let (id, len) = edited_sample_view(&mut bench);
+        let class = ObjectClass::Sample;
+        bench.workspace.rename(id, "Vibes".into());
+        bench.act(vec![Act::SaveDoc(id)]);
+        let as_read = Expect::Holds {
+            crc: None,
+            len,
+            name: "Zoned".into(),
+        };
+        assert_eq!(put_expects(&bench), Some(as_read));
+
+        let sent = bench.workspace.get(id).unwrap().bytes.to_vec();
+        let len = crate::workspace::print_of(&sent).unwrap().len;
+        bench.device.pretend(crate::device::DeviceEvent::Sent {
+            id,
+            class,
+            at: at(3),
+            name: "Vibes".into(),
+            sent: crate::device::Payload::Bytes(sent),
+        });
+        poll(&mut bench);
+        lists_sample(&mut bench, "Vibes", len);
+        bench.act(vec![Act::SaveDoc(id)]);
+        let as_written = Expect::Holds {
+            crc: None,
+            len,
+            name: "Vibes".into(),
+        };
+        assert_eq!(put_expects(&bench), Some(as_written));
+    }
+
+    #[test]
+    fn a_settings_view_renamed_here_saves_to_its_slot_again_once_written() {
+        let mut bench = Bench::new();
+        let class = ObjectClass::Settings;
+        let at = Location { bank: 0, slot: 0 };
+        let bytes = Fresh::Settings.bytes().unwrap();
+        let body_len = crate::workspace::print_of(&bytes).unwrap().len;
+        bench.device.pretend_partitions(&crate::device::ELECTRO5);
+        bench
+            .device
+            .pretend_lengths(class, 1, &[Some(("Settings", body_len))]);
+        bench.device.pretend(crate::device::DeviceEvent::Got {
+            info: drawbar_usb::wire::ProgramInfo {
+                body_len,
+                ..crate::device::reported(at, "Settings")
+            },
+            origin: Origin::Device { class, at },
+            bytes: bytes.clone(),
+            why: Purpose::View,
+        });
+        poll(&mut bench);
+        let id = bench.tabs.active().expect("a view opens in a tab");
+        bench.workspace.rename(id, "Stage rig".into());
+        bench.device.pretend(crate::device::DeviceEvent::Sent {
+            id,
+            class,
+            at,
+            name: "Stage rig".into(),
+            sent: crate::device::Payload::Bytes(bytes),
+        });
+        poll(&mut bench);
+        bench.act(vec![Act::WriteBack(id)]);
+        let settings = Expect::Holds {
+            crc: None,
+            len: body_len,
+            name: "Settings".into(),
+        };
+        assert_eq!(put_expects(&bench), Some(settings));
     }
 
     /// ⌘S on a view writes it back to its slot at once. Nothing joins the queue, which
@@ -4100,13 +4250,13 @@ mod tests {
             .workspace
             .create(Fresh::Program, &mut bench.log)
             .unwrap();
-        let name = bench.workspace.get(id).unwrap().name.clone();
 
-        bench.browser.ask_delete(&name, Act::Remove(id));
+        let entity = bench.workspace.get(id).unwrap();
+        bench.browser.ask_delete_file(entity);
         let note = bench.browser.ask.take().and_then(|ask| ask.note);
         let note = note.expect("a note");
         assert!(note.contains("held in memory only"), "{note}");
-        bench.browser.ask_discard(&[Item::Local(id)], Vec::new());
+        (bench.browser).ask_discard(&[Item::Local(id)], &bench.workspace, Vec::new());
         let note = bench.browser.ask.take().and_then(|ask| ask.note);
         let note = note.expect("a note");
         assert!(note.contains("held in memory only"), "{note}");
@@ -4865,27 +5015,188 @@ mod tests {
         );
     }
 
-    /// A piano is never put over another: with every piano slot taken, Send to… says the
-    /// folder is full, where a program opens on the slot its header names.
+    /// A slot of the library a [`library_bench`] has: free, or holding a name at the
+    /// length of the asset or at another.
+    #[derive(Clone, Copy, Debug)]
+    enum Has {
+        Free,
+        Same(&'static str),
+        Other(&'static str),
+    }
+
+    /// A bench whose keyboard has one bank of `class` holding `held`, and a piano or sample
+    /// called `Tone` from `origin`, linked to nothing.
+    fn library_bench(class: ObjectClass, origin: Origin, held: &[Has]) -> (Bench, u64) {
+        let (name, bytes) = match class {
+            ObjectClass::Piano => ("Tone.npno", crate::testing::piano(1)),
+            _ => ("Tone.nsmp", crate::testing::sample_bytes()),
+        };
+        let len = crate::workspace::print_of(&bytes).unwrap().len;
+        let held: Vec<Option<(&str, u32)>> = (held.iter())
+            .map(|has| match *has {
+                Has::Free => None,
+                Has::Same(name) => Some((name, len)),
+                Has::Other(name) => Some((name, len + 1)),
+            })
+            .collect();
+        let mut bench = Bench::new();
+        bench.device.pretend_partitions(&crate::device::ELECTRO5);
+        (bench.device).pretend_geometry(class, &[("Grand", held.len() as u32)]);
+        bench.device.pretend_lengths(class, 1, &held);
+        let id = (bench.workspace).ingest(name.into(), origin, bytes, &mut bench.log);
+        poll(&mut bench);
+        bench.act(vec![Act::Unlink(id)]);
+        assert!(bench.device.state.read_whole(class));
+        (bench, id)
+    }
+
+    fn picked(bench: &Bench, id: u64) -> Bound {
+        let entity = bench.workspace.get(id).unwrap();
+        first_pick(entity, &bench.device.state, &bench.queue)
+    }
+
+    const LIBRARIES: [ObjectClass; 2] = [ObjectClass::Piano, ObjectClass::Sample];
+
+    /// Every origin a piano or sample can have, those naming a slot naming the first.
+    fn origins(class: ObjectClass) -> [(&'static str, Origin); 4] {
+        let at = Location::from_user(1, 1);
+        [
+            ("new", Origin::Fresh),
+            ("a file", Origin::File("Tone".into())),
+            ("a copy", Origin::Device { class, at }),
+            ("a rescue", Origin::Rescued { at }),
+        ]
+    }
+
     #[test]
-    fn send_to_never_opens_on_a_taken_slot_for_a_piano() {
-        let tone = include_bytes!("../../../drawbar-format/tests/fixtures/npno/tone-v6.npno");
-        let class = ObjectClass::Piano;
-        for origin in [Origin::Fresh, Origin::File("Tone.npno".into())] {
-            let mut bench = Bench::new();
-            bench.device.pretend_partitions(&crate::device::ELECTRO5);
-            bench.device.pretend_geometry(class, &[("Grand", 2)]);
-            bench.device.pretend_scanned(class, 1, &["One", "Two"]);
-            let id =
-                (bench.workspace).ingest("Tone.npno".into(), origin, tone.to_vec(), &mut bench.log);
-            poll(&mut bench);
-            let entity = bench.workspace.get(id).unwrap();
-            assert!(bench.device.state.read_whole(class));
-            assert_eq!(
-                first_pick(entity, &bench.device.state, &bench.queue),
-                Bound::Full(class)
+    fn send_to_never_opens_on_a_slot_holding_another_piano_or_sample() {
+        use Has::{Free, Other};
+        for class in LIBRARIES {
+            for (held, expected) in [
+                (&[Other("One"), Other("Two")][..], Bound::Full(class)),
+                (
+                    &[Other("One"), Other("Two"), Free][..],
+                    Bound::At(class, Location::from_user(1, 3)),
+                ),
+            ] {
+                for (what, origin) in origins(class) {
+                    let (bench, id) = library_bench(class, origin, held);
+                    assert_eq!(picked(&bench, id), expected, "{class:?}, {what}: {held:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn send_to_opens_on_the_slot_with_a_piano_or_samples_name_whatever_version_it_holds() {
+        use Has::{Free, Other, Same};
+        for class in LIBRARIES {
+            for (held, slot) in [
+                ([Other("Tone"), Free], 1),
+                ([Free, Other("Tone")], 2),
+                ([Other("One"), Other("Tone")], 2),
+                ([Same("Tone"), Free], 1),
+                ([Other("One"), Same("Tone")], 2),
+            ] {
+                for (what, origin) in origins(class) {
+                    let (mut bench, id) = library_bench(class, origin, &held);
+                    let at = Location::from_user(1, slot);
+                    let expected = Bound::At(class, at);
+                    assert_eq!(picked(&bench, id), expected, "{class:?}, {what}: {held:?}");
+                    bench.act(vec![Act::SendTo(id)]);
+                    assert_eq!(
+                        crate::queue::placed_words(id, &bench.queue),
+                        "replaces “Tone”"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn send_to_opens_on_the_slot_a_piano_or_sample_came_off_while_it_is_free() {
+        for class in LIBRARIES {
+            for (what, origin) in origins(class).into_iter().skip(2) {
+                let (bench, id) = library_bench(class, origin, &[Has::Free, Has::Other("Two")]);
+                let expected = Bound::At(class, Location::from_user(1, 1));
+                assert_eq!(picked(&bench, id), expected, "{class:?}, {what}");
+            }
+        }
+    }
+
+    /// The instrument keeps one of each name, so a write to either slot would be refused.
+    #[test]
+    fn a_piano_or_sample_whose_name_two_slots_have_is_not_queued_and_the_log_says_why() {
+        for class in LIBRARIES {
+            let held = [Has::Other("Tone"), Has::Other("Tone")];
+            let (mut bench, id) = library_bench(class, Origin::Fresh, &held);
+            bench.act(vec![Act::SendTo(id)]);
+            assert!(!bench.queue.holds(id), "{class:?}");
+            let second = place(class, Location::from_user(1, 2));
+            let said = bench.log.status().1;
+            assert!(
+                said.contains(&format!("{second} already has its name")),
+                "{said}"
             );
         }
+    }
+
+    #[test]
+    fn a_linked_piano_sent_to_another_slot_is_told_its_own_slot_has_its_name() {
+        let class = ObjectClass::Piano;
+        let at = Location::from_user(1, 1);
+        let (mut bench, id) = library_bench(
+            class,
+            Origin::Fresh,
+            &[Has::Other("Tone"), Has::Other("Two")],
+        );
+        let entity = bench.workspace.get(id).unwrap();
+        let print = entity.saved_print().unwrap();
+        let state = &bench.device.state;
+        crate::device::link_copy(state, &mut bench.workspace, id, class, at, print);
+        assert_eq!(picked(&bench, id), Bound::Taken(class, at));
+    }
+
+    #[test]
+    fn a_piano_with_no_slot_to_go_to_is_not_queued_and_the_log_says_what_to_do() {
+        let class = ObjectClass::Piano;
+        for (what, origin) in origins(class) {
+            let held = [Has::Other("One"), Has::Other("Two")];
+            let (mut bench, id) = library_bench(class, origin, &held);
+            bench.act(vec![Act::SendTo(id)]);
+            assert!(!bench.queue.holds(id), "{what}");
+            assert_eq!(
+                bench.log.status().1,
+                "“Tone.npno” was not added to Sync: no slot of Pianos is both read and still \
+                 free. Drag it onto a slot to replace what is there."
+            );
+        }
+    }
+
+    #[test]
+    fn a_linked_piano_stays_bound_for_its_slot_and_a_slot_picked_by_hand_is_kept() {
+        let class = ObjectClass::Piano;
+        let at = Location::from_user(1, 1);
+        let held = [Has::Other("One"), Has::Other("Two")];
+        let (mut bench, id) = library_bench(class, Origin::Fresh, &held);
+        bench.act(vec![Act::Send { id, class, at }]);
+        assert_eq!(bench.queue.entry(id).map(|it| it.at), Some(at), "by hand");
+        bench.act(vec![Act::Unqueue(id)]);
+
+        let print = bench.workspace.get(id).unwrap().saved_print().unwrap();
+        crate::device::link_copy(
+            &bench.device.state,
+            &mut bench.workspace,
+            id,
+            class,
+            at,
+            print,
+        );
+        let entity = bench.workspace.get(id).unwrap();
+        assert_eq!(
+            bound_for(entity, &bench.device.state, &bench.queue),
+            Bound::At(class, at)
+        );
     }
 
     #[test]

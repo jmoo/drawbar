@@ -135,12 +135,15 @@ fn open() -> Result<(DeviceCard, Device<UsbTransport>), ConnectFault> {
     // Endpoint 0 is outside sessions. A failure here loses the identity details but
     // leaves the bulk transport usable.
     let identity = transport.identity().ok();
+    // Links go by the kind, so it is asked for alone where another request failed.
+    let kind = identity.map(|id| id.kind);
+    let kind = kind.or_else(|| transport.kind().ok());
 
     let card = DeviceCard {
         build: identity.map(|id| id.build),
         firmware: identity.map(|id| id.firmware),
         interface: Some(transport.interface_number()),
-        kind: identity.map(|id| id.kind),
+        kind,
         manufacturer: info.manufacturer_string().map(str::to_string),
         max_transfer: identity.map(|id| id.max_transfer),
         product: info

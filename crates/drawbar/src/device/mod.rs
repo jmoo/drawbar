@@ -4,7 +4,7 @@
 //! is not re-entrant. What the user asks for waits in `pending` and runs ahead of the
 //! background walk in [`Scan`].
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
@@ -677,8 +677,11 @@ pub struct DeviceCard {
     pub firmware: Option<u16>,
     /// Reported at vendor request `0x05`. Plausibly a build number, unconfirmed.
     pub build: Option<u16>,
-    /// Reported at vendor request `0x00`. It reads as a small constant of unknown meaning,
-    /// so it is shown as a raw number.
+    /// Reported at vendor request `0x00`, and shown raw. An Electro 7 61 on OS 1.14 reports
+    /// 0 and an Electro 7 HP on OS 1.40 reports 2. Reported by their owner; not confirmed
+    /// on hardware.
+    ///
+    /// ⚠️ Whether it follows the model or the OS version is not known.
     pub kind: Option<u16>,
     /// Largest transfer the device will accept or produce, in bytes, framing included.
     pub max_transfer: Option<u32>,
@@ -728,9 +731,26 @@ pub struct DeviceState {
     /// by class and slot. Cleared when the instrument reports a change or disconnects.
     needs: HashMap<(ObjectClass, u32, u32), Vec<drawbar_format::bundle::Key>>,
     pub detail: Detail,
-    /// The keyboard the card last attached names. See [`DeviceState::keyboard`].
+    /// The keyboard the card last attached names. See [`DeviceState::attached`].
     keyboard: Option<Keyboard>,
+    /// Whether the library has links for several keyboards the attached one may be.
+    unsure: bool,
 }
+
+/// What the log says while Sync is off because the attached keyboard is
+/// [`DeviceState::unsure`].
+pub const UNSURE: &str = match cfg!(target_arch = "wasm32") {
+    true => {
+        "Sync is off: this library has more than one set of links for keyboards with this \
+         name, and the browser can't tell which set is this one's. Use the desktop app to \
+         sync it."
+    }
+    false => {
+        "Sync is off: this library has more than one set of links for keyboards with this \
+         name, and drawbar couldn't tell which set is this one's. Disconnect it and \
+         connect it again."
+    }
+};
 
 impl DeviceCard {
     /// What tells this instrument from others: its serial number, or its product name
@@ -757,9 +777,32 @@ impl DeviceState {
         }
     }
 
-    /// The keyboard attached, as a library knows one.
+    /// The keyboard attached, as a library knows one. `None` while its links are not told
+    /// from another's ([`DeviceState::unsure`]), so nothing reads or changes either's.
     pub fn keyboard(&self) -> Option<&Keyboard> {
+        self.attached().filter(|_| !self.unsure)
+    }
+
+    /// The keyboard attached, whether or not its links are told from another's.
+    pub fn attached(&self) -> Option<&Keyboard> {
         self.keyboard.as_ref().filter(|_| self.connected())
+    }
+
+    /// Whether the attached keyboard's kind was not read and the library has links for
+    /// several kinds of its model.
+    pub fn unsure(&self) -> bool {
+        self.connected() && self.unsure
+    }
+
+    /// Look again at which keyboards `workspace` has links for, and say so once where
+    /// they leave the attached one [`DeviceState::unsure`].
+    fn tell_apart(&mut self, workspace: &Workspace, log: &mut Log) {
+        let attached = self.attached().filter(|it| it.kind.is_none());
+        let unsure = attached.is_some_and(|it| workspace.kinds_of(it).len() > 1);
+        if unsure && !self.unsure {
+            log.trouble(UNSURE);
+        }
+        self.unsure = unsure;
     }
 
     fn attach(&mut self, mut card: DeviceCard) {
@@ -769,7 +812,9 @@ impl DeviceState {
         self.keyboard = Some(Keyboard {
             model: card.product.clone(),
             serial: card.serial.clone(),
+            kind: card.kind.filter(|_| card.serial.is_none()),
         });
+        self.unsure = false;
         self.connection = Connection::Connected(card);
     }
 
@@ -1289,10 +1334,43 @@ fn found(
     fit(state, entity).allowed().then_some(held)
 }
 
+/// Store the attached keyboard's kind with each link stored for none whose slot, once its
+/// class is read, holds a version the link knows: a keyboard of that name and another kind
+/// no longer has it. A slot that reports no checksum is known by its length. Any other
+/// link, and every keep-off, stays any kind's.
+///
+/// Each asset is claimed once while the keyboard stays attached: a library that refuses
+/// the change shows the link as it was again.
+fn claim_links(state: &DeviceState, workspace: &mut Workspace, claimed: &mut BTreeSet<u64>) {
+    let Some(keyboard) = state.keyboard().filter(|it| it.kind.is_some()) else {
+        return;
+    };
+    let unclaimed = workspace.entities().iter().filter(|entity| {
+        let link = entity.link_on(keyboard);
+        let link = link.filter(|link| link.keyboard.kind.is_none());
+        let held = link.and_then(|link| link.held.as_ref());
+        held.is_some_and(|held| {
+            state.read_whole(held.class())
+                && match there(state, held).1 {
+                    There::Holds { crc: Some(crc), .. } => held.knew(crc),
+                    There::Holds { crc: None, len } => len == held.base.len,
+                    There::Unread | There::Vacant => false,
+                }
+        })
+    });
+    let unclaimed: Vec<u64> = unclaimed.map(|entity| entity.id).collect();
+    for id in unclaimed {
+        if claimed.insert(id) {
+            workspace.claim_link(id, keyboard);
+        }
+    }
+}
+
 /// Settle slots two assets are linked to, as two libraries that each linked one before
 /// they synced leave them: of the files linked to a slot a walk has read, one keeps its
 /// link and the others are unlinked, in one log line. Its Undo links each back where no
-/// slot had more than two.
+/// slot had more than two. A link stored for no kind is settled against one stored for a kind
+/// only where the library has links for no other kind of the model.
 ///
 /// Every computer keeps the same one: the file saved as what the slot holds, else the one
 /// whose link knew what it holds, else the one whose link has the slot's name, else the
@@ -1301,12 +1379,19 @@ fn settle_claims(state: &DeviceState, workspace: &mut Workspace, log: &mut Log) 
     let Some(keyboard) = state.keyboard().cloned() else {
         return;
     };
-    let mut slots: std::collections::BTreeMap<(u32, &Spot), Vec<(&LocalEntity, &Held)>> =
-        Default::default();
+    let model = Keyboard {
+        kind: None,
+        ..keyboard.clone()
+    };
+    let alone = workspace.kinds_of(&model).len() < 2;
+    type Claims<'e> = Vec<(&'e LocalEntity, &'e Held)>;
+    let mut slots: BTreeMap<(u32, &Spot, Option<u16>), Claims<'_>> = BTreeMap::new();
     for entity in workspace.listed() {
-        if let Some(held) = held_here(state, entity) {
+        if let (Some(held), Some(link)) = (held_here(state, entity), entity.link_on(&keyboard)) {
             let code = crate::store::keys::class_code(held.class()).unwrap_or_default();
-            let claims = slots.entry((code, &held.spot)).or_default();
+            let of = link.keyboard.kind.filter(|_| !alone);
+            let slot = (code, &held.spot, of);
+            let claims = slots.entry(slot).or_default();
             claims.push((entity, held));
         }
     }
@@ -1449,6 +1534,18 @@ fn link_sent(
     workspace.link(id, keyboard, held);
 }
 
+/// Note the name a write called `name` left the slot `at` with, where `id` is a view of it.
+/// A class that names no slots discards the name it is sent.
+fn note_written(workspace: &mut Workspace, id: u64, class: ObjectClass, at: Location, name: &str) {
+    let shown = workspace
+        .get(id)
+        .filter(|entity| class.names_its_slots() && entity.origin.slot() == Some((class, at)));
+    let Some(given) = shown.and_then(|entity| slot_name(class, name, entity.slot_name())) else {
+        return;
+    };
+    workspace.note_slot_name(id, &given);
+}
+
 /// Where the slot `held` names is, and what a walk says it holds there. A slot kept by
 /// its name has no address until a walk finds it, and is vacant only once every bank of
 /// its class has been read.
@@ -1482,12 +1579,8 @@ pub fn there(state: &DeviceState, held: &Held) -> (Option<Location>, There) {
 /// An asset's link on the attached keyboard, unless it names no slot that keyboard can
 /// have, which counts as no link.
 fn held_here<'e>(state: &DeviceState, entity: &'e LocalEntity) -> Option<&'e Held> {
-    let card = state.card()?;
-    let link = entity
-        .links
-        .iter()
-        .find(|link| link.keyboard.model == card.product && link.keyboard.serial == card.serial)?;
-    link.held.as_ref().filter(|held| state.names_a_slot(held))
+    let held = entity.held_on(state.keyboard()?);
+    held.filter(|held| state.names_a_slot(held))
 }
 
 /// An asset's place on a keyboard, and how the asset compares with its slot there.
@@ -1729,6 +1822,17 @@ pub fn name_taken(
     taken.map(|(held, _)| held)
 }
 
+/// The slot of a library a walk found under the name a write of this asset would give, the
+/// lowest where several are. The names must be equal to the letter. `None` for a slot class, which takes any number of objects of one name.
+pub(crate) fn namesake<'s>(
+    state: &'s DeviceState,
+    class: ObjectClass,
+    entity: &LocalEntity,
+) -> Option<(Location, &'s ProgramInfo)> {
+    let name = slot_label(&entity.name).filter(|_| class.is_library())?;
+    occupied(state, class).find(|(_, info)| info.name.trim() == name)
+}
+
 /// Every slot of `class` a walk found holding something, lowest address first.
 pub(crate) fn occupied(
     state: &DeviceState,
@@ -1805,6 +1909,8 @@ pub struct Device {
     /// The list revision [`link_found`] last looked at. It looks again when the list or
     /// the instrument changes, and not every frame.
     list_seen: u64,
+    /// The assets [`claim_links`] looked at since this keyboard was attached.
+    claimed: BTreeSet<u64>,
     /// Objects read into files, waiting to be copied into the library.
     fetched: Vec<Fetched>,
     /// The slots the last [`DeviceCmd::Gather`] found, until taken.
@@ -1838,8 +1944,46 @@ struct Running {
     follow_up: bool,
     /// The links the command moves once it succeeds. See [`respot`].
     respot: Option<Respot>,
+    /// The slot the command renames.
+    renamed: Option<Renamed>,
     /// The slot the command reads to bring in, so a failed read brings nothing in later.
     pulling: Option<(ObjectClass, Location)>,
+}
+
+/// A slot being renamed, and the names it goes from and to.
+struct Renamed {
+    class: ObjectClass,
+    at: Location,
+    from: String,
+    to: String,
+}
+
+impl Renamed {
+    /// `None` where `cmd` is no rename, or no walk says what the slot is called now.
+    fn of(state: &DeviceState, cmd: &DeviceCmd) -> Option<Renamed> {
+        let DeviceCmd::Rename { class, at, name } = cmd else {
+            return None;
+        };
+        let held = state.slot(*class, *at).flatten()?;
+        Some(Renamed {
+            class: *class,
+            at: *at,
+            from: held.name.trim().to_string(),
+            to: name.clone(),
+        })
+    }
+
+    /// Note the new name on the view of the slot, unless the slot went by another name than
+    /// the view knew: what it holds is then not what the view was read as.
+    fn note(self, workspace: &mut Workspace) {
+        let view = workspace
+            .view_of(self.class, self.at)
+            .and_then(|id| workspace.get(id))
+            .filter(|view| view.slot_name() == Some(&self.from));
+        if let Some(id) = view.map(|view| view.id) {
+            workspace.note_slot_name(id, &self.to);
+        }
+    }
 }
 
 /// What a write the instrument is running writes.
@@ -1907,6 +2051,7 @@ impl Device {
             pending: VecDeque::new(),
             running: None,
             list_seen: 0,
+            claimed: BTreeSet::new(),
             fetched: Vec::new(),
             gathered: None,
             failed: false,
@@ -2063,6 +2208,7 @@ impl Device {
     }
 
     fn dispatch(&mut self, cmd: DeviceCmd, respot: Option<Respot>) {
+        let renamed = Renamed::of(&self.state, &cmd);
         // Drop affected banks before a mutation so confirmations never quote stale names.
         let touched = match &cmd {
             DeviceCmd::Delete { class, at }
@@ -2125,6 +2271,7 @@ impl Device {
             must_finish: cmd.must_finish(),
             follow_up: matches!(cmd, DeviceCmd::ScanBank { .. } | DeviceCmd::Reload { .. }),
             respot,
+            renamed,
             pulling: match &cmd {
                 DeviceCmd::Get {
                     class,
@@ -2179,6 +2326,15 @@ impl Device {
             serial: None,
             vendor_id: 0x0ffc,
         });
+    }
+
+    /// Attach the card attached now again, reporting `kind`.
+    #[cfg(test)]
+    pub fn pretend_kind(&mut self, kind: Option<u16>) {
+        let card = self.state.card().expect("attached").clone();
+        self.state.attach(DeviceCard { kind, ..card });
+        self.claimed.clear();
+        self.list_seen = u64::MAX;
     }
 
     /// Attach the card attached now again, reporting `serial`.
@@ -2318,6 +2474,7 @@ impl Device {
     fn forget(&mut self) {
         self.state.forget_everything();
         self.running = None;
+        self.claimed.clear();
         self.asks = crate::bring::Asks::default();
         self.revision += 1;
     }
@@ -2385,6 +2542,9 @@ impl Device {
     ) {
         let now = workspace.ctx().input(|input| input.time);
         let mut heard = false;
+        if self.list_seen != workspace.revision() {
+            self.state.tell_apart(workspace, log);
+        }
         while let Ok(event) = self.events.try_recv() {
             heard = true;
             match event {
@@ -2396,6 +2556,7 @@ impl Device {
                     ));
                     log.say(format!("{} is attached.", card.product));
                     self.state.attach(card);
+                    self.state.tell_apart(workspace, log);
                     self.forget();
                     self.pending.clear();
                 }
@@ -2500,6 +2661,7 @@ impl Device {
                 } => match why {
                     Purpose::View => {
                         let id = workspace.view(worker::entity_name(&info), origin, bytes, log);
+                        workspace.note_slot_name(id, &info.name);
                         tabs.open(id);
                     }
                     Purpose::Copy => {
@@ -2569,6 +2731,7 @@ impl Device {
                         Payload::Bytes(bytes) => workspace.landed(id, bytes),
                         Payload::File { file, print } => workspace.landed_file(id, file, print.crc),
                     }
+                    note_written(workspace, id, class, at, &name);
                     if let Some(print) = print {
                         link_sent(&self.state, workspace, id, (class, at, &name), print);
                     }
@@ -2596,12 +2759,16 @@ impl Device {
                         place(class, at)
                     ));
                     if synced && self.asks.sheet.is_none() {
-                        crate::bring::open(self, Some(id));
+                        crate::bring::open(self, Some(id), log);
                     }
                 }
                 DeviceEvent::Note(text) => log.info(text),
                 DeviceEvent::OpOk(text) => {
                     log.info(text);
+                    let renamed = self.running.as_mut().and_then(|run| run.renamed.take());
+                    if let Some(renamed) = renamed {
+                        renamed.note(workspace);
+                    }
                     let respot = self.running.as_mut().and_then(|run| run.respot.take());
                     if let (Some((class, moves)), Some(keyboard)) = (respot, self.state.keyboard())
                     {
@@ -2649,6 +2816,7 @@ impl Device {
         // the cache already shows, without waiting for the next walk.
         if heard || self.list_seen != workspace.revision() {
             let before = workspace.revision();
+            claim_links(&self.state, workspace, &mut self.claimed);
             settle_claims(&self.state, workspace, log);
             link_found(&self.state, workspace, log);
             crate::bring::follow(self, workspace, queue, log);
@@ -3930,6 +4098,7 @@ mod tests {
         let elsewhere = Keyboard {
             model: "Nord Electro 5".into(),
             serial: Some("B2".into()),
+            kind: None,
         };
         workspace.link(id, &elsewhere, held.clone());
         let standing = |device: &Device, workspace: &Workspace| {
@@ -4113,6 +4282,67 @@ mod tests {
             Some("Wurl"),
             "agreed again"
         );
+    }
+
+    /// A view of a slot listed as `Pad` without a checksum, whose slot lists `held` when it
+    /// is renamed to `Lead` by the act `rename` makes, and is then listed so: whether an
+    /// edit of the view saves, and what the user is told.
+    fn saved_once_renamed(
+        held: &str,
+        rename: impl Fn(u64) -> crate::browser::Act,
+    ) -> (bool, String) {
+        let mut bench = crate::testing::Bench::new();
+        let class = ObjectClass::Program;
+        let len = print(&body()).len;
+        let lists = |bench: &mut crate::testing::Bench, name| {
+            bench.device.pretend_lengths(class, 1, &[Some((name, len))]);
+        };
+        lists(&mut bench, "Pad");
+        bench.device.pretend(DeviceEvent::Got {
+            info: reported(at(1), "Pad"),
+            origin: Origin::Device { class, at: at(1) },
+            bytes: body(),
+            why: Purpose::View,
+        });
+        heard(&mut bench);
+        let id = bench.workspace.view_of(class, at(1)).expect("a view");
+
+        lists(&mut bench, held);
+        bench.act(vec![rename(id)]);
+        bench.device.pump();
+        bench.device.pretend(DeviceEvent::OpOk("renamed".into()));
+        heard(&mut bench);
+        lists(&mut bench, "Lead");
+
+        let cause = crate::workspace::Cause::User;
+        bench
+            .workspace
+            .replace_bytes(id, gained("40"), cause, &mut bench.log);
+        bench.act(vec![crate::browser::Act::SaveDoc(id)]);
+        let queued = bench.device.queued();
+        let put = queued
+            .iter()
+            .any(|cmd| matches!(cmd, DeviceCmd::Put { .. }));
+        (put, bench.log.status().1.to_string())
+    }
+
+    #[test]
+    fn a_view_saves_to_its_slot_once_the_slot_is_renamed() {
+        use crate::browser::Act;
+        let name = || "Lead".to_string();
+        let (saved, said) = saved_once_renamed("Pad", |id| Act::RenameLocal { id, name: name() });
+        assert!(saved, "renamed in the tab: {said}");
+        let row = |_| Act::RenameSlot {
+            class: ObjectClass::Program,
+            at: at(1),
+            name: name(),
+        };
+        let (saved, said) = saved_once_renamed("Pad", row);
+        assert!(saved, "renamed in the list: {said}");
+
+        let (saved, said) = saved_once_renamed("Someone Else", row);
+        assert!(!saved, "another sound was renamed");
+        assert!(said.contains("changed on the keyboard"), "{said}");
     }
 
     #[test]
@@ -4775,5 +5005,264 @@ mod tests {
             written,
             "Sync writes it to its slot on the keyboard attached now"
         );
+    }
+
+    #[test]
+    fn a_keyboard_of_one_name_and_another_kind_is_offered_nothing_from_the_first_ones_links() {
+        let mut bench = crate::testing::Bench::new();
+        let class = ObjectClass::Program;
+        let id = file(&mut bench, "A.ne5p", body());
+        let crc = print(&body()).crc;
+        bench.device.pretend_geometry(class, &[("A", 1)]);
+        bench.device.pretend_bodies(class, 1, &[Some(("A", crc))]);
+        // Stored by a drawbar that keeps no kind.
+        bench.device.pretend_kind(None);
+        let unread = bench.device.state.keyboard().cloned().unwrap();
+        let held = Held::new(class, at(1), "A", print(&body())).unwrap();
+        bench.workspace.link(id, &unread, held);
+
+        let differing = |bench: &mut crate::testing::Bench, kind| {
+            bench.device.pretend_kind(kind);
+            heard(bench);
+            crate::bring::rows(&bench.device.state, &bench.workspace, &bench.queue).len()
+        };
+        assert_eq!(differing(&mut bench, Some(0)), 0, "its slot holds it");
+        assert_eq!(held_at(&bench, id), Some(Spot::at(at(1))));
+
+        let other = [Some(("B", crc.wrapping_add(1)))];
+        bench.device.pretend_bodies(class, 1, &other);
+        assert_eq!(differing(&mut bench, Some(2)), 0, "another keyboard");
+        assert_eq!(held_at(&bench, id), None);
+        assert_eq!(differing(&mut bench, Some(0)), 1, "the one it is linked on");
+        assert_eq!(differing(&mut bench, None), 1, "a kind not read is any");
+    }
+
+    #[test]
+    fn a_link_the_library_will_not_store_a_kind_for_is_asked_for_once_and_still_holds() {
+        let mut bench = crate::testing::Bench::new();
+        let id = file(&mut bench, "A.ne5p", body());
+        let class = ObjectClass::Program;
+        bench.device.pretend_geometry(class, &[("A", 1)]);
+        let slots = [Some(("A", print(&body()).crc))];
+        bench.device.pretend_bodies(class, 1, &slots);
+        bench.device.pretend_kind(None);
+        let unread = bench.device.state.keyboard().cloned().unwrap();
+        let held = Held::new(class, at(1), "A", print(&body())).unwrap();
+        bench.workspace.link(id, &unread, held);
+        let stored = bench.workspace.get(id).unwrap().links.clone();
+        bench.workspace.take_link_asks();
+
+        bench.device.pretend_kind(Some(0));
+        heard(&mut bench);
+        assert_eq!(bench.workspace.take_link_asks().len(), 1);
+        bench.workspace.follow_links(id, stored);
+        heard(&mut bench);
+        assert!(bench.workspace.take_link_asks().is_empty());
+        assert_eq!(held_at(&bench, id), Some(Spot::at(at(1))));
+    }
+
+    /// Attach a keyboard of kind `kind` whose first program slot holds `crc`, its class
+    /// read, and take one frame.
+    fn attach_kind(bench: &mut crate::testing::Bench, kind: Option<u16>, crc: u32) {
+        let class = ObjectClass::Program;
+        bench.device.pretend_geometry(class, &[("A", 2)]);
+        let slots = [Some(("A", crc)), None];
+        bench.device.pretend_bodies(class, 1, &slots);
+        bench.device.pretend_kind(kind);
+        heard(bench);
+    }
+
+    fn of_kind(kind: Option<u16>) -> Keyboard {
+        Keyboard {
+            model: "Nord Electro 5".into(),
+            serial: None,
+            kind,
+        }
+    }
+
+    fn links_of(bench: &crate::testing::Bench, id: u64) -> Vec<crate::link::Link> {
+        bench.workspace.get(id).unwrap().links.clone()
+    }
+
+    #[test]
+    fn a_keyboard_whose_kind_was_not_read_unlinks_no_file_of_either_kind() {
+        let mut bench = crate::testing::Bench::new();
+        let crc = print(&body()).crc;
+        let ids = ["A.ne5p", "B.ne5p"].map(|name| file(&mut bench, name, body()));
+        let held = Held::new(ObjectClass::Program, at(1), "A", print(&body())).unwrap();
+        for (id, kind) in ids.into_iter().zip([0, 2]) {
+            let link = crate::link::Link {
+                keyboard: of_kind(Some(kind)),
+                held: Some(held.clone()),
+            };
+            bench.workspace.follow_links(id, vec![link]);
+        }
+        let before = ids.map(|id| links_of(&bench, id));
+        attach_kind(&mut bench, None, crc);
+        assert_eq!(ids.map(|id| links_of(&bench, id)), before);
+    }
+
+    #[test]
+    fn one_slot_linked_with_a_kind_and_without_is_settled_only_while_no_other_kind_is_linked() {
+        let crc = print(&body()).crc;
+        let held = |slot, crc| {
+            let base = Print { crc, len: 121 };
+            Held::new(ObjectClass::Program, at(slot), "A", base).unwrap()
+        };
+        for (attached, other_kind) in [(Some(0), false), (None, false), (Some(0), true)] {
+            let mut bench = crate::testing::Bench::new();
+            let [ours, stray, other] =
+                ["A.ne5p", "B.ne5p", "C.ne5p"].map(|name| file(&mut bench, name, gained("40")));
+            bench.workspace.link(ours, &of_kind(Some(0)), held(1, crc));
+            let link = crate::link::Link {
+                keyboard: of_kind(None),
+                held: Some(held(1, crc.wrapping_add(1))),
+            };
+            bench.workspace.follow_links(stray, vec![link]);
+            if other_kind {
+                bench.workspace.link(other, &of_kind(Some(2)), held(2, crc));
+            }
+            attach_kind(&mut bench, attached, crc);
+            assert_eq!(links_of(&bench, ours).len(), 1);
+            let left = links_of(&bench, stray).len();
+            assert_eq!(left, usize::from(other_kind), "{attached:?} {other_kind}");
+        }
+    }
+
+    #[test]
+    fn a_send_is_refused_and_nothing_is_read_again_while_sync_is_off() {
+        let mut bench = crate::testing::Bench::new();
+        let class = ObjectClass::Program;
+        let [linked, placed] = ["A.ne5p", "B.ne5p"].map(|name| file(&mut bench, name, body()));
+        let held = Held::new(class, at(1), "A", print(&body())).unwrap();
+        bench
+            .workspace
+            .link(linked, &of_kind(Some(0)), held.clone());
+        bench.workspace.link(linked, &of_kind(Some(2)), held);
+        attach_kind(&mut bench, None, 1);
+        bench.device.pending.clear();
+        crate::queue::enqueue(
+            &bench.workspace,
+            &mut bench.device,
+            &mut bench.queue,
+            &mut bench.log,
+            placed,
+            class,
+            at(2),
+        );
+        assert!(!bench.queue.holds(placed));
+        let said = bench.log.status().1;
+        assert!(
+            said.contains("cannot go to") && said.contains("Sync is off: "),
+            "{said}"
+        );
+
+        bench.act(vec![crate::browser::Act::Sync(None)]);
+        assert!(bench.device.queued().is_empty());
+        assert!(bench.device.asks.sheet.is_none());
+        assert!(bench.log.status().1.starts_with("Sync is off: "));
+    }
+
+    #[test]
+    fn links_stored_without_a_kind_wait_for_the_keyboard_whose_slots_they_know() {
+        let mut bench = crate::testing::Bench::new();
+        let crc = print(&body()).crc;
+        let [linked, off] = ["A.ne5p", "B.ne5p"].map(|name| file(&mut bench, name, body()));
+        let held = Held::new(ObjectClass::Program, at(1), "A", print(&body())).unwrap();
+        bench.workspace.link(linked, &of_kind(None), held);
+        bench.workspace.keep_off(off, &of_kind(None));
+        let before = links_of(&bench, linked);
+
+        attach_kind(&mut bench, Some(2), crc.wrapping_add(1));
+        assert_eq!(
+            links_of(&bench, linked),
+            before,
+            "its slot holds another sound"
+        );
+
+        attach_kind(&mut bench, Some(0), crc);
+        let kinds: Vec<_> = links_of(&bench, linked)
+            .into_iter()
+            .map(|link| link.keyboard.kind)
+            .collect();
+        assert_eq!(kinds, [Some(0)], "its slot holds what the link knows");
+        for kind in [Some(0), Some(2)] {
+            let entity = bench.workspace.get(off).unwrap();
+            assert!(entity.kept_off(&of_kind(kind)), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_library_linked_on_two_kinds_proposes_nothing_where_the_kind_was_not_read() {
+        let mut bench = crate::testing::Bench::new();
+        let crc = print(&body()).crc;
+        let id = file(&mut bench, "A.ne5p", body());
+        let queued = file(&mut bench, "B.ne5p", gained("40"));
+        let held = Held::new(ObjectClass::Program, at(1), "A", print(&body())).unwrap();
+        bench.workspace.link(id, &of_kind(Some(0)), held.clone());
+        bench.workspace.link(id, &of_kind(Some(2)), held);
+        let before = links_of(&bench, id);
+        attach_kind(&mut bench, None, crc.wrapping_add(1));
+        let rows = crate::bring::rows(&bench.device.state, &bench.workspace, &bench.queue);
+        assert_eq!(rows, []);
+        assert!(bench.log.status().1.starts_with("Sync is off: "));
+
+        crate::bring::open(&mut bench.device, Some(id), &mut bench.log);
+        heard(&mut bench);
+        assert!(bench.device.asks.sheet.is_none());
+        assert!(bench.log.status().1.starts_with("Sync is off: "));
+
+        let class = ObjectClass::Program;
+        bench.device.pretend(DeviceEvent::Sent {
+            id: queued,
+            class,
+            at: at(1),
+            name: "B".into(),
+            sent: Payload::Bytes(gained("40")),
+        });
+        heard(&mut bench);
+        assert_eq!(links_of(&bench, queued), []);
+        assert_eq!(links_of(&bench, id), before);
+    }
+
+    #[test]
+    fn a_send_placed_for_one_kind_waits_where_the_kind_was_not_read_and_another_is_linked() {
+        let mut bench = crate::testing::Bench::new();
+        let class = ObjectClass::Program;
+        let [placed, linked] = ["A.ne5p", "B.ne5p"].map(|name| file(&mut bench, name, body()));
+        attach_kind(&mut bench, Some(0), 1);
+        crate::queue::enqueue(
+            &bench.workspace,
+            &mut bench.device,
+            &mut bench.queue,
+            &mut bench.log,
+            placed,
+            class,
+            at(2),
+        );
+        let failure = |bench: &mut crate::testing::Bench| {
+            let (workspace, state) = (&bench.workspace, &bench.device.state);
+            crate::queue::refit(workspace, state, &mut bench.queue, &mut bench.log);
+            bench.queue.entry(placed).and_then(|it| it.failure.clone())
+        };
+        attach_kind(&mut bench, None, 1);
+        assert_eq!(failure(&mut bench), None, "no other kind is linked");
+        let held = Held::new(class, at(1), "A", print(&body())).unwrap();
+        bench.workspace.link(linked, &of_kind(Some(2)), held);
+        assert_eq!(
+            failure(&mut bench).as_deref(),
+            Some("drawbar can't tell whether this is the keyboard it was placed for.")
+        );
+    }
+
+    #[test]
+    fn a_keyboard_with_a_serial_number_is_known_by_it_whatever_its_kind() {
+        let mut bench = crate::testing::Bench::new();
+        bench.device.pretend_attached();
+        bench.device.pretend_serial("A1");
+        let numbered = bench.device.state.keyboard().cloned();
+        bench.device.pretend_kind(Some(9));
+        assert_eq!(bench.device.state.keyboard().cloned(), numbered);
+        assert_eq!(numbered.unwrap().kind, None);
     }
 }

@@ -543,6 +543,15 @@ enum SlotAction {
         /// The new name.
         name: String,
 
+        /// Go ahead on a program or set list slot the instrument lists as empty, to
+        /// bring back what a name with symbols in it hid there. Without this the command
+        /// stops at such a slot.
+        ///
+        /// If nothing was hidden there, the instrument makes an empty program or set list
+        /// under the new name, and the command says so and fails. `delete` removes it.
+        #[arg(long)]
+        hidden: bool,
+
         #[arg(long)]
         yes: bool,
     },
@@ -806,8 +815,17 @@ fn slot_action(ui: &Ui, action: SlotAction, class: ObjectClass) -> Result<(), St
         SlotAction::Move { from, to, yes } => {
             device::move_object(ui, slot::parse(&from)?, slot::parse(&to)?, class, yes)
         }
-        SlotAction::Rename { at, name, yes } => {
-            device::rename(ui, slot::parse(&at)?, name, class, yes)
+        SlotAction::Rename {
+            at,
+            name,
+            hidden,
+            yes,
+        } => {
+            let empty = match hidden {
+                true => device::EmptySlot::Recover,
+                false => device::EmptySlot::Stop,
+            };
+            device::rename(ui, slot::parse(&at)?, name, class, empty, yes)
         }
         SlotAction::Duplicate { from, to, yes } => {
             device::duplicate(ui, slot::parse(&from)?, slot::parse(&to)?, class, yes)
@@ -1018,6 +1036,22 @@ mod tests {
                 "{args:?}"
             );
         }
+    }
+
+    #[test]
+    fn yes_does_not_ask_a_rename_for_a_hidden_program() {
+        let flags = |args: &[&str]| {
+            let argv = ["drawbar-cli", "program", "rename", "6:13", "J Bach"];
+            let cli = Cli::try_parse_from(argv.iter().chain(args)).unwrap();
+            match cli.command {
+                Command::Program {
+                    action: ProgramAction::Slot(SlotAction::Rename { hidden, yes, .. }),
+                } => (hidden, yes),
+                _ => panic!("not a rename"),
+            }
+        };
+        assert_eq!(flags(&["--yes"]), (false, true));
+        assert_eq!(flags(&["--hidden"]), (true, false));
     }
 
     #[test]

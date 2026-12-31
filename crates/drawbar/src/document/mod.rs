@@ -572,6 +572,9 @@ impl Document {
             (&mut open.name, &mut open.variant),
             &mut sets,
         );
+        if act.cancelled {
+            open.error = None;
+        }
         self.views.insert(id, act.face.unwrap_or(face));
         if let Some(held) = open.wav.as_mut() {
             if let Some(limit) = act.limit {
@@ -2669,6 +2672,164 @@ mod tests {
             "whatever.nsmp",
             "the box does not rename the asset"
         );
+    }
+
+    /// A box holding a name its file stores, in two files of one kind.
+    struct StoredName {
+        file: &'static str,
+        bytes: [Vec<u8>; 2],
+        shown: [&'static str; 2],
+    }
+
+    fn stored_name_boxes() -> [StoredName; 3] {
+        let sample = |name: &str| {
+            let source = drawbar_format::wav::read_pcm16(&wav_bytes()).unwrap();
+            let options = drawbar_format::formats::nsmp::encode::Options::new(name);
+            let made = drawbar_format::formats::nsmp::encode::instrument(&source.samples, &options);
+            made.unwrap().to_bytes().unwrap()
+        };
+        let piano = |name: &str| {
+            let mut piano = drawbar_format::formats::npno::synthetic::Build::new().piano();
+            let body = &mut piano.file.body.0;
+            let old = b"Test Piano#Variant";
+            assert_eq!(name.len(), old.len());
+            let at = body.windows(old.len()).position(|held| held == old);
+            body[at.unwrap()..][..old.len()].copy_from_slice(name.as_bytes());
+            drawbar_format::to_bytes(&drawbar_format::Entity::Piano(piano)).unwrap()
+        };
+        let pianos = || [piano("Test Piano#Variant"), piano("Blue Grand#Another")];
+        [
+            StoredName {
+                file: "a.nsmp",
+                bytes: [sample("Marimba"), sample("Ukulele")],
+                shown: ["Marimba", "Ukulele"],
+            },
+            StoredName {
+                file: "a.npno",
+                bytes: pianos(),
+                shown: ["Test Piano", "Blue Grand"],
+            },
+            StoredName {
+                file: "a.npno",
+                bytes: pianos(),
+                shown: ["Variant", "Another"],
+            },
+        ]
+    }
+
+    #[test]
+    fn escape_in_a_stored_name_box_leaves_the_name_alone() {
+        for StoredName { file, bytes, shown } in stored_name_boxes() {
+            let ([bytes, _], [shown, _]) = (bytes, shown);
+            for (key, renames) in [(egui::Key::Enter, true), (egui::Key::Escape, false)] {
+                let mut open = Open::file(file, bytes.clone());
+                open.frame(Vec::new());
+                open.frame(vec![open.on_name_box(shown)]);
+                open.frame(vec![egui::Event::Text("X".to_string())]);
+                open.frame(vec![testing::key(key)]);
+                open.frame(Vec::new());
+
+                assert_eq!(open.entity().is_unsaved(), renames, "{shown}, {key:?}");
+                let old = open.said.iter().any(|word| word.text == shown);
+                assert_eq!(old, !renames, "{shown}, {key:?}: the box");
+            }
+        }
+    }
+
+    #[test]
+    fn escape_in_a_name_box_takes_its_refusal_away() {
+        let [_, piano, _] = stored_name_boxes();
+        let ([bytes, _], [shown, _]) = (piano.bytes, piano.shown);
+        let mut open = Open::file(piano.file, bytes);
+        open.frame(Vec::new());
+        open.frame(vec![open.on_name_box(shown)]);
+        open.frame(vec![egui::Event::Text("#".to_string())]);
+        open.frame(vec![testing::key(egui::Key::Enter)]);
+        open.frame(Vec::new());
+        assert!(open.document.refusal().is_some(), "a name holds no #");
+
+        open.frame(vec![open.on_name_box("#Test Piano")]);
+        open.frame(vec![testing::key(egui::Key::Escape)]);
+        open.frame(Vec::new());
+        assert_eq!(open.document.refusal(), None);
+        assert!(open.said.iter().any(|word| word.text == shown));
+    }
+
+    #[test]
+    fn escape_in_an_untouched_name_box_keeps_another_refusal() {
+        let mut open = Open::file("whatever.nsmp", sample_bytes());
+        open.frame(Vec::new());
+        open.document.refused(Some("out of range".to_string()));
+        open.frame(Vec::new());
+        open.frame(vec![open.on_name_box("Marimba")]);
+        open.frame(vec![testing::key(egui::Key::Escape)]);
+        assert_eq!(open.document.refusal(), Some("out of range"));
+    }
+
+    #[test]
+    fn undo_in_an_address_box_brings_back_no_address_from_another_set_list() {
+        let command_z = egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        let list = |at: &str| {
+            let fresh = Fresh::SetList.bytes().unwrap();
+            setlist::apply(&fresh, &[("slot1".to_string(), at.to_string())]).unwrap()
+        };
+        // The first entry's bank, then its slot.
+        for (first, second, shown, other) in [("7:1", "8:1", "7", "8"), ("1:7", "1:8", "7", "8")] {
+            let mut open = Open::file("a.ne5t", list(first));
+            open.frame(Vec::new());
+            open.frame(vec![open.on_name_box(shown)]);
+            open.frame(vec![
+                testing::key(egui::Key::Delete),
+                egui::Event::Text("6".to_string()),
+            ]);
+            open.frame(vec![testing::key(egui::Key::Enter)]);
+            assert!(open.entity().is_unsaved(), "{first}: the first is changed");
+
+            let origin = Origin::File("b.ne5t".to_string());
+            let bytes = list(second);
+            open.id = (open.workspace).ingest("b.ne5t".to_string(), origin, bytes, &mut open.log);
+            open.frame(Vec::new());
+            open.frame(Vec::new());
+            open.frame(vec![open.on_name_box(other)]);
+            open.frame(vec![command_z.clone()]);
+            open.frame(vec![testing::key(egui::Key::Enter)]);
+            assert!(!open.entity().is_unsaved(), "{second}: the second is not");
+        }
+    }
+
+    #[test]
+    fn undo_in_a_stored_name_box_brings_back_no_name_from_another_file() {
+        for StoredName { file, bytes, shown } in stored_name_boxes() {
+            let ([first, second], [shown, other]) = (bytes, shown);
+            let mut open = Open::file(file, first);
+            open.frame(Vec::new());
+            open.frame(vec![open.on_name_box(shown)]);
+            open.frame(vec![egui::Event::Text("X".to_string())]);
+            open.frame(vec![testing::key(egui::Key::Enter)]);
+            assert!(open.entity().is_unsaved(), "{shown}: the first is renamed");
+
+            let name = format!("other {file}");
+            let origin = Origin::File(name.clone());
+            open.id = open.workspace.ingest(name, origin, second, &mut open.log);
+            open.frame(Vec::new());
+            open.frame(Vec::new());
+            open.frame(vec![open.on_name_box(other)]);
+            open.frame(vec![egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }]);
+            open.frame(vec![testing::key(egui::Key::Enter)]);
+            assert!(!open.entity().is_unsaved(), "{other}: the second is not");
+        }
     }
 
     /// Where the instrument stores no name, its name box renames the asset, the only
