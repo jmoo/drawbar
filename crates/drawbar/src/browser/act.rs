@@ -4100,13 +4100,13 @@ mod tests {
             .workspace
             .create(Fresh::Program, &mut bench.log)
             .unwrap();
-        let name = bench.workspace.get(id).unwrap().name.clone();
 
-        bench.browser.ask_delete(&name, Act::Remove(id));
+        let entity = bench.workspace.get(id).unwrap();
+        bench.browser.ask_delete_file(entity);
         let note = bench.browser.ask.take().and_then(|ask| ask.note);
         let note = note.expect("a note");
         assert!(note.contains("held in memory only"), "{note}");
-        bench.browser.ask_discard(&[Item::Local(id)], Vec::new());
+        (bench.browser).ask_discard(&[Item::Local(id)], &bench.workspace, Vec::new());
         let note = bench.browser.ask.take().and_then(|ask| ask.note);
         let note = note.expect("a note");
         assert!(note.contains("held in memory only"), "{note}");

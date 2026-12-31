@@ -96,7 +96,7 @@ pub fn ui(
                 build_card(ui, build, &mut acts);
             }
             let folded = cards(ui).then_some((&mut shell.selection_open, &mut shell.tags_open));
-            selection(ui, shown, browser, device, folded, &mut acts);
+            selection(ui, shown, browser, workspace, device, folded, &mut acts);
             if !device.state.connected() {
                 return;
             }
@@ -386,6 +386,7 @@ fn selection(
     ui: &mut egui::Ui,
     shown: &Shown,
     browser: &mut Browser,
+    workspace: &Workspace,
     device: &Device,
     folded: Option<(&mut bool, &mut bool)>,
     acts: &mut Vec<Act>,
@@ -402,7 +403,7 @@ fn selection(
             About::Row(picked) => one(ui, picked, acts),
             About::Several(lines) => lines.iter().for_each(|line| void(ui, line)),
         }
-        actions(ui, browser, shown, device, acts);
+        actions(ui, browser, shown, workspace, device, acts);
     });
     if shown.checked.is_empty() {
         return;
@@ -691,6 +692,7 @@ fn actions(
     ui: &mut egui::Ui,
     browser: &mut Browser,
     shown: &Shown,
+    workspace: &Workspace,
     device: &Device,
     acts: &mut Vec<Act>,
 ) {
@@ -724,7 +726,15 @@ fn actions(
             .iter()
             .partition(|(action, _)| matches!(action, Bulk::Queue | Bulk::Copy));
         for (action, offer) in near {
-            browser.bulk_button(ui, *action, offer, &shown.checked, &device.state, acts);
+            browser.bulk_button(
+                ui,
+                *action,
+                offer,
+                &shown.checked,
+                workspace,
+                &device.state,
+                acts,
+            );
         }
         if rest.is_empty() {
             return;
@@ -732,7 +742,15 @@ fn actions(
         let more = ui.button("…").on_hover_text("more actions");
         egui::Popup::menu(&more).show(|ui| {
             for (action, offer) in rest {
-                browser.bulk_button(ui, *action, offer, &shown.checked, &device.state, acts);
+                browser.bulk_button(
+                    ui,
+                    *action,
+                    offer,
+                    &shown.checked,
+                    workspace,
+                    &device.state,
+                    acts,
+                );
             }
         });
     });
