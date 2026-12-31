@@ -13857,6 +13857,7 @@ fn electro(serial: &str) -> Keyboard {
     Keyboard {
         model: "Nord Electro 5".into(),
         serial: Some(serial.into()),
+        kind: None,
     }
 }
 
@@ -14042,6 +14043,46 @@ fn a_file_sent_to_a_slot_is_linked_there_after_a_reopen() {
     let entity = again.bench.workspace.get(again.named(&name)).unwrap();
     let held = entity.held_on(&keyboard).expect("still linked");
     assert_eq!(held.spot, Spot::at(at));
+}
+
+#[test]
+fn links_stored_without_a_kind_are_kept_for_the_keyboard_whose_slots_they_know() {
+    let root = Temp::new();
+    for name in ["Grand.ne5p", "Tine.ne5p"] {
+        fs::write(root.at(name), Fresh::Program.bytes().unwrap()).unwrap();
+    }
+    let of = |kind| Keyboard {
+        model: "Nord Electro 5".into(),
+        serial: None,
+        kind,
+    };
+    let agreed = program_at(6).agreed(Print { crc: 8, len: 121 }, "");
+    let mut older = Session::listed(&root);
+    let (grand, tine) = (older.named("Grand.ne5p"), older.named("Tine.ne5p"));
+    older.link(grand, &of(None), program_at(6));
+    older.link(grand, &of(None), agreed.clone());
+    older.unlink(tine, &of(None), true);
+    older.close();
+
+    let mut session = Session::listed(&root);
+    let class = ObjectClass::Program;
+    session.bench.device.pretend_geometry(class, &[("A", 7)]);
+    let mut slots = [None; 7];
+    slots[6] = Some(("", 7));
+    session.bench.device.pretend_bodies(class, 1, &slots);
+    session.bench.device.pretend_kind(Some(0));
+    session.heard();
+    session.decided();
+    session.close();
+
+    let again = Session::listed(&root);
+    let entity = |name| again.bench.workspace.get(again.named(name)).unwrap();
+    let (grand, tine) = (entity("Grand.ne5p"), entity("Tine.ne5p"));
+    assert_eq!((grand.links.len(), tine.links.len()), (1, 1));
+    assert_eq!(grand.held_on(&of(Some(0))), Some(&agreed));
+    assert!(tine.kept_off(&of(Some(0))));
+    assert_eq!(grand.link_on(&of(Some(2))), None);
+    assert!(tine.kept_off(&of(Some(2))), "a keep-off stays any kind's");
 }
 
 #[test]
@@ -14695,6 +14736,7 @@ fn a_piano_synced_under_its_name_keeps_its_member_and_under_another_name_gains_o
     let keyboard = Keyboard {
         model: "Nord Electro 5".into(),
         serial: None,
+        kind: None,
     };
     let piano = |name: &str, crc| {
         let at = Location { bank: 0, slot: 0 };

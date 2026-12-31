@@ -3221,6 +3221,7 @@ mod tests {
             keyboard: Keyboard {
                 model: "Nord Electro 5".into(),
                 serial: Some(serial.into()),
+                kind: None,
             },
             held: Held::new(
                 drawbar_usb::ObjectClass::Program,
