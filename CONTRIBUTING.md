@@ -268,6 +268,13 @@ change therefore goes live without a release, and an app change goes live once
 its version is bumped and the release job tags it. The deploy hangs off that job
 because a tag `GITHUB_TOKEN` creates fires no workflow event of its own.
 
+While a file of the newest releases is not attached, the deploy waits for the assets
+job, so no download link leads to a missing file. If a platform's build fails or gets
+no runner, the site stays as it was until the run's failed jobs are rerun or a later
+push attaches the file. With no version bump the assets job is skipped and the deploy
+does not wait. A run whose commit is older than the one already deployed deploys
+neither the site nor the telemetry collector.
+
 Nix style is two spaces and alphabetized attribute-set keys. Use a dotted path
 for one child (`a.b.c = v`) and braces for two or more children, decided per
 attribute-set literal.
@@ -375,8 +382,9 @@ bump, and every requirement on it is rewritten to the version it ends up at.
 
 There is one path: raise each crate to the version its commits call for, and
 leave a manifest already at or past it alone. `--title` adds the eventual squash
-commit's level on the crates the PR's diff touches. The `bump` PR label runs
-`scripts/bump.bash --title`, refreshes `Cargo.lock`, and pushes a release
+commit's level on the crates the PR's diff touches, which is breaking when the title,
+the PR description given as `--body`, or a commit on the branch says so. The `bump` PR
+label runs `scripts/bump.bash` with both, refreshes `Cargo.lock`, and pushes a release
 commit; it reruns on pushes and title changes and converges. For a fork, run the
 same command locally. Running `scripts/bump.bash` on `master` catches up.
 
@@ -391,7 +399,8 @@ The assets job then runs `scripts/assets.bash`, which attaches to each crate's
 newest release the files `scripts/assets.tsv` lists for the host's Nix system,
 built from the tag's own flake. It skips a file the release already carries, and a
 package the tag's flake predates. A failed build fails the job, and the next run
-retries it. Any host can run it with `--tag` to backfill a release; it needs no
+retries it. `--missing` lists the files still to attach from any host; CI runs the job
+only when there are some. Any host can run the script with `--tag` to backfill a release; it needs no
 crates.io credentials. Every release script accepts `--dry-run` and is idempotent.
 
 Trusted Publishing cannot bootstrap a crate that has never been published.

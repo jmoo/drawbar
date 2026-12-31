@@ -139,10 +139,16 @@ jobs:
     if: github.repository == 'jmoo/drawbar' && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
     needs: [check, build]
     runs-on: ubuntu-latest
+    # One at a time, so a crate is tagged at the commit it was published from.
+    concurrency:
+      group: release
+      queue: max
     permissions:
       actions: write # cache-nix-action purges superseded caches
       contents: write # tags and releases
       id-token: write # OIDC token exchange with crates.io
+    outputs:
+      missing: ${{ steps.files.outputs.missing }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -158,11 +164,23 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
           GH_TOKEN: ${{ github.token }}
+      # True after a version bump, and until every file of the newest releases is attached.
+      - id: files
+        run: |
+          nix develop -c scripts/assets.bash --missing >"$RUNNER_TEMP/missing"
+          cat "$RUNNER_TEMP/missing"
+          if [ -s "$RUNNER_TEMP/missing" ]; then missing=true; else missing=false; fi
+          echo "missing=$missing" >>"$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   # A release tagged in this run is this run's commit, whose builds the `downloads`
-  # and `native` stores already hold. Pages does not wait on this.
+  # and `native` stores already hold. Skipped when the newest releases are complete, so
+  # that pages does not wait for a macOS runner with nothing to do.
   assets:
-    if: github.repository == 'jmoo/drawbar' && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    if: >-
+      github.repository == 'jmoo/drawbar' && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+      && needs.release.outputs.missing == 'true'
     needs: [release]
     strategy:
       fail-fast: false
@@ -170,6 +188,10 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    # Two runs attaching the same file would fail the second.
+    concurrency:
+      group: assets-${{ matrix.os }}
+      queue: max
     environment: drawbar-signing
     permissions:
       contents: write # release uploads
@@ -194,22 +216,30 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # After release, so a tag created in the same run is the one published.
+  # After release, so a tag created in the same run is the one published, and after
+  # assets, so the download links never lead to a file that is not attached. When assets
+  # fails or gets no runner the site stays as it is; rerun the failed jobs to deploy.
   #
   # The app is built through the tag's flake, which pins its own nixpkgs and
   # wasm toolchain, so this job keeps a cache of its own.
   pages:
-    if: github.repository == 'jmoo/drawbar' && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
-    needs: [release, telemetry]
+    if: >-
+      !cancelled()
+      && github.repository == 'jmoo/drawbar' && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+      && needs.release.result == 'success' && needs.telemetry.result == 'success'
+      && (needs.assets.result == 'success' || needs.release.outputs.missing == 'false')
+    needs: [release, assets, telemetry]
     runs-on: ubuntu-latest
     permissions:
       actions: write # cache-nix-action purges superseded caches
       contents: read
+      deployments: read # scripts/superseded.bash
       id-token: write # OIDC token exchange with the Pages deployment
       pages: write
     concurrency:
       cancel-in-progress: false # canceling mid-upload leaves the site partial
       group: pages
+      queue: max
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url || steps.retry.outputs.page_url }}
@@ -217,18 +247,39 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0 # the app comes from the newest drawbar-v* tag
-      - uses: ./.github/actions/nix
+      - id: newer
+        run: |
+          commit="$(scripts/superseded.bash github-pages)"
+          echo "commit=$commit" >>"$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: steps.newer.outputs.commit == ''
+        uses: ./.github/actions/nix
         with:
           cache: pages
-      - run: scripts/site.bash --out site
+      # Another run can have released since this run's release job looked.
+      - if: steps.newer.outputs.commit == ''
+        run: |
+          nix develop -c scripts/assets.bash --missing >"$RUNNER_TEMP/missing"
+          if [ -s "$RUNNER_TEMP/missing" ]; then
+            cat "$RUNNER_TEMP/missing"
+            echo "::error::the newest releases lack these files; rerun this job once they are attached"
+            exit 1
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: steps.newer.outputs.commit == ''
+        run: scripts/site.bash --out site
       # The action tars its path with `--dereference`, so the out-link and the
       # store tree behind it both resolve to real files.
-      - uses: actions/upload-pages-artifact@v3
+      - if: steps.newer.outputs.commit == ''
+        uses: actions/upload-pages-artifact@v3
         with:
           path: site
       # The list deploy-pages reads can lack the artifact for most of a minute after its
       # upload, and the action reads it once: https://github.com/actions/deploy-pages/issues/451
-      - uses: actions/deploy-pages@v4
+      - if: steps.newer.outputs.commit == ''
+        uses: actions/deploy-pages@v4
         id: deployment
         continue-on-error: true
       - if: steps.deployment.outcome == 'failure'
@@ -245,6 +296,10 @@ jobs:
     concurrency:
       cancel-in-progress: false
       group: telemetry
+      queue: max
+    permissions:
+      contents: read
+      deployments: read # scripts/superseded.bash
     environment: drawbar-telemetry-deploy
     env:
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -255,5 +310,15 @@ jobs:
         working-directory: js/telemetry
     steps:
       - uses: actions/checkout@v4
-      - uses: nixbuild/nix-quick-install-action@v35
-      - run: nix shell --inputs-from ../.. nixpkgs#wrangler -c wrangler deploy
+        with:
+          fetch-depth: 0 # scripts/superseded.bash compares commits
+      - id: newer
+        run: |
+          commit="$(../../scripts/superseded.bash drawbar-telemetry-deploy)"
+          echo "commit=$commit" >>"$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: steps.newer.outputs.commit == ''
+        uses: nixbuild/nix-quick-install-action@v35
+      - if: steps.newer.outputs.commit == ''
+        run: nix shell --inputs-from ../.. nixpkgs#wrangler -c wrangler deploy
