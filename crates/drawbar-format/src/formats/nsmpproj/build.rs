@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error as ThisError;
 
-use super::{AudioFile, Project, Stroke, Zone, LOWEST_NOTE};
+use super::{repaired_loop_start, AudioFile, Project, Stroke, Zone, LOWEST_NOTE};
 use crate::error::{Error, ParseError};
 use crate::formats::nsmp::{self, codec, encode};
 use crate::wav::{read_pcm16, Pcm16};
@@ -283,6 +283,14 @@ pub enum BuildError {
          decoded, and the fade is baked into the audio, so this one cannot be written"
     )]
     CrossfadeMode { zone: u32, mode: u32 },
+    /// The trimmed audio has no layout the format can hold.
+    #[error("zone {zone} plays frames {start}..{stop}, which cannot be encoded: {why}")]
+    Layout {
+        zone: u32,
+        start: usize,
+        stop: usize,
+        why: Error,
+    },
 }
 
 /// A loop setting in the project that no instrument field holds.
@@ -639,6 +647,19 @@ fn zones<S: Source + ?Sized>(
                 dropped.push(Dropped::InstrumentLoopDecay);
             }
             let encoded_secondary = stroke.encoded_secondary_start();
+            let secondary_start = encoded_secondary - start as f64;
+            match loops {
+                Some(points) => {
+                    encode::Plan::looped(layout, stop - start, channels, points, secondary_start)
+                }
+                None => encode::Plan::new(layout, stop - start, channels, secondary_start),
+            }
+            .map_err(|why| BuildError::Layout {
+                zone: at,
+                start,
+                stop,
+                why,
+            })?;
             Ok(PlannedZone {
                 zone_id: zone.zone_id,
                 global_id: layer.global_id,
@@ -649,7 +670,7 @@ fn zones<S: Source + ?Sized>(
                 source: path,
                 loops,
                 start,
-                secondary_start: encoded_secondary - start as f64,
+                secondary_start,
                 repaired_secondary_start: (encoded_secondary != stroke.start_secondary)
                     .then_some(stroke.start_secondary),
                 gain: layer.gain,
@@ -686,8 +707,19 @@ fn zone_loop(
     } else {
         (stroke.loop_length, "m_loopLengthLong")
     };
-    let stated = stroke.encoded_loop_start();
-    let loop_start = frame(at, Position::LoopStart, stated, stop)?;
+    // Unexplained: where the editor moves a loop that starts before the trim is not known.
+    // One that clears the trim from an untrimmed file's floor is moved as any other.
+    let untrimmed = repaired_loop_start(stroke.loop_start, 0.0);
+    let untrimmed = frame(at, Position::LoopStart, untrimmed, stop)?;
+    if untrimmed < start {
+        return Err(BuildError::LoopBeforeStart {
+            zone: at,
+            loop_start: untrimmed,
+            start,
+        });
+    }
+    let encoded = stroke.encoded_loop_start();
+    let loop_start = frame(at, Position::LoopStart, encoded, stop)?;
     if !length.is_finite() || length <= 0.0 {
         return Err(BuildError::LoopLength {
             zone: at,
@@ -695,14 +727,7 @@ fn zone_loop(
             length,
         });
     }
-    let end = frame(at, Position::LoopEnd, stated + length, stop)?;
-    if loop_start < start {
-        return Err(BuildError::LoopBeforeStart {
-            zone: at,
-            loop_start,
-            start,
-        });
-    }
+    let end = frame(at, Position::LoopEnd, encoded + length, stop)?;
 
     // Mode 1 rewrites the long loop's tail in a way not decoded. It affects only
     // that fade: with the short loop switched on, the editor writes the same bytes
@@ -965,6 +990,152 @@ mod tests {
         assert!(
             matches!(&named[..], [(Some(130), said)] if said.starts_with("zone 130 sets gain 16")),
             "{named:?}"
+        );
+    }
+
+    /// A 2 s WAV at 44 100 Hz, silent for its first 20 000 frames.
+    fn late_wav(channels: u16) -> Vec<u8> {
+        let samples: Vec<i16> = (0..88_200usize)
+            .flat_map(|k| {
+                let value = (k % 512) as i16 * 16 - 4096;
+                vec![if k < 20_000 { 0 } else { value }; usize::from(channels)]
+            })
+            .collect();
+        crate::wav::pcm16(&samples, codec::SOURCE_RATE, channels).unwrap()
+    }
+
+    /// One zone over [`late_wav`], with fields of its stroke set.
+    fn late_zone(sets: &[(&str, &str)]) -> Project {
+        let zone = NewZone {
+            path: "late.wav".into(),
+            sample_rate: codec::SOURCE_RATE,
+            frames: 88_200,
+            root_key: 60,
+        };
+        let mut project = Project::new("Late", &[zone], 0).unwrap();
+        for (field, value) in sets {
+            project
+                .set_path(&format!("stroke1.{field}"), value)
+                .unwrap();
+        }
+        project
+    }
+
+    /// `m_startSecondary` as a hand edit of the file states it.
+    fn stating_secondary(project: &Project, stated: &str) -> Project {
+        let edited = project.render().replace(
+            "m_startSecondary = 11025.000000",
+            &format!("m_startSecondary = {stated}"),
+        );
+        Project::parse(&edited).unwrap()
+    }
+
+    fn late_plan(project: &Project, layout: codec::Layout, channels: u16) -> Plan {
+        let source = Memory(vec![("late.wav", late_wav(channels))]);
+        plan(project, layout, &source).unwrap()
+    }
+
+    // Positions Nord Sample Editor v4.36 saved: importing the WAV, which trims its
+    // silence; dragging the start marker past the secondary start; and reopening a
+    // project whose secondary start is before the trim.
+    #[test]
+    fn a_trimmed_zone_the_editor_saved_builds_as_stated() {
+        for (start, stated) in [
+            ("20003", "28527.625000"),
+            ("56069", "56161.000000"),
+            ("20003", "37052.250000"),
+        ] {
+            let project = stating_secondary(&late_zone(&[("start", start)]), stated);
+            let plan = late_plan(&project, codec::Layout::V2, 1);
+            assert!(plan.warnings().is_empty(), "{:?}", plan.warnings());
+            assert_eq!(
+                plan.zones[0].secondary_start + plan.zones[0].start as f64,
+                stated.parse::<f64>().unwrap()
+            );
+            plan.encode(&plan.name, encode::Predictor::Minimizing, None)
+                .unwrap();
+        }
+    }
+
+    // The frame is the one Nord Sample Editor v4.36 saved after opening such a project.
+    #[test]
+    fn a_zone_trimmed_past_its_secondary_start_builds_as_the_editor_repairs_it() {
+        let project = late_zone(&[("start", "20003")]);
+        for (layout, channels) in [
+            (codec::Layout::V2, 1),
+            (codec::Layout::V2, 2),
+            (codec::Layout::V3, 1),
+            (codec::Layout::V4, 2),
+        ] {
+            let plan = late_plan(&project, layout, channels);
+            assert_eq!(
+                plan.warnings(),
+                [Warning::SecondaryStartRepaired {
+                    zone: 129,
+                    stated: 11_025.0,
+                    encoded: 37_052.25,
+                }]
+            );
+            plan.encode(&plan.name, encode::Predictor::Minimizing, None)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_loop_close_after_the_trim_moves_with_its_secondary_start() {
+        let project = late_zone(&[
+            ("start", "20003"),
+            ("loop_enabled", "1"),
+            ("loop_start", "20010"),
+            ("loop_length", "4000"),
+            ("loop_crossfade", "0"),
+        ]);
+        for layout in [codec::Layout::V2, codec::Layout::V3, codec::Layout::V4] {
+            let plan = late_plan(&project, layout, 1);
+            let zone = &plan.zones[0];
+            assert_eq!(zone.secondary_start, 92.0);
+            assert_eq!(zone.loops, Some(encode::Loop::new(92, 4_092)));
+            plan.encode(&plan.name, encode::Predictor::Minimizing, None)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_loop_before_the_trim_is_refused() {
+        let project = late_zone(&[
+            ("start", "20003"),
+            ("loop_enabled", "1"),
+            ("loop_start", "20002"),
+        ]);
+        let source = Memory(vec![("late.wav", late_wav(1))]);
+        assert!(matches!(
+            plan(&project, codec::Layout::V2, &source),
+            Err(BuildError::LoopBeforeStart {
+                loop_start: 20_002,
+                start: 20_003,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_trim_that_leaves_too_little_audio_is_refused_by_zone() {
+        let source = Memory(vec![("late.wav", late_wav(1))]);
+        let refused = plan(
+            &late_zone(&[("start", "88150")]),
+            codec::Layout::V2,
+            &source,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(refused, BuildError::Layout { zone: 129, .. }),
+            "{refused:?}"
+        );
+        assert!(
+            refused
+                .to_string()
+                .starts_with("zone 129 plays frames 88150..88200"),
+            "{refused}"
         );
     }
 
