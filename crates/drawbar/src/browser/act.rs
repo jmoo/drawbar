@@ -821,9 +821,18 @@ pub fn apply(
             }
             Act::RenameLocal { id, name } => rename(browser, workspace, device, log, id, name),
             Act::RenameFolder { id, name } => rename_folder(browser, workspace, log, id, name),
-            Act::RenameSlot { class, at, name } => {
-                device.send(DeviceCmd::Rename { class, at, name }, log)
-            }
+            Act::RenameSlot { class, at, name } => match shown_in(&device.state, class, at) {
+                Ok(expect) => {
+                    let cmd = DeviceCmd::Rename {
+                        class,
+                        at,
+                        name,
+                        expect,
+                    };
+                    device.send(cmd, log)
+                }
+                Err(why) => log.trouble(format!("The slot was not renamed: {why}.")),
+            },
             Act::DuplicateLocal(id) => duplicate(browser, workspace, log, id),
             Act::DuplicateSlot { class, from, to } => {
                 device.send(DeviceCmd::Duplicate { class, from, to }, log)
@@ -1294,20 +1303,31 @@ fn slot_rename(
         false => name,
     };
     let held = match state.connected() {
-        true => still_holds(state, class, at, entity).map(|_| ()),
+        true => still_holds(state, class, at, entity),
         false => Err("no keyboard is attached".to_string()),
     };
     Some(match held {
-        Ok(()) if class.slot_name(typed).is_none() => {
+        Ok(_) if class.slot_name(typed).is_none() => {
             Err("The slot was not renamed: a name needs an English letter or a number.".into())
         }
-        Ok(()) => Ok(DeviceCmd::Rename {
+        Ok(expect) => Ok(DeviceCmd::Rename {
             class,
             at,
             name: typed.to_string(),
+            expect,
         }),
         Err(why) => Err(format!("The slot was not renamed: {why}.")),
     })
+}
+
+/// What the list shows the slot `at` holding, or why nothing there can be changed.
+fn shown_in(state: &DeviceState, class: ObjectClass, at: Location) -> Result<Expect, String> {
+    let where_ = place(class, at);
+    match state.slot(class, at) {
+        None => Err(format!("{where_} has not been read")),
+        Some(None) => Err(format!("{where_} is empty")),
+        Some(holds) => Ok(Expect::of(holds)),
+    }
 }
 
 /// What the slot `at` holds, or why the view `entity` of it must not change it: the slot is
@@ -2429,6 +2449,7 @@ mod tests {
                 class: c,
                 at: to,
                 name,
+                ..
             } if (*c, *to) == (class, at(3)) => Some(name.clone()),
             _ => None,
         });

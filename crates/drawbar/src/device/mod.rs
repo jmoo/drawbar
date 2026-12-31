@@ -149,6 +149,7 @@ pub enum DeviceCmd {
         class: ObjectClass,
         at: Location,
         name: String,
+        expect: Expect,
     },
     Select {
         class: ObjectClass,
@@ -194,9 +195,9 @@ pub struct Outgoing {
     pub expect: Expect,
 }
 
-/// What a write expects its slot to hold, as the user was shown it when they sent it.
-/// The worker reads the slot just before the write and writes nothing over anything
-/// else.
+/// What a write or a rename expects its slot to hold, as the user was shown it when they
+/// asked. The worker reads the slot just before, and leaves one holding anything else as
+/// it is.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Expect {
     Vacant,
@@ -220,6 +221,49 @@ impl Expect {
                 name: info.name.trim().to_string(),
             },
         }
+    }
+
+    /// This once every rename and save of the slot `at` waiting in `pending` has run. Any
+    /// other command there puts another sound in the slot than the one shown, or none.
+    fn after(
+        self,
+        pending: &VecDeque<(DeviceCmd, Option<Respot>)>,
+        class: ObjectClass,
+        at: Location,
+    ) -> Expect {
+        let Expect::Holds {
+            mut crc,
+            mut len,
+            mut name,
+        } = self
+        else {
+            return self;
+        };
+        for (cmd, _) in pending {
+            match cmd {
+                DeviceCmd::Rename {
+                    class: c,
+                    at: a,
+                    name: given,
+                    ..
+                } if (*c, *a) == (class, at) => name = given.clone(),
+                DeviceCmd::Put {
+                    class: c,
+                    at: a,
+                    name: sent,
+                    payload,
+                    ..
+                } if (*c, *a) == (class, at) => {
+                    if let Some(print) = payload.print() {
+                        crc = crc.map(|_| print.crc);
+                        len = print.len;
+                    }
+                    name = slot_name(class, sent, Some(&name)).unwrap_or(name);
+                }
+                _ => {}
+            }
+        }
+        Expect::Holds { crc, len, name }
     }
 
     /// Whether a slot found holding `now` holds what this expects: the same checksum and
@@ -475,7 +519,9 @@ impl DeviceCmd {
             DeviceCmd::Delete { class, at } => {
                 words(("Deleting", "Deleted", "delete"), place(*class, *at))
             }
-            DeviceCmd::Rename { class, at, name } => words(
+            DeviceCmd::Rename {
+                class, at, name, ..
+            } => words(
                 ("Renaming", "Renamed", "rename"),
                 format!("{} to “{name}”", place(*class, *at)),
             ),
@@ -644,6 +690,13 @@ pub enum DeviceEvent {
         class: ObjectClass,
         at: Location,
         holds: Option<ProgramInfo>,
+    },
+    /// A rename found its slot holding something other than it expected, and was not sent.
+    NotRenamed {
+        class: ObjectClass,
+        at: Location,
+        expect: Expect,
+        found: Expect,
     },
     /// A slot's former contents, which a failed write and a failed restore, or a delete
     /// that may have landed, left in the file they were read into.
@@ -1959,16 +2012,21 @@ struct Renamed {
 }
 
 impl Renamed {
-    /// `None` where `cmd` is no rename, or no walk says what the slot is called now.
-    fn of(state: &DeviceState, cmd: &DeviceCmd) -> Option<Renamed> {
-        let DeviceCmd::Rename { class, at, name } = cmd else {
+    /// `None` where `cmd` is no rename.
+    fn of(cmd: &DeviceCmd) -> Option<Renamed> {
+        let DeviceCmd::Rename {
+            class,
+            at,
+            name,
+            expect: Expect::Holds { name: held, .. },
+        } = cmd
+        else {
             return None;
         };
-        let held = state.slot(*class, *at).flatten()?;
         Some(Renamed {
             class: *class,
             at: *at,
-            from: held.name.trim().to_string(),
+            from: held.clone(),
             to: name.clone(),
         })
     }
@@ -2015,7 +2073,9 @@ fn respot(state: &DeviceState, cmd: &DeviceCmd) -> Option<Respot> {
         DeviceCmd::Delete { class, at } => {
             Some((*class, vec![(spot_at(state, *class, *at)?, None, None)]))
         }
-        DeviceCmd::Rename { class, at, name } => {
+        DeviceCmd::Rename {
+            class, at, name, ..
+        } => {
             let (from, to) = (spot_at(state, *class, *at)?, Spot::of(*class, *at, name));
             Some((*class, vec![(from, Some(to), Some(name.clone()))]))
         }
@@ -2130,13 +2190,21 @@ impl Device {
     /// time.
     ///
     /// A rename goes out under the name the slot will hold, and is refused where the slot
-    /// can be given nothing of the name asked for.
+    /// can be given nothing of the name asked for. What it expects its slot to hold is
+    /// brought up to date with the renames and saves already waiting.
     pub fn send(&mut self, mut cmd: DeviceCmd, log: &mut Log) {
         if !self.state.connected() {
             log.trouble("No instrument is attached.");
             return;
         }
-        if let DeviceCmd::Rename { class, at, name } = &mut cmd {
+        if let DeviceCmd::Rename {
+            class,
+            at,
+            name,
+            expect,
+        } = &mut cmd
+        {
+            *expect = expect.clone().after(&self.pending, *class, *at);
             let place = place(*class, *at);
             let Some(given) = class.slot_name(name) else {
                 log.trouble(format!(
@@ -2208,7 +2276,7 @@ impl Device {
     }
 
     fn dispatch(&mut self, cmd: DeviceCmd, respot: Option<Respot>) {
-        let renamed = Renamed::of(&self.state, &cmd);
+        let renamed = Renamed::of(&cmd);
         // Drop affected banks before a mutation so confirmations never quote stale names.
         let touched = match &cmd {
             DeviceCmd::Delete { class, at }
@@ -2762,6 +2830,27 @@ impl Device {
                         crate::bring::open(self, Some(id), log);
                     }
                 }
+                // The panel has nothing new to play there.
+                DeviceEvent::NotRenamed {
+                    class,
+                    at,
+                    expect,
+                    found,
+                } => {
+                    if let Some(running) = self.running.as_mut() {
+                        running.reload = None;
+                    }
+                    let name = match &expect {
+                        Expect::Holds { name, .. } => name,
+                        Expect::Vacant => "",
+                    };
+                    let why = match found {
+                        Expect::Vacant => "is empty now",
+                        Expect::Holds { .. } => "changed on the keyboard",
+                    };
+                    let place = place(class, at);
+                    log.trouble(format!("“{name}” was not renamed: {place} {why}."));
+                }
                 DeviceEvent::Note(text) => log.info(text),
                 DeviceEvent::OpOk(text) => {
                     log.info(text);
@@ -2878,7 +2967,7 @@ mod tests {
     fn a_rename_goes_out_under_the_name_the_slot_will_hold() {
         let mut bench = crate::testing::Bench::new();
         let class = ObjectClass::Program;
-        bench.device.pretend_scanned(class, 7, &["Africa"]);
+        bench.device.pretend_scanned(class, 8, &["Africa"]);
         let mut renamed = |name: &str| {
             bench.device.pending.clear();
             let at = Location { bank: 7, slot: 0 };
@@ -4345,6 +4434,161 @@ mod tests {
         assert!(said.contains("changed on the keyboard"), "{said}");
     }
 
+    /// What each rename waiting expects its slot to hold.
+    fn renames_expect(bench: &crate::testing::Bench) -> Vec<Expect> {
+        let queued = bench.device.queued().into_iter();
+        queued
+            .filter_map(|cmd| match cmd {
+                DeviceCmd::Rename { expect, .. } => Some(expect.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_second_queued_rename_expects_the_name_the_first_leaves() {
+        use crate::browser::Act;
+
+        let mut bench = crate::testing::Bench::new();
+        let class = ObjectClass::Program;
+        let len = print(&body()).len;
+        let lists = |bench: &mut crate::testing::Bench, name| {
+            bench.device.pretend_lengths(class, 1, &[Some((name, len))]);
+        };
+        lists(&mut bench, "Pad");
+        bench.device.pretend(DeviceEvent::Got {
+            info: reported(at(1), "Pad"),
+            origin: Origin::Device { class, at: at(1) },
+            bytes: body(),
+            why: Purpose::View,
+        });
+        heard(&mut bench);
+        let id = bench.workspace.view_of(class, at(1)).expect("a view");
+
+        let rename = |name: &str| Act::RenameSlot {
+            class,
+            at: at(1),
+            name: name.into(),
+        };
+        bench.act(vec![rename("Lead"), rename("Bass")]);
+        let holds = |name: &str| Expect::Holds {
+            crc: None,
+            len,
+            name: name.into(),
+        };
+        assert_eq!(renames_expect(&bench), [holds("Pad"), holds("Lead")]);
+
+        for name in ["Lead", "Bass"] {
+            bench.device.pump();
+            bench.device.pretend(DeviceEvent::OpOk("renamed".into()));
+            bench.device.pretend(DeviceEvent::Finished);
+            heard(&mut bench);
+            let view = bench.workspace.get(id).unwrap();
+            assert_eq!(view.slot_name(), Some(name), "the open copy follows");
+        }
+    }
+
+    #[test]
+    fn a_rename_queued_behind_a_save_expects_what_the_save_leaves() {
+        use crate::browser::Act;
+
+        let mut bench = crate::testing::Bench::new();
+        let class = ObjectClass::Program;
+        let read = print(&body());
+        let lists = [Some(("Pad", read.crc))];
+        bench.device.pretend_bodies(class, 1, &lists);
+        bench.device.pretend(DeviceEvent::Got {
+            info: reported(at(1), "Pad"),
+            origin: Origin::Device { class, at: at(1) },
+            bytes: body(),
+            why: Purpose::View,
+        });
+        heard(&mut bench);
+        let id = bench.workspace.view_of(class, at(1)).expect("a view");
+        let cause = crate::workspace::Cause::User;
+        bench
+            .workspace
+            .replace_bytes(id, gained("40"), cause, &mut bench.log);
+        let name = "Lead".to_string();
+        bench.act(vec![Act::SaveDoc(id), Act::RenameLocal { id, name }]);
+
+        let saved = print(&gained("40"));
+        let left = Expect::Holds {
+            crc: Some(saved.crc),
+            len: saved.len,
+            name: "Pad".into(),
+        };
+        assert_eq!(renames_expect(&bench), [left]);
+    }
+
+    #[test]
+    fn a_rename_refused_by_its_slot_says_why_and_leaves_links_and_the_panel_alone() {
+        use crate::browser::Act;
+
+        let class = ObjectClass::Program;
+        let other = Expect::Holds {
+            crc: Some(9),
+            len: 121,
+            name: "Someone Else".into(),
+        };
+        for (found, why) in [
+            (Expect::Vacant, "is empty now"),
+            (other, "changed on the keyboard"),
+        ] {
+            let mut bench = crate::testing::Bench::new();
+            let crc = print(&body()).crc;
+            bench.device.pretend_bodies(class, 1, &[Some(("Pad", crc))]);
+            bench.device.pretend_focused(class, at(1));
+            let keyboard = bench.device.state.keyboard().cloned().unwrap();
+            let id = file(&mut bench, "Pad.ne5p", body());
+            let held = Held::new(class, at(1), "Pad", print(&body())).unwrap();
+            bench.workspace.link(id, &keyboard, held);
+
+            let name = "Lead".to_string();
+            bench.act(vec![Act::RenameSlot {
+                class,
+                at: at(1),
+                name,
+            }]);
+            let expect = renames_expect(&bench).remove(0);
+            bench.device.pump();
+            bench.device.pretend(DeviceEvent::NotRenamed {
+                class,
+                at: at(1),
+                expect,
+                found,
+            });
+            bench.device.pretend(DeviceEvent::Finished);
+            heard(&mut bench);
+
+            let said = format!("“Pad” was not renamed: Programs 1:1 {why}.");
+            assert_eq!(bench.log.status().1, said);
+            assert_eq!(name_held(&bench, id).as_deref(), Some("Pad"));
+            let next = bench.device.queued();
+            assert!(
+                next.len() == 1 && matches!(next[0], DeviceCmd::ScanBank { .. }),
+                "the bank is read again, and nothing is reloaded"
+            );
+        }
+    }
+
+    #[test]
+    fn a_row_with_no_sound_in_it_is_not_renamed() {
+        let mut bench = crate::testing::Bench::new();
+        let class = ObjectClass::Program;
+        bench.device.pretend_bodies(class, 1, &[None]);
+        for (bank, why) in [(0, "1:1 is empty"), (1, "2:1 has not been read")] {
+            bench.act(vec![crate::browser::Act::RenameSlot {
+                class,
+                at: Location { bank, slot: 0 },
+                name: "Lead".into(),
+            }]);
+            assert!(renames_expect(&bench).is_empty());
+            let said = format!("The slot was not renamed: Programs {why}.");
+            assert_eq!(bench.log.status().1, said);
+        }
+    }
+
     #[test]
     fn a_move_drawbar_makes_swaps_the_links_a_rename_renames_and_a_delete_unlinks() {
         let mut bench = crate::testing::Bench::new();
@@ -4396,6 +4640,9 @@ mod tests {
         assert_eq!(name_held(&bench, first).as_deref(), Some("A"), "it travels");
 
         bench.device.state.in_flight = None;
+        bench
+            .device
+            .pretend_bodies(class, 1, &[Some(("B", 2)), Some(("A", 1))]);
         let name = "Bright".to_string();
         done(
             &mut bench,

@@ -330,11 +330,31 @@ async fn execute<T: Transport>(
                 .map(|at| format!("selected {} again to play what was written", shown(at))))
         }
 
-        DeviceCmd::Rename { class, at, name } => {
-            device
-                .destructive(class, async |s| op::rename(s, at, &name).await)
+        DeviceCmd::Rename {
+            class,
+            at,
+            name,
+            expect,
+        } => {
+            let found = device
+                .destructive(class, async |s| {
+                    let found = Expect::of(occupant(s, at).await?.as_ref());
+                    if expect.matches(&found) {
+                        op::rename(s, at, &name).await?;
+                    }
+                    Ok(found)
+                })
                 .await
                 .map_err(spoil(fault, Some(at)))?;
+            if !expect.matches(&found) {
+                emit.send(DeviceEvent::NotRenamed {
+                    class,
+                    at,
+                    expect,
+                    found,
+                });
+                return Ok(None);
+            }
             Ok(Some(format!("renamed {} to {name:?}", shown(at))))
         }
 
@@ -520,6 +540,18 @@ fn stopped(stop: Stop, undo: &mut Option<Undo>) -> String {
     }
 }
 
+/// What a slot holds, `None` where it is empty.
+async fn occupant<T: Transport>(
+    s: &mut Session<'_, T, ReadWrite>,
+    at: Location,
+) -> Result<Option<ProgramInfo>, Error> {
+    match op::info(s, at).await {
+        Ok(info) => Ok(Some(info)),
+        Err(Error::DeviceStatus(op::VACANT)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// Replace a slot inside the caller's session. The caller checks the address against
 /// the geometry first; this sends frames.
 ///
@@ -546,9 +578,8 @@ async fn put<T: Transport>(
     } = item;
     let at = *at;
 
-    let existing = match op::info(s, at).await {
-        Ok(info) => Some(info),
-        Err(Error::DeviceStatus(op::VACANT)) => None,
+    let existing = match occupant(s, at).await {
+        Ok(existing) => existing,
         Err(e) => return Ok(Err(Stop::Said(spoil(fault, Some(at))(e)))),
     };
     if !expect.matches(&Expect::of(existing.as_ref())) {
@@ -1869,6 +1900,9 @@ mod wire_tests {
             }
             let delete = matches!(msg.service, Service::Program) && msg.command == cmd::DELETE;
             self.deaf |= self.hangs_up_on_delete && delete;
+            if let (true, Some(filled)) = (delete, &mut self.filled) {
+                filled.retain(|(at, _)| msg.args[..8] != words(&[at.bank, at.slot])[..]);
+            }
             if let (true, Some(dir), None) = (delete, &self.watched, &self.at_delete) {
                 let mut held: Vec<_> = std::fs::read_dir(dir)
                     .expect("the watched folder")
@@ -2541,6 +2575,93 @@ mod wire_tests {
                 .any(|event| matches!(event, DeviceEvent::Sent { .. }));
             assert!(!sent, "{case}: nothing was reported sent");
         }
+    }
+
+    #[test]
+    fn a_rename_whose_slot_is_not_as_expected_is_not_sent() {
+        let at = Location { bank: 0, slot: 3 };
+        let held = || Puppet::stocked(&[("Bank 1", 50)], &[(at, "Squabble B")]);
+        let empty = || Puppet::stocked(&[("Bank 1", 50)], &[]);
+        let cases = [
+            ("as expected", held(), holds("Squabble B", 121), None),
+            (
+                "emptied",
+                empty(),
+                holds("Squabble B", 121),
+                Some(Expect::Vacant),
+            ),
+            (
+                "another name",
+                held(),
+                holds("Squabble A", 121),
+                Some(holds("Squabble B", 121)),
+            ),
+            (
+                "another length",
+                held(),
+                holds("Squabble B", 120),
+                Some(holds("Squabble B", 121)),
+            ),
+        ];
+        for (case, mut device, expect, refused) in cases {
+            let class = ObjectClass::Program;
+            let name = "Warm Pad".to_string();
+            let cmd = DeviceCmd::Rename {
+                class,
+                at,
+                name,
+                expect,
+            };
+            let (flow, events) = drive(&mut device, cmd);
+            assert!(flow == Flow::Continue, "{case}");
+            let renames = usize::from(refused.is_none());
+            assert_eq!(counted(&device, cmd::RENAME), renames, "{case}");
+            assert_eq!(counted(&device, cmd::INFO), 1, "{case}: one check");
+
+            let said: Vec<DeviceEvent> = events.try_iter().collect();
+            let found = said.iter().find_map(|event| match event {
+                DeviceEvent::NotRenamed { found, .. } => Some(found.clone()),
+                _ => None,
+            });
+            assert_eq!(found, refused, "{case}");
+            let done = said.iter().any(|it| matches!(it, DeviceEvent::OpOk(_)));
+            assert_eq!(done, refused.is_none(), "{case}: reported as renamed");
+        }
+    }
+
+    #[test]
+    fn a_rename_queued_behind_a_delete_of_its_slot_is_not_sent_and_says_why() {
+        use crate::browser::Act;
+
+        let class = ObjectClass::Program;
+        let at = Location { bank: 0, slot: 0 };
+        let mut bench = crate::testing::Bench::new();
+        bench.device.pretend_scanned(class, 1, &["Pad"]);
+        let name = "Warm Pad".to_string();
+        bench.act(vec![
+            Act::DeleteSlot { class, at },
+            Act::RenameSlot { class, at, name },
+        ]);
+
+        let mut device = Puppet::stocked(&[("Bank 1", 50)], &[(at, "Pad")]);
+        for _ in 0..2 {
+            let cmd = bench.device.queued()[0].clone();
+            bench.device.pump();
+            let (_, events) = drive(&mut device, cmd);
+            for event in events.try_iter() {
+                bench.device.pretend(event);
+            }
+            bench.device.poll(
+                &mut bench.log,
+                &mut bench.workspace,
+                &mut bench.tabs,
+                &mut bench.queue,
+            );
+        }
+        assert_eq!(counted(&device, cmd::DELETE), 1);
+        assert_eq!(counted(&device, cmd::RENAME), 0);
+        let refused = "“Pad” was not renamed: Programs 1:1 is empty now.";
+        assert_eq!(bench.log.status().1, refused);
     }
 
     #[test]

@@ -2187,6 +2187,7 @@ mod tests {
                 class,
                 at,
                 name: name(),
+                expect: Expect::Vacant,
             },
             DeviceCmd::Get {
                 class,

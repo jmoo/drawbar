@@ -47,6 +47,10 @@ choose them.
 | **Delete…** | Removes the sound after you confirm. There is no undo. | At once |
 | Drag onto another slot in the same folder | Swaps the two slots | At once |
 
+A slot is renamed only while it holds the sound its row showed. If it was emptied
+or holds something else by the time drawbar gets to it, the slot is left alone and
+the log says so.
+
 Renaming a slot you opened, on its tab or in the name box above it, renames the
 slot at once. If the slot holds something else by then, or the keyboard is
 unplugged, only the open copy is renamed. An opened sample, piano or live slot is
