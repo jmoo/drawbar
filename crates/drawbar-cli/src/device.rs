@@ -823,29 +823,93 @@ pub enum Admit {
     Takes,
     /// The write goes ahead, and this is what has not been checked.
     Warn(String),
-    /// Another family's file, or a sample instrument of a generation the instrument
-    /// does not play. Nothing is written.
+    /// A file of a kind the class does not store, another family's file, or a sample
+    /// instrument of a generation the instrument does not play. Nothing is written.
     Refuse(String),
+}
+
+/// The class that stores `tag` files, whichever family's they are. `None` for a tag the
+/// acceptance table places in no class.
+fn home(tag: &str) -> Option<ObjectClass> {
+    ObjectClass::NAMED.into_iter().find(|class| {
+        class.storage().is_some_and(|slot| {
+            Family::ALL.into_iter().any(|family| {
+                matches!(
+                    family.accepts(slot, tag),
+                    Acceptance::Confirmed | Acceptance::Inferred
+                )
+            })
+        })
+    })
+}
+
+/// A `tag` file as a sentence names one: its family, where one family's files carry the
+/// tag, and its kind, or the tag itself where the table gives it no kind.
+fn described_file(tag: &str) -> String {
+    let words = match (Family::of_tag(tag), home(tag)) {
+        (Some(family), Some(class)) => format!("{} {} file", family.label(), kind(class)),
+        (None, Some(class)) => format!("{} file", kind(class)),
+        (Some(family), None) => format!("{} file ({tag})", family.label()),
+        (None, None) => format!("file ({tag})"),
+    };
+    with_article(&words)
+}
+
+/// The kind of file `class` stores, as in "a live slot file".
+fn kind(class: ObjectClass) -> String {
+    match class {
+        ObjectClass::Live => "live slot".into(),
+        ObjectClass::OrganPreset => "organ preset".into(),
+        ObjectClass::PianoPreset => "piano preset".into(),
+        ObjectClass::SynthPreset => "synth preset".into(),
+        other => spoken(other),
+    }
+}
+
+fn with_article(words: &str) -> String {
+    let article = match words.starts_with(['A', 'E', 'I', 'O', 'U', 'a', 'e', 'i', 'o', 'u']) {
+        true => "an",
+        false => "a",
+    };
+    format!("{article} {words}")
+}
+
+/// Why `class` does not store a `tag` file on any instrument, or `None` where it does or
+/// where nothing says: a tag the acceptance table does not know, or a partition this
+/// crate cannot name.
+fn wrong_kind(class: ObjectClass, tag: &str) -> Option<String> {
+    class.storage()?;
+    let known = home(tag).is_some() || Family::of_tag(tag).is_some();
+    (known && home(tag) != Some(class)).then(|| {
+        format!(
+            "this is {}, and this command takes {}",
+            described_file(tag),
+            with_article(&format!("{} file", kind(class)))
+        )
+    })
 }
 
 /// Whether the instrument `product` names takes a `tag` file in `class`. `sample` is the
 /// file's generation where it is a sample instrument.
 ///
-/// ⚠️ Only a tag another family carries, or a sample generation the family does not
-/// play, is evidence that a file is in the wrong place. Anything less (a product string
-/// the table does not name, a class it says nothing about, or no product string at all)
-/// warns and lets the write proceed. Refusing what is merely unmeasured would block the
-/// next measurement.
+/// ⚠️ Only a tag another class stores, a tag another family carries, or a sample
+/// generation the family does not play, is evidence that a file is in the wrong place.
+/// Anything less (a product string the table does not name, a class it says nothing
+/// about, or no product string at all) warns and lets the write proceed. Refusing what is
+/// merely unmeasured would block the next measurement.
 pub fn admit(
     product: Option<&str>,
     class: ObjectClass,
     tag: &str,
     sample: Option<Layout>,
 ) -> Admit {
+    if let Some(why) = wrong_kind(class, tag) {
+        return Admit::Refuse(why);
+    }
     let Some(product) = product else {
         return Admit::Warn(format!(
             "this transport reports no product string, so nothing here says whether \
-             the instrument takes a {tag} file"
+             the instrument takes {tag} files"
         ));
     };
     let family = Family::from_product(product);
@@ -863,31 +927,26 @@ pub fn admit(
     let (Some(slot), Some(family)) = (class.storage(), family) else {
         return Admit::Warn(format!(
             "{product} is not in the acceptance table, so nothing here says whether it \
-             takes a {tag} file"
+             takes {tag} files"
         ));
     };
     match family.accepts(slot, tag) {
         Acceptance::Confirmed => Admit::Takes,
         Acceptance::Inferred => Admit::Warn(format!(
-            "this is a {} file and the instrument is a {product}, but no file of this \
-             kind has ever been written to one: this write is untried",
-            family.label()
+            "this is {} and the instrument is a {product}, but no file of this kind has \
+             ever been written to one: this write is untried",
+            described_file(tag)
         )),
         Acceptance::Unknown if !family.written(slot) => Admit::Warn(format!(
             "nothing of this kind has ever been written to a {product}: this write is untried"
         )),
         Acceptance::Unknown => Admit::Warn(format!(
-            "nothing here says whether a {product} takes a {tag} file"
+            "nothing here says whether a {product} takes {tag} files"
         )),
-        Acceptance::Refused => Admit::Refuse(match Family::of_tag(tag) {
-            Some(owner) => format!(
-                "this is a {} file and the instrument is a {product}",
-                owner.label()
-            ),
-            // ⚠️ Unreachable while `accepts` refuses only a tag another family carries;
-            // stated rather than unwrapped so a widened table cannot panic here.
-            None => format!("a {tag} file is not one a {product} takes"),
-        }),
+        Acceptance::Refused => Admit::Refuse(format!(
+            "this is {} and the instrument is a {product}",
+            described_file(tag)
+        )),
     }
 }
 
@@ -899,7 +958,7 @@ pub fn put(
     class: ObjectClass,
     confirmed: bool,
 ) -> Result<(), String> {
-    let (mut file, name, stamp) = open_put(&path)?;
+    let (mut file, name, stamp) = open_put(&path, class)?;
     send(
         ui,
         &mut file,
@@ -916,10 +975,16 @@ pub fn put(
 /// time, before anything touches the device. With it, the name the slot takes, and the
 /// file's modification time, as Nord Sound Manager sends.
 ///
+/// A file of a kind `class` does not store is refused here. A partition given by its index
+/// has its class only once the instrument is open, and [`send`] checks that one.
+///
 /// The name is the one a [rescue](envelope::Rescued) carries, where the file is one and
 /// carries one, so a slot put back takes its own name again; any other file names the
 /// slot by its stem.
-fn open_put(path: &Path) -> Result<(Positional<std::fs::File>, String, Option<u32>), String> {
+fn open_put(
+    path: &Path,
+    class: ObjectClass,
+) -> Result<(Positional<std::fs::File>, String, Option<u32>), String> {
     let at_path = |e: std::io::Error| format!("{}: {e}", path.display());
     let mut file = std::fs::File::open(path)
         .and_then(Positional::new)
@@ -928,6 +993,10 @@ fn open_put(path: &Path) -> Result<(Positional<std::fs::File>, String, Option<u3
         drawbar_usb::Error::Io(e) => at_path(e),
         e => e.to_string(),
     })?;
+    let tag = head(&mut file).map_err(at_path)?;
+    if let Some(why) = tag.and_then(|(tag, _)| wrong_kind(class, &tag)) {
+        return Err(format!("{}: {why}", path.display()));
+    }
     let rescued = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -1050,6 +1119,18 @@ fn send_linking<T: Transport + Recorded>(
     stamp: Option<u32>,
     link: impl Fn(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<(), String> {
+    // The file names its kind and its model in its tag, and the instrument names its own
+    // in the product string, so a file in the wrong place is refused before any frame.
+    // Bytes with no tag cannot be checked, and `put` has already refused those.
+    let unchecked = match head(file).map_err(|e| format!("{what}: {e}"))? {
+        Some((tag, sample)) => match admit(device.transport().product(), class, &tag, sample) {
+            Admit::Takes => None,
+            Admit::Warn(why) => Some(why),
+            Admit::Refuse(why) => return Err(format!("{what}: {why}")),
+        },
+        None => None,
+    };
+
     // Check geometry before the transfer starts.
     let bad = transact(
         device,
@@ -1133,15 +1214,8 @@ fn send_linking<T: Transport + Recorded>(
              been stored is lost, so reselect and reapply afterward",
         );
     }
-    // The file names its model in its tag and the instrument names its own in the
-    // product string, so this is the last check before the write. Bytes with no tag
-    // cannot be checked, and `put` has already refused those.
-    if let Some((tag, sample)) = head(file).map_err(|e| format!("{what}: {e}"))? {
-        match admit(device.transport().product(), class, &tag, sample) {
-            Admit::Takes => {}
-            Admit::Warn(why) => ui.warn(why),
-            Admit::Refuse(why) => return Err(format!("{what}: {why}")),
-        }
+    if let Some(why) = unchecked {
+        ui.warn(why);
     }
     ui.confirm(confirmed)?;
 
@@ -2852,17 +2926,19 @@ mod tests {
         );
     }
 
-    /// ⚠️ Only a file whose tag belongs to another family is refused: the instrument
-    /// would take the write and store something it cannot play. Both models are named,
-    /// because the user decides which of the two is wrong.
+    /// ⚠️ A file of the right kind whose tag belongs to another family is refused: the
+    /// instrument would take the write and store something it cannot play. Both models are
+    /// named, because the user decides which of the two is wrong.
     #[test]
     fn a_write_of_another_familys_file_is_refused_and_names_both() {
         let refused = admit(Some("Nord Electro 5D"), ObjectClass::Program, "ns4p", None);
         let Admit::Refuse(why) = refused else {
             panic!("{refused:?}");
         };
-        assert!(why.contains("Stage 4"), "{why}");
-        assert!(why.contains("Nord Electro 5D"), "{why}");
+        assert_eq!(
+            why,
+            "this is a Stage 4 program file and the instrument is a Nord Electro 5D"
+        );
     }
 
     /// ⚠️ Anything short of another family's tag warns and writes. An unmeasured
@@ -2920,12 +2996,98 @@ mod tests {
         let unnamed = warning(Some("Nord Modular G2"), ObjectClass::Program, "ne5p", None);
         assert!(unnamed.contains("not in the acceptance table"), "{unnamed}");
 
-        // A shared library format is nobody's own, so the table says nothing about it.
-        let shared = warning(Some("Nord Electro 5D"), ObjectClass::Program, "npno", None);
-        assert!(shared.contains("npno"), "{shared}");
+        let unread = warning(Some("Nord Electro 5D"), ObjectClass::Program, "zzzz", None);
+        assert!(unread.contains("takes zzzz files"), "{unread}");
 
         let silent = warning(None, ObjectClass::Program, "ne5p", None);
         assert!(silent.contains("no product string"), "{silent}");
+    }
+
+    #[test]
+    fn a_file_of_a_kind_the_class_does_not_store_is_refused_and_both_are_named() {
+        use ObjectClass::{Live, Piano, Program, Sample, SetList, Settings};
+        for (class, tag, said) in [
+            (
+                Program,
+                "npno",
+                "a piano file, and this command takes a program file",
+            ),
+            (
+                SetList,
+                "nsmp",
+                "a sample file, and this command takes a set list file",
+            ),
+            (
+                Sample,
+                "npno",
+                "a piano file, and this command takes a sample file",
+            ),
+            (
+                Piano,
+                "ne5p",
+                "an Electro 5 program file, and this command takes a piano file",
+            ),
+            (
+                Program,
+                "ne5l",
+                "an Electro 5 live slot file, and this command takes a program file",
+            ),
+            (
+                Program,
+                "ne5t",
+                "an Electro 5 set list file, and this command takes a program file",
+            ),
+            (
+                Program,
+                "ne5s",
+                "an Electro 5 settings file, and this command takes a program file",
+            ),
+            (
+                Live,
+                "ne5p",
+                "an Electro 5 program file, and this command takes a live slot file",
+            ),
+            (
+                Settings,
+                "ns4o",
+                "a Stage 4 organ preset file, and this command takes a settings file",
+            ),
+            (
+                Program,
+                "npip",
+                "a C2 file (npip), and this command takes a program file",
+            ),
+        ] {
+            for product in [Some("Nord Electro 5"), Some("Nord Modular G2"), None] {
+                assert_eq!(
+                    admit(product, class, tag, None),
+                    Admit::Refuse(format!("this is {said}")),
+                    "{tag} on {product:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_kind_is_not_refused_where_nothing_places_the_tag_or_the_partition() {
+        assert_eq!(wrong_kind(ObjectClass::Program, "zzzz"), None);
+        assert_eq!(wrong_kind(ObjectClass::Unknown(9), "npno"), None);
+        assert_eq!(wrong_kind(ObjectClass::Program, "ns4p"), None);
+    }
+
+    #[test]
+    fn a_put_refuses_another_kind_of_file_as_it_opens_it() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../drawbar-format/tests/fixtures/demo/drawbar-tine.npno");
+        assert!(open_put(&path, ObjectClass::Piano).is_ok());
+        let refused = open_put(&path, ObjectClass::Program).err();
+        assert_eq!(
+            refused.expect("a piano is not a program"),
+            format!(
+                "{}: this is a piano file, and this command takes a program file",
+                path.display()
+            )
+        );
     }
 
     #[test]
@@ -3083,6 +3245,40 @@ mod tests {
                 Some(NAME),
                 Some(STAMP),
             )
+        }
+
+        /// The recorded occupant is there to be deleted, and a refusal that came any
+        /// later would have sent the frames that lead to it.
+        #[test]
+        fn a_put_of_another_kind_sends_nothing_to_an_occupied_slot() {
+            let dir = crate::edit::tests::scratch("send-another-kind");
+            let piano: &[u8] =
+                include_bytes!("../../drawbar-format/tests/fixtures/demo/drawbar-tine.npno");
+            let sample: &[u8] =
+                include_bytes!("../../drawbar-format/tests/fixtures/demo/drawbar-pad.nsmp");
+            let recorded = recorded();
+            let delete = recorded[4][5].frame().expect("the DELETE").to_vec();
+            for mut file in [piano, sample] {
+                let mut device = Device::new(ReplayTransport::new(recorded.concat()));
+                let refused = send_with(
+                    &Ui::piped(),
+                    &mut device,
+                    &dir,
+                    &mut file,
+                    AT,
+                    ObjectClass::Program,
+                    true,
+                    "tone",
+                    Some(NAME),
+                    Some(STAMP),
+                );
+                let sent = device.transport().sent();
+                assert!(!sent.contains(&delete), "the occupant was deleted");
+                assert!(sent.is_empty(), "{} frames were sent", sent.len());
+                let why = refused.expect_err("another kind of file is refused");
+                assert!(why.contains("takes a program file"), "{why}");
+            }
+            assert_eq!(rescued(&dir), Vec::<String>::new());
         }
 
         pub(super) fn rescued(dir: &Path) -> Vec<String> {
@@ -3806,7 +4002,8 @@ mod tests {
             ] {
                 let path = dir.join(rescue);
                 std::fs::write(&path, &file).unwrap();
-                let (_, name, _) = open_put(&path).expect("an intact file opens");
+                let (_, name, _) =
+                    open_put(&path, ObjectClass::Program).expect("an intact file opens");
                 assert_eq!(name, slot, "{rescue}");
             }
         }
@@ -4114,12 +4311,14 @@ mod tests {
             let path = dir.join("big.ne5p");
             let mut file = envelope::wrap("ne5p", AT, 4, u32::MAX, &body(3 * CHUNK)).unwrap();
             std::fs::write(&path, &file).unwrap();
-            let (_, stem, _) = open_put(&path).expect("an intact file opens");
+            let (_, stem, _) = open_put(&path, ObjectClass::Program).expect("an intact file opens");
             assert_eq!(stem, "big");
 
             *file.last_mut().unwrap() ^= 1;
             std::fs::write(&path, &file).unwrap();
-            let refused = open_put(&path).err().expect("a damaged file is refused");
+            let refused = open_put(&path, ObjectClass::Program)
+                .err()
+                .expect("a damaged file is refused");
             assert!(refused.contains("checksum"), "{refused}");
         }
 
@@ -4170,7 +4369,8 @@ mod tests {
                 saved == envelope::wrap("ne5p", AT, 4, u32::MAX, &occupant).unwrap(),
                 "the rescue is the occupant's file"
             );
-            let (_, name, _) = open_put(&dir.join(rescue)).expect("the rescue opens");
+            let (_, name, _) =
+                open_put(&dir.join(rescue), ObjectClass::Program).expect("the rescue opens");
             assert_eq!(name, "Big", "put back, the slot takes the occupant's name");
         }
 

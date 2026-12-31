@@ -64,8 +64,10 @@ sounds. For a song and all its dependencies, [read a bundle](files.md#bundles).
 
 ## What a write does
 
-`put` refuses a sample of a
+`put` refuses a file of another kind, such as a piano given to `program put`,
+and a sample of a
 [generation the instrument does not play](../getting-started/support.md#sample-generations).
+Nothing is sent or deleted.
 
 Before replacing an occupied program, song, sample or piano, `drawbar-cli` checks the
 input and saves the old sound to the working directory. To choose a different
