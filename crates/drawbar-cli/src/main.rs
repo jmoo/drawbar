@@ -334,8 +334,8 @@ enum PianoAction {
     /// `--kind`, `--gain`, `--damper-top` and `--loop-fade`.
     Build(piano::BuildArgs),
 
-    /// Find the hits of a recorded take and write them into it as the regions `build`
-    /// reads.
+    /// Find the hits of a recorded take and write a copy of it with them as the regions
+    /// `build` reads.
     ///
     /// Each hit is assigned to the next note of `--notes` its pitch is nearest, and a
     /// note's hits become its layers. Each kept hit is cut into an attack, from its

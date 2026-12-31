@@ -84,6 +84,7 @@ pub fn get(
 
     match (body, out) {
         (true, Some(out)) => {
+            crate::edit::refuse_input_as_output(&[&out], &[path])?;
             let wire_body = &read.body.0;
             crate::edit::replace_file(&out, wire_body)?;
             ui.note(format!(
@@ -378,5 +379,24 @@ mod tests {
         assert!(check(Path::new("x.ne5t"), "ne5t", ObjectClass::SetList).is_ok());
         // A class with no known tag cannot be checked, so nothing is refused.
         assert!(check(Path::new("x.bin"), "abcd", ObjectClass::Unknown(9)).is_ok());
+    }
+
+    #[test]
+    fn extracting_a_body_does_not_replace_the_file_it_comes_from() {
+        let dir = crate::edit::tests::scratch("body-over");
+        let path = dir.join("patch.ne5p");
+        let at = Location::from_user(7, 4);
+        let file = drawbar_usb::envelope::wrap("ne5p", at, 4, u32::MAX, &[0u8; 8]).unwrap();
+        std::fs::write(&path, file).unwrap();
+        crate::edit::tests::assert_never_replaced(&path, |out| {
+            get(
+                &Ui::piped(),
+                &path,
+                Some(out.into()),
+                ObjectClass::Program,
+                true,
+            )
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

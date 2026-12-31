@@ -18,7 +18,7 @@ use drawbar_format::take::layers::TAKE_PEAK_DB;
 use drawbar_format::wav;
 use drawbar_format::Entity;
 
-use crate::edit::{write_edit, write_file};
+use crate::edit::{refuse_input_as_output, write_edit, write_file};
 use crate::ui::Ui;
 
 /// The banks a trim can drop, named as [`Bank::name`] spells them. Dropping the attack
@@ -261,18 +261,6 @@ pub(crate) fn read(path: &Path) -> Result<(Vec<u8>, npno::Piano), String> {
             npno::FORMAT,
         )),
     }
-}
-
-/// A trim or a split writes a new library. Overwriting its input would leave
-/// nothing to compare against, and there is no flag to ask for that.
-fn refuse_in_place(input: &Path, output: &Path) -> Result<(), String> {
-    if crate::edit::same_file(input, output) {
-        return Err(format!(
-            "{} is the input; give -o another path",
-            output.display()
-        ));
-    }
-    Ok(())
 }
 
 fn to_bytes(library: &Library<'_>, path: &Path) -> Result<Vec<u8>, String> {
@@ -556,7 +544,7 @@ fn parse_tune(value: &str) -> Result<i8, String> {
 }
 
 pub fn trim(ui: &Ui, args: TrimArgs) -> Result<(), String> {
-    refuse_in_place(&args.file, &args.out)?;
+    refuse_input_as_output(&[&args.out], &[&args.file])?;
     let (original, piano) = read(&args.file)?;
     let mut library = piano.library().map_err(|e| e.to_string())?;
     if args.drop_bank.is_empty() && args.layers.is_none() && args.range.is_none() {
@@ -743,15 +731,16 @@ pub fn split(ui: &Ui, args: SplitArgs) -> Result<(), String> {
         }
     }
 
-    std::fs::create_dir_all(&args.out).map_err(|e| format!("{}: {e}", args.out.display()))?;
     let stem = args
         .file
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "piano".to_string());
-    for (label, half) in [("low", &low), ("high", &high)] {
-        let path = args.out.join(format!("{stem} {label}.npno"));
-        refuse_in_place(&args.file, &path)?;
+    let [low_out, high_out] =
+        ["low", "high"].map(|label| args.out.join(format!("{stem} {label}.npno")));
+    refuse_input_as_output(&[&low_out, &high_out], &[&args.file])?;
+    std::fs::create_dir_all(&args.out).map_err(|e| format!("{}: {e}", args.out.display()))?;
+    for (label, half, path) in [("low", &low, low_out), ("high", &high, high_out)] {
         let bytes = to_bytes(half, &args.file)?;
         write_file(ui, &path, &bytes)?;
         let covered = covered_keys(half);
@@ -781,6 +770,14 @@ enum StrokeFile<'a> {
 }
 
 impl StrokeFile<'_> {
+    /// The WAV the stroke has to itself, if it is not a region of a take.
+    fn path(&self) -> Option<&Path> {
+        match self {
+            StrokeFile::File { path, .. } => Some(path),
+            StrokeFile::Region(_) => None,
+        }
+    }
+
     fn root(&self) -> u8 {
         match self {
             StrokeFile::File { root, .. } => *root,
@@ -1091,6 +1088,7 @@ fn recordings(
 }
 
 pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
+    refuse_input_as_output(&[&args.out], &args.input)?;
     let takes = match args.input.as_slice() {
         [dir] if dir.is_dir() => Vec::new(),
         paths => paths
@@ -1123,6 +1121,8 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
     let (files, values, gains, balances) = match takes.is_empty() {
         true => {
             let files = stroke_files(&args.input[0])?;
+            let wavs: Vec<&Path> = files.iter().filter_map(StrokeFile::path).collect();
+            refuse_input_as_output(&[&args.out], &wavs)?;
             let values = layer_values(&files, version)?;
             let gains = folder_gains(&files, leveled)?;
             let balances = vec![None; files.len()];
@@ -2243,6 +2243,93 @@ mod tests {
             assert!(err.contains("take.wav"), "{err}");
             assert!(err.contains(&format!("region {label:?}")), "{err}");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A folder of two strokes, C4 and E4, each a WAV.
+    fn two_strokes(dir: &Path) -> [PathBuf; 2] {
+        let folder = dir.join("strokes");
+        std::fs::create_dir(&folder).unwrap();
+        ["060-b0-l00.wav", "064-b0-l00.wav"].map(|name| {
+            let path = folder.join(name);
+            let audio = wav::Audio {
+                rate: codec::RATE,
+                channels: 2,
+                samples: tone(261.6, 8_000),
+            };
+            let file = wav::write(&audio, wav::Encoding::Int { bits: 16 }).unwrap();
+            std::fs::write(&path, file).unwrap();
+            path
+        })
+    }
+
+    #[test]
+    fn a_build_does_not_replace_a_take_or_a_stroke_in_its_folder() {
+        let dir = crate::edit::tests::scratch("piano-build-over");
+        let strokes = two_strokes(&dir);
+        for stroke in &strokes {
+            crate::edit::tests::assert_never_replaced(stroke, |out| {
+                build_from(stroke.parent().unwrap(), out).map(drop)
+            });
+        }
+
+        let take = dir.join("take.wav");
+        let audio = wav::Audio {
+            rate: codec::RATE,
+            channels: 2,
+            samples: tone(261.6, 8_000),
+        };
+        let marks = wav::Marks {
+            regions: vec![region(100, 7_900, "060-b0-l00")],
+            loops: Vec::new(),
+        };
+        write_take(&take, &audio, &marks);
+        crate::edit::tests::assert_never_replaced(&take, |out| build_from(&take, out).map(drop));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_trim_does_not_replace_its_library() {
+        let dir = crate::edit::tests::scratch("piano-trim-over");
+        let library = dir.join("grand.npno");
+        two_strokes(&dir);
+        build_from(&dir.join("strokes"), &library).unwrap();
+        crate::edit::tests::assert_never_replaced(&library, |out| {
+            let args = TrimArgs {
+                file: library.clone(),
+                drop_bank: Vec::new(),
+                layers: Some("1".into()),
+                range: None,
+                out: out.into(),
+            };
+            trim(&Ui::piped(), args)
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The upper half's name can be a link to the library being split.
+    #[cfg(unix)]
+    #[test]
+    fn a_split_that_would_replace_its_library_writes_neither_half() {
+        let dir = crate::edit::tests::scratch("piano-split-over");
+        let library = dir.join("grand.npno");
+        two_strokes(&dir);
+        let before = build_from(&dir.join("strokes"), &library).unwrap();
+        let halves = dir.join("halves");
+        std::fs::create_dir(&halves).unwrap();
+        std::os::unix::fs::symlink(&library, halves.join("grand high.npno")).unwrap();
+        let args = SplitArgs {
+            file: library.clone(),
+            at: "E4".into(),
+            out: halves.clone(),
+        };
+        let err = split(&Ui::piped(), args).unwrap_err();
+        assert!(err.contains("is the input"), "{err}");
+        assert!(std::fs::read(&library).unwrap() == before);
+        assert!(
+            !halves.join("grand low.npno").exists(),
+            "a half was written"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

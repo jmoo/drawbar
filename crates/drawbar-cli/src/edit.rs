@@ -7,6 +7,7 @@
 //! [`editors::SongEditor`] and [`editors::SampleEditor`] with the same `--set` syntax.
 //! Editing a slot, or a file in place, describes the target and then needs `--yes`.
 
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -281,6 +282,29 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     }
+}
+
+/// Refuses an `outs` path that names one of the `inputs` a command reads, with links, `..`
+/// and, where the volume ignores it, letter case resolved.
+///
+/// Call it with every path the command will write, before writing the first.
+pub(crate) fn refuse_input_as_output(
+    outs: &[impl AsRef<Path>],
+    inputs: &[impl AsRef<Path>],
+) -> Result<(), String> {
+    let inputs: HashSet<PathBuf> = inputs
+        .iter()
+        .filter_map(|input| input.as_ref().canonicalize().ok())
+        .collect();
+    for out in outs.iter().map(AsRef::as_ref) {
+        if out.canonicalize().is_ok_and(|out| inputs.contains(&out)) {
+            return Err(format!(
+                "{} is the input; give -o another path",
+                out.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The current time as 32-bit Unix seconds, which the wire protocol and the Sample
@@ -581,6 +605,39 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Asserts that `run`, given an output path, refuses every spelling of `input` and
+    /// leaves its bytes as they were.
+    pub(crate) fn assert_never_replaced(input: &Path, run: impl Fn(&Path) -> Result<(), String>) {
+        let before = std::fs::read(input).unwrap();
+        let (dir, name) = (input.parent().unwrap(), input.file_name().unwrap());
+        let mut spellings = vec![input.to_path_buf(), dir.join(".").join(name)];
+        let other_case = dir.join(name.to_str().unwrap().to_uppercase());
+        if other_case.exists() {
+            spellings.push(other_case);
+        }
+        #[cfg(unix)]
+        {
+            let link = scratch("link").join(name);
+            std::os::unix::fs::symlink(input.canonicalize().unwrap(), &link).unwrap();
+            spellings.push(link);
+        }
+        for out in spellings {
+            let refused = run(&out);
+            assert!(
+                std::fs::read(input).unwrap() == before,
+                "-o {} replaced {}",
+                out.display(),
+                input.display()
+            );
+            let err = refused.expect_err("an output naming an input");
+            assert!(
+                err.contains("is the input; give -o another path"),
+                "-o {}: {err}",
+                out.display()
+            );
+        }
     }
 
     #[test]

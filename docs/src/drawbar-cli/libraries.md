@@ -86,8 +86,8 @@ cannot loop.
 
 For one long recording, leave three to five seconds of quiet at the start,
 keep peaks around −6 dBFS, and play notes individually. Strike a note at
-different strengths to capture several layers. Use a separate output file to
-keep the original recording. To try this with the guide's three-note example,
+different strengths to capture several layers. `prep` writes a separate file and
+never replaces the recording. To try this with the guide's three-note example,
 <a href="../assets/tine-take.wav" download>download the practice WAV</a>
 and use `tine-take.wav` in place of `take.wav`.
 

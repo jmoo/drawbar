@@ -14,7 +14,7 @@ use drawbar_format::note;
 use drawbar_format::Entity;
 use drawbar_usb::ObjectClass;
 
-use crate::edit::write_file;
+use crate::edit::{refuse_input_as_output, write_file};
 use crate::slot::Target;
 use crate::ui::Ui;
 
@@ -218,13 +218,18 @@ fn loop_points(text: &str, crossfade: f64) -> Result<encode::Loop, String> {
 /// `drawbar-cli sample encode`: a WAV into a one-zone instrument of the selected generation.
 pub fn encode(ui: &Ui, args: EncodeArgs) -> Result<(), String> {
     let layout = args.coding.layout()?;
-    let source = pcm_source(&args.wav)?;
-
     let stem = args
         .wav
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "sample".into());
+    let path = args.out.unwrap_or_else(|| {
+        args.wav
+            .with_file_name(format!("{stem}.{}", layout.extension()))
+    });
+    refuse_input_as_output(&[&path], &[&args.wav])?;
+    let source = pcm_source(&args.wav)?;
+
     let name = args.name.unwrap_or_else(|| stem.clone());
     let mut options = encode::Options::new(&name)
         .root_key(note::parse(&args.root_key)?)
@@ -252,10 +257,6 @@ pub fn encode(ui: &Ui, args: EncodeArgs) -> Result<(), String> {
         stroke_line(stroke, layout, file_peak)
     ));
 
-    let path = args.out.unwrap_or_else(|| {
-        args.wav
-            .with_file_name(format!("{stem}.{}", layout.extension()))
-    });
     write_file(ui, &path, &out)
 }
 
@@ -296,7 +297,16 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
     };
 
     let dir = args.project.parent().unwrap_or_else(|| Path::new("."));
-    let plan = build::plan(&project, layout, &Directory(dir)).map_err(|e| e.to_string())?;
+    let source = Directory(dir);
+    let path = args
+        .out
+        .unwrap_or_else(|| args.project.with_extension(layout.extension()));
+    let audio = project.audio_files().map_err(|e| e.to_string())?;
+    let mut inputs: Vec<PathBuf> = audio.iter().map(|file| source.path(file)).collect();
+    inputs.push(args.project.clone());
+    refuse_input_as_output(&[&path], &inputs)?;
+
+    let plan = build::plan(&project, layout, &source).map_err(|e| e.to_string())?;
     let name = args.name.as_deref().unwrap_or(&plan.name);
     let instrument = plan
         .encode(name, args.coding.predictor(), args.coding.shift)
@@ -341,9 +351,6 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
         warn(Some(zone.zone_id));
     }
 
-    let path = args
-        .out
-        .unwrap_or_else(|| args.project.with_extension(layout.extension()));
     write_file(ui, &path, &out)
 }
 
@@ -459,6 +466,8 @@ pub fn project_new(ui: &Ui, args: ProjectNewArgs) -> Result<(), String> {
         .map(|spec| zone_spec(spec))
         .collect::<Result<_, _>>()?;
     let (name, out) = destination(args.name, args.out)?;
+    let wavs: Vec<&Path> = specs.iter().map(|spec| spec.wav.as_path()).collect();
+    refuse_input_as_output(&[&out], &wavs)?;
 
     let mut zones = Vec::with_capacity(specs.len());
     for spec in &specs {
@@ -718,5 +727,81 @@ mod tests {
         for bad in ["16384", "16384:", "a:b", "16384:32768:1", "-1:5"] {
             assert!(loop_points(bad, 0.0).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn an_encode_does_not_replace_its_wav() {
+        let dir = scratch();
+        let source = dir.join("c4.wav");
+        std::fs::write(&source, wav(codec::SOURCE_RATE, 4096)).unwrap();
+        crate::edit::tests::assert_never_replaced(&source, |out| {
+            encode(&Ui::piped(), encode_args(&source, out.into(), 2, false))
+        });
+
+        // With no -o, the output is named after the WAV, and may be the WAV.
+        let named = dir.join("c4.nsmp");
+        std::fs::copy(&source, &named).unwrap();
+        crate::edit::tests::assert_never_replaced(&named, |_| {
+            let mut args = encode_args(&named, PathBuf::new(), 2, false);
+            args.out = None;
+            encode(&Ui::piped(), args)
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_project_does_not_replace_any_zones_wav() {
+        let dir = scratch();
+        let wavs = [dir.join("c3.wav"), dir.join("c4.wav")];
+        for path in &wavs {
+            std::fs::write(path, wav(codec::SOURCE_RATE, 4096)).unwrap();
+        }
+        for source in &wavs {
+            crate::edit::tests::assert_never_replaced(source, |out| {
+                let args = ProjectNewArgs {
+                    zones: vec![
+                        format!("{}=C3", wavs[0].display()),
+                        format!("{}=C4", wavs[1].display()),
+                    ],
+                    name: None,
+                    out: Some(out.into()),
+                };
+                project_new(&Ui::piped(), args)
+            });
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_build_replaces_neither_its_project_nor_a_wav_the_project_plays() {
+        let dir = scratch();
+        let (project, source) = (dir.join("kit.nsmpproj"), dir.join("wavs").join("c4.wav"));
+        std::fs::create_dir(dir.join("wavs")).unwrap();
+        std::fs::write(&source, wav(codec::SOURCE_RATE, 4096)).unwrap();
+        let new = ProjectNewArgs {
+            zones: vec![format!("{}=C4", source.display())],
+            name: None,
+            out: Some(project.clone()),
+        };
+        project_new(&Ui::piped(), new).unwrap();
+        let build_to = |out: &Path| {
+            let args = BuildArgs {
+                project: project.clone(),
+                out: Some(out.into()),
+                name: None,
+                coding: CodingArgs {
+                    plain: false,
+                    generation: 2,
+                    shift: None,
+                    unverified: false,
+                },
+            };
+            build(&Ui::piped(), args)
+        };
+
+        crate::edit::tests::assert_never_replaced(&project, build_to);
+        crate::edit::tests::assert_never_replaced(&source, build_to);
+        build_to(&dir.join("kit.nsmp")).expect("an output that is no input");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
