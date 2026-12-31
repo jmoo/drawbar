@@ -36,6 +36,13 @@ linked file with its slot.
    slot. A piano starts in a bank for its kind, such as **Upright**, where the
    keyboard has one. So does a piano Sync sends along with a program that plays
    it.
+
+   The keyboard keeps one piano or sample of each name. **Send to…** starts one
+   on the slot that already has its name, so a new version replaces the old one.
+   It never starts on a slot holding a different name, even the slot the file
+   came from. If no slot is free, the file isn't added to Sync, and the status
+   line at the bottom of the window says so. To replace what a slot holds, drag
+   the file onto it.
 2. Click **Sync** in the top bar, or choose **Instrument ▸ Sync…**. The button
    counts the sounds that differ. drawbar reads the keyboard and lists each
    one: `↑` writes a sound to the keyboard, and `↓` brings one to this

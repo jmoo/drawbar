@@ -1741,6 +1741,17 @@ pub fn name_taken(
     taken.map(|(held, _)| held)
 }
 
+/// The slot of a library a walk found under the name a write of this asset would give, the
+/// lowest where several are. The names must be equal to the letter. `None` for a slot class, which takes any number of objects of one name.
+pub(crate) fn namesake<'s>(
+    state: &'s DeviceState,
+    class: ObjectClass,
+    entity: &LocalEntity,
+) -> Option<(Location, &'s ProgramInfo)> {
+    let name = slot_label(&entity.name).filter(|_| class.is_library())?;
+    occupied(state, class).find(|(_, info)| info.name.trim() == name)
+}
+
 /// Every slot of `class` a walk found holding something, lowest address first.
 pub(crate) fn occupied(
     state: &DeviceState,

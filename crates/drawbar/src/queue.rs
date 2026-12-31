@@ -319,7 +319,7 @@ fn waiting(class: ObjectClass, other: Location) -> String {
 }
 
 /// Why the instrument refuses a second object of the name `holder` already has.
-fn taken(class: ObjectClass, holder: Location) -> String {
+pub(crate) fn taken(class: ObjectClass, holder: Location) -> String {
     format!(
         "{} already has its name, and the instrument keeps one of each name. Place it \
          there to replace that one, or rename it.",
