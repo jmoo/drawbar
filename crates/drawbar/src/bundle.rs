@@ -311,6 +311,84 @@ pub fn needed(need: Key, workspace: &Workspace, device: &DeviceState) -> String 
     }
 }
 
+/// The slots of the attached instrument holding what `export` needs and nothing on this
+/// computer provides. A piano or sample more than one slot holds is not among them.
+pub fn only_there(
+    export: &Export,
+    workspace: &Workspace,
+    device: &DeviceState,
+) -> Vec<(ObjectClass, Location)> {
+    let mut there = Vec::new();
+    for (_, need) in &export.plan.unmet {
+        if !matches!(provider(*need, workspace), Provider::None) {
+            continue;
+        }
+        if let [slot] = holding(*need, device)[..] {
+            if !there.contains(&slot) {
+                there.push(slot);
+            }
+        }
+    }
+    there
+}
+
+/// The slots of the attached instrument that hold what `need` names.
+fn holding(need: Key, device: &DeviceState) -> Vec<(ObjectClass, Location)> {
+    let library = |class, id| {
+        crate::device::occupied(device, class)
+            .filter(|(_, info)| crate::plays::slot_key(class, &info.name) == (class, id))
+            .map(|(at, _)| (class, at))
+            .collect()
+    };
+    match need {
+        Key::Piano(id) => library(ObjectClass::Piano, id),
+        Key::Sample(id) => library(ObjectClass::Sample, id),
+        Key::Program(bank, slot) => {
+            let (class, at) = (
+                ObjectClass::Program,
+                Location {
+                    bank: bank.into(),
+                    slot: slot.into(),
+                },
+            );
+            let held = device.slot(class, at).flatten();
+            held.map(|_| (class, at)).into_iter().collect()
+        }
+    }
+}
+
+/// What `export` leaves out that its members need, a sentence each. A need more than one
+/// file here provides is in [`Export::left_out`] instead.
+pub fn unmet(export: &Export, workspace: &Workspace, device: &DeviceState) -> Vec<String> {
+    let sought = |need| {
+        let class = match need {
+            Key::Piano(_) => ObjectClass::Piano,
+            Key::Sample(_) => ObjectClass::Sample,
+            Key::Program(..) => ObjectClass::Program,
+        };
+        match holding(need, device).len() {
+            _ if !device.connected() => "is not on this computer, and no instrument is attached",
+            0 if device.read_whole(class) => "is on neither this computer nor the instrument",
+            0 => "is not on this computer, and the instrument is not fully read yet",
+            1 => "is not on this computer",
+            _ => "is not on this computer, and more than one slot holds it",
+        }
+    };
+    let unmet = export.plan.unmet.iter();
+    unmet
+        .filter(|(_, need)| !matches!(provider(*need, workspace), Provider::Many))
+        .map(|(path, need)| {
+            let stem = path.rsplit('/').next().unwrap_or(path);
+            let program = crate::device::slot_label(stem).unwrap_or_default();
+            format!(
+                "Left out: {}, which “{program}” plays, {}.",
+                needed(*need, workspace, device),
+                sought(*need)
+            )
+        })
+        .collect()
+}
+
 /// Who on this computer provides a need.
 enum Provider {
     One(u64),
