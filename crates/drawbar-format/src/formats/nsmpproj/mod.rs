@@ -80,23 +80,26 @@ pub fn project_frames(frames: u64, rate: u32) -> Option<u64> {
         .map(|rounded| rounded / rate)
 }
 
-/// Lowest secondary start the editor keeps, in frames. Below it a stroke's
-/// `m_startSecondary` is repaired on load; see [`repaired_secondary_start`].
+/// Lowest secondary start the editor keeps, in frames from the stroke's start. Below it
+/// a stroke's `m_startSecondary` is repaired on load; see [`repaired_secondary_start`].
 /// Inferred from specimens; not confirmed on hardware.
 pub const MIN_SECONDARY_START: f64 = 92.0;
 
-/// Lowest loop start the editor keeps, in frames; see [`repaired_loop_start`].
+/// Lowest loop start the editor keeps, in frames from the stroke's start; see
+/// [`repaired_loop_start`].
 /// Inferred from specimens; not confirmed on hardware.
 pub const MIN_LOOP_START: f64 = 92.0;
 
-/// The loop start the editor encodes from, given what the project states.
+/// The loop start the editor encodes from, given the loop start and the `m_start` the
+/// project states, all in the file's frames.
 ///
-/// A loop is pushed up to [`MIN_LOOP_START`] on load and keeps its stated length, so
-/// its end moves with it. The repair runs before [`repaired_secondary_start`], whose
-/// ceiling reads the loop start.
-/// Inferred from specimens; not confirmed on hardware.
-pub fn repaired_loop_start(stated: f64) -> f64 {
-    stated.max(MIN_LOOP_START)
+/// A loop is pushed up to [`MIN_LOOP_START`] past `start` on load and keeps its stated
+/// length, so its end moves with it. The repair runs before
+/// [`repaired_secondary_start`], whose ceiling reads the loop start.
+/// Inferred from specimens; not confirmed on hardware. That the floor follows a trim is
+/// inferred from a stroke whose loop is off.
+pub fn repaired_loop_start(stated: f64, start: f64) -> f64 {
+    stated.max(start + MIN_LOOP_START)
 }
 
 /// The `m_startSecondary` a fresh project states for a stroke over `end` frames.
@@ -109,18 +112,27 @@ pub fn default_secondary_start(end: f64) -> f64 {
 
 /// The secondary start the editor encodes from, given what the project states.
 ///
-/// On load the editor keeps `stated` when it lies between [`MIN_SECONDARY_START`] and
-/// a ceiling, and otherwise replaces it with half the ceiling, floored at
-/// [`MIN_SECONDARY_START`]. The ceiling is half of `stop`, or the loop start when the
-/// loop is on and its start is lower. A 441-frame stroke stating 1 encodes from 110.25.
+/// The stroke plays `start..stop`. On load the editor keeps `stated` when it lies
+/// between [`MIN_SECONDARY_START`] past `start` and a ceiling, and otherwise replaces it
+/// with the frame halfway from `start` to the ceiling, or with that floor when it is
+/// later. The ceiling is the middle of `start..stop`, or the loop start when the loop is
+/// on and starts sooner. A stroke over `0..441` stating 1 encodes from 110.25, and one
+/// over `20003..88200` stating 11025 from 37052.25.
 /// Every position is in the file's frames.
 /// Inferred from specimens; not confirmed on hardware.
-pub fn repaired_secondary_start(stated: f64, stop: f64, loop_start: Option<f64>) -> f64 {
-    let ceiling = loop_start.map_or(stop / 2.0, |start| start.min(stop / 2.0));
-    if (MIN_SECONDARY_START..=ceiling).contains(&stated) {
+pub fn repaired_secondary_start(
+    stated: f64,
+    start: f64,
+    stop: f64,
+    loop_start: Option<f64>,
+) -> f64 {
+    let floor = start + MIN_SECONDARY_START;
+    let middle = start + (stop - start) / 2.0;
+    let ceiling = loop_start.map_or(middle, |at| at.min(middle));
+    if (floor..=ceiling).contains(&stated) {
         stated
     } else {
-        (ceiling / 2.0).max(MIN_SECONDARY_START)
+        (start + (ceiling - start) / 2.0).max(floor)
     }
 }
 
@@ -196,7 +208,7 @@ impl Stroke {
     /// The loop start the editor encodes this stroke from, in file frames; see
     /// [`repaired_loop_start`].
     pub fn encoded_loop_start(&self) -> f64 {
-        repaired_loop_start(self.loop_start)
+        repaired_loop_start(self.loop_start, self.start)
     }
 
     /// The secondary start the editor encodes this stroke from, in file frames; see
@@ -204,6 +216,7 @@ impl Stroke {
     pub fn encoded_secondary_start(&self) -> f64 {
         repaired_secondary_start(
             self.start_secondary,
+            self.start,
             self.stop,
             self.loop_enabled.then(|| self.encoded_loop_start()),
         )
@@ -1347,21 +1360,27 @@ mod tests {
 
     #[test]
     fn the_editor_keeps_a_secondary_start_between_92_and_the_ceiling() {
-        assert_eq!(repaired_secondary_start(5_512.5, 44_100.0, None), 5_512.5);
-        assert_eq!(repaired_secondary_start(92.0, 44_100.0, None), 92.0);
-        assert_eq!(repaired_secondary_start(22_050.0, 44_100.0, None), 22_050.0);
         assert_eq!(
-            repaired_secondary_start(5_512.5, 44_100.0, Some(8_000.0)),
+            repaired_secondary_start(5_512.5, 0.0, 44_100.0, None),
+            5_512.5
+        );
+        assert_eq!(repaired_secondary_start(92.0, 0.0, 44_100.0, None), 92.0);
+        assert_eq!(
+            repaired_secondary_start(22_050.0, 0.0, 44_100.0, None),
+            22_050.0
+        );
+        assert_eq!(
+            repaired_secondary_start(5_512.5, 0.0, 44_100.0, Some(8_000.0)),
             5_512.5
         );
     }
 
     #[test]
     fn the_editor_pushes_a_loop_start_up_to_92_before_it_reads_it() {
-        assert_eq!(repaired_loop_start(0.0), 92.0);
-        assert_eq!(repaired_loop_start(91.5), 92.0);
-        assert_eq!(repaired_loop_start(f64::NAN), 92.0);
-        assert_eq!(repaired_loop_start(1_000.0), 1_000.0);
+        assert_eq!(repaired_loop_start(0.0, 0.0), 92.0);
+        assert_eq!(repaired_loop_start(91.5, 0.0), 92.0);
+        assert_eq!(repaired_loop_start(f64::NAN, 0.0), 92.0);
+        assert_eq!(repaired_loop_start(1_000.0, 0.0), 1_000.0);
 
         let stroke = |loop_start| Stroke {
             zone_id: 129,
@@ -1391,17 +1410,55 @@ mod tests {
         assert_eq!(stroke(8_000.0).encoded_secondary_start(), 5_512.5);
     }
 
+    // Read from projects Nord Sample Editor v4.36 saved over an 88 200-frame WAV that is
+    // silent to frame 20 000.
+    #[test]
+    fn a_trimmed_strokes_secondary_start_counts_from_its_trim() {
+        for (stated, start, encoded) in [
+            (28_527.625, 20_003.0, 28_527.625),
+            (56_161.0, 56_069.0, 56_161.0),
+            (11_025.0, 20_003.0, 37_052.25),
+            (37_052.25, 20_003.0, 37_052.25),
+        ] {
+            assert_eq!(
+                repaired_secondary_start(stated, start, 88_200.0, None),
+                encoded,
+                "{stated} in a stroke trimmed to {start}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_trimmed_strokes_loop_holds_its_secondary_start_back() {
+        assert_eq!(repaired_loop_start(20_010.0, 20_003.0), 20_095.0);
+        let repaired =
+            |loop_start| repaired_secondary_start(11_025.0, 20_003.0, 88_200.0, Some(loop_start));
+        assert_eq!(repaired(20_095.0), 20_095.0);
+        assert_eq!(repaired(21_003.0), 20_503.0);
+        assert_eq!(repaired(80_000.0), 37_052.25);
+    }
+
     #[test]
     fn the_editor_repairs_a_secondary_start_to_half_the_ceiling() {
-        assert_eq!(repaired_secondary_start(1.0, 441.0, None), 110.25);
-        assert_eq!(repaired_secondary_start(91.0, 44_100.0, None), 11_025.0);
-        assert_eq!(repaired_secondary_start(22_051.0, 44_100.0, None), 11_025.0);
+        assert_eq!(repaired_secondary_start(1.0, 0.0, 441.0, None), 110.25);
         assert_eq!(
-            repaired_secondary_start(5_512.5, 44_100.0, Some(1_000.0)),
+            repaired_secondary_start(91.0, 0.0, 44_100.0, None),
+            11_025.0
+        );
+        assert_eq!(
+            repaired_secondary_start(22_051.0, 0.0, 44_100.0, None),
+            11_025.0
+        );
+        assert_eq!(
+            repaired_secondary_start(5_512.5, 0.0, 44_100.0, Some(1_000.0)),
             500.0
         );
-        assert_eq!(repaired_secondary_start(200.0, 300.0, None), 92.0);
-        assert_eq!(repaired_secondary_start(f64::NAN, 44_100.0, None), 11_025.0);
+        assert_eq!(repaired_secondary_start(200.0, 0.0, 300.0, None), 92.0);
+        assert_eq!(repaired_secondary_start(32.0, 1.0, 256.0, None), 93.0);
+        assert_eq!(
+            repaired_secondary_start(f64::NAN, 0.0, 44_100.0, None),
+            11_025.0
+        );
     }
 
     fn stroke(project: &Project, global_id: u32) -> Stroke {

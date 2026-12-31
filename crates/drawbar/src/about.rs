@@ -4,6 +4,8 @@
 //! The box is the same on every target. The license texts are compiled in, so every copy
 //! of the binary carries the terms it is distributed under.
 
+use std::collections::BTreeSet;
+
 use eframe::egui;
 
 use crate::icon::{sized, Glyph};
@@ -41,11 +43,16 @@ struct Group {
 }
 
 impl Group {
+    /// The crates under the license, as `name version`.
+    fn crates(&self) -> impl Iterator<Item = &'static str> {
+        let held = self.holders.iter().flat_map(|holder| holder.crates);
+        let varied = self.variants.iter().flat_map(|text| text.crates);
+        held.chain(self.unattributed).chain(varied).copied()
+    }
+
     /// How many crates are under the license.
     fn count(&self) -> usize {
-        let held: usize = self.holders.iter().map(|holder| holder.crates.len()).sum();
-        let varied: usize = self.variants.iter().map(|text| text.crates.len()).sum();
-        self.unattributed.len() + held + varied
+        self.crates().count()
     }
 
     fn held(&self) -> String {
@@ -224,8 +231,14 @@ fn links(ui: &mut egui::Ui) -> bool {
 
 /// The count beside the Licenses heading: notices and crates.
 fn inventory() -> String {
-    let crates: usize = crates::GROUPS.iter().map(Group::count).sum();
+    let crates = distinct(crates::GROUPS);
     format!("{} entries · {crates} crates", NOTICES.len())
+}
+
+/// How many crates `groups` hold, counting one listed under two licenses once.
+fn distinct(groups: &[Group]) -> usize {
+    let crates: BTreeSet<_> = groups.iter().flat_map(Group::crates).collect();
+    crates.len()
 }
 
 /// Every license whose terms require its notice to travel with a copy of the app: the
@@ -392,8 +405,6 @@ fn terms(ui: &mut egui::Ui, applies_to: Option<&str>, text: &str) {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use super::*;
 
     #[test]
@@ -654,17 +665,28 @@ mod tests {
         assert_eq!(four.held(), "4 dependencies");
     }
 
+    #[test]
+    fn a_crate_under_two_licenses_is_counted_once_in_the_total() {
+        const RING: &[&str] = &["ring 0.17.14"];
+        let group = |license, unattributed| Group {
+            license,
+            text: "",
+            holders: &[],
+            unattributed,
+            variants: &[],
+        };
+        let groups = [
+            group("Apache-2.0", RING),
+            group("ISC", &["ring 0.17.14", "untrusted 0.9.0"]),
+        ];
+        assert_eq!(distinct(&groups), 2);
+    }
+
     /// A count sums each holder's and each variant's crates, so a repeat inflates it.
     #[test]
     fn no_crate_is_listed_twice_under_one_license() {
         for group in crates::GROUPS {
-            let mut crates: Vec<_> = group
-                .holders
-                .iter()
-                .flat_map(|holder| holder.crates)
-                .chain(group.unattributed)
-                .chain(group.variants.iter().flat_map(|variant| variant.crates))
-                .collect();
+            let mut crates: Vec<_> = group.crates().collect();
             crates.sort_unstable();
             let repeated = crates.windows(2).find(|pair| pair[0] == pair[1]);
             assert_eq!(repeated, None, "{} lists a crate twice", group.license);

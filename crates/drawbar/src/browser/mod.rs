@@ -813,8 +813,17 @@ impl Browser {
         }
     }
 
-    /// Ask before `act` deletes `name` with its file.
-    fn ask_delete(&mut self, name: &str, act: Act) {
+    /// Ask before an asset is deleted with its file.
+    fn ask_delete_file(&mut self, entity: &LocalEntity) {
+        let lost = entity
+            .is_unsaved()
+            .then(|| self.edits_lost("Its unsaved edits are lost.", &[entity.id]));
+        self.ask_delete(&entity.name, Act::Remove(entity.id), lost);
+    }
+
+    /// Ask before `act` deletes `name` with its file. `lost` says what becomes of its
+    /// unsaved edits, where it has any.
+    fn ask_delete(&mut self, name: &str, act: Act, lost: Option<String>) {
         let hidden = matches!(act, Act::DeleteHidden(_));
         let note = match (self.folders.read_only(), hidden) {
             (false, false) => {
@@ -826,12 +835,31 @@ impl Browser {
                  deletion is held in memory only."
             }
         };
+        let mut note = vec![note.to_string()];
+        note.extend(lost);
         self.raise(Ask::new(
             format!("Delete “{name}”?"),
-            Some(note.into()),
+            Some(note.join("\n\n")),
             Verb::Delete,
             vec![act],
         ));
+    }
+
+    /// `lost`, which says whose unsaved edits deleting the assets `ids` loses, and what Undo
+    /// does about it. Undo has no file to bring back in a read-only library, where none
+    /// goes, or for an asset whose file is missing.
+    fn edits_lost(&self, lost: &str, ids: &[u64]) -> String {
+        let missing = &self.folders.missing;
+        let back = ids.iter().filter(|id| !missing.contains(id)).count();
+        if self.folders.read_only() || back == 0 {
+            return lost.to_string();
+        }
+        let back = match ids.len() {
+            1 => "the file".to_string(),
+            all if all == back => "the files".to_string(),
+            all => format!("{back} of the {all} items"),
+        };
+        format!("{lost} Undo brings back {back}, but not those edits.")
     }
 
     /// Ask before removing a folder whose hidden files, `hidden`, would move up with the
@@ -1142,16 +1170,18 @@ impl Browser {
         acts: &mut Vec<Act>,
     ) {
         let offer = Offer::of(action, checked, workspace, state);
-        self.bulk_button(ui, action, &offer, checked, state, acts);
+        self.bulk_button(ui, action, &offer, checked, workspace, state, acts);
     }
 
     /// The control for one bulk action over the checked set, as `offer` describes it.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn bulk_button(
         &mut self,
         ui: &mut egui::Ui,
         action: Bulk,
         offer: &Offer,
         checked: &[Item],
+        workspace: &Workspace,
         state: &DeviceState,
         acts: &mut Vec<Act>,
     ) {
@@ -1167,7 +1197,7 @@ impl Browser {
         }
         let wanted = bulk(action, checked, state);
         match action {
-            Bulk::Delete => self.ask_discard(checked, wanted),
+            Bulk::Delete => self.ask_discard(checked, workspace, wanted),
             _ => acts.extend(wanted),
         }
         ui.close();
@@ -1175,12 +1205,13 @@ impl Browser {
 
     /// Ask once before a checked set is deleted, saying what happens to each part: a slot
     /// is emptied on the instrument, and a local file only leaves the list.
-    fn ask_discard(&mut self, checked: &[Item], acts: Vec<Act>) {
+    fn ask_discard(&mut self, checked: &[Item], workspace: &Workspace, acts: Vec<Act>) {
         let slots = checked
             .iter()
             .filter(|item| matches!(item, Item::Slot { .. }))
             .count();
-        let locals = checked.iter().filter(|item| item.local().is_some()).count();
+        let ids: Vec<u64> = checked.iter().filter_map(|item| item.local()).collect();
+        let locals = ids.len();
         let mut note = Vec::new();
         match slots {
             0 => {}
@@ -1209,10 +1240,20 @@ impl Browser {
                  the library folder, and the deletions are held in memory only."
             )),
         }
+        let edited = ids
+            .iter()
+            .filter_map(|id| workspace.get(*id))
+            .filter(|entity| entity.is_unsaved())
+            .count();
+        if edited > 0 {
+            let items = crate::strings::counted(edited, "item", "items");
+            let lost = format!("Unsaved edits to {items} are lost.");
+            note.push(self.edits_lost(&lost, &ids));
+        }
         self.ask = Some(Ask::new(
             format!(
                 "Delete {}?",
-                crate::strings::counted(slots + locals, "checked item", "checked items")
+                crate::strings::counted(slots + locals, "selected item", "selected items")
             ),
             Some(note.join("\n\n")),
             Verb::Delete,
@@ -1608,7 +1649,7 @@ mod tests {
 
         browser.rename = None;
         browser.ask = Some(Ask::new(
-            "Delete 1 checked item?".into(),
+            "Delete 1 selected item?".into(),
             None,
             Verb::Delete,
             Vec::new(),
@@ -1855,9 +1896,9 @@ mod tests {
     #[test]
     fn the_delete_question_counts_in_the_number_it_names() {
         let mut browser = Browser::default();
-        browser.ask_discard(&[Item::Local(1)], Vec::new());
+        browser.ask_discard(&[Item::Local(1)], &Bench::new().workspace, Vec::new());
         let ask = browser.ask.take().expect("a question");
-        assert_eq!(ask.title, "Delete 1 checked item?");
+        assert_eq!(ask.title, "Delete 1 selected item?");
         assert_eq!(
             ask.note.as_deref(),
             Some("1 item is deleted from this computer, with its file in the library folder.")
@@ -1867,14 +1908,150 @@ mod tests {
             class: ObjectClass::Program,
             at: Location { bank: 0, slot },
         };
-        browser.ask_discard(&[slot(0), slot(1), Item::Local(1)], Vec::new());
+        browser.ask_discard(
+            &[slot(0), slot(1), Item::Local(1)],
+            &Bench::new().workspace,
+            Vec::new(),
+        );
         let ask = browser.ask.take().expect("a question");
-        assert_eq!(ask.title, "Delete 3 checked items?");
+        assert_eq!(ask.title, "Delete 3 selected items?");
         let note = ask.note.unwrap_or_default();
         assert!(
             note.starts_with("2 items are removed from the instrument."),
             "{note}"
         );
+    }
+
+    #[test]
+    fn the_delete_question_says_unsaved_edits_are_lost_even_to_undo() {
+        let mut bench = Bench::new();
+        let [edited, also, saved] = [(); 3].map(|()| {
+            bench
+                .workspace
+                .create(Fresh::Program, &mut bench.log)
+                .unwrap()
+        });
+        for id in [edited, also] {
+            bench.workspace.mark_pending(id, true);
+        }
+        let one = |bench: &mut Bench, id: u64| {
+            let entity = bench.workspace.get(id).unwrap();
+            bench.browser.ask_delete_file(entity);
+            bench.browser.ask.take().and_then(|ask| ask.note).unwrap()
+        };
+        let set = |bench: &mut Bench, ids: &[u64]| {
+            let checked: Vec<Item> = ids.iter().copied().map(Item::Local).collect();
+            (bench.browser).ask_discard(&checked, &bench.workspace, Vec::new());
+            bench.browser.ask.take().and_then(|ask| ask.note).unwrap()
+        };
+
+        assert_eq!(
+            one(&mut bench, edited),
+            "It is deleted from this computer, with its file in the library folder.\n\n\
+             Its unsaved edits are lost. Undo brings back the file, but not those edits."
+        );
+        assert_eq!(
+            one(&mut bench, saved),
+            "It is deleted from this computer, with its file in the library folder."
+        );
+        assert_eq!(
+            set(&mut bench, &[edited, saved]),
+            "2 items are deleted from this computer, with their files in the library folder.\n\n\
+             Unsaved edits to 1 item are lost. Undo brings back the files, but not those edits."
+        );
+        let note = set(&mut bench, &[edited, also, saved]);
+        assert!(
+            note.contains("Unsaved edits to 2 items are lost."),
+            "{note}"
+        );
+        let note = set(&mut bench, &[saved]);
+        assert!(!note.contains("edits"), "{note}");
+
+        bench.browser.folders.place = Some(crate::folders::Where {
+            read_only: true,
+            ..Default::default()
+        });
+        let note = one(&mut bench, edited);
+        assert!(note.ends_with("Its unsaved edits are lost."), "{note}");
+        let note = set(&mut bench, &[edited, also]);
+        assert!(
+            note.ends_with("Unsaved edits to 2 items are lost."),
+            "{note}"
+        );
+    }
+
+    /// The question asked before `ids` are deleted as a checked set, and before the first
+    /// of them is deleted alone.
+    fn delete_notes(bench: &mut Bench, ids: &[u64]) -> (String, String) {
+        let checked: Vec<Item> = ids.iter().copied().map(Item::Local).collect();
+        (bench.browser).ask_discard(&checked, &bench.workspace, Vec::new());
+        let set = bench.browser.ask.take().and_then(|ask| ask.note).unwrap();
+        let entity = bench.workspace.get(ids[0]).unwrap();
+        bench.browser.ask_delete_file(entity);
+        let one = bench.browser.ask.take().and_then(|ask| ask.note).unwrap();
+        (set, one)
+    }
+
+    /// A new program, whose bytes are edited since it was saved where `edited`.
+    fn program(bench: &mut Bench, edited: bool) -> u64 {
+        let id = (bench.workspace)
+            .create(Fresh::Program, &mut bench.log)
+            .unwrap();
+        if edited {
+            let mut bytes = bench.workspace.get(id).unwrap().bytes.to_vec();
+            *bytes.last_mut().expect("a byte to move") ^= 0xff;
+            let user = crate::workspace::Cause::User;
+            (bench.workspace).replace_bytes(id, bytes, user, &mut bench.log);
+        }
+        assert_eq!(bench.workspace.get(id).unwrap().is_unsaved(), edited);
+        id
+    }
+
+    #[test]
+    fn the_delete_question_warns_of_changed_bytes() {
+        let mut bench = Bench::new();
+        let id = program(&mut bench, true);
+        let (set, one) = delete_notes(&mut bench, &[id]);
+        let undo = "Undo brings back the file, but not those edits.";
+        assert!(
+            set.ends_with(&format!("Unsaved edits to 1 item are lost. {undo}")),
+            "{set}"
+        );
+        assert!(
+            one.ends_with(&format!("Its unsaved edits are lost. {undo}")),
+            "{one}"
+        );
+    }
+
+    #[test]
+    fn the_delete_question_promises_no_undo_of_a_missing_file() {
+        let mut bench = Bench::new();
+        let [gone, also] = [(); 2].map(|()| program(&mut bench, true));
+        bench.browser.folders.missing.extend([gone, also]);
+
+        let (set, one) = delete_notes(&mut bench, &[gone, also]);
+        assert!(one.ends_with("Its unsaved edits are lost."), "{one}");
+        assert!(set.ends_with("Unsaved edits to 2 items are lost."), "{set}");
+    }
+
+    #[test]
+    fn the_delete_question_counts_the_files_undo_brings_back() {
+        let mut bench = Bench::new();
+        let [gone, edited] = [(); 2].map(|()| program(&mut bench, true));
+        let saved = program(&mut bench, false);
+        bench.browser.folders.missing.insert(gone);
+
+        for (ids, lost, back) in [
+            (&[gone, edited, saved][..], "2 items", "2 of the 3 items"),
+            (&[gone, saved], "1 item", "1 of the 2 items"),
+            (&[edited, saved], "1 item", "the files"),
+        ] {
+            let (set, _) = delete_notes(&mut bench, ids);
+            let said = format!(
+                "Unsaved edits to {lost} are lost. Undo brings back {back}, but not those edits."
+            );
+            assert!(set.ends_with(&said), "{set}");
+        }
     }
 
     /// A new tag's name is typed in the browser's tags section, so making one shows it.

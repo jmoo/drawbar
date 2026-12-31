@@ -88,7 +88,7 @@ drawbar suite fails until the matching script is re-run.
   in the script's table and re-run it, or add one when the text uses a character
   no face draws.
 
-`scripts/icons.py` regenerates `drawbar-icons.ttf`, the Lucide icons in
+`scripts/icons.py` regenerates `drawbar-icons.ttf`, the icons in
 `assets/icons` as outlines. Re-run it after adding an icon to the list in
 `icon.rs`; the drawbar suite fails while the font and the list differ.
 

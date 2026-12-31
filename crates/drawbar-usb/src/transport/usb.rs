@@ -222,31 +222,42 @@ pub struct Identity {
     ///
     /// [`crate::op`]'s read chunk is this minus the frame header and CRC.
     pub max_transfer: u32,
-    /// Reported at request `0x00`. Reads as a small constant of unknown meaning.
+    /// See [`UsbTransport::kind`].
     pub kind: u16,
     /// Reported at request `0x05`. Possibly a build number; unconfirmed.
     pub build: u16,
 }
 
+/// How long one identity request may take.
+const IDENTITY_LIMIT: Duration = Duration::from_millis(500);
+
 impl UsbTransport {
+    /// What the device answers at request `0x00`: a small number that can differ between
+    /// two that share a product name. Read-only, and safe wherever
+    /// [`UsbTransport::identity`] is, which fails where any one of its requests does.
+    ///
+    /// ⚠️ Whether it follows the model or the firmware is not known.
+    pub fn kind(&self) -> Result<u16> {
+        self.identity_word(0x00)
+    }
+
+    fn identity_word(&self, request: u8) -> Result<u16> {
+        let b = self.vendor_control_in(Recipient::Device, request, 0, 0, 2, IDENTITY_LIMIT)?;
+        if b.len() < 2 {
+            return Err(Error::Transport(format!(
+                "vendor request {request:#04x} returned {} bytes, expected 2",
+                b.len()
+            )));
+        }
+        Ok(u16::from_le_bytes([b[0], b[1]]))
+    }
+
     /// Ask the device to identify itself over endpoint 0. Read-only.
     ///
     /// Opens no transaction, so unlike everything in [`crate::op`] this is safe on an
     /// instrument in an unknown state.
     pub fn identity(&self) -> Result<Identity> {
-        let limit = Duration::from_millis(500);
-        let word = |request: u8| -> Result<u16> {
-            let b = self.vendor_control_in(Recipient::Device, request, 0, 0, 2, limit)?;
-            if b.len() < 2 {
-                return Err(Error::Transport(format!(
-                    "vendor request {request:#04x} returned {} bytes, expected 2",
-                    b.len()
-                )));
-            }
-            Ok(u16::from_le_bytes([b[0], b[1]]))
-        };
-
-        let max = self.vendor_control_in(Recipient::Device, 0x08, 0, 0, 4, limit)?;
+        let max = self.vendor_control_in(Recipient::Device, 0x08, 0, 0, 4, IDENTITY_LIMIT)?;
         if max.len() < 4 {
             return Err(Error::Transport(format!(
                 "vendor request 0x08 returned {} bytes, expected 4",
@@ -255,9 +266,9 @@ impl UsbTransport {
         }
 
         Ok(Identity {
-            kind: word(0x00)?,
-            firmware: word(0x04)?,
-            build: word(0x05)?,
+            kind: self.kind()?,
+            firmware: self.identity_word(0x04)?,
+            build: self.identity_word(0x05)?,
             max_transfer: u32::from_le_bytes([max[0], max[1], max[2], max[3]]),
         })
     }

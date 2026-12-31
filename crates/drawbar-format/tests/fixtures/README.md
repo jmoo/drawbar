@@ -24,8 +24,10 @@ what was set.
 - `zip/`: stored archives, one for each way the reader classifies a ZIP: an
   Electro 5 bundle holding a program, a song, and the triangle wave as a v2
   sample and as a piano library from `npno::encode::build`; a Drum 2 bank; a
-  Drum 3 bank; and a plain bundle of CBIN members. The members other than the
-  wave are fixtures from `ne5/` and `cbin/`. They need the `bundle` feature.
+  Drum 3 bank; and a plain bundle of CBIN members. The Electro 5 bundle's
+  program is a default one from the public constructor, and its song is from
+  `ne5/`. The other archives' members are from `cbin/`. They need the `bundle`
+  feature.
 - `sysex/` and `midi/`: the MIDI 1.0 Universal Identity Request, a public
   standard message naming no manufacturer, as a SysEx dump and as a one-track
   Standard MIDI File.

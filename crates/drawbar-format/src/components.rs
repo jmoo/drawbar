@@ -1613,6 +1613,9 @@ sparse_enum!(
     ///
     /// ⚠️ Only Triangle was read against its stored value. The rest are the knob's
     /// order on the panel, counted from it.
+    ///
+    /// Super Saw: stored programs hold its value, and no panel was read showing it.
+    /// Inferred from specimens; not confirmed on hardware.
     AnalogWaveAElectro7, 3, {
         0 => Triangle, "Triangle";
         1 => Saw, "Saw";

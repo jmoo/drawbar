@@ -1,7 +1,8 @@
-//! The vendored Lucide glyphs and how they are drawn.
+//! The vendored glyphs and how they are drawn.
 //!
-//! The art in `assets/icons` is Lucide 0.469.0 under the ISC license beside it.
-//! `piano-keys.svg`, a few keys with their black keys filled, is drawbar's own in its style.
+//! The art in `assets/icons` is Lucide 0.469.0 under the ISC license beside it, except
+//! `piano-keys.svg`, a few keys with their black keys filled: that one is part of drawbar,
+//! drawn in Lucide's style, under drawbar's BSD 3-Clause License.
 //! `scripts/icons.py` outlines its strokes into `drawbar-icons.ttf`, one glyph per entry
 //! of the `glyphs!` list at U+E000 plus its position, and [`install`] teaches egui to
 //! rasterize them white so a tint multiplies to the requested color. Sizes in use are

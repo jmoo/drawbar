@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # nix-deps: python3 fonttools picosvg skia-pathops
-# Regenerate drawbar-icons.ttf, the vendored Lucide art as outlines: each glyph listed in
-# crates/drawbar/src/icon.rs, at U+E000 plus its position in the list.
+# Regenerate drawbar-icons.ttf, the art in assets/icons as outlines: each glyph listed in
+# crates/drawbar/src/icon.rs, at U+E000 plus its position in the list. The glyphs are
+# Lucide's, except piano-keys, which is part of drawbar.
 
 import re
 from pathlib import Path
@@ -39,6 +40,7 @@ def outline(svg):
 
 
 def main():
+    lucide = (DRAWBAR / "assets/icons/LICENSE").read_text()
     files = re.findall(r'=> "([a-z0-9-]+\.svg)"', (DRAWBAR / "src/icon.rs").read_text())
     names = {file: f"uni{FIRST + at:04X}" for at, file in enumerate(files)}
     builder = FontBuilder(UNITS_PER_EM, isTTF=True)
@@ -58,14 +60,15 @@ def main():
     builder.setupHorizontalHeader(ascent=UNITS_PER_EM, descent=0)
     builder.setupNameTable(
         {
-            "copyright": (DRAWBAR / "assets/icons/LICENSE").read_text().splitlines()[2],
+            "copyright": f"{lucide.splitlines()[2]} The piano-keys glyph is part of drawbar.",
             "familyName": "drawbar icons",
             "styleName": "Regular",
             "uniqueFontIdentifier": "drawbar icons Regular",
             "fullName": "drawbar icons Regular",
             "psName": "drawbarIcons-Regular",
             "version": "Version 0.469",
-            "licenseDescription": (DRAWBAR / "assets/icons/LICENSE").read_text(),
+            "licenseDescription": "The piano-keys glyph is part of drawbar, under its BSD"
+            f" 3-Clause License. The other glyphs are Lucide's, under this license:\n\n{lucide}",
         }
     )
     builder.setupOS2(

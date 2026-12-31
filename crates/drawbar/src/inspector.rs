@@ -96,7 +96,7 @@ pub fn ui(
                 build_card(ui, build, &mut acts);
             }
             let folded = cards(ui).then_some((&mut shell.selection_open, &mut shell.tags_open));
-            selection(ui, shown, browser, device, folded, &mut acts);
+            selection(ui, shown, browser, workspace, device, folded, &mut acts);
             if !device.state.connected() {
                 return;
             }
@@ -398,6 +398,7 @@ fn selection(
     ui: &mut egui::Ui,
     shown: &Shown,
     browser: &mut Browser,
+    workspace: &Workspace,
     device: &Device,
     folded: Option<(&mut bool, &mut bool)>,
     acts: &mut Vec<Act>,
@@ -414,7 +415,7 @@ fn selection(
             About::Row(picked) => one(ui, picked, acts),
             About::Several(lines) => lines.iter().for_each(|line| void(ui, line)),
         }
-        actions(ui, browser, shown, device, acts);
+        actions(ui, browser, shown, workspace, device, acts);
     });
     if shown.checked.is_empty() {
         return;
@@ -703,6 +704,7 @@ fn actions(
     ui: &mut egui::Ui,
     browser: &mut Browser,
     shown: &Shown,
+    workspace: &Workspace,
     device: &Device,
     acts: &mut Vec<Act>,
 ) {
@@ -737,7 +739,7 @@ fn actions(
             .partition(|(action, _)| matches!(action, Bulk::Queue | Bulk::Copy));
         for (action, offer) in near {
             let items = acted_on(*action, &shown.picked, &shown.checked);
-            browser.bulk_button(ui, *action, offer, items, &device.state, acts);
+            browser.bulk_button(ui, *action, offer, items, workspace, &device.state, acts);
         }
         if rest.is_empty() {
             return;
@@ -746,7 +748,7 @@ fn actions(
         egui::Popup::menu(&more).show(|ui| {
             for (action, offer) in rest {
                 let items = acted_on(*action, &shown.picked, &shown.checked);
-                browser.bulk_button(ui, *action, offer, items, &device.state, acts);
+                browser.bulk_button(ui, *action, offer, items, workspace, &device.state, acts);
             }
         });
     });
@@ -2471,7 +2473,7 @@ mod tests {
     }
 
     #[test]
-    fn delete_on_a_slot_empties_it_and_keeps_the_file_linked_to_it() {
+    fn delete_on_a_slot_empties_it_and_keeps_the_linked_file_and_its_unsaved_edits() {
         let mut bench = Bench::new();
         let class = ObjectClass::Program;
         let [linked, alone] = [0, 1].map(|slot| Location { bank: 0, slot });
@@ -2486,6 +2488,7 @@ mod tests {
         let held = crate::link::Held::new(class, linked, "Jazzy", print).unwrap();
         let keyboard = bench.device.state.keyboard().cloned().unwrap();
         bench.workspace.link(id, &keyboard, held);
+        bench.workspace.mark_pending(id, true);
 
         for at in [linked, alone] {
             let (note, acts) = deleted(&mut bench, Item::Slot { class, at });
@@ -2501,9 +2504,10 @@ mod tests {
         }
 
         let (note, acts) = deleted(&mut bench, Item::Local(id));
-        assert!(
-            note.starts_with("1 item is deleted from this computer"),
-            "{note}"
+        assert_eq!(
+            note,
+            "1 item is deleted from this computer, with its file in the library folder.\n\n\
+             Unsaved edits to 1 item are lost. Undo brings back the file, but not those edits."
         );
         assert!(
             matches!(acts.as_slice(), [Act::Remove(gone)] if *gone == id),
