@@ -3,17 +3,22 @@
 # Bump crates from Conventional Commits and propagate dependency releases.
 
 usage() {
-  echo "usage: $0 [--dry-run] [--title <pr-title> [--base <ref>]]" >&2
+  echo "usage: $0 [--dry-run] [--title <pr-title> [--body <pr-body>] [--base <ref>]]" >&2
   exit 2
 }
 
-dry_run=0 title="" base=origin/master
+dry_run=0 title="" body="" base=origin/master
 while (($#)); do
   case $1 in
   --dry-run) dry_run=1 ;;
   --title)
     [[ $# -ge 2 ]] || usage
     title=$2
+    shift
+    ;;
+  --body)
+    [[ $# -ge 2 ]] || usage
+    body=$2
     shift
     ;;
   --base)
@@ -35,7 +40,8 @@ for crate in "${publish_order[@]}"; do
   released[$crate]="${tag_of[$crate]#"$crate"-v}"
 done
 
-# What the squashed PR title will call for, on the crates the PR touches. It is
+# What the squashed PR will call for, on the crates the PR touches: the title's
+# level, or breaking when the PR body or a commit on the branch says so. It is
 # extra evidence about commits that are not on the base branch yet; everything
 # below reads the same way with or without it.
 declare -A title_level
@@ -46,8 +52,12 @@ if [[ -n $title ]]; then
     type=${BASH_REMATCH[1]}
     [[ -n ${BASH_REMATCH[4]} ]] && breaking=1
   fi
-  level="$(printf -- '-\t%s\t%s\t-\t-\n' "$type" "$breaking" | bump_level)"
+  if grep -Eq "$breaking_footer" <<<"$body"; then breaking=1; fi
   merge_base="$(git -C "$repo" merge-base "$base" HEAD)"
+  for crate in "${publish_order[@]}"; do
+    if [[ $(commits_for "$crate" "$merge_base" | bump_level) == major ]]; then breaking=1; fi
+  done
+  level="$(printf -- '-\t%s\t%s\t-\t-\n' "$type" "$breaking" | bump_level)"
   # Ignore existing bump commits; their manifest edits would promote every
   # dependent to the title's level on a re-run.
   changed="$(git -C "$repo" log --invert-grep --grep='^chore(release): ' --format= --name-only "$merge_base..HEAD" | sort -u)"
@@ -70,7 +80,7 @@ for crate in "${publish_order[@]}"; do
   level[$crate]="$(max_level "$own" "$from_title")"
   wanted[$crate]="$(next_version "${released[$crate]}" "${level[$crate]}")"
   if (($(level_rank "$from_title") > $(level_rank "$own"))); then
-    reason[$crate]="${level[$crate]}: the PR title, over $own since $tag"
+    reason[$crate]="${level[$crate]}: the PR, over $own since $tag"
   else
     reason[$crate]="${level[$crate]}: commits since $tag"
   fi
