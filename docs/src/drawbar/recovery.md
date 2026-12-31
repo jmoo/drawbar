@@ -10,6 +10,7 @@ what you see below.
 | A file is missing, or has lost its tags | [A file is missing or has lost its tags](#a-file-is-missing-or-has-lost-its-tags) |
 | The library is read-only or won't open | [The library is read-only or won't open](#the-library-is-read-only-or-wont-open) |
 | drawbar asks whether to finish or roll back a change | [A change was interrupted](#a-change-was-interrupted) |
+| A program is gone from the keyboard, and its slot shows as empty | [A program is hidden in its slot](#a-program-is-hidden-in-its-slot) |
 | **Kept apart** in the sidebar | [Kept apart](#kept-apart) |
 | Sounds you don't recognize, from an earlier version | [Sounds from an earlier version](#sounds-from-an-earlier-version) |
 
@@ -125,6 +126,39 @@ the slot before replacing it, and may be the only copy. Sending it back restores
 the sound, under the name in parentheses when the file has one. If the library
 can't take it yet, choose **Show the file** to find it, or **Later** to keep it
 for a writable library. **Discard** deletes the recovery copy.
+
+## A program is hidden in its slot
+
+drawbar 0.14.0 and earlier, and `drawbar-cli` 0.12.0 and earlier, could rename or
+send a program under a name with a dot, an underscore or another symbol in it,
+such as `J.Bach` or `Mix_v2`. The keyboard then shows the slot as empty, and so
+does drawbar, though the program is still there. Sending another sound to that
+slot replaces it for good.
+
+Use this when a program vanished right after you renamed it or sent it with a
+symbol in its name, and you know which slot held it. The keyboard's list,
+drawbar and `drawbar-cli` all show a hidden program as an empty slot. In a slot
+that really is empty, the steps below make a new, empty program, which you then
+have to delete.
+
+You need [`drawbar-cli`](../drawbar-cli/instrument.md), in a version after 0.12.0.
+Close drawbar first, so the command can reach the keyboard. Then give the slot a
+name made of letters, numbers, spaces and hyphens. For bank 6, slot 13:
+
+```sh
+drawbar-cli program rename --hidden 6:13 "J Bach"
+```
+
+The command says what it is about to do and asks. Press Enter to cancel or type
+`y` to go ahead. It then says whether your program was brought back under the new
+name. If nothing was hidden there, it says that the keyboard made an empty
+program with that name. Remove it with:
+
+```sh
+drawbar-cli program delete 6:13
+```
+
+For a song, use `setlist` in place of `program` in both commands.
 
 ## Kept apart
 

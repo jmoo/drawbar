@@ -817,7 +817,8 @@ fn bundle(ui: &Ui, bundle: &drawbar_format::Bundle) {
     }
 }
 
-/// The Stage 2 program-wide globals, the decoded part of a mostly raw body.
+/// The Stage 2 program-wide globals. The summary stops there; the slots and effects are
+/// fields `edit` lists.
 fn ns2_globals(ui: &Ui, p: &Cbin<drawbar_format::formats::ns2::Program>) {
     let (bank, slot) = p.header.slot();
     ui.out(field(ui, 2, "location", shown_at(bank, slot)));
@@ -846,7 +847,12 @@ fn ns2_globals(ui: &Ui, p: &Cbin<drawbar_format::formats::ns2::Program>) {
         format!("{} bpm", p.master_clock.bpm()),
     ));
     ui.out(field(ui, 4, "dual kb", yn(p.dual_keyboard)));
-    ui.out(field(ui, 4, "note", ui.dim("slots and effects unmapped")));
+    ui.out(field(
+        ui,
+        4,
+        "note",
+        ui.dim("globals only; `edit --fields` lists every setting"),
+    ));
 }
 
 /// The Stage 3 program-wide globals.
@@ -894,7 +900,12 @@ fn ns3_globals(ui: &Ui, p: &Cbin<drawbar_format::formats::ns3::Program>) {
         "off".to_string()
     };
     ui.out(field(ui, 4, "dual kb", dual));
-    ui.out(field(ui, 4, "note", ui.dim("panels and effects unmapped")));
+    ui.out(field(
+        ui,
+        4,
+        "note",
+        ui.dim("globals only; `edit --fields` lists every setting"),
+    ));
 }
 
 /// Which of a section's layers are switched on: `A+B`, `A`, or `—` for none.

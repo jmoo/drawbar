@@ -141,7 +141,7 @@ fn struck(db: &[f64]) -> usize {
 
 /// How near the peak, in dB, the strike's frame comes. See [`struck`]. Set by hand, with
 /// no recorded measurement; not confirmed on hardware.
-const STRUCK_DB: f64 = 3.0;
+pub(crate) const STRUCK_DB: f64 = 3.0;
 
 /// Where the fade of a note dying at envelope frame `dies` starts, and in which frame
 /// it reaches its depth, if it does: it falls at the rate the note fell over the

@@ -95,7 +95,9 @@ take back, that undo is refused and let go, and the next Undo takes the change
 before it.
 
 Deleted and overwritten files are kept for Undo up to 1 GiB, oldest first out.
-Quitting empties that trash.
+Quitting empties that trash. Deleting a file loses its unsaved edits: Undo brings
+back the file as it was last saved. If the file was already marked missing, there
+is none to bring back.
 
 ## Export files for someone else
 

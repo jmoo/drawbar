@@ -10,6 +10,7 @@
 use crate::take::detect::{self, Envelope, Floor};
 use crate::take::fft;
 use crate::take::hum::{self, Hum};
+use crate::take::sustain::STRUCK_DB;
 
 /// The size of the hiss follow's transform, 59 ms at 35,002 Hz.
 pub const HISS_N: usize = 2048;
@@ -209,16 +210,30 @@ impl Stft {
     }
 }
 
+/// The samples of `x`, one stroke's region at `rate`, its strike rises over: from the
+/// start of its first frame within [`detect::RISE_DB`] of its loudest to that of its first
+/// within [`STRUCK_DB`].
+fn strike(x: &[f64], rate: u32) -> std::ops::Range<usize> {
+    let env = Envelope::of(x, rate);
+    let loudest = env.db.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let within = |db: f64| {
+        let at = env.db.iter().position(|&d| d >= loudest - db);
+        at.unwrap_or(0) * env.width
+    };
+    within(detect::RISE_DB)..within(STRUCK_DB)
+}
+
 /// `channels` through a low-pass that follows the note's own top end down as it dies, so
 /// the hiss above it goes with it, with `hiss` the take's as [`Noise::hiss`] holds it.
 ///
 /// Per 1/6 octave from 500 Hz, the note is there while its power, on the channels' mean
 /// and smoothed over 30 ms, stands [`HISS_SNR_DB`] over the hiss in that band. The
-/// cutoff is the top of the highest band where it is, never rising again after the
-/// first 50 ms so the strike keeps all its treble, gliding down over 50 ms, never under
+/// cutoff is the top of the highest band where it is, never rising again from 50 ms
+/// after the [`strike`] so it keeps all its treble, gliding down over 50 ms, never under
 /// 1.5 × `f0`, and rolling off at 24 dB an octave. Nothing is removed where the note is
 /// above the hiss. Treble boost and Dyno had made that hiss very loud. Confirmed on
-/// hardware.
+/// hardware for strokes struck at their region's start; a later strike is not confirmed
+/// on hardware.
 fn follow(channels: Vec<Vec<f64>>, hiss: &[f64], rate: u32, f0: f64) -> Vec<Vec<f64>> {
     let len = channels[0].len();
     let padded: Vec<Vec<f64>> = channels
@@ -271,15 +286,15 @@ fn follow(channels: Vec<Vec<f64>>, hiss: &[f64], rate: u32, f0: f64) -> Vec<Vec<
             }
         }
     }
-    let settle = ((0.05 * f64::from(rate) / hop) as usize).min(frames);
-    let strike = top[..settle].iter().copied().fold(0.0, f64::max);
-    let mut lowest = f64::INFINITY;
+    let struck = strike(&mono, rate);
+    let settle = (((struck.end as f64 + 0.05 * f64::from(rate)) / hop) as usize).min(frames);
+    let from = (struck.start / Stft::HOP).min(settle);
+    let mut lowest = (top[from..settle].iter().copied())
+        .reduce(f64::max)
+        .unwrap_or(f64::INFINITY);
     for t in top.iter_mut().skip(settle) {
         lowest = lowest.min(*t);
-        *t = match settle {
-            0 => lowest,
-            _ => lowest.min(strike),
-        };
+        *t = lowest;
     }
     let glide = (hop / (0.05 * f64::from(rate))).min(1.0);
     let mut cutoff: Vec<f64> = top.iter().map(|t| t.ln()).collect();
@@ -570,6 +585,163 @@ mod tests {
         assert!(
             (kept - 1.0).abs() < 0.05,
             "the fundamental in the tail: {kept}"
+        );
+    }
+
+    /// However long a region runs before its strike, in silence or in hiss, the note
+    /// keeps its partials, and the hiss before it is still taken out.
+    #[test]
+    fn a_note_struck_late_in_its_region_keeps_its_partials() {
+        let rate = 35_002;
+        let f0 = 130.8;
+        let floor = hiss(rate as usize * 2, -80.0);
+        let noise = Noise::measured(rate, None, &floor, &Envelope::of(&floor, rate));
+        let noisy = hiss(rate as usize * 3, -80.0);
+        let region = |lead: usize, before: f64| -> Vec<f64> {
+            (noisy.iter().enumerate())
+                .map(|(i, n)| match i.checked_sub(lead) {
+                    None => n * before,
+                    Some(i) => {
+                        let t = i as f64 / f64::from(rate);
+                        let partials: f64 = (1..=8)
+                            .map(|k| (2.0 * PI * f0 * f64::from(k) * t).sin() / f64::from(k))
+                            .sum();
+                        n + 0.25 * partials * 10f64.powf(-13.0 * t / 20.0)
+                    }
+                })
+                .collect()
+        };
+        let partials = |x: &[f64], lead: usize| -> Vec<f64> {
+            let span = &x[lead + detect::samples(0.1, rate)..][..rate as usize];
+            (1..=8)
+                .map(|k| {
+                    let (re, im) = (span.iter().zip(detect::hann(span.len())).enumerate()).fold(
+                        (0.0, 0.0),
+                        |(re, im), (i, (v, w))| {
+                            let turn = 2.0 * PI * f0 * f64::from(k) * i as f64 / f64::from(rate);
+                            (re + v * w * turn.cos(), im + v * w * turn.sin())
+                        },
+                    );
+                    20.0 * f64::hypot(re, im).log10()
+                })
+                .collect()
+        };
+        let at_once = partials(&noise.stroke_mono(&region(0, 1.0), 0, noisy.len(), f0), 0);
+        for ms in [0, 20, 50, 70, 100, 300] {
+            for (before, said) in [(0.0, "silence"), (1.0, "hiss")] {
+                let lead = rate as usize * ms / 1000;
+                let x = region(lead, before);
+                let y = noise.stroke_mono(&x, 0, x.len(), f0);
+                let change: Vec<f64> = (partials(&y, lead).iter().zip(&at_once))
+                    .map(|(late, at_once)| late - at_once)
+                    .collect();
+                assert!(
+                    change.iter().all(|db| db.abs() < 1.0),
+                    "{ms} ms of {said} changed partials 1 to 8 by {change:.1?} dB"
+                );
+                let clear = lead.saturating_sub(HISS_N);
+                if before > 0.0 && clear > 0 {
+                    let left = 20.0 * (rms(&y[..clear]) / rms(&x[..clear])).log10();
+                    assert!(
+                        left < -10.0,
+                        "{left:.1} dB of the hiss left before the strike"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Neither a thump in the pause before a note nor the offset a file starts with is
+    /// taken for the strike.
+    #[test]
+    fn a_thump_or_an_offset_before_a_note_costs_it_no_treble() {
+        let rate = 35_002;
+        let f0 = 130.8;
+        let floor = hiss(rate as usize * 2, -80.0);
+        let noise = Noise::measured(rate, None, &floor, &Envelope::of(&floor, rate));
+        let fifth = |x: &[f64]| {
+            let span = &x[rate as usize / 2..][..rate as usize];
+            let (re, im) = (span.iter().zip(detect::hann(span.len())).enumerate()).fold(
+                (0.0, 0.0),
+                |(re, im), (i, (v, w))| {
+                    let turn = 2.0 * PI * f0 * 5.0 * i as f64 / f64::from(rate);
+                    (re + v * w * turn.cos(), im + v * w * turn.sin())
+                },
+            );
+            20.0 * f64::hypot(re, im).log10()
+        };
+        // The peak of a 100 Hz thump 200 ms before the note, the offset, and the note's.
+        for (thump, offset, note) in [(0.08, 0.0, 0.25), (0.16, 0.0, 0.25), (0.0, 0.00316, 0.01)] {
+            let x: Vec<f64> = (hiss(rate as usize * 2, -80.0).iter().enumerate())
+                .map(|(i, n)| {
+                    let t = i as f64 / f64::from(rate);
+                    let after = |from: f64, x: f64| f64::from(u8::from(t >= from)) * x;
+                    let partials: f64 = (1..=8)
+                        .map(|k| (2.0 * PI * f0 * f64::from(k) * (t - 0.3)).sin() / f64::from(k))
+                        .sum();
+                    let knock = (2.0 * PI * 100.0 * (t - 0.1)).sin() * (-(t - 0.1) / 0.03).exp();
+                    n + offset
+                        + after(0.1, thump * knock)
+                        + after(0.3, note * partials * 10f64.powf(-13.0 * (t - 0.3) / 20.0))
+                })
+                .collect();
+            let change = fifth(&noise.stroke_mono(&x, 0, x.len(), f0)) - fifth(&x);
+            assert!(
+                change.abs() < 1.0,
+                "a thump of {thump} and an offset of {offset} changed partial 5 by {change:.1} dB"
+            );
+        }
+    }
+
+    /// How far cleaning brings the hiss over 3 kHz down, in dB, in each of the 4 seconds
+    /// of a tone of eight partials with the amplitude `level` gives at each time.
+    fn hiss_change(level: impl Fn(f64) -> f64) -> Vec<f64> {
+        let rate = 35_002;
+        let f0 = 130.8;
+        let floor = hiss(rate as usize * 2, -80.0);
+        let noise = Noise::measured(rate, None, &floor, &Envelope::of(&floor, rate));
+        let x: Vec<f64> = (hiss(rate as usize * 4, -80.0).iter().enumerate())
+            .map(|(i, n)| {
+                let t = i as f64 / f64::from(rate);
+                let partials: f64 = (1..=8)
+                    .map(|k| (2.0 * PI * f0 * f64::from(k) * t).sin() / f64::from(k))
+                    .sum();
+                n + level(t) * partials
+            })
+            .collect();
+        let y = noise.stroke_mono(&x, 0, x.len(), f0);
+        let plan = fft::Plan::new(1 << 15);
+        let highs = |second: &[f64]| {
+            let spec = detect::spectrum(&second[..1 << 15], &plan);
+            rms(&spec[(3_000 << 15) / rate as usize..])
+        };
+        (x.chunks(rate as usize).zip(y.chunks(rate as usize)))
+            .map(|(x, y)| 20.0 * (highs(y) / highs(x)).log10())
+            .collect()
+    }
+
+    /// The cutoff may still rise while a note swells, which leaves a little more hiss
+    /// until its peak, here at 1.5 s, than after.
+    #[test]
+    fn a_swelling_note_keeps_a_little_more_hiss_until_its_peak() {
+        let change = hiss_change(|t| {
+            0.25 * (t / 1.5).min(1.0) * 10f64.powf(-13.0 * (t - 1.5).max(0.0) / 20.0)
+        });
+        assert!(
+            change[..2].iter().all(|&db| db < -44.0) && change[2..].iter().all(|&db| db < -48.0),
+            "the hiss by second changed {change:.1?} dB"
+        );
+    }
+
+    /// A tremulant's loudest swing can be its last: its strike is still its start, and
+    /// its hiss is held down from there.
+    #[test]
+    fn a_tremulant_loudest_at_its_end_keeps_no_more_hiss() {
+        let change =
+            hiss_change(|t| 0.1 * 10f64.powf(((2.0 * PI * 5.0 * t).sin() + 0.2 * t) / 20.0));
+        assert!(
+            change.iter().all(|&db| db < -48.0),
+            "the hiss by second changed {change:.1?} dB"
         );
     }
 }

@@ -5,8 +5,12 @@ sweep has a tree to read in any checkout, without the corpus. Any file with the 
 extension is a script: the sweep walks these directories without knowing what is in them,
 and walks the private corpus the same way under `--features corpus`.
 
-Only protocol framing is committed here. Bodies and slot names that carry instrument
-content live in the private corpus.
+Any instrument file committed here, or carried in a script, is synthetic or was made by
+hand on the instrument's panel. No factory program or sound file is committed. Listings
+in scripts can carry slot names and the names of library sounds.
+`program/prog_8-14.ne5p` was made by hand on the panel: a silent organ program, the
+baseline for a drawbar sweep. `program/put_7-10_overwrite.script` and
+`program/read_prog_bank8_loc14.script` carry its body.
 
 ```sh
 cargo test -p drawbar-usb --features replay --test replay            # these

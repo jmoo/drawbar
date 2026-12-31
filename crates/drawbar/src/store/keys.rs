@@ -465,6 +465,7 @@ mod tests {
         Keyboard {
             model: "Nord Electro 5".into(),
             serial: Some(serial.into()),
+            kind: None,
         }
     }
 
