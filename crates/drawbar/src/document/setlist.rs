@@ -637,9 +637,10 @@ fn half(
             .font(egui::FontId::monospace(MONO))
             .margin(egui::Margin::symmetric(4, 2)),
     );
+    let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
     let typed = Typed {
         text: held.trim().to_string(),
-        committed: response.lost_focus() && held.trim() != stored,
+        committed: response.lost_focus() && !escaped && held.trim() != stored,
     };
     if !response.has_focus() {
         *held = stored;
@@ -944,6 +945,35 @@ mod tests {
         for index in ["01", "02", "03", "04"] {
             assert!(said.iter().any(|word| word == index), "{index}: {said:?}");
         }
+    }
+
+    /// What typing `7` in the first entry's bank box and pressing `key` asks for, and
+    /// whether the box still shows the `7`.
+    fn typed_bank(key: egui::Key) -> (Sets, bool) {
+        let mut shown = Shown::new();
+        shown.settle();
+        let bank = shown.where_("1");
+        shown.frame(testing::click(bank.center()));
+        shown.frame(vec![
+            testing::key(egui::Key::Backspace),
+            testing::key(egui::Key::Delete),
+            egui::Event::Text("7".into()),
+        ]);
+        let (said, _) = shown.frame(Vec::new());
+        assert!(said.iter().any(|word| word.text == "7"), "it was typed");
+        let (_, sets) = shown.frame(vec![testing::key(key)]);
+        let still = shown.settle().iter().any(|word| word == "7");
+        (sets, still)
+    }
+
+    #[test]
+    fn escape_in_an_address_box_leaves_the_entry_alone() {
+        let (sets, _) = typed_bank(egui::Key::Enter);
+        assert_eq!(sets, [("slot1".to_string(), "7:1".to_string())]);
+
+        let (sets, still) = typed_bank(egui::Key::Escape);
+        assert!(sets.is_empty(), "{sets:?}");
+        assert!(!still, "the box shows the file's bank");
     }
 
     /// Where neither source names a slot, the row says whether it is unread or vacant.
