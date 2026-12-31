@@ -176,13 +176,24 @@ pub(crate) fn self_named(hits: &[Hit], skipped: impl Fn(&Hit) -> bool + Copy) ->
         .collect()
 }
 
+/// Whether `pitch` is nearer `next` than `current`: by pitch class, or by the pitch
+/// itself where the two notes are octaves of each other.
+fn nearer(pitch: f64, next: u8, current: u8) -> bool {
+    let distance = |note: u8| match next % 12 == current % 12 {
+        true => (pitch - f64::from(note)).abs(),
+        false => class_distance(pitch, note),
+    };
+    distance(next) < distance(current)
+}
+
 /// The index into `notes` each of `hits` plays, or none for a hit `skipped` leaves out,
 /// with a warning where its pitch disagrees.
 ///
 /// The notes are walked in playing order. A hit moves on to the next note when its
 /// pitch class is nearer that note's than the current one's, which tolerates the octave
-/// errors pitch estimates make on low notes. A hit more than half a semitone from its
-/// note's pitch class is warned about.
+/// errors pitch estimates make on low notes. Between two notes octaves apart, the pitch
+/// itself decides. A hit more than half a semitone from its note's pitch class is warned
+/// about.
 pub fn assign(
     hits: &[Hit],
     notes: &[u8],
@@ -197,9 +208,7 @@ pub fn assign(
             let Some(pitch) = hit.pitch else {
                 return Some((j, Some("no pitch found".to_string())));
             };
-            while j + 1 < notes.len()
-                && class_distance(pitch, notes[j + 1]) < class_distance(pitch, notes[j])
-            {
+            while j + 1 < notes.len() && nearer(pitch, notes[j + 1], notes[j]) {
                 j += 1;
             }
             Some((j, off_warning(pitch, notes[j])))
@@ -607,6 +616,34 @@ mod tests {
         assert!(found.iter().flatten().all(|(_, warning)| warning.is_none()));
         let off = assign(&[hit(1, -10.0, 40.8)], &[40], |_| false);
         assert!(off[0].as_ref().unwrap().1.is_some());
+    }
+
+    #[test]
+    fn listed_notes_octaves_apart_each_get_their_own_hits() {
+        // E3, E5, E7, then G7, each a little off its pitch.
+        let hits = played(&[52.1, 75.9, 100.03, 103.0], 2);
+        let found: Vec<_> = assign(&hits, &[52, 76, 100, 103], |_| false)
+            .into_iter()
+            .map(|a| a.expect("assigned"))
+            .collect();
+        let each = [0, 0, 1, 1, 2, 2, 3, 3].map(|j| (j, None));
+        assert_eq!(found, each);
+
+        let found = assign(&hits[4..6], &[52, 76, 100], |_| false);
+        assert_eq!(found, [Some((2, None)), Some((2, None))], "only E7 played");
+    }
+
+    #[test]
+    fn a_hit_far_from_every_listed_note_is_warned_about() {
+        for pitch in [57.0, 81.0, 105.0] {
+            let found = assign(&[hit(1, -10.0, pitch)], &[52, 76, 100], |_| false);
+            let (_, warning) = found[0].clone().expect("assigned");
+            assert_eq!(
+                warning.as_deref(),
+                Some("its pitch is +5.0 semitones off its note's"),
+                "a hit at {pitch}"
+            );
+        }
     }
 
     #[test]
