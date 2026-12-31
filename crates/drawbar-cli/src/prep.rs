@@ -13,7 +13,7 @@ use drawbar_format::take::set::{self, Shape};
 use drawbar_format::take::sustain::Sustain;
 use drawbar_format::wav;
 
-use crate::edit::write_file;
+use crate::edit::{refuse_input_as_output, write_file};
 use crate::ui::Ui;
 
 #[derive(Args)]
@@ -162,13 +162,14 @@ pub fn prep(ui: &Ui, args: PrepArgs) -> Result<(), String> {
             ));
         }
     }
+    refuse_input_as_output(&outs, &args.takes)?;
     // Every take is planned before any is written, so one that fails leaves none.
     let options = plan_options(&args, notes.clone(), layers);
     let plans: Vec<plan::Plan> = match set {
         false => {
             let mut options = options;
             options.skip = skips[0].clone();
-            let loaded = load(&args.takes[0], &outs[0])?;
+            let loaded = load(&args.takes[0])?;
             vec![plan::plan(
                 &plan::mono(&loaded.take),
                 loaded.take.rate,
@@ -180,9 +181,7 @@ pub fn prep(ui: &Ui, args: PrepArgs) -> Result<(), String> {
                 true => Shape::PerRange,
                 false => Shape::PerLayer,
             };
-            let read = |i: usize| {
-                load(&args.takes[i], &outs[i]).map(|l| (plan::mono(&l.take), l.take.rate))
-            };
+            let read = |i: usize| load(&args.takes[i]).map(|l| (plan::mono(&l.take), l.take.rate));
             (set::plan(args.takes.len(), shape, &options, &skips, read)
                 .map_err(|e| e.to_string())?)
             .into_iter()
@@ -210,7 +209,7 @@ pub fn prep(ui: &Ui, args: PrepArgs) -> Result<(), String> {
             (true, true) => SetShape::PerRange,
             (true, false) => SetShape::PerLayer,
         };
-        let (bytes, hits) = prep_take(ui, path, out, plan, notes.is_empty(), shape)?;
+        let (bytes, hits) = prep_take(ui, path, plan, notes.is_empty(), shape)?;
         for &skip in &skips[index] {
             if !hits.contains(&skip) {
                 let named = match set {
@@ -273,6 +272,7 @@ fn prep_set(ui: &Ui, dir: &Path, args: &PrepArgs, layers: Option<usize>) -> Resu
         .iter()
         .map(|file| args.out.join(file.strip_prefix(dir).unwrap_or(file)))
         .collect();
+    refuse_input_as_output(&outs, &files)?;
     ui.note(format!(
         "{} one-note file(s) in {}; each file's loudest hit is its note, its floor read on \
          a rest of at least {} s after it, and a file with none is built as recorded",
@@ -289,7 +289,7 @@ fn prep_set(ui: &Ui, dir: &Path, args: &PrepArgs, layers: Option<usize>) -> Resu
         /// Why it could not be read, which leaves it out.
         unread: Option<String>,
     }
-    let read = |i: usize| load(&files[i], &outs[i]).map(|l| (plan::mono(&l.take), l.take.rate));
+    let read = |i: usize| load(&files[i]).map(|l| (plan::mono(&l.take), l.take.rate));
     let options = plan_options(args, Vec::new(), layers);
     let names: Vec<String> = (files.iter())
         .map(|file| {
@@ -343,7 +343,7 @@ fn prep_set(ui: &Ui, dir: &Path, args: &PrepArgs, layers: Option<usize>) -> Resu
         let shown = file.strip_prefix(dir).unwrap_or(file).display().to_string();
         let (note, what, sustain) = match (&placed[i], &found[i].hit) {
             (Some(Placed::Layer { note, layer, of }), _) => {
-                let loaded = load(file, out)?;
+                let loaded = load(file)?;
                 let plan = plans[i].take().expect("a placed file was read");
                 let rate = f64::from(plan.rate);
                 let kept = plan.hits.iter().find_map(|p| match &p.fate {
@@ -566,18 +566,17 @@ fn skips(given: &[String], takes: usize) -> Result<Vec<Vec<usize>>, String> {
     Ok(out)
 }
 
-/// Lists one take's hits as `plan` found them: the take with its regions, as written to
-/// `out` stating `shape`, and the numbers of its hits. `found` says its notes were found
+/// Lists one take's hits as `plan` found them: the take with its regions, stating
+/// `shape`, and the numbers of its hits. `found` says its notes were found
 /// from pitches.
 fn prep_take(
     ui: &Ui,
     path: &std::path::Path,
-    out: &std::path::Path,
     plan: plan::Plan,
     found: bool,
     shape: SetShape,
 ) -> Result<(Vec<u8>, Vec<usize>), String> {
-    let loaded = load(path, out)?;
+    let loaded = load(path)?;
     let resampled = loaded.resampled;
 
     if found {
@@ -613,21 +612,13 @@ struct Loaded {
     resampled: bool,
 }
 
-/// Reads the take at `path`, to be written to `out`.
-fn load(path: &std::path::Path, out: &std::path::Path) -> Result<Loaded, String> {
+/// Reads the take at `path`.
+fn load(path: &std::path::Path) -> Result<Loaded, String> {
     let named = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     let bytes = std::fs::read(path).map_err(|e| named(&e))?;
     let layout = wav::layout(&bytes).map_err(|e| named(&e))?;
     let take = wav::read(&bytes).map_err(|e| named(&e))?;
     let resampled = take.rate != codec::RATE;
-    if resampled && same_file(path, out) {
-        return Err(named(&format!(
-            "a take at {} Hz is resampled to {} Hz, which would replace its audio; \
-             write it to another file with -o",
-            take.rate,
-            codec::RATE
-        )));
-    }
     let take = match resampled {
         true => {
             drawbar_format::take::resample::resample(&take, codec::RATE).map_err(|e| named(&e))?
@@ -1186,10 +1177,12 @@ mod tests {
             wav::write(&audio, wav::Encoding::Int { bits: 24 }).unwrap(),
         )
         .unwrap();
+        let recorded = path.to_str().unwrap();
+        let path = dir.join("regions.wav");
         let take = path.to_str().unwrap();
         prep(
             &Ui::piped(),
-            prep_args(&[take, "--notes", "C4,E6", "--layers", "1", "-o", take]),
+            prep_args(&[recorded, "--notes", "C4,E6", "--layers", "1", "-o", take]),
         )
         .unwrap();
 
@@ -1489,23 +1482,65 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A 16-bit take at `path` that strikes `note` once.
+    fn write_note(path: &Path, rate: u32, note: f64) {
+        let audio = take(rate, 4.0, &[(1.0, note, -12.0, 3.0)]);
+        let bytes = wav::write(&audio, wav::Encoding::Int { bits: 16 }).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
     #[test]
-    fn a_take_to_resample_is_not_written_over() {
+    fn a_take_is_not_prepped_over_itself() {
         let dir = crate::edit::tests::scratch("piano-prep-over");
-        let audio = take(44_100, 4.0, &[(1.0, 60.0, -12.0, 3.0)]);
-        let path = dir.join("take.wav");
-        std::fs::write(
-            &path,
-            wav::write(&audio, wav::Encoding::Int { bits: 16 }).unwrap(),
-        )
-        .unwrap();
-        let take = path.to_str().unwrap();
-        let err = prep(
-            &Ui::piped(),
-            prep_args(&[take, "--notes", "C4", "-o", take]),
-        )
-        .unwrap_err();
-        assert!(err.contains("resampled"), "{err}");
+        for rate in [44_100, codec::RATE] {
+            let path = dir.join("take.wav");
+            write_note(&path, rate, 60.0);
+            crate::edit::tests::assert_never_replaced(&path, |out| {
+                let (take, out) = (path.to_str().unwrap(), out.to_str().unwrap());
+                prep(&Ui::piped(), prep_args(&[take, "--notes", "C4", "-o", out]))
+            });
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn several_takes_are_not_prepped_into_the_folder_that_holds_one() {
+        let dir = crate::edit::tests::scratch("piano-prep-set-over");
+        let (low, high) = (dir.join("a/low.wav"), dir.join("b/high.wav"));
+        write_note(&low, codec::RATE, 48.0);
+        write_note(&high, codec::RATE, 72.0);
+        let before = std::fs::read(&high).unwrap();
+        let out = dir.join("b");
+        let [a, b, out] = [&low, &high, &out].map(|p| p.to_str().unwrap());
+        let refused = prep(&Ui::piped(), prep_args(&[a, b, "--ranges", "-o", out]));
+        assert!(
+            std::fs::read(&high).unwrap() == before,
+            "a take was replaced"
+        );
+        assert!(!dir.join("b/low.wav").exists(), "one take was written");
+        let err = refused.unwrap_err();
+        assert!(err.contains("is the input"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Prepped into the folder above it, `set/set/1.wav` would land on `set/1.wav`.
+    #[test]
+    fn a_folder_is_not_prepped_over_its_own_files() {
+        let dir = crate::edit::tests::scratch("piano-prep-folder-over");
+        let (outer, inner) = (dir.join("set/1.wav"), dir.join("set/set/1.wav"));
+        write_note(&outer, codec::RATE, 60.0);
+        write_note(&inner, codec::RATE, 64.0);
+        let before = std::fs::read(&outer).unwrap();
+        let (set, out) = (dir.join("set"), dir.to_str().unwrap());
+        let refused = prep(&Ui::piped(), prep_args(&[set.to_str().unwrap(), "-o", out]));
+        assert!(
+            std::fs::read(&outer).unwrap() == before,
+            "a file was replaced"
+        );
+        assert!(!dir.join("1.wav").exists(), "one file was written");
+        let err = refused.unwrap_err();
+        assert!(err.contains("is the input"), "{err}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

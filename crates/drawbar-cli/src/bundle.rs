@@ -100,6 +100,7 @@ fn relative(name: &str) -> Result<PathBuf, String> {
 pub fn pack(ui: &Ui, dir: &Path, out: &Path) -> Result<(), String> {
     let mut files = Vec::new();
     walk(dir, &mut files)?;
+    crate::edit::refuse_input_as_output(&[out], &files)?;
     let meta = dir.join(manifest::PATH);
     let mut members = Vec::new();
     for path in files.iter().filter(|path| **path != meta) {
@@ -583,5 +584,23 @@ mod tests {
         for name in ["../x", "a//b", "/abs", "a/./b", "a\\b", "C:/x", ""] {
             assert!(relative(name).is_err(), "{name:?} was accepted");
         }
+    }
+
+    #[test]
+    fn a_pack_does_not_replace_a_file_it_packs() {
+        let dir = crate::edit::tests::scratch("pack-over");
+        let gig = dir.join("gig");
+        std::fs::create_dir(&gig).unwrap();
+        let program = drawbar_format::to_bytes(&drawbar_format::Entity::Program(
+            drawbar_format::Program::Electro5(drawbar_format::formats::ne5::program::new(
+                (0, 0).try_into().unwrap(),
+            )),
+        ))
+        .unwrap();
+        let member = gig.join("One.ne5p");
+        std::fs::write(&member, program).unwrap();
+        crate::edit::tests::assert_never_replaced(&member, |out| pack(&Ui::piped(), &gig, out));
+        pack(&Ui::piped(), &gig, &gig.join("gig.ne5pbundle")).expect("a new file in the folder");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
