@@ -13,7 +13,6 @@ use crate::device::{
 };
 use crate::filter::Narrow;
 use crate::folders::{Clash, Occupant};
-use crate::link::Print;
 use crate::log::Log;
 use crate::newproject::Making;
 use crate::queue::{enqueue, retarget, Occupancy, Queue};
@@ -1295,7 +1294,7 @@ fn slot_rename(
         false => name,
     };
     let held = match state.connected() {
-        true => still_holds(state, class, at, entity.saved_print()).map(|_| ()),
+        true => still_holds(state, class, at, entity).map(|_| ()),
         false => Err("no keyboard is attached".to_string()),
     };
     Some(match held {
@@ -1311,27 +1310,29 @@ fn slot_rename(
     })
 }
 
-/// What the slot `at` holds, or, where it is unread or reports a checksum or length other
-/// than `print`'s, why a view last agreeing with it at `print` must not change it.
+/// What the slot `at` holds, or why the view `entity` of it must not change it: the slot is
+/// unread, empty, or not what the view was read as or last written as. That is told by its
+/// checksum and length, or, where it reports no checksum, by its name and length.
 fn still_holds(
     state: &DeviceState,
     class: ObjectClass,
     at: Location,
-    print: Option<Print>,
+    entity: &LocalEntity,
 ) -> Result<Expect, String> {
     let where_ = place(class, at);
     let Some(holds) = state.slot(class, at) else {
         return Err(format!("{where_} has not been read"));
     };
     let expect = Expect::of(holds);
-    let unchanged = match &expect {
-        Expect::Holds {
-            crc: Some(crc),
-            len,
-            ..
-        } => print.is_some_and(|print| (*crc, *len) == (print.crc, print.len)),
-        Expect::Holds { crc: None, .. } => true,
-        Expect::Vacant => false,
+    let unchanged = match (&expect, entity.saved_print()) {
+        (Expect::Holds { crc, len, name }, Some(print)) => {
+            let same = match crc {
+                Some(crc) => *crc == print.crc,
+                None => entity.slot_name() == Some(name),
+            };
+            *len == print.len && same
+        }
+        (Expect::Holds { .. }, None) | (Expect::Vacant, _) => false,
     };
     match unchanged {
         true => Ok(expect),
@@ -2061,10 +2062,10 @@ fn save_doc(
         }
     };
     // The slot must still hold what the view was read as, or last saved as.
-    let Some(print) = entity.saved_print() else {
+    if entity.saved_print().is_none() {
         return log.trouble(format!("“{}” cannot be saved to its slot.", entity.name));
-    };
-    let expect = match still_holds(&device.state, class, at, Some(print)) {
+    }
+    let expect = match still_holds(&device.state, class, at, entity) {
         Ok(expect) => expect,
         Err(why) => return log.trouble(format!("“{}” was not saved: {why}.", entity.name)),
     };
@@ -2547,14 +2548,15 @@ mod tests {
         let refused = "“Africa Split.ne5p” was not saved: Programs 7:4 changed on the keyboard.";
         assert_eq!(saved(&mut bench), (None, refused.to_string()));
 
-        let unsummed = Some(("", read_as.len));
+        bench.workspace.note_slot_name(id, "Africa Split");
+        let unsummed = Some(("Africa Split", read_as.len));
         bench
             .device
             .pretend_lengths(ObjectClass::Program, 7, &slot(unsummed));
         let reported = Expect::Holds {
             crc: None,
             len: read_as.len,
-            name: String::new(),
+            name: "Africa Split".into(),
         };
         assert_eq!(saved(&mut bench).0, Some(reported), "what the walk read");
 
@@ -2595,6 +2597,138 @@ mod tests {
             "“Scan.pdf” and “scan.pdf” in the top level of the library count as one name. \
              “scan.pdf” is a hidden file."
         );
+    }
+
+    /// A sample opened off Samples 7:4, which lists it as `Zoned` with no checksum, and
+    /// edited, with the length its slot reports.
+    fn edited_sample_view(bench: &mut Bench) -> (u64, u32) {
+        use drawbar_format::formats::nsmp::codec::Layout;
+
+        let class = ObjectClass::Sample;
+        let bytes = crate::testing::zoned_sample(Layout::V2, 92);
+        let body_len = crate::workspace::print_of(&bytes).expect("a container").len;
+        bench.device.pretend_partitions(&crate::device::ELECTRO5);
+        lists_sample(bench, "Zoned", body_len);
+        bench.device.pretend(crate::device::DeviceEvent::Got {
+            info: drawbar_usb::wire::ProgramInfo {
+                body_len,
+                ..crate::device::reported(at(3), "Zoned")
+            },
+            origin: Origin::Device { class, at: at(3) },
+            bytes: bytes.clone(),
+            why: Purpose::View,
+        });
+        poll(bench);
+        let id = bench.tabs.active().expect("a view opens in a tab");
+        let sets = [("name".to_string(), "Vibes".to_string())];
+        let edited = crate::document::sample::apply(&bytes, &sets).unwrap();
+        bench
+            .workspace
+            .replace_bytes(id, edited, Cause::User, &mut bench.log);
+        (id, body_len)
+    }
+
+    /// A walk finds Samples 7:4 holding `name`, `len` bytes long.
+    fn lists_sample(bench: &mut Bench, name: &str, len: u32) {
+        let slots = [None, None, None, Some((name, len))];
+        bench.device.pretend_lengths(ObjectClass::Sample, 7, &slots);
+    }
+
+    /// What the last write queued expects its slot to hold.
+    fn put_expects(bench: &Bench) -> Option<Expect> {
+        let queued = bench.device.queued();
+        queued.into_iter().rev().find_map(|cmd| match cmd {
+            DeviceCmd::Put { expect, .. } => Some(expect.clone()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_sample_view_is_not_saved_over_another_sample_its_slot_holds_now() {
+        for (name, longer) in [("Someone Else", 5000), ("Someone Else", 0), ("Zoned", 5000)] {
+            let mut bench = Bench::new();
+            let (id, len) = edited_sample_view(&mut bench);
+            lists_sample(&mut bench, name, len + longer);
+            bench.act(vec![Act::SaveDoc(id)]);
+            assert_eq!(put_expects(&bench), None, "{name}, {longer} bytes longer");
+            let refused = "“Zoned” was not saved: Samples 7:4 changed on the keyboard.";
+            assert_eq!(bench.log.status().1, refused);
+            assert!(bench.workspace.get(id).unwrap().is_unsaved());
+        }
+    }
+
+    #[test]
+    fn a_sample_view_saves_to_its_slot_again_once_renamed_and_written() {
+        let mut bench = Bench::new();
+        let (id, len) = edited_sample_view(&mut bench);
+        let class = ObjectClass::Sample;
+        bench.workspace.rename(id, "Vibes".into());
+        bench.act(vec![Act::SaveDoc(id)]);
+        let as_read = Expect::Holds {
+            crc: None,
+            len,
+            name: "Zoned".into(),
+        };
+        assert_eq!(put_expects(&bench), Some(as_read));
+
+        let sent = bench.workspace.get(id).unwrap().bytes.to_vec();
+        let len = crate::workspace::print_of(&sent).unwrap().len;
+        bench.device.pretend(crate::device::DeviceEvent::Sent {
+            id,
+            class,
+            at: at(3),
+            name: "Vibes".into(),
+            sent: crate::device::Payload::Bytes(sent),
+        });
+        poll(&mut bench);
+        lists_sample(&mut bench, "Vibes", len);
+        bench.act(vec![Act::SaveDoc(id)]);
+        let as_written = Expect::Holds {
+            crc: None,
+            len,
+            name: "Vibes".into(),
+        };
+        assert_eq!(put_expects(&bench), Some(as_written));
+    }
+
+    #[test]
+    fn a_settings_view_renamed_here_saves_to_its_slot_again_once_written() {
+        let mut bench = Bench::new();
+        let class = ObjectClass::Settings;
+        let at = Location { bank: 0, slot: 0 };
+        let bytes = Fresh::Settings.bytes().unwrap();
+        let body_len = crate::workspace::print_of(&bytes).unwrap().len;
+        bench.device.pretend_partitions(&crate::device::ELECTRO5);
+        bench
+            .device
+            .pretend_lengths(class, 1, &[Some(("Settings", body_len))]);
+        bench.device.pretend(crate::device::DeviceEvent::Got {
+            info: drawbar_usb::wire::ProgramInfo {
+                body_len,
+                ..crate::device::reported(at, "Settings")
+            },
+            origin: Origin::Device { class, at },
+            bytes: bytes.clone(),
+            why: Purpose::View,
+        });
+        poll(&mut bench);
+        let id = bench.tabs.active().expect("a view opens in a tab");
+        bench.workspace.rename(id, "Stage rig".into());
+        bench.device.pretend(crate::device::DeviceEvent::Sent {
+            id,
+            class,
+            at,
+            name: "Stage rig".into(),
+            sent: crate::device::Payload::Bytes(bytes),
+        });
+        poll(&mut bench);
+        bench.act(vec![Act::WriteBack(id)]);
+        let settings = Expect::Holds {
+            crc: None,
+            len: body_len,
+            name: "Settings".into(),
+        };
+        assert_eq!(put_expects(&bench), Some(settings));
     }
 
     /// ⌘S on a view writes it back to its slot at once. Nothing joins the queue, which

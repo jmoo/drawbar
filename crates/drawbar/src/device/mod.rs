@@ -1449,6 +1449,18 @@ fn link_sent(
     workspace.link(id, keyboard, held);
 }
 
+/// Note the name a write called `name` left the slot `at` with, where `id` is a view of it.
+/// A class that names no slots discards the name it is sent.
+fn note_written(workspace: &mut Workspace, id: u64, class: ObjectClass, at: Location, name: &str) {
+    let shown = workspace
+        .get(id)
+        .filter(|entity| class.names_its_slots() && entity.origin.slot() == Some((class, at)));
+    let Some(given) = shown.and_then(|entity| slot_name(class, name, entity.slot_name())) else {
+        return;
+    };
+    workspace.note_slot_name(id, &given);
+}
+
 /// Where the slot `held` names is, and what a walk says it holds there. A slot kept by
 /// its name has no address until a walk finds it, and is vacant only once every bank of
 /// its class has been read.
@@ -1838,8 +1850,46 @@ struct Running {
     follow_up: bool,
     /// The links the command moves once it succeeds. See [`respot`].
     respot: Option<Respot>,
+    /// The slot the command renames.
+    renamed: Option<Renamed>,
     /// The slot the command reads to bring in, so a failed read brings nothing in later.
     pulling: Option<(ObjectClass, Location)>,
+}
+
+/// A slot being renamed, and the names it goes from and to.
+struct Renamed {
+    class: ObjectClass,
+    at: Location,
+    from: String,
+    to: String,
+}
+
+impl Renamed {
+    /// `None` where `cmd` is no rename, or no walk says what the slot is called now.
+    fn of(state: &DeviceState, cmd: &DeviceCmd) -> Option<Renamed> {
+        let DeviceCmd::Rename { class, at, name } = cmd else {
+            return None;
+        };
+        let held = state.slot(*class, *at).flatten()?;
+        Some(Renamed {
+            class: *class,
+            at: *at,
+            from: held.name.trim().to_string(),
+            to: name.clone(),
+        })
+    }
+
+    /// Note the new name on the view of the slot, unless the slot went by another name than
+    /// the view knew: what it holds is then not what the view was read as.
+    fn note(self, workspace: &mut Workspace) {
+        let view = workspace
+            .view_of(self.class, self.at)
+            .and_then(|id| workspace.get(id))
+            .filter(|view| view.slot_name() == Some(&self.from));
+        if let Some(id) = view.map(|view| view.id) {
+            workspace.note_slot_name(id, &self.to);
+        }
+    }
 }
 
 /// What a write the instrument is running writes.
@@ -2063,6 +2113,7 @@ impl Device {
     }
 
     fn dispatch(&mut self, cmd: DeviceCmd, respot: Option<Respot>) {
+        let renamed = Renamed::of(&self.state, &cmd);
         // Drop affected banks before a mutation so confirmations never quote stale names.
         let touched = match &cmd {
             DeviceCmd::Delete { class, at }
@@ -2125,6 +2176,7 @@ impl Device {
             must_finish: cmd.must_finish(),
             follow_up: matches!(cmd, DeviceCmd::ScanBank { .. } | DeviceCmd::Reload { .. }),
             respot,
+            renamed,
             pulling: match &cmd {
                 DeviceCmd::Get {
                     class,
@@ -2500,6 +2552,7 @@ impl Device {
                 } => match why {
                     Purpose::View => {
                         let id = workspace.view(worker::entity_name(&info), origin, bytes, log);
+                        workspace.note_slot_name(id, &info.name);
                         tabs.open(id);
                     }
                     Purpose::Copy => {
@@ -2569,6 +2622,7 @@ impl Device {
                         Payload::Bytes(bytes) => workspace.landed(id, bytes),
                         Payload::File { file, print } => workspace.landed_file(id, file, print.crc),
                     }
+                    note_written(workspace, id, class, at, &name);
                     if let Some(print) = print {
                         link_sent(&self.state, workspace, id, (class, at, &name), print);
                     }
@@ -2602,6 +2656,10 @@ impl Device {
                 DeviceEvent::Note(text) => log.info(text),
                 DeviceEvent::OpOk(text) => {
                     log.info(text);
+                    let renamed = self.running.as_mut().and_then(|run| run.renamed.take());
+                    if let Some(renamed) = renamed {
+                        renamed.note(workspace);
+                    }
                     let respot = self.running.as_mut().and_then(|run| run.respot.take());
                     if let (Some((class, moves)), Some(keyboard)) = (respot, self.state.keyboard())
                     {
@@ -4113,6 +4171,67 @@ mod tests {
             Some("Wurl"),
             "agreed again"
         );
+    }
+
+    /// A view of a slot listed as `Pad` without a checksum, whose slot lists `held` when it
+    /// is renamed to `Lead` by the act `rename` makes, and is then listed so: whether an
+    /// edit of the view saves, and what the user is told.
+    fn saved_once_renamed(
+        held: &str,
+        rename: impl Fn(u64) -> crate::browser::Act,
+    ) -> (bool, String) {
+        let mut bench = crate::testing::Bench::new();
+        let class = ObjectClass::Program;
+        let len = print(&body()).len;
+        let lists = |bench: &mut crate::testing::Bench, name| {
+            bench.device.pretend_lengths(class, 1, &[Some((name, len))]);
+        };
+        lists(&mut bench, "Pad");
+        bench.device.pretend(DeviceEvent::Got {
+            info: reported(at(1), "Pad"),
+            origin: Origin::Device { class, at: at(1) },
+            bytes: body(),
+            why: Purpose::View,
+        });
+        heard(&mut bench);
+        let id = bench.workspace.view_of(class, at(1)).expect("a view");
+
+        lists(&mut bench, held);
+        bench.act(vec![rename(id)]);
+        bench.device.pump();
+        bench.device.pretend(DeviceEvent::OpOk("renamed".into()));
+        heard(&mut bench);
+        lists(&mut bench, "Lead");
+
+        let cause = crate::workspace::Cause::User;
+        bench
+            .workspace
+            .replace_bytes(id, gained("40"), cause, &mut bench.log);
+        bench.act(vec![crate::browser::Act::SaveDoc(id)]);
+        let queued = bench.device.queued();
+        let put = queued
+            .iter()
+            .any(|cmd| matches!(cmd, DeviceCmd::Put { .. }));
+        (put, bench.log.status().1.to_string())
+    }
+
+    #[test]
+    fn a_view_saves_to_its_slot_once_the_slot_is_renamed() {
+        use crate::browser::Act;
+        let name = || "Lead".to_string();
+        let (saved, said) = saved_once_renamed("Pad", |id| Act::RenameLocal { id, name: name() });
+        assert!(saved, "renamed in the tab: {said}");
+        let row = |_| Act::RenameSlot {
+            class: ObjectClass::Program,
+            at: at(1),
+            name: name(),
+        };
+        let (saved, said) = saved_once_renamed("Pad", row);
+        assert!(saved, "renamed in the list: {said}");
+
+        let (saved, said) = saved_once_renamed("Someone Else", row);
+        assert!(!saved, "another sound was renamed");
+        assert!(said.contains("changed on the keyboard"), "{said}");
     }
 
     #[test]
