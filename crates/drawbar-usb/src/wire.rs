@@ -1051,7 +1051,7 @@ impl ObjectClass {
     /// drops them.
     ///
     /// Confirmed on hardware: an Electro 5's programs. Its set lists declare the same name
-    /// length and are held to the same rule.
+    /// length, are hidden and brought back the same way, and are held to the same rule.
     pub fn slot_name(self, name: &str) -> Option<String> {
         if !matches!(self, ObjectClass::Program | ObjectClass::SetList) {
             return Some(name.to_string());

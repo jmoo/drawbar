@@ -950,6 +950,13 @@ pub async fn delete<T: Transport>(
 
 /// Rename the object in a slot. Requires a [`ReadWrite`] session.
 ///
+/// ⚠️ A program or set list slot holding nothing answers success too, and then lists an
+/// object under the name: [`ProgramInfo::version`] 0 and a body of zero bytes. An object
+/// hidden by its name ([`ObjectClass::slot_name`]) comes back with its own version and
+/// body. Version 0 alone does not tell them apart, since some set lists carry it.
+///
+/// Confirmed on hardware: an Electro 5.
+///
 /// The name is sent with a big-endian length prefix and no padding, like every string on
 /// the wire.
 pub async fn rename<T: Transport>(

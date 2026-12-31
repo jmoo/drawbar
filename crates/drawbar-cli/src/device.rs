@@ -1743,7 +1743,7 @@ fn given(ui: &Ui, class: ObjectClass, name: &str) -> Result<String, String> {
     let given = class.slot_name(name).ok_or_else(|| {
         format!(
             "a {} cannot be named {name:?}: a name needs an English letter or a number",
-            noun(class)
+            spoken(class)
         )
     })?;
     if given != name {
@@ -1756,67 +1756,202 @@ fn given(ui: &Ui, class: ObjectClass, name: &str) -> Result<String, String> {
     Ok(given)
 }
 
+/// The guide's section on programs whose slot reads as empty.
+const HIDDEN_GUIDE: &str =
+    "https://drawbar.app/docs/drawbar/recovery.html#a-program-is-hidden-in-its-slot";
+
+/// What a rename does with a program or set list slot the instrument lists as empty.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EmptySlot {
+    /// Leave it alone.
+    Stop,
+    /// Rename it, to bring back an object hidden there by its name.
+    Recover,
+}
+
 /// Rename the object in a slot. Destructive; requires confirmation.
 pub fn rename(
     ui: &Ui,
     at: Location,
     name: String,
     class: ObjectClass,
+    empty: EmptySlot,
     confirmed: bool,
 ) -> Result<(), String> {
     let (mut device, class) = open_instrument(class)?;
     // After the open: a class given by its number is known only from the instrument.
     let name = given(ui, class, &name)?;
-    rename_with(ui, &mut device, at, &name, class, confirmed)
+    let done = rename_with(ui, &mut device, at, &name, class, empty, confirmed)?;
+    ui.note(done);
+    Ok(())
 }
 
-/// Rename over an open device. `name` is one the slot can hold.
+/// Rename over an open device, returning the report of what was done. `name` is one the
+/// slot can hold.
 fn rename_with<T: Transport + Recorded>(
     ui: &Ui,
     device: &mut Device<T>,
     at: Location,
     name: &str,
     class: ObjectClass,
+    empty: EmptySlot,
     confirmed: bool,
-) -> Result<(), String> {
-    // ⚠️ A slot that reads as vacant can still hold an object, under a name the
-    // instrument does not list: see [`ObjectClass::slot_name`].
-    let hidden = match peek_info(device, class, at) {
-        Ok(info) => {
-            ui.note(format!(
-                "renaming {} from {:?} to {:?}",
-                shown(at),
-                info.name,
-                name
-            ));
-            false
-        }
-        Err(drawbar_usb::Error::DeviceStatus(usb_op::VACANT)) if class.renames_and_copies() => {
-            ui.note(format!(
-                "the instrument lists {} as empty; if a {} is hidden there by a name \
-                 with symbols in it, naming it {name:?} brings it back",
-                shown(at),
-                noun(class)
-            ));
-            true
-        }
-        Err(e) => return Err(explain(e, at)),
-    };
+) -> Result<String, String> {
+    ui.note(match renameable(device, class, at, empty)? {
+        Some(info) => format!("renaming {} from {:?} to {name:?}", shown(at), info.name),
+        None => before_recovery(at, name, class),
+    });
     ui.confirm(confirmed)?;
+    // The slot can change while the prompt waits.
+    let listed = renameable(device, class, at, empty)?.is_some();
+    // Whether the slot may have been renamed: the RENAME was sent, and not refused.
+    let mut sent = false;
     transact(
         device,
         format!("{} rename {} {name:?}", noun(class), addr(at)),
         |d| {
-            drawbar_usb::block_on(d.destructive(class, async |s| usb_op::rename(s, at, name).await))
+            drawbar_usb::block_on(d.destructive(class, async |s| {
+                sent = true;
+                let answer = usb_op::rename(s, at, name).await;
+                sent = !matches!(answer, Err(drawbar_usb::Error::DeviceStatus(_)));
+                answer
+            }))
         },
     )
-    .map_err(|e| explain(e, at))?;
-    if hidden {
-        // The rename's own answer does not say whether the slot now lists anything.
-        peek(device, class, at)?;
+    .map_err(|e| match sent {
+        true => unchecked_rename(at, name, class, listed, e),
+        false => explain(e, at),
+    })?;
+    if listed {
+        return Ok(format!("renamed {} -> {:?}", shown(at), name));
     }
-    ui.note(format!("renamed {} -> {:?}", shown(at), name));
-    Ok(())
+    // The rename's own answer does not say what the slot now lists.
+    match peek_info(device, class, at) {
+        Ok(info) => recovered(at, name, class, &info),
+        Err(e @ drawbar_usb::Error::DeviceStatus(usb_op::VACANT)) => Err(explain(e, at)),
+        Err(e) => Err(unchecked_rename(at, name, class, listed, e)),
+    }
+}
+
+/// What the slot lists, or `None` where it lists nothing and `empty` lets the rename go
+/// ahead. Any other empty slot is an error.
+fn renameable<T: Transport + Recorded>(
+    device: &mut Device<T>,
+    class: ObjectClass,
+    at: Location,
+    empty: EmptySlot,
+) -> Result<Option<ProgramInfo>, String> {
+    let hides = matches!(class, ObjectClass::Program | ObjectClass::SetList);
+    match peek_info(device, class, at) {
+        Ok(info) => Ok(Some(info)),
+        Err(drawbar_usb::Error::DeviceStatus(usb_op::VACANT)) if hides => match empty {
+            EmptySlot::Recover => Ok(None),
+            EmptySlot::Stop => Err(format!(
+                "the instrument lists {} as empty; if a {} was hidden there by a name \
+                 with symbols in it, pass --hidden to bring it back (see {HIDDEN_GUIDE})",
+                shown(at),
+                spoken(class)
+            )),
+        },
+        Err(e) => Err(explain(e, at)),
+    }
+}
+
+/// The class as a sentence names one of its objects, where [`noun`] is the word typed.
+fn spoken(class: ObjectClass) -> String {
+    match class {
+        ObjectClass::SetList => "set list".into(),
+        other => noun(other),
+    }
+}
+
+/// The command that removes what a rename made in an empty slot.
+fn delete_command(at: Location, class: ObjectClass) -> String {
+    format!("`drawbar-cli {} delete {}`", noun(class), addr(at))
+}
+
+/// What renaming a slot listed as empty can do, said before it is confirmed.
+fn before_recovery(at: Location, name: &str, class: ObjectClass) -> String {
+    let spoken = spoken(class);
+    format!(
+        "the instrument lists {} as empty; if a {spoken} is hidden there, it comes back as \
+         {name:?}; if nothing is, the instrument makes an empty {spoken} with that name, \
+         which {} removes",
+        shown(at),
+        delete_command(at, class)
+    )
+}
+
+/// What a slot that was listed as empty holds after its rename to `asked`, now that it
+/// lists `info`. An error unless an object came back under that name.
+fn recovered(
+    at: Location,
+    asked: &str,
+    class: ObjectClass,
+    info: &ProgramInfo,
+) -> Result<String, String> {
+    let spoken = spoken(class);
+    if made_by_rename(info) {
+        return Err(format!(
+            "no {spoken} was hidden in {}, so the instrument made an empty one there, named \
+             {:?}; {} removes it",
+            shown(at),
+            info.name,
+            delete_command(at, class)
+        ));
+    }
+    if info.name != asked {
+        return Err(format!(
+            "{} now lists a {spoken} named {:?}, not the {asked:?} asked for",
+            shown(at),
+            info.name
+        ));
+    }
+    Ok(format!(
+        "brought back the {spoken} in {} as {asked:?}",
+        shown(at)
+    ))
+}
+
+/// Whether `info` describes the object a rename makes in an empty slot: see
+/// [`usb_op::rename`].
+fn made_by_rename(info: &ProgramInfo) -> bool {
+    // ⚠️ The factory set lists are version 0 as well, so the body has to be zeros too.
+    info.version == 0
+        && info.crc32.is_none_or(|crc| {
+            let mut zeros = drawbar_format::crc::Crc32Stream::new();
+            (0..info.body_len).for_each(|_| zeros.update(&[0]));
+            zeros.value() == crc
+        })
+}
+
+/// A rename that was sent, whose outcome `e` left unknown. `listed` is whether the slot
+/// listed an object before it.
+fn unchecked_rename(
+    at: Location,
+    name: &str,
+    class: ObjectClass,
+    listed: bool,
+    e: drawbar_usb::Error,
+) -> String {
+    let mut out = format!(
+        "the rename of {} to {name:?} may have been sent, but could not be checked: {}; \
+         `drawbar-cli {} info {}` shows what the slot lists",
+        shown(at),
+        described(e),
+        noun(class),
+        addr(at)
+    );
+    // ⚠️ Never offered for a slot that listed an object, which the delete would destroy.
+    if !listed {
+        out.push_str(&format!(
+            "; if no {} was hidden there, it is an empty one the instrument made, and {} \
+             removes it",
+            spoken(class),
+            delete_command(at, class)
+        ));
+    }
+    out
 }
 
 /// Duplicate an object into another slot, copied on the instrument. Destructive;
@@ -3487,10 +3622,20 @@ mod tests {
 
         /// The occupant's `INFO` reply: a program of `len` body bytes with checksum `crc`.
         fn info(len: usize, crc: u32) -> Step {
+            info_named("Big", len, crc)
+        }
+
+        /// The same, for a program named `name`.
+        fn info_named(name: &str, len: usize, crc: u32) -> Step {
+            info_of(name, 4, len, crc)
+        }
+
+        /// The same, at `version`.
+        fn info_of(name: &str, version: u32, len: usize, crc: u32) -> Step {
             let mut p = words(&[AT.bank, AT.slot, len as u32]);
             p.extend_from_slice(b"ne5p");
-            p.extend_from_slice(&words(&[4, u32::MAX, u32::MAX, 3]));
-            p.extend_from_slice(b"Big");
+            p.extend_from_slice(&words(&[version, u32::MAX, u32::MAX, name.len() as u32]));
+            p.extend_from_slice(name.as_bytes());
             p.extend_from_slice(&crc.to_be_bytes());
             answer(cmd::INFO, 0, &p)
         }
@@ -3693,38 +3838,272 @@ mod tests {
             ])
         }
 
-        fn rename_over(steps: Vec<Step>, name: &str) -> (Result<(), String>, bool) {
-            let mut device =
-                Device::new(ReplayTransport::new([recorded().remove(0), steps].concat()));
-            let class = ObjectClass::Program;
-            let renamed = rename_with(&Ui::piped(), &mut device, AT, name, class, true);
-            (renamed, device.transport().is_exhausted())
+        /// The `INFO` that finds the slot listing `name`.
+        fn lists(name: &str) -> Vec<Step> {
+            session(vec![ask(cmd::INFO, slot()), info_named(name, 10, 0)])
         }
 
-        /// ⚠️ A slot whose program has a name the instrument cannot list reads as empty.
-        #[test]
-        fn a_rename_brings_back_a_program_its_slot_does_not_list() {
-            let mut steps = listed_empty();
-            steps.extend(renamed("Big", 0));
-            steps.extend(session(vec![ask(cmd::INFO, slot()), info(10, 0)]));
-            let (renamed, exhausted) = rename_over(steps, "Big");
-            renamed.unwrap();
-            assert!(exhausted, "the rename was sent and the slot read again");
+        /// The `INFO` of the program an Electro 5 makes when an empty slot is renamed.
+        fn lists_made(name: &str) -> Vec<Step> {
+            let info = info_of(name, 0, 121, 0x7731_079c);
+            session(vec![ask(cmd::INFO, slot()), info])
         }
 
-        /// An empty slot fails whether the instrument refuses the rename or answers
-        /// success and still lists nothing.
+        /// The replay, with a recording that loses frames in transaction `lost`.
+        struct Lossy {
+            replay: ReplayTransport,
+            transactions: usize,
+            lost: Option<usize>,
+        }
+
+        impl Transport for Lossy {
+            async fn write(&mut self, buf: &[u8]) -> drawbar_usb::Result<()> {
+                self.replay.write(buf).await
+            }
+
+            async fn read(&mut self, max: usize) -> drawbar_usb::Result<Vec<u8>> {
+                self.replay.read(max).await
+            }
+        }
+
+        impl Recorded for Lossy {
+            fn mark_intent(&mut self, _intent: &str) {}
+
+            fn mark_expect(&mut self, _e: &drawbar_usb::Error) {}
+
+            fn finish_recording(&mut self) -> drawbar_usb::Result<()> {
+                self.transactions += 1;
+                match self.lost == Some(self.transactions) {
+                    true => Err(drawbar_usb::Error::Transport("disk full".into())),
+                    false => Ok(()),
+                }
+            }
+
+            fn product(&self) -> Option<&str> {
+                None
+            }
+        }
+
+        fn rename_losing(
+            sessions: &[Vec<Step>],
+            class: ObjectClass,
+            empty: EmptySlot,
+            lost: Option<usize>,
+        ) -> (Result<String, String>, ReplayTransport) {
+            let steps = [recorded().remove(0), sessions.concat()].concat();
+            let mut device = Device::new(Lossy {
+                replay: ReplayTransport::new(steps),
+                transactions: 0,
+                lost,
+            });
+            let renamed = rename_with(&Ui::piped(), &mut device, AT, "Big", class, empty, true);
+            (renamed, device.into_transport().replay)
+        }
+
+        fn rename_over(
+            sessions: &[Vec<Step>],
+            class: ObjectClass,
+            empty: EmptySlot,
+        ) -> (Result<String, String>, ReplayTransport) {
+            rename_losing(sessions, class, empty, None)
+        }
+
+        /// A hidden program comes back with its own version and body.
         #[test]
-        fn a_rename_of_an_empty_slot_says_it_is_empty() {
-            let mut refused = listed_empty();
-            refused.extend(renamed("Big", usb_op::VACANT));
-            let mut unchanged = listed_empty();
-            unchanged.extend(renamed("Big", 0));
-            unchanged.extend(listed_empty());
-            for steps in [refused, unchanged] {
-                let (renamed, exhausted) = rename_over(steps, "Big");
+        fn a_recovery_says_the_program_was_brought_back() {
+            let steps = [
+                listed_empty(),
+                listed_empty(),
+                renamed("Big", 0),
+                lists("Big"),
+            ];
+            let (renamed, transport) =
+                rename_over(&steps, ObjectClass::Program, EmptySlot::Recover);
+            assert_eq!(
+                renamed.unwrap(),
+                "brought back the program in bank 7 slot 10 as \"Big\""
+            );
+            assert!(transport.is_exhausted(), "the slot was read again");
+        }
+
+        #[test]
+        fn a_recovery_that_found_nothing_fails_and_says_how_to_remove_what_it_made() {
+            let steps = [
+                listed_empty(),
+                listed_empty(),
+                renamed("Big", 0),
+                lists_made("Big"),
+            ];
+            let (renamed, transport) =
+                rename_over(&steps, ObjectClass::Program, EmptySlot::Recover);
+            assert_eq!(
+                renamed.unwrap_err(),
+                "no program was hidden in bank 7 slot 10, so the instrument made an empty one \
+                 there, named \"Big\"; `drawbar-cli program delete 7:10` removes it"
+            );
+            assert!(transport.is_exhausted(), "nothing was sent after the read");
+        }
+
+        /// ⚠️ A factory set list is version 0, like the one a rename makes in an empty slot.
+        /// The checksum is that of an Electro 5's empty set list: 18 zero bytes.
+        #[test]
+        fn a_version_zero_set_list_with_a_body_was_brought_back() {
+            let report = |crc32| {
+                let info = ProgramInfo {
+                    location: AT,
+                    body_len: 18,
+                    format: "ne5t".into(),
+                    version: 0,
+                    crc32: Some(crc32),
+                    modified: None,
+                    aux: u32::MAX,
+                    name: "Big".into(),
+                };
+                recovered(AT, "Big", ObjectClass::SetList, &info)
+            };
+            assert_eq!(
+                report(0x1234_5678).unwrap(),
+                "brought back the set list in bank 7 slot 10 as \"Big\""
+            );
+            let err = report(0x671b_cf4d).unwrap_err();
+            assert!(err.starts_with("no set list was hidden"), "{err}");
+            assert!(err.contains("`drawbar-cli setlist delete 7:10`"), "{err}");
+        }
+
+        #[test]
+        fn a_recovery_fails_when_the_slot_lists_another_name() {
+            let steps = [
+                listed_empty(),
+                listed_empty(),
+                renamed("Big", 0),
+                lists("Grand"),
+            ];
+            let (renamed, transport) =
+                rename_over(&steps, ObjectClass::Program, EmptySlot::Recover);
+            assert_eq!(
+                renamed.unwrap_err(),
+                "bank 7 slot 10 now lists a program named \"Grand\", not the \"Big\" asked for"
+            );
+            assert!(transport.is_exhausted(), "the slot was read again");
+        }
+
+        fn assert_unchecked(err: &str) {
+            assert!(
+                err.starts_with(
+                    "the rename of bank 7 slot 10 to \"Big\" may have been sent, but could not \
+                     be checked: "
+                ),
+                "{err}"
+            );
+            assert!(err.contains("`drawbar-cli program info 7:10`"), "{err}");
+        }
+
+        /// The rename's answer is lost, the recording of it fails, or the slot cannot be
+        /// read again.
+        #[test]
+        fn a_recovery_that_cannot_be_checked_says_it_may_have_been_sent() {
+            let mut unanswered = renamed("Big", 0);
+            unanswered[5] = Step::InTimeout;
+            let refused = session(vec![
+                ask(cmd::INFO, slot()),
+                answer(cmd::INFO, usb_op::OUT_OF_RANGE, &[]),
+            ]);
+            for (rename, reread, lost) in [
+                (unanswered, Vec::new(), None),
+                (renamed("Big", 0), Vec::new(), Some(3)),
+                (renamed("Big", 0), refused, None),
+                (renamed("Big", 0), Vec::new(), None),
+                (renamed("Big", 0), lists("Big"), Some(4)),
+            ] {
+                let steps = [listed_empty(), listed_empty(), rename, reread];
+                let (renamed, _) =
+                    rename_losing(&steps, ObjectClass::Program, EmptySlot::Recover, lost);
+                let err = renamed.unwrap_err();
+                assert_unchecked(&err);
+                assert!(err.contains("`drawbar-cli program delete 7:10`"), "{err}");
+            }
+        }
+
+        /// ⚠️ The program is the user's own, so nothing suggests deleting it.
+        #[test]
+        fn a_lost_rename_of_a_listed_program_offers_no_delete() {
+            let steps = [lists("Grand"), lists("Grand"), renamed("Big", 0)];
+            let (renamed, _) =
+                rename_losing(&steps, ObjectClass::Program, EmptySlot::Stop, Some(3));
+            let err = renamed.unwrap_err();
+            assert_unchecked(&err);
+            assert!(!err.contains("delete"), "{err}");
+        }
+
+        /// The slot is listed as empty from the start, or emptied before the write.
+        #[test]
+        fn a_rename_of_a_slot_listed_as_empty_stops_unless_it_is_asked_for() {
+            for first in [listed_empty(), lists("Grand")] {
+                let rename = renamed("Big", 0);
+                let frame = rename[4].frame().expect("the RENAME").to_vec();
+                let steps = [first, listed_empty(), rename, lists("Big")];
+                let (renamed, transport) =
+                    rename_over(&steps, ObjectClass::Program, EmptySlot::Stop);
+                assert!(!transport.sent().contains(&frame), "the RENAME was sent");
+                let err = renamed.unwrap_err();
+                assert!(err.contains("lists bank 7 slot 10 as empty"), "{err}");
+                assert!(err.contains("--hidden"), "{err}");
+                assert!(err.contains(HIDDEN_GUIDE), "{err}");
+            }
+        }
+
+        /// The instrument renames no sample or piano, so asking changes nothing there.
+        #[test]
+        fn a_recovery_of_an_empty_sample_or_piano_slot_stops() {
+            for (class, index) in [(ObjectClass::Piano, 1), (ObjectClass::Sample, 3)] {
+                let program = ask(cmd::SESSION_OPEN, words(&[4]));
+                let mut steps = listed_empty();
+                let open = steps
+                    .iter_mut()
+                    .find(|step| step.frame() == program.frame())
+                    .expect("the SESSION_OPEN");
+                *open = ask(cmd::SESSION_OPEN, words(&[index]));
+                let (renamed, transport) = rename_over(&[steps], class, EmptySlot::Recover);
                 assert_eq!(renamed.unwrap_err(), "bank 7 slot 10 is empty");
-                assert!(exhausted, "the rename was tried");
+                assert!(transport.is_exhausted(), "nothing followed the INFO");
+            }
+        }
+
+        #[test]
+        fn a_rename_of_a_listed_program_goes_ahead_either_way() {
+            for empty in [EmptySlot::Stop, EmptySlot::Recover] {
+                let steps = [lists("Grand"), lists("Grand"), renamed("Big", 0)];
+                let (renamed, transport) = rename_over(&steps, ObjectClass::Program, empty);
+                assert_eq!(renamed.unwrap(), "renamed bank 7 slot 10 -> \"Big\"");
+                assert!(transport.is_exhausted());
+            }
+        }
+
+        #[test]
+        fn the_note_before_a_recovery_gives_both_outcomes() {
+            assert_eq!(
+                before_recovery(AT, "Big", ObjectClass::SetList),
+                "the instrument lists bank 7 slot 10 as empty; if a set list is hidden there, \
+                 it comes back as \"Big\"; if nothing is, the instrument makes an empty set \
+                 list with that name, which `drawbar-cli setlist delete 7:10` removes"
+            );
+        }
+
+        /// A slot that lists nothing afterwards fails, whether the instrument refuses the
+        /// rename or answers success.
+        #[test]
+        fn a_recovery_that_leaves_the_slot_empty_says_so() {
+            for (status, reread) in [(usb_op::VACANT, Vec::new()), (0, listed_empty())] {
+                let steps = [
+                    listed_empty(),
+                    listed_empty(),
+                    renamed("Big", status),
+                    reread,
+                ];
+                let (renamed, transport) =
+                    rename_over(&steps, ObjectClass::Program, EmptySlot::Recover);
+                assert_eq!(renamed.unwrap_err(), "bank 7 slot 10 is empty");
+                assert!(transport.is_exhausted(), "the rename was tried");
             }
         }
 
