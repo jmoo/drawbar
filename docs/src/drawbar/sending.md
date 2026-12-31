@@ -74,13 +74,16 @@ copy, so click `↓` to keep it.
 Some keyboards don't report a serial number, so drawbar can't tell two of the
 same model apart and compares your files with whichever one is connected. Say
 you sync new versions of your programs to one, then connect the other, which
-still has the old ones. The Sync list opens by itself with `↓` lit for those
-programs, and choosing **Sync** replaces the new versions on this computer with
-the old ones.
+still has the old ones. The Sync list opens by itself with those programs marked
+`!`, and nothing happens to them until you choose.
 
-To update the second keyboard instead, click `↑` on each of those rows before
-you choose **Sync**. If you've already synced, **Undo** in the activity log puts
-your files back until you close drawbar.
+Click `↑` to send the new version to this keyboard, or `↓` to bring the old one
+back to this computer, then choose **Sync**. Each program needs its own click.
+Choosing once settles it: drawbar asks again only if the file or its slot
+changes, or if you connect a keyboard that still holds the other version.
+
+A slot you put back to an earlier version on a single keyboard waits for you in
+the same way.
 
 ## When a sync stops
 

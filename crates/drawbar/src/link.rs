@@ -198,18 +198,21 @@ pub enum Standing {
     /// The slot is empty: its sound was deleted on the keyboard or moved off it. Only an
     /// explicit send puts it back.
     Gone,
-    /// The slot is newer: the file still holds what they last agreed on, or a version
-    /// agreed on before the slot's.
+    /// The slot is newer: it holds a version they never agreed on while the file holds one
+    /// they did, or both hold earlier versions and the slot's was agreed on later.
     Theirs,
-    /// Each holds a version they never agreed on.
+    /// Only the user can say which to keep: each holds a version they never agreed on, or
+    /// the file is unchanged and the slot went back to an earlier version.
     Both,
 }
 
 /// How the file saved as `here` compares with what its linked slot holds. `here` is
 /// `None` while the file's checksum has not been taken.
 ///
-/// The side that left the base is the newer, though it went back to an earlier version.
-/// The earlier checksums are compared only where both sides left it.
+/// A file that left the base is the newer while its slot still holds it, though the file
+/// went back to an earlier version. A slot that left it for an earlier version waits for
+/// the user: another keyboard that reports no serial number can hold one too. Where both
+/// sides left the base, the earlier checksums say which is the newer.
 ///
 /// A slot that reports no checksum is compared by length against the link's base: its
 /// class cannot be edited on the keyboard, so only a replacement changes it.
@@ -223,7 +226,12 @@ pub fn standing(held: &Held, here: Option<Print>, there: There) -> Standing {
         There::Vacant => Standing::Gone,
         There::Holds { crc: Some(crc), .. } if crc == here.crc => Standing::Same,
         There::Holds { crc: Some(crc), .. } if crc == held.base.crc => Standing::Ahead,
-        There::Holds { crc: Some(_), .. } if here.crc == held.base.crc => Standing::Theirs,
+        There::Holds { crc: Some(crc), .. } if here.crc == held.base.crc => {
+            match held.past.contains(&crc) {
+                true => Standing::Both,
+                false => Standing::Theirs,
+            }
+        }
         There::Holds { crc: Some(crc), .. } => {
             let ago = |crc: u32| held.past.iter().position(|past| *past == crc);
             match (ago(here.crc), ago(crc)) {
@@ -285,13 +293,13 @@ mod tests {
     }
 
     #[test]
-    fn the_side_changed_back_to_an_earlier_version_is_the_newer() {
+    fn a_file_changed_back_to_an_earlier_version_is_ahead_and_a_slot_that_went_back_waits() {
         let twice = program(V1).agreed(V2, "Tine").agreed(V3, "Tine");
         for earlier in [V1, V2] {
             let file = standing(&twice, Some(earlier), holds(V3));
             assert_eq!(file, Standing::Ahead, "the file went back to {earlier:?}");
             let slot = standing(&twice, Some(V3), holds(earlier));
-            assert_eq!(slot, Standing::Theirs, "the slot went back to {earlier:?}");
+            assert_eq!(slot, Standing::Both, "the slot went back to {earlier:?}");
         }
     }
 

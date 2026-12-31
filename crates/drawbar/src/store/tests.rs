@@ -14904,7 +14904,7 @@ fn a_link_agreement_only_a_take_settles_is_settled_as_the_library_holds_it() {
 
 /// A slot synced to another version, back, and to the other again: the last agreement
 /// and the one before each know the other's base. The copy another drawbar's write
-/// carries does not stand for the later one, so the slot going back reads as changed there.
+/// carries does not stand for the later one, so the slot going back waits for a pick.
 #[test]
 fn a_sync_outranks_the_copy_of_the_agreement_it_grew_from_though_each_knows_the_other() {
     for stored in STORED {
@@ -14917,7 +14917,7 @@ fn a_sync_outranks_the_copy_of_the_agreement_it_grew_from_though_each_knows_the_
                 crc: Some(7),
                 len: 121,
             };
-            assert_eq!(standing(&held, Some(print(1)), back), Standing::Theirs);
+            assert_eq!(standing(&held, Some(print(1)), back), Standing::Both);
         }
     }
 }
