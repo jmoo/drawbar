@@ -253,6 +253,9 @@ struct Sources {
 struct Shown {
     sources: Sources,
     checked: Vec<Item>,
+    /// The rows as they were picked, which Delete acts on: deleting a slot leaves the
+    /// asset linked to it on this computer.
+    picked: Vec<Item>,
     locals: Vec<u64>,
     about: About,
     /// What sending the selection would do, for one described row by row.
@@ -314,15 +317,16 @@ impl Shown {
         device: &Device,
         queue: &Queue,
     ) -> Shown {
-        let checked = match sources.front {
+        let picked: Vec<Item> = match sources.front {
             Some(id) => workspace
                 .get(id)
                 .filter(|entity| entity.kept)
                 .map(|_| Item::Local(id))
                 .into_iter()
                 .collect(),
-            None => as_listed(browser.picked().items(), workspace, &device.state),
+            None => browser.picked().items().collect(),
         };
+        let checked = as_listed(picked.iter().copied(), workspace, &device.state);
         let locals: Vec<u64> = checked.iter().copied().filter_map(Item::local).collect();
         let (about, going) = match checked.len() {
             0 => (About::Nothing, None),
@@ -351,10 +355,8 @@ impl Shown {
             .into_iter()
             .filter(|action| !(one && *action == Bulk::Queue))
             .map(|action| {
-                (
-                    action,
-                    Offer::of(action, &checked, workspace, &device.state),
-                )
+                let items = acted_on(action, &picked, &checked);
+                (action, Offer::of(action, items, workspace, &device.state))
             })
             .filter(|(action, offer)| !(one && *action == Bulk::Copy && !offer.live))
             .collect();
@@ -369,6 +371,7 @@ impl Shown {
         Shown {
             sources,
             checked,
+            picked,
             locals,
             about,
             going,
@@ -377,6 +380,15 @@ impl Shown {
             sounds,
             build,
         }
+    }
+}
+
+/// The rows `action` runs over: `picked` as it is for Delete, and `checked`, the same rows
+/// as the library lists them, for the rest.
+fn acted_on<'a>(action: Bulk, picked: &'a [Item], checked: &'a [Item]) -> &'a [Item] {
+    match action {
+        Bulk::Delete => picked,
+        Bulk::Queue | Bulk::Copy | Bulk::Export | Bulk::Bundle => checked,
     }
 }
 
@@ -726,15 +738,8 @@ fn actions(
             .iter()
             .partition(|(action, _)| matches!(action, Bulk::Queue | Bulk::Copy));
         for (action, offer) in near {
-            browser.bulk_button(
-                ui,
-                *action,
-                offer,
-                &shown.checked,
-                workspace,
-                &device.state,
-                acts,
-            );
+            let items = acted_on(*action, &shown.picked, &shown.checked);
+            browser.bulk_button(ui, *action, offer, items, workspace, &device.state, acts);
         }
         if rest.is_empty() {
             return;
@@ -742,15 +747,8 @@ fn actions(
         let more = ui.button("…").on_hover_text("more actions");
         egui::Popup::menu(&more).show(|ui| {
             for (action, offer) in rest {
-                browser.bulk_button(
-                    ui,
-                    *action,
-                    offer,
-                    &shown.checked,
-                    workspace,
-                    &device.state,
-                    acts,
-                );
+                let items = acted_on(*action, &shown.picked, &shown.checked);
+                browser.bulk_button(ui, *action, offer, items, workspace, &device.state, acts);
             }
         });
     });
@@ -2455,6 +2453,66 @@ mod tests {
             "{said:?}"
         );
         assert!(!copy(&bench), "a copy is already on this computer");
+    }
+
+    /// Delete a picked row from the Selection card: the question it asks, and the acts its
+    /// Delete runs.
+    fn deleted(bench: &mut Bench, picked: Item) -> (String, Vec<Act>) {
+        bench.browser.unpick();
+        bench.browser.check(picked);
+        for label in ["…", "Delete…"] {
+            for _ in 0..3 {
+                inspect(bench, Vec::new());
+            }
+            let seen = testing::painted(&inspect(bench, Vec::new()));
+            let at = testing::where_(&seen, label).center();
+            inspect(bench, testing::click(at));
+        }
+        let note = bench.browser.asking_note().expect("a question").to_string();
+        (note, bench.browser.answer("Delete"))
+    }
+
+    #[test]
+    fn delete_on_a_slot_empties_it_and_keeps_the_linked_file_and_its_unsaved_edits() {
+        let mut bench = Bench::new();
+        let class = ObjectClass::Program;
+        let [linked, alone] = [0, 1].map(|slot| Location { bank: 0, slot });
+        bench
+            .device
+            .pretend_bodies(class, 1, &[Some(("Jazzy", 1)), Some(("Tine", 2))]);
+        let bytes = Fresh::Program.bytes().unwrap();
+        let id = bench
+            .workspace
+            .ingest("Jazzy.ne5p".into(), Origin::Fresh, bytes, &mut bench.log);
+        let print = bench.workspace.get(id).unwrap().saved_print().unwrap();
+        let held = crate::link::Held::new(class, linked, "Jazzy", print).unwrap();
+        let keyboard = bench.device.state.keyboard().cloned().unwrap();
+        bench.workspace.link(id, &keyboard, held);
+        bench.workspace.mark_pending(id, true);
+
+        for at in [linked, alone] {
+            let (note, acts) = deleted(&mut bench, Item::Slot { class, at });
+            assert_eq!(
+                note,
+                "1 item is removed from the instrument. There is no undo."
+            );
+            assert!(
+                matches!(acts.as_slice(), [Act::DeleteSlot { class: on, at: from }]
+                    if (*on, *from) == (class, at)),
+                "{at:?}: {acts:?}"
+            );
+        }
+
+        let (note, acts) = deleted(&mut bench, Item::Local(id));
+        assert_eq!(
+            note,
+            "1 item is deleted from this computer, with its file in the library folder.\n\n\
+             Unsaved edits to 1 item are lost. Undo brings back the file, but not those edits."
+        );
+        assert!(
+            matches!(acts.as_slice(), [Act::Remove(gone)] if *gone == id),
+            "{acts:?}"
+        );
     }
 
     #[test]

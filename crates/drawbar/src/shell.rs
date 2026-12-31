@@ -3865,6 +3865,6 @@ mod tests {
         // A sheet is laid out unseen on its first frame.
         run(Vec::new());
         let seen = run(Vec::new());
-        testing::where_(&seen, "Delete 1 checked item?");
+        testing::where_(&seen, "Delete 1 selected item?");
     }
 }

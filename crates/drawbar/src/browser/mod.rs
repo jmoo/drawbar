@@ -1253,7 +1253,7 @@ impl Browser {
         self.ask = Some(Ask::new(
             format!(
                 "Delete {}?",
-                crate::strings::counted(slots + locals, "checked item", "checked items")
+                crate::strings::counted(slots + locals, "selected item", "selected items")
             ),
             Some(note.join("\n\n")),
             Verb::Delete,
@@ -1649,7 +1649,7 @@ mod tests {
 
         browser.rename = None;
         browser.ask = Some(Ask::new(
-            "Delete 1 checked item?".into(),
+            "Delete 1 selected item?".into(),
             None,
             Verb::Delete,
             Vec::new(),
@@ -1898,7 +1898,7 @@ mod tests {
         let mut browser = Browser::default();
         browser.ask_discard(&[Item::Local(1)], &Bench::new().workspace, Vec::new());
         let ask = browser.ask.take().expect("a question");
-        assert_eq!(ask.title, "Delete 1 checked item?");
+        assert_eq!(ask.title, "Delete 1 selected item?");
         assert_eq!(
             ask.note.as_deref(),
             Some("1 item is deleted from this computer, with its file in the library folder.")
@@ -1914,7 +1914,7 @@ mod tests {
             Vec::new(),
         );
         let ask = browser.ask.take().expect("a question");
-        assert_eq!(ask.title, "Delete 3 checked items?");
+        assert_eq!(ask.title, "Delete 3 selected items?");
         let note = ask.note.unwrap_or_default();
         assert!(
             note.starts_with("2 items are removed from the instrument."),

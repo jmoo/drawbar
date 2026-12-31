@@ -44,7 +44,7 @@ choose them.
 | **Copy to this computer** | [Copies the sound](sending.md#copy-a-sound-to-this-computer) into your library | No |
 | **Load on instrument** | Selects the slot on the panel | No |
 | **Rename**, **Duplicate** | Renames the slot, or copies it to the first empty slot | At once |
-| **Delete…** | Removes the sound after you confirm. There is no undo. | At once |
+| **Delete…** | Removes the sound after you confirm. A file linked to the slot stays on your computer, no longer linked. There is no undo. | At once |
 | Drag onto another slot in the same folder | Swaps the two slots | At once |
 
 A slot is renamed only while it holds the sound its row showed. If it was emptied
