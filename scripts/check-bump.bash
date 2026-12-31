@@ -144,13 +144,16 @@ branch_with() {
   git add crates
   git commit -qm 'fix(app): read the value'
 }
+warns() { grep -q "add a 'BREAKING CHANGE:' line to the PR description" warnings.txt; }
 branch_with breaking_commit_footer 'BREAKING CHANGE: value is wider.'
-bash scripts/bump.bash --title 'fix: widen the value' --base master
+bash scripts/bump.bash --title 'fix: widen the value' --base master 2>warnings.txt
+warns || fail "a marker the squash commit drops must be reported: $(cat warnings.txt)"
 version_is core 0.2.0
 version_is app 0.2.0
 branch_with breaking_body_footer
 bash scripts/bump.bash --title 'fix: widen the value' --base master \
-  --body $'Widens the value.\r\n\r\nBREAKING CHANGE: value is wider.\r\n'
+  --body $'Widens the value.\r\n\r\nBREAKING CHANGE: value is wider.\r\n' 2>warnings.txt
+if warns; then fail 'the PR description already carries the marker'; fi
 version_is core 0.2.0
 version_is app 0.2.0
 branch_with no_breaking_footer

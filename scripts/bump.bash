@@ -54,9 +54,15 @@ if [[ -n $title ]]; then
   fi
   if grep -Eq "$breaking_footer" <<<"$body"; then breaking=1; fi
   merge_base="$(git -C "$repo" merge-base "$base" HEAD)"
+  from_commit=0
   for crate in "${publish_order[@]}"; do
-    if [[ $(commits_for "$crate" "$merge_base" | bump_level) == major ]]; then breaking=1; fi
+    if [[ $(commits_for "$crate" "$merge_base" | bump_level) == major ]]; then from_commit=1; fi
   done
+  if ((from_commit && !breaking)); then
+    breaking=1
+    if [[ -n ${GITHUB_ACTIONS:-} ]]; then prefix='::warning::'; else prefix='warning: '; fi
+    echo "${prefix}only a commit on the branch is marked breaking, and the squash commit does not carry it; add a 'BREAKING CHANGE:' line to the PR description so the release notes show it" >&2
+  fi
   level="$(printf -- '-\t%s\t%s\t-\t-\n' "$type" "$breaking" | bump_level)"
   # Ignore existing bump commits; their manifest edits would promote every
   # dependent to the title's level on a re-run.

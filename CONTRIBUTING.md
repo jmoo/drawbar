@@ -268,12 +268,14 @@ change therefore goes live without a release, and an app change goes live once
 its version is bumped and the release job tags it. The deploy hangs off that job
 because a tag `GITHUB_TOKEN` creates fires no workflow event of its own.
 
-While a file of the newest releases is not attached, the deploy waits for the assets
-job, so no download link leads to a missing file. If a platform's build fails or gets
-no runner, the site stays as it was until the run's failed jobs are rerun or a later
-push attaches the file. With no version bump the assets job is skipped and the deploy
-does not wait. A run whose commit is older than the one already deployed deploys
-neither the site nor the telemetry collector.
+While a newest release lacks a file its flake can build, the deploy waits for the assets
+job, so a release's download links do not go live before its files. A row of
+`scripts/assets.tsv` that names a package the newest release predates is not waited
+for: its link can lead nowhere until that crate's next release. If a platform's build
+fails or gets no runner, the site stays as it was until the run's failed jobs are rerun
+or a later push attaches the file. When no file is missing the assets job is skipped and
+the deploy does not wait. A run whose commit is older than the one already deployed
+deploys neither the site nor the telemetry collector.
 
 Nix style is two spaces and alphabetized attribute-set keys. Use a dotted path
 for one child (`a.b.c = v`) and braces for two or more children, decided per

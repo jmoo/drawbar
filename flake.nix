@@ -124,6 +124,15 @@
                 touch "$out"
               '';
               rustdoc = pkgs.drawbarPackages.rustdoc;
+              site =
+                pkgs.runCommand "check-site"
+                  {
+                    nativeBuildInputs = [ pkgs.git ];
+                  }
+                  ''
+                    bash ${./scripts}/check-site.bash
+                    touch "$out"
+                  '';
               telemetry =
                 pkgs.runCommand "check-telemetry"
                   {

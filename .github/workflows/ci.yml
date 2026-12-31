@@ -139,7 +139,9 @@ jobs:
     if: github.repository == 'jmoo/drawbar' && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
     needs: [check, build]
     runs-on: ubuntu-latest
-    # One at a time, so a crate is tagged at the commit it was published from.
+    # One at a time, so no run tags a crate that another is still publishing. If a run
+    # publishes a crate and then fails to create its release, the next run still tags its
+    # own commit for that version.
     concurrency:
       group: release
       queue: max
@@ -257,7 +259,8 @@ jobs:
         uses: ./.github/actions/nix
         with:
           cache: pages
-      # Another run can have released since this run's release job looked.
+      # Another run can have released since this run's release job looked. This fetches the
+      # tags, and the site is built from those same tags.
       - if: steps.newer.outputs.commit == ''
         run: |
           nix develop -c scripts/assets.bash --missing >"$RUNNER_TEMP/missing"
@@ -269,7 +272,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
       - if: steps.newer.outputs.commit == ''
-        run: scripts/site.bash --out site
+        run: scripts/site.bash --no-fetch --out site
       # The action tars its path with `--dereference`, so the out-link and the
       # store tree behind it both resolve to real files.
       - if: steps.newer.outputs.commit == ''
