@@ -1,25 +1,28 @@
-# What a release attaches for one static target: `drawbar-cli`, the project's license, and
-# the notices of what is compiled into it.
+# What a release attaches for one target: `drawbar-cli`, the project's license, and the
+# notices of what is compiled into it, as a zip for Windows and a tarball elsewhere.
 {
   commonArgs,
   craneLib,
   cross,
   crossEnv,
+  lib,
   sources,
   spec,
   target,
   workspace,
+  zip,
 }:
 let
   inherit (workspace.manifests.drawbar-cli) version;
-  inherit (spec.crossPkgs.stdenv.hostPlatform) parsed;
+  inherit (spec.crossPkgs.stdenv.hostPlatform) extensions isWindows parsed;
+  program = "drawbar-cli${extensions.executable}";
   stem = "drawbar-cli-${version}-${parsed.cpu.name}-${parsed.kernel.name}";
   notices = ./THIRD-PARTY-NOTICES.txt;
 in
 craneLib.mkCargoDerivation (
   commonArgs
   // {
-    pname = "drawbar-cli-${target}-tarball";
+    pname = "drawbar-cli-${target}-archive";
     inherit version;
     cargoArtifacts = null;
     doInstallCargoArtifacts = false;
@@ -42,13 +45,25 @@ craneLib.mkCargoDerivation (
     '';
     installPhaseCommand = ''
       mkdir -p "${stem}" "$out"
-      cp ${cross.drawbar-cli.${target}}/drawbar-cli "${stem}/drawbar-cli"
+      cp ${cross.drawbar-cli.${target}}/${program} "${stem}/${program}"
       cp ${../LICENSE} "${stem}/LICENSE"
       cp ${notices} "${stem}/THIRD-PARTY-NOTICES.txt"
       chmod -R u+w,go-w "${stem}"
-      tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" -c "${stem}" |
-        gzip -9n >"$out/${stem}.tar.gz"
-    '';
+    ''
+    + (
+      if isWindows then
+        ''
+          export TZ=UTC
+          find "${stem}" -exec touch --date="@$SOURCE_DATE_EPOCH" {} +
+          find "${stem}" | LC_ALL=C sort | zip -9 -X -@ "$out/${stem}.zip"
+        ''
+      else
+        ''
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" -c "${stem}" |
+            gzip -9n >"$out/${stem}.tar.gz"
+        ''
+    );
+    nativeBuildInputs = lib.optional isWindows zip;
     src = sources.crates.drawbar-cli;
   }
 )

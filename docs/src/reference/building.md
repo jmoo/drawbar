@@ -15,8 +15,9 @@ nix build .#docs                  # this guide
 for another port. `scripts/site.bash` assembles the tree drawbar.app deploys: the
 layout of `nix build .#site`, with the app taken from the latest `drawbar-v*` tag.
 The site's `download/<name>` pages redirect to the release files
-`scripts/assets.tsv` lists, at the latest `drawbar-v*` and `drawbar-cli-v*` versions;
-`nix build .#site` uses this checkout's versions instead.
+`scripts/assets.tsv` lists, at the latest `drawbar-v*` and `drawbar-cli-v*` versions,
+with drawbar-cli's files read from the table at its tag;
+`nix build .#site` uses this checkout's versions and table instead.
 
 ## Checks
 
@@ -36,7 +37,8 @@ A crate without browser suites needs no declaration.
 `nix build .#<crate>` builds and tests one crate with the shipping profile, and
 for drawbar-cli also runs the installed binary. `nix build .#drawbarPackages.all` adds every
 cross target, the browser bundle and this guide. A crate's Windows cross build,
-`nix build .#<crate>-windows`, only compiles it. On Linux,
+`nix build .#<crate>-windows`, only compiles it, and
+`nix build .#drawbar-cli-windows-zip` packs the Windows `drawbar-cli` download. On Linux,
 `nix build .#drawbar-cli-linux-<arch>-tarball` builds the static `drawbar-cli` download for
 `x86_64` or `aarch64`, and `nix build .#drawbar-appimage` builds drawbar's
 AppImage, fails if it asks the host for a library or a glibc beyond those it

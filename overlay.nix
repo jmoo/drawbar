@@ -3,7 +3,6 @@ let
   inherit (final) lib;
   inherit (lib)
     concatMapAttrs
-    filterAttrs
     genAttrs
     listToAttrs
     mapAttrs
@@ -69,16 +68,23 @@ in
         crate: names: genAttrs names (name: self.mkCross crate name self.targets.${name})
       ) self.crateTargets;
 
-      tarballs = mapAttrs (
-        target: spec: callPackage ./crates/drawbar-cli/tarball.nix { inherit spec target; }
-      ) (filterAttrs (_: spec: spec.static or false) self.targets);
+      # The archive of each target `drawbar-cli` builds for.
+      archives = mapAttrs' (
+        target: _:
+        nameValuePair "drawbar-cli-${target}-${if target == "windows" then "zip" else "tarball"}" (
+          callPackage ./crates/drawbar-cli/archive.nix {
+            inherit target;
+            spec = self.targets.${target};
+          }
+        )
+      ) self.cross.drawbar-cli;
 
-      # Every `<crate>-<target>` this host builds, the release tarballs and the web
+      # Every `<crate>-<target>` this host builds, the release archives and the web
       # bundle in one set, because the names are host-dependent and a consumer
       # enumerating them cannot write the list down.
       crossPackages =
         concatMapAttrs (crate: mapAttrs' (target: nameValuePair "${crate}-${target}")) self.cross
-        // mapAttrs' (target: nameValuePair "drawbar-cli-${target}-tarball") self.tarballs
+        // self.archives
         // {
           inherit (self) drawbar-web;
         };
