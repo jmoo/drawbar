@@ -14207,7 +14207,7 @@ impl Session {
 }
 
 #[test]
-fn bringing_in_a_slot_is_one_undo_and_once_undone_the_slot_is_newer_and_stays_there() {
+fn bringing_in_a_slot_is_one_undo_and_once_undone_the_file_is_newer_and_stays_here() {
     let root = Temp::new();
     let mut session = Session::open(&root);
     let id = session.create();
@@ -14252,7 +14252,7 @@ fn bringing_in_a_slot_is_one_undo_and_once_undone_the_slot_is_newer_and_stays_th
     assert_eq!(session.bytes(id), old);
     let unsaved = session.bench.workspace.get(id).unwrap().is_unsaved();
     assert!(!unsaved, "the document took its file back");
-    assert_eq!(standing(&session), Some(crate::link::Standing::Theirs));
+    assert_eq!(standing(&session), Some(crate::link::Standing::Ahead));
     session.heard();
     let pulls = session.bench.device.queued().into_iter().filter(|cmd| {
         matches!(
@@ -14965,7 +14965,7 @@ fn a_link_agreement_only_a_take_settles_is_settled_as_the_library_holds_it() {
 
 /// A slot synced to another version, back, and to the other again: the last agreement
 /// and the one before each know the other's base. The copy another drawbar's write
-/// carries does not stand for the later one, so the slot going back reads as older.
+/// carries does not stand for the later one, so the slot going back waits for a pick.
 #[test]
 fn a_sync_outranks_the_copy_of_the_agreement_it_grew_from_though_each_knows_the_other() {
     for stored in STORED {
@@ -14978,7 +14978,7 @@ fn a_sync_outranks_the_copy_of_the_agreement_it_grew_from_though_each_knows_the_
                 crc: Some(7),
                 len: 121,
             };
-            assert_eq!(standing(&held, Some(print(1)), back), Standing::Ahead);
+            assert_eq!(standing(&held, Some(print(1)), back), Standing::Both);
         }
     }
 }

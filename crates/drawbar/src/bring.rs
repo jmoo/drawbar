@@ -25,11 +25,11 @@ pub enum Change {
     /// A piano or sample only this computer has, which the programs `by` play and which
     /// goes up with any of them, to a free slot.
     Plays { by: Vec<u64> },
-    /// The slot holds an earlier version of the file.
+    /// The file is newer, as [`Standing::Ahead`] says.
     Ahead,
-    /// The slot holds a version the file never had, and the file has not changed.
+    /// The slot is newer, as [`Standing::Theirs`] says.
     Theirs,
-    /// The slot holds a version the file never had, and the file has changed too.
+    /// The user has to pick, as [`Standing::Both`] says.
     Both,
     /// The sound is in another slot of its class, which no file is linked to, or which
     /// holds the sound of the file `with`, linked there, while this slot holds that one's.
@@ -1236,7 +1236,7 @@ fn bring(
         return None;
     }
     // The version replaced stays known, as an earlier one, where the link never knew it
-    // and where its history is full: put back, it reads as older.
+    // and where its history is full: put back, it is behind any later change of the slot.
     let replaced = entity.saved_print();
     let known = match replaced.filter(|it| !before.knew(it.crc)) {
         Some(unknown) => before.agreed(unknown, name.trim()),
@@ -2015,6 +2015,182 @@ mod tests {
         }
     }
 
+    /// A file of `class` holding `first`, saved and synced as `edited`, then saved as `first`
+    /// again: the next Sync writes it to its slot, and nothing is brought in.
+    fn a_file_changed_back_goes_up(class: ObjectClass, first: Vec<u8>, edited: Vec<u8>) {
+        let mut bench = Bench::new();
+        let holds = |bench: &mut Bench, bytes: &[u8]| {
+            let slots = [Some(("A", crc(bytes)))];
+            bench.device.pretend_bodies(class, 1, &slots);
+        };
+        bench.device.pretend_partitions(&ELECTRO5);
+        bench.device.pretend_geometry(class, &[("A", 1)]);
+        holds(&mut bench, &first);
+        let log = &mut bench.log;
+        let id = bench
+            .workspace
+            .ingest("A".into(), Origin::Fresh, first.clone(), log);
+        bench.workspace.settle_files(log);
+        let keyboard = bench.device.state.keyboard().cloned().unwrap();
+        let held = Held::new(class, at(1), "A", print(&first)).unwrap();
+        bench.workspace.link(id, &keyboard, held);
+        assert_eq!(standing(&bench, id), Some(Standing::Same));
+
+        let log = &mut bench.log;
+        bench.workspace.save_over(id, edited.clone(), None, log);
+        assert_eq!(listed(&bench), [(id, Change::Ahead)], "changed");
+        bench.device.pretend(DeviceEvent::Sent {
+            id,
+            class,
+            at: at(1),
+            name: "A".into(),
+            sent: crate::device::Payload::Bytes(edited.clone()),
+        });
+        heard(&mut bench);
+        holds(&mut bench, &edited);
+        assert_eq!(standing(&bench, id), Some(Standing::Same), "synced");
+
+        let log = &mut bench.log;
+        bench.workspace.save_over(id, first, None, log);
+        assert_eq!(listed(&bench), [(id, Change::Ahead)], "changed back");
+        open_read(&mut bench);
+        bench.press();
+        let ids: Vec<u64> = written(&bench).iter().map(|(id, _)| *id).collect();
+        assert_eq!((ids, pulls(&bench)), (vec![id], vec![]));
+    }
+
+    #[test]
+    fn a_program_changed_back_after_a_sync_goes_up_again() {
+        a_file_changed_back_goes_up(PROGRAM, body(), gained("40"));
+    }
+
+    #[test]
+    fn settings_changed_back_after_a_sync_go_up_again() {
+        let first = crate::workspace::Fresh::Settings.bytes().unwrap();
+        let edit = [("startup_live_mode".into(), "true".into())];
+        let edited = crate::fields::apply(&first, &edit).unwrap().1;
+        a_file_changed_back_goes_up(ObjectClass::Settings, first, edited);
+    }
+
+    /// A file holding `gained("40")`, synced to `slot` on `body()` and then on that.
+    fn synced_twice(bench: &mut Bench, name: &str, slot: u32) -> u64 {
+        let (earlier, latest) = (body(), gained("40"));
+        let id = linked(
+            bench,
+            &format!("{name}.ne5p"),
+            latest.clone(),
+            slot,
+            &earlier,
+        );
+        let keyboard = bench.device.state.keyboard().cloned().unwrap();
+        let held = Held::new(PROGRAM, at(slot), name, print(&earlier)).unwrap();
+        let held = held.agreed(print(&latest), name);
+        bench.workspace.link(id, &keyboard, held);
+        id
+    }
+
+    /// Unplug the keyboard and attach one that reports the same, its slots holding `slots`.
+    fn attached_again(bench: &mut Bench, slots: &[Option<u32>]) {
+        let card = bench.device.state.card().unwrap().clone();
+        bench
+            .device
+            .pretend(DeviceEvent::Disconnected { lost: false });
+        bench.device.pretend(DeviceEvent::Connected(card));
+        heard(bench);
+        walked(bench, slots);
+        bench.device.pretend(DeviceEvent::Finished);
+        heard(bench);
+    }
+
+    #[test]
+    fn slots_that_all_went_back_open_the_sheet_on_attach_and_each_waits_for_its_pick() {
+        let mut bench = Bench::new();
+        let latest = Some(crc(&gained("40")));
+        walked(&mut bench, &[latest; 3]);
+        let ids = [("A", 1), ("B", 2), ("C", 3)].map(|(name, slot)| {
+            let id = synced_twice(&mut bench, name, slot);
+            assert_eq!(standing(&bench, id), Some(Standing::Same));
+            id
+        });
+        attached_again(&mut bench, &[Some(crc(&body())); 3]);
+        assert_eq!(listed(&bench), ids.map(|id| (id, Change::Both)));
+        assert!(bench.device.asks.sheet.is_some(), "they need the user");
+
+        pick(&mut bench, ids[1], Way::Down);
+        bench.press();
+        assert_eq!((written(&bench), pulls(&bench)), (vec![], vec![at(2)]));
+    }
+
+    /// The row of a slot that holds the version before the last one synced, after Sync did
+    /// nothing with it and `way` was picked and synced.
+    fn slot_gone_back_picked(way: Way) -> (Bench, u64) {
+        let mut bench = Bench::new();
+        walked(&mut bench, &[Some(crc(&body()))]);
+        let id = synced_twice(&mut bench, "A", 1);
+        assert_eq!(listed(&bench), [(id, Change::Both)]);
+        bench.sync();
+        assert_eq!((written(&bench), pulls(&bench)), (vec![], vec![]));
+        open_read(&mut bench);
+        pick(&mut bench, id, way);
+        bench.press();
+        (bench, id)
+    }
+
+    /// The file and its slot are in step on `bytes`, and neither attaching the keyboard
+    /// again nor pressing Sync asks about them.
+    fn settled(bench: &mut Bench, id: u64, bytes: &[u8]) {
+        assert!(bench.workspace.get(id).unwrap().bytes.to_vec() == bytes);
+        assert_eq!(standing(bench, id), Some(Standing::Same));
+        assert_eq!(listed(bench), []);
+
+        attached_again(bench, &[Some(crc(bytes))]);
+        assert_eq!(standing(bench, id), Some(Standing::Same), "attached again");
+        assert_eq!(listed(bench), [], "attached again");
+        assert!(bench.device.asks.sheet.is_none(), "nothing opens the sheet");
+
+        open_read(bench);
+        bench.device.pretend(DeviceEvent::Finished);
+        heard(bench);
+        assert!(bench.device.asks.sheet.is_none(), "nothing to sync");
+        assert_eq!(bench.log.status().1, NOTHING);
+    }
+
+    #[test]
+    fn sending_the_file_to_a_slot_that_went_back_settles_it() {
+        let (mut bench, id) = slot_gone_back_picked(Way::Up);
+        let ids: Vec<u64> = written(&bench).iter().map(|(id, _)| *id).collect();
+        assert_eq!((ids, pulls(&bench)), (vec![id], vec![]));
+        let sent = gained("40");
+        bench.device.pretend(DeviceEvent::Sent {
+            id,
+            class: PROGRAM,
+            at: at(1),
+            name: "A".into(),
+            sent: crate::device::Payload::Bytes(sent.clone()),
+        });
+        heard(&mut bench);
+        walked(&mut bench, &[Some(crc(&sent))]);
+        settled(&mut bench, id, &sent);
+    }
+
+    #[test]
+    fn bringing_in_a_slot_that_went_back_settles_it() {
+        let (mut bench, id) = slot_gone_back_picked(Way::Down);
+        assert_eq!((written(&bench), pulls(&bench)), (vec![], vec![at(1)]));
+        got(&mut bench, 1, body(), Purpose::Pull);
+        settled(&mut bench, id, &body());
+    }
+
+    /// The version not picked stays known, and a slot that then changes to one the link
+    /// never knew is newer again.
+    #[test]
+    fn a_slot_that_changes_after_its_pick_is_newer_without_another() {
+        let (mut bench, id) = slot_gone_back_picked(Way::Down);
+        got(&mut bench, 1, body(), Purpose::Pull);
+        walked_named(&mut bench, &[Some(("P.ne5p", crc(&gained("50"))))]);
+        assert_eq!(listed(&bench), [(id, Change::Theirs)]);
+    }
+
     #[test]
     fn undoing_a_bringing_in_puts_the_file_back() {
         let mut bench = Bench::new();
@@ -2051,7 +2227,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_put_back_after_a_bring_in_over_its_own_changes_reads_as_older() {
+    fn a_file_put_back_after_a_bring_in_goes_up_until_the_slot_changes_again() {
         let mut bench = Bench::new();
         let (mine, theirs) = (gained("41"), gained("40"));
         walked(&mut bench, &[Some(crc(&theirs))]);
@@ -2065,11 +2241,13 @@ mod tests {
 
         let log = &mut bench.log;
         bench.workspace.save_over(id, mine, None, log);
+        assert_eq!(standing(&bench, id), Some(Standing::Ahead));
+        walked(&mut bench, &[Some(crc(&gained("42")))]);
         assert_eq!(standing(&bench, id), Some(Standing::Theirs));
     }
 
     #[test]
-    fn a_file_put_back_to_the_oldest_version_its_link_kept_still_reads_as_older() {
+    fn a_file_put_back_to_the_oldest_version_its_link_kept_is_still_known() {
         let mut bench = Bench::new();
         let versions: Vec<Vec<u8>> = (40..50).map(|gain| gained(&gain.to_string())).collect();
         let (oldest, newest) = (versions[0].clone(), versions[9].clone());
@@ -2080,6 +2258,7 @@ mod tests {
         let agreed = versions[1..9].iter();
         let held = agreed.fold(held, |held, version| held.agreed(print(version), "A"));
         assert_eq!(held.past.len(), crate::link::PAST);
+        assert_eq!(held.past.last(), Some(&crc(&oldest)));
         bench.workspace.link(id, &keyboard, held);
         assert_eq!(standing(&bench, id), Some(Standing::Theirs));
         bench.sync();
@@ -2088,6 +2267,8 @@ mod tests {
 
         let log = &mut bench.log;
         bench.workspace.save_over(id, oldest, None, log);
+        assert_eq!(standing(&bench, id), Some(Standing::Ahead));
+        walked(&mut bench, &[Some(crc(&gained("60")))]);
         assert_eq!(standing(&bench, id), Some(Standing::Theirs));
     }
 
@@ -2101,9 +2282,12 @@ mod tests {
         let held = Held::new(PROGRAM, at(1), "A", print(&v1)).unwrap();
         let held = held.agreed(print(&v2), "A").agreed(print(&v3), "A");
         bench.workspace.link(id, &keyboard, held);
-        assert_eq!(standing(&bench, id), Some(Standing::Theirs));
-        bench.sync();
+        assert_eq!(standing(&bench, id), Some(Standing::Ahead));
+        open_read(&mut bench);
+        pick(&mut bench, id, Way::Down);
+        bench.press();
         got(&mut bench, 1, v3, Purpose::Pull);
+        assert_eq!(standing(&bench, id), Some(Standing::Same));
 
         let log = &mut bench.log;
         bench.workspace.save_over(id, v1, None, log);

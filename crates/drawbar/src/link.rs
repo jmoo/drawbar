@@ -134,20 +134,7 @@ impl Held {
 
     /// Whether the slot is known to have held a body with this checksum.
     pub fn knew(&self, crc: u32) -> bool {
-        self.age(crc).is_some()
-    }
-
-    /// How many agreed versions ago the two held a body with this checksum: none for
-    /// the base, and `None` for a body they never agreed on.
-    fn age(&self, crc: u32) -> Option<usize> {
-        match self.base.crc == crc {
-            true => Some(0),
-            false => self
-                .past
-                .iter()
-                .position(|past| *past == crc)
-                .map(|at| at + 1),
-        }
+        self.base.crc == crc || self.past.contains(&crc)
     }
 
     /// This link once the file and the slot, called `name`, agree on `print`.
@@ -225,21 +212,27 @@ pub enum Standing {
     /// Not known yet: the slot's bank, or the file, has not been read.
     Unread,
     Same,
-    /// The file is newer: the slot holds an earlier version, or the one they agreed on
-    /// while the file holds one they never did. A send settles it.
+    /// The file is newer: the slot still holds what they last agreed on, or a version
+    /// agreed on before the file's. A send settles it.
     Ahead,
     /// The slot is empty: its sound was deleted on the keyboard or moved off it. Only an
     /// explicit send puts it back.
     Gone,
-    /// The slot is newer: the file holds an earlier version, or the one they agreed on
-    /// while the slot holds one they never did.
+    /// The slot is newer: it holds a version they never agreed on while the file holds one
+    /// they did, or both hold earlier versions and the slot's was agreed on later.
     Theirs,
-    /// Each holds a version they never agreed on.
+    /// Only the user can say which to keep: each holds a version they never agreed on, or
+    /// the file is unchanged and the slot went back to an earlier version.
     Both,
 }
 
 /// How the file saved as `here` compares with what its linked slot holds. `here` is
 /// `None` while the file's checksum has not been taken.
+///
+/// A file that left the base is the newer while its slot still holds it, though the file
+/// went back to an earlier version. A slot that left it for an earlier version waits for
+/// the user: another keyboard the link is also for can hold one too. Where both sides left
+/// the base, the earlier checksums say which is the newer.
 ///
 /// A slot that reports no checksum is compared by length against the link's base: its
 /// class cannot be edited on the keyboard, so only a replacement changes it.
@@ -252,13 +245,23 @@ pub fn standing(held: &Held, here: Option<Print>, there: There) -> Standing {
         There::Unread => Standing::Unread,
         There::Vacant => Standing::Gone,
         There::Holds { crc: Some(crc), .. } if crc == here.crc => Standing::Same,
-        There::Holds { crc: Some(crc), .. } => match (held.age(here.crc), held.age(crc)) {
-            (None, None) => Standing::Both,
-            (None, Some(_)) => Standing::Ahead,
-            (Some(_), None) => Standing::Theirs,
-            (Some(here), Some(there)) if here < there => Standing::Ahead,
-            (Some(_), Some(_)) => Standing::Theirs,
-        },
+        There::Holds { crc: Some(crc), .. } if crc == held.base.crc => Standing::Ahead,
+        There::Holds { crc: Some(crc), .. } if here.crc == held.base.crc => {
+            match held.past.contains(&crc) {
+                true => Standing::Both,
+                false => Standing::Theirs,
+            }
+        }
+        There::Holds { crc: Some(crc), .. } => {
+            let ago = |crc: u32| held.past.iter().position(|past| *past == crc);
+            match (ago(here.crc), ago(crc)) {
+                (None, None) => Standing::Both,
+                (None, Some(_)) => Standing::Ahead,
+                (Some(_), None) => Standing::Theirs,
+                (Some(here), Some(there)) if here < there => Standing::Ahead,
+                (Some(_), Some(_)) => Standing::Theirs,
+            }
+        }
         There::Holds { crc: None, len } => match (unchanged_here, len == held.base.len) {
             (true, true) => Standing::Same,
             (false, true) => Standing::Ahead,
@@ -310,20 +313,30 @@ mod tests {
     }
 
     #[test]
-    fn a_slot_holding_an_earlier_version_is_behind_a_file_sent_elsewhere_since() {
-        let sent_twice = program(V1).agreed(V2, "Tine").agreed(V3, "Tine");
-        assert_eq!(standing(&sent_twice, Some(V3), holds(V1)), Standing::Ahead);
+    fn a_file_changed_back_to_an_earlier_version_is_ahead_and_a_slot_that_went_back_waits() {
+        let twice = program(V1).agreed(V2, "Tine").agreed(V3, "Tine");
+        for earlier in [V1, V2] {
+            let file = standing(&twice, Some(earlier), holds(V3));
+            assert_eq!(file, Standing::Ahead, "the file went back to {earlier:?}");
+            let slot = standing(&twice, Some(V3), holds(earlier));
+            assert_eq!(slot, Standing::Both, "the slot went back to {earlier:?}");
+        }
     }
 
     #[test]
-    fn a_file_holding_an_earlier_version_is_behind_its_slot() {
-        let brought_in = program(V1).agreed(V2, "Tine");
-        assert_eq!(standing(&brought_in, Some(V1), holds(V2)), Standing::Theirs);
-        assert_eq!(
-            standing(&brought_in, Some(V1), holds(V3)),
-            Standing::Theirs,
-            "and behind a version the keyboard made since"
-        );
+    fn an_older_file_is_ahead_where_its_link_already_agrees_with_the_slot_on_a_newer_one() {
+        let agreed_elsewhere = program(V1).agreed(V2, "Tine");
+        let before_the_file_arrives = standing(&agreed_elsewhere, Some(V1), holds(V2));
+        assert_eq!(before_the_file_arrives, Standing::Ahead);
+        let after = standing(&agreed_elsewhere, Some(V2), holds(V2));
+        assert_eq!(after, Standing::Same);
+    }
+
+    #[test]
+    fn where_both_left_the_base_an_earlier_version_is_behind_one_never_agreed_on() {
+        let twice = program(V1).agreed(V2, "Tine");
+        assert_eq!(standing(&twice, Some(V1), holds(V3)), Standing::Theirs);
+        assert_eq!(standing(&twice, Some(V3), holds(V1)), Standing::Ahead);
     }
 
     #[test]

@@ -68,10 +68,34 @@ linked file with its slot.
 does too, and puts back a link Sync moved or removed, or one drawbar made on its
 own. A write to the keyboard has no undo.
 
+If you change a file back to an earlier version and its slot still holds what
+you last synced, the next Sync lights `↑` for it. If the slot has changed too,
+check the row: it can light `↓` or wait for your pick. If it's the slot you put
+back to an earlier version, and not the file, the row waits for your pick too.
+
+**Edit ▸ Undo** of a file Sync brought in works the same way: the next Sync
+lights `↑`, and choosing **Sync** writes your file over the keyboard's version.
+That can't be undone. If you made that version on the panel, it may be the only
+copy, so click `↓` to keep it.
+
+### If you have two keyboards
+
 Two keyboards can share a USB name, such as an Electro 7 61 and an Electro 7 HP. The
 desktop app keeps separate links for each. The browser app can't tell which one is
 attached, so for a library linked to both, Sync is off there and nothing can be placed
 on a slot.
+
+Other pairs look the same to drawbar, such as two of exactly the same model that
+report no serial number. They share one set of links, so your files are compared
+with whichever one is connected. Say you sync new versions of your programs to
+one, then connect the other, which still has the old ones. The Sync list opens
+by itself with no arrow lit for those programs, and nothing happens to them
+until you choose.
+
+Click `↑` to send the new version to this keyboard, or `↓` to bring the old one
+back to this computer, then choose **Sync**. Each program needs its own click.
+Choosing once settles it: drawbar asks again only if the file or its slot
+changes, or if you connect a keyboard that still holds the other version.
 
 ## When a sync stops
 
