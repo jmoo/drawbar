@@ -1,7 +1,7 @@
 # Put the `bump` label on a PR and the versions it calls for get committed to
 # the branch: scripts/bump.bash raises every crate to what its commits since its
-# last release tag call for, counting the PR title (the squashed commit that will
-# land on master) on the crates the diff touches. A manifest already at or past
+# last release tag call for, counting the PR title and body (the squashed commit that
+# will land on master) on the crates the diff touches. A manifest already at or past
 # that version is left alone, so the run converges as the job re-runs itself on
 # every later push or retitle while the label is on.
 #
@@ -45,14 +45,15 @@ jobs:
       - uses: ./.github/actions/nix
         with:
           cache: bump
-      - name: bump from the PR title
+      - name: bump from the PR title and body
         # Explicit bash turns pipefail on; the default run shell would let the
         # tee mask a failing bump.
         shell: bash
         env:
           TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
           BASE: origin/${{ github.event.pull_request.base.ref }}
-        run: nix develop -c scripts/bump.bash --title "$TITLE" --base "$BASE" | tee "$RUNNER_TEMP/bump.log"
+        run: nix develop -c scripts/bump.bash --title "$TITLE" --body "$BODY" --base "$BASE" | tee "$RUNNER_TEMP/bump.log"
       - name: commit and push
         run: |
           if git diff --quiet; then

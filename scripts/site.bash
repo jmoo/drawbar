@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # nix-deps: git nix
 # Assemble the deployed Pages tree: a released app and its downloads, this checkout's guide.
+# `--no-fetch` picks the newest release among the tags already here, for a caller that
+# has checked their files.
 set -euo pipefail
 
 usage() {
-  echo "usage: $0 [--tag <drawbar-v*>] [--out <path>]" >&2
+  echo "usage: $0 [--tag <drawbar-v*>] [--no-fetch] [--out <path>]" >&2
   exit 2
 }
 
-tag="" out=./result-site
+tag="" fetch=1 out=./result-site
 while (($#)); do
   case $1 in
   --tag)
@@ -16,6 +18,7 @@ while (($#)); do
     tag=$2
     shift
     ;;
+  --no-fetch) fetch=0 ;;
   --out)
     [[ $# -ge 2 ]] || usage
     out=$2
@@ -29,7 +32,7 @@ done
 repo="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 
 if [[ -z $tag ]]; then
-  git -C "$repo" fetch --quiet --tags origin
+  if ((fetch)); then git -C "$repo" fetch --quiet --tags origin; fi
   tag="$(git -C "$repo" tag --list 'drawbar-v*' --sort=-v:refname | head -n1)"
   [[ -n $tag ]] || {
     echo "no drawbar-v* tag to publish; release drawbar before deploying the site" >&2

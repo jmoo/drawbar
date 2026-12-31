@@ -70,9 +70,9 @@ the house rules.
 On `master`, `release` publishes the crates and creates their GitHub releases,
 `assets` attaches the files in `scripts/assets.tsv` to them, signing and notarizing
 the Mac download with the `drawbar-signing` environment's secrets, `telemetry` deploys
-the collector, and `pages` deploys drawbar.app. An optional `safari` workflow runs
-the browser suites in Safari when toshokan or drawbar's library changes. Other
-cross targets are checked locally only.
+the collector, and `pages` deploys drawbar.app once every release file is attached. An
+optional `safari` workflow runs the browser suites in Safari when toshokan or drawbar's
+library changes. Other cross targets are checked locally only.
 
 ## Generated files
 

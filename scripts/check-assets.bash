@@ -25,7 +25,7 @@ script() {
 mkdir -p "$root/bin" "$stubs/releases" "$stubs/flakes" "$stubs/store"
 export STUBS=$stubs PATH="$root/bin:$PATH"
 
-# `packages/<tag>` lists a tag's flake packages; `store/<tag>/<package>` is a build,
+# `flakes/<tag>` lists a tag's flake packages by system; `store/<tag>/<package>` is a build,
 # and `broken` names packages whose build fails.
 script "$root/bin/nix" <<'EOF'
 set -euo pipefail
@@ -93,9 +93,9 @@ git tag app-v0.1.0
 git tag app-v0.2.0
 
 # app-v0.1.0 predates the tarball and the bundle, and already carries its executable.
-echo '["app-windows"]' >"$stubs/flakes/app-v0.1.0"
+echo '{"x86_64-linux": ["app-windows"]}' >"$stubs/flakes/app-v0.1.0"
 echo '{"assets": [{"name": "app-0.1.0-x86_64-windows.exe"}]}' >"$stubs/releases/app-v0.1.0.json"
-echo '["app-bundle", "app-tarball", "app-windows"]' >"$stubs/flakes/app-v0.2.0"
+echo '{"aarch64-darwin": ["app-bundle"], "x86_64-linux": ["app-tarball", "app-windows"]}' >"$stubs/flakes/app-v0.2.0"
 echo '{"assets": []}' >"$stubs/releases/app-v0.2.0.json"
 for package in app-tarball app-windows app-bundle; do mkdir -p "$stubs/store/app-v0.2.0/$package"; done
 echo exe >"$stubs/store/app-v0.2.0/app-windows/app.exe"
@@ -106,6 +106,18 @@ uploads() { cat "$stubs/uploads" 2>/dev/null || true; }
 builds() { cat "$stubs/builds" 2>/dev/null || true; }
 
 export STUB_SYSTEM=x86_64-linux
+
+missing_are() {
+  local actual
+  actual=$(bash scripts/assets.bash --missing)
+  [[ $actual == "$1" ]] || fail "expected these files to be missing:"$'\n'"$1"$'\n'"got:"$'\n'"$actual"
+}
+[[ -z $(bash scripts/assets.bash --missing --tag app-v0.1.0) ]] ||
+  fail "a file whose package the tag predates is not missing"
+missing_are 'app-v0.2.0: app-0.2.0-x86_64-windows.exe
+app-v0.2.0: app-0.2.0-x86_64-linux.tar.gz
+app-v0.2.0: app-0.2.0-aarch64-macos.dmg'
+[[ -z $(builds)$(uploads) ]] || fail "listing what is missing built or uploaded: $(builds) $(uploads)"
 
 bash scripts/assets.bash --tag app-v0.1.0 >old.txt ||
   fail "a release older than its packages must not fail: $(cat old.txt)"
@@ -136,9 +148,11 @@ bash scripts/assets.bash >again.txt
 app-v0.2.0 app-0.2.0-x86_64-linux.tar.gz tarball' ]] ||
   fail "each file is attached once, and only this host's: $(uploads)"
 grep -q 'app-0.2.0-aarch64-macos.dmg' again.txt && fail "another host's file was considered: $(cat again.txt)"
+missing_are 'app-v0.2.0: app-0.2.0-aarch64-macos.dmg'
 
 STUB_SYSTEM=aarch64-darwin bash scripts/assets.bash >/dev/null
 [[ $(uploads | tail -n1) == 'app-v0.2.0 app-0.2.0-aarch64-macos.dmg packed bundle' ]] ||
   fail "a row with a make command attaches what that command wrote: $(uploads)"
+missing_are ''
 
-echo 'ok: assets attach once per host, skip a package a tag predates, fail on a failed build, and make files by command'
+echo 'ok: assets attach once per host, skip a package a tag predates, fail on a failed build, make files by command, and list what is missing from any host'

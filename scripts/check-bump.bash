@@ -132,6 +132,35 @@ bash scripts/bump.bash
 version_is core 0.2.0
 version_is app 0.1.1
 
+# A squashed PR is breaking when its title, its body or any commit on the branch is,
+# and then for every crate it touches.
+branch_with() {
+  scenario "$1"
+  git checkout -q -b pr
+  echo 'pub fn value() -> u16 { 3 }' >crates/core/src/lib.rs
+  git add crates
+  git commit -qm 'fix(core): widen the value' ${2:+-m "$2"}
+  echo '// uses the value' >>crates/app/src/lib.rs
+  git add crates
+  git commit -qm 'fix(app): read the value'
+}
+warns() { grep -q "add a 'BREAKING CHANGE:' line to the PR description" warnings.txt; }
+branch_with breaking_commit_footer 'BREAKING CHANGE: value is wider.'
+bash scripts/bump.bash --title 'fix: widen the value' --base master 2>warnings.txt
+warns || fail "a marker the squash commit drops must be reported: $(cat warnings.txt)"
+version_is core 0.2.0
+version_is app 0.2.0
+branch_with breaking_body_footer
+bash scripts/bump.bash --title 'fix: widen the value' --base master \
+  --body $'Widens the value.\r\n\r\nBREAKING CHANGE: value is wider.\r\n' 2>warnings.txt
+if warns; then fail 'the PR description already carries the marker'; fi
+version_is core 0.2.0
+version_is app 0.2.0
+branch_with no_breaking_footer
+bash scripts/bump.bash --title 'fix: widen the value' --base master --body 'Not a BREAKING CHANGE: footer.'
+version_is core 0.1.1
+version_is app 0.1.1
+
 # A version raised past what the commits call for is a deliberate claim.
 scenario a_manual_version_is_preserved
 set_version core 0.9.0

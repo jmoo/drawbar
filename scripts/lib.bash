@@ -78,6 +78,7 @@ release_note() {
 # Output: sha, type, breaking flag, scope, description, release note; unmatched
 # subjects are `other`.
 conventional='^([a-z]+)(\(([^)]+)\))?(!)?:[[:space:]]+(.*)$'
+breaking_footer='^BREAKING[ -]CHANGE:'
 commits_for() {
   local crate=$1 since=${2:-} until=${3:-HEAD} range note
   range="${since:+$since..}$until"
@@ -91,7 +92,7 @@ commits_for() {
         [[ -n ${BASH_REMATCH[4]} ]] && breaking=1
         description=${BASH_REMATCH[5]}
       fi
-      grep -Eq '^BREAKING[ -]CHANGE:' <<<"$body" && breaking=1
+      grep -Eq "$breaking_footer" <<<"$body" && breaking=1
       note="$(release_note <<<"$body")"
       printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$sha" "$type" "$breaking" "$scope" "$description" "$note"
     done
