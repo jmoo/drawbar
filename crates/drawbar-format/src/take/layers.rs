@@ -176,42 +176,47 @@ pub(crate) fn self_named(hits: &[Hit], skipped: impl Fn(&Hit) -> bool + Copy) ->
         .collect()
 }
 
-/// Whether `pitch` is nearer `next` than `current`: by pitch class, or by the pitch
-/// itself where the two notes are octaves of each other.
-fn nearer(pitch: f64, next: u8, current: u8) -> bool {
-    let distance = |note: u8| match next % 12 == current % 12 {
-        true => (pitch - f64::from(note)).abs(),
-        false => class_distance(pitch, note),
-    };
-    distance(next) < distance(current)
+/// How far from every listed note, in semitones, a hit's pitch must be before [`assign`]
+/// takes it for a note read an octave off; twice as far for two octaves, and so on.
+/// Chosen, not measured: over what stretch tuning and detuning put a note off.
+pub const OCTAVE_MISREAD: f64 = 3.0;
+
+/// How badly `pitch` fits `note`: the semitones between them, or between the pitch moved
+/// by octaves and the note, with [`OCTAVE_MISREAD`] added for each octave moved.
+fn misfit(pitch: f64, note: u8) -> f64 {
+    let apart = (pitch - f64::from(note)).abs();
+    (0..=10)
+        .map(f64::from)
+        .map(|octaves| (apart - 12.0 * octaves).abs() + OCTAVE_MISREAD * octaves)
+        .fold(f64::INFINITY, f64::min)
 }
 
 /// The index into `notes` each of `hits` plays, or none for a hit `skipped` leaves out,
 /// with a warning where its pitch disagrees.
 ///
-/// The notes are walked in playing order. A hit moves on to the next note when its
-/// pitch class is nearer that note's than the current one's, which tolerates the octave
-/// errors pitch estimates make on low notes. Between two notes octaves apart, the pitch
-/// itself decides. A hit more than half a semitone from its note's pitch class is warned
-/// about.
+/// Each hit plays the note its pitch is nearest, whatever the hits around it play, so a
+/// listed note no hit plays changes nothing for the others. Only a pitch
+/// [`OCTAVE_MISREAD`] semitones or more from every note may be taken for one read an
+/// octave or more off, as estimates of low notes can be. A hit with no pitch plays the
+/// note of the hit before it, or the first. A hit more than half a semitone from its
+/// note's pitch class is warned about.
 pub fn assign(
     hits: &[Hit],
     notes: &[u8],
     skipped: impl Fn(&Hit) -> bool,
 ) -> Vec<Option<(usize, Option<String>)>> {
-    let mut j = 0;
+    let mut last = 0;
     hits.iter()
         .map(|hit| {
             if skipped(hit) || notes.is_empty() {
                 return None;
             }
             let Some(pitch) = hit.pitch else {
-                return Some((j, Some("no pitch found".to_string())));
+                return Some((last, Some("no pitch found".to_string())));
             };
-            while j + 1 < notes.len() && nearer(pitch, notes[j + 1], notes[j]) {
-                j += 1;
-            }
-            Some((j, off_warning(pitch, notes[j])))
+            last = (0..notes.len())
+                .min_by(|&a, &b| misfit(pitch, notes[a]).total_cmp(&misfit(pitch, notes[b])))?;
+            Some((last, off_warning(pitch, notes[last])))
         })
         .collect()
 }
@@ -602,7 +607,7 @@ mod tests {
     }
 
     #[test]
-    fn hits_walk_the_note_list_and_tolerate_an_octave_off() {
+    fn a_hit_near_no_listed_note_is_matched_an_octave_off() {
         let hits = [
             hit(1, -10.0, 40.0),
             hit(2, -20.0, 52.1),
@@ -629,8 +634,40 @@ mod tests {
         let each = [0, 0, 1, 1, 2, 2, 3, 3].map(|j| (j, None));
         assert_eq!(found, each);
 
-        let found = assign(&hits[4..6], &[52, 76, 100], |_| false);
-        assert_eq!(found, [Some((2, None)), Some((2, None))], "only E7 played");
+        assert_eq!(
+            assign(&hits[4..6], &[52, 76, 100], |_| false),
+            [Some((2, None)), Some((2, None))],
+            "only E7 played"
+        );
+    }
+
+    #[test]
+    fn a_listed_note_never_played_leaves_the_other_hits_on_their_notes() {
+        let hits = played(&[52.1, 75.9, 100.03], 2);
+        for (list, place) in [
+            ([52, 57, 76, 100], "between"),
+            ([40, 52, 76, 100], "at the start"),
+            ([52, 76, 100, 103], "at the end"),
+        ] {
+            let found: Vec<(u8, Option<String>)> = assign(&hits, &list, |_| false)
+                .into_iter()
+                .map(|a| a.expect("assigned"))
+                .map(|(j, warning)| (list[j], warning))
+                .collect();
+            let each = [52, 52, 76, 76, 100, 100].map(|note| (note, None));
+            assert_eq!(found, each, "unplayed {place}");
+        }
+    }
+
+    #[test]
+    fn a_listed_note_near_the_pitch_wins_over_one_an_octave_off() {
+        let note = |pitch, list: &[u8]| {
+            let found = assign(&[hit(1, -10.0, pitch)], list, |_| false);
+            list[found[0].as_ref().expect("assigned").0]
+        };
+        assert_eq!(note(48.0, &[36, 48]), 48, "C2 and C3 listed, C3 read");
+        assert_eq!(note(96.66, &[49, 96]), 96, "a stretched C7, C#3 listed");
+        assert_eq!(note(48.0, &[36, 53]), 36, "C2 read as C3, F3 the nearest");
     }
 
     #[test]

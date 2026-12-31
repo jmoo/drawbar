@@ -108,7 +108,7 @@ resampled to 35,002 Hz.
 
 | If the listing shows… | Try |
 |---|---|
-| A pitch assigned to the wrong note | Supply the notes you played in order, for example `--notes B1,D2,F#2,A2`. |
+| A pitch assigned to the wrong note | Supply the notes you played in order, for example `--notes B1,D2,F#2,A2`. If the wrong note is on your list too, leave the hit out with `--skip`. |
 | Too many nearly identical layers | Use `--layers` to limit the count or increase `--min-layer-gap` to separate their levels. |
 | A good quiet hit was skipped | Adjust `--min-snr`. The default requires a hit to stand 54 dB above the noise because boosting it also boosts hiss. |
 | A stray hit or an overlong release | Use `--skip` with the hit number in the listing, or set `--release-seconds`. |

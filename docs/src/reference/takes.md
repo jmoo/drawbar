@@ -8,10 +8,12 @@ say how to use them.
 ## Finding the strokes
 
 `prep` measures the take's floor with its mains hum taken out. It finds every hit
-and names its note. Given a note list, a hit goes to the next note in the list whose
-pitch is nearest. With none, a hit is named by its own pitch, and a note read an
-octave off the notes played either side of it is put back in line. By level, a
-note's hits within `--min-layer-gap` dB of a louder one are dropped, and the rest are
+and names its note. Given a note list, a hit goes to the note in the list its
+pitch is nearest, and listed notes no hit was kept for are named in a warning. Where
+no listed note is within 3 semitones, the pitch may have been read an octave off, and
+a listed note octaves away can take the hit. With no list, a hit is named by its own
+pitch, and a note read an octave off the notes played either side of it is put back
+in line. By level, a note's hits within `--min-layer-gap` dB of a louder one are dropped, and the rest are
 spread evenly in dB. With `--order played`, the first hits played are kept, the
 first the loudest.
 
