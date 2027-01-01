@@ -74,8 +74,9 @@ pub struct CodingArgs {
     #[arg(long)]
     pub plain: bool,
 
-    /// Sample format to write: 2 (`.nsmp`), 3 (`.nsmp3`) or 4 (`.nsmp4`). 3 and 4 need
-    /// `--unverified`.
+    /// Which generation to write: 2 (`.nsmp`), 3 (`.nsmp3`) or 4 (`.nsmp4`). The
+    /// audio is the same in all three. The container and the stream's units differ.
+    /// 3 and 4 need `--unverified`.
     #[arg(long, value_name = "N", default_value_t = 2, value_parser = clap::value_parser!(u8).range(2..=4))]
     pub generation: u8,
 
@@ -83,7 +84,8 @@ pub struct CodingArgs {
     #[arg(long, hide = true, value_name = "BITS", value_parser = clap::value_parser!(u8).range(0..=15))]
     pub shift: Option<u8>,
 
-    /// Allow format 3 or 4, which has not been played on an instrument.
+    /// Acknowledge that no v3 or v4 encode has been played on an instrument.
+    /// Required with `--generation 3` and `--generation 4`.
     #[arg(long)]
     pub unverified: bool,
 }
