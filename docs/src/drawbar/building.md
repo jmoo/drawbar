@@ -1,17 +1,16 @@
 # Build your own sounds
 
-drawbar turns your own WAV recordings into sounds the keyboard plays. Pick the
-route that matches the recordings you have.
+Pick the route that matches the recordings you have.
 
 <div class="cards">
 <div class="card">
 
 **One WAV per note**
 
-A sound spread across zones of the keyboard, such as a marimba recorded at a
-few pitches.
+Spread them across the keys as a sample instrument, or build a piano from them in a
+session.
 
-[Make a sample instrument](samples.md)
+[Make a sample instrument](samples.md) · [Build a piano](recording.md#a-folder-of-recordings)
 
 </div>
 <div class="card">
@@ -27,12 +26,11 @@ A piano with velocity layers, pedal resonance or release sounds.
 
 **One long WAV of notes**
 
-Notes played one after another in a single take. drawbar finds each note.
+Notes played one after another.
 
 [Make a piano from a recording](recording.md)
 
 </div>
 </div>
 
-A piano that is too large for the keyboard's free memory can be
-[trimmed to fit](pianos.md#trim-to-fit).
+A piano too large for the instrument can be [trimmed to fit](pianos.md#trim-to-fit).
