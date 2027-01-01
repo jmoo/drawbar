@@ -11,9 +11,7 @@
 # drawbar
 
 - [Library](drawbar/organize.md)
-  - [Folders and sync](drawbar/folders.md)
-  - [Back up](drawbar/backup.md)
-  - [Bundles](drawbar/bundles.md)
+  - [Folders, sync and backup](drawbar/folders.md)
   - [Recover](drawbar/recovery.md)
 - [Instrument](drawbar/instrument.md)
   - [Copy and send](drawbar/sending.md)
@@ -28,9 +26,7 @@
 
 # drawbar-cli
 
-- [Overview](drawbar-cli/overview.md)
-- [Files](drawbar-cli/files.md)
-- [Editing](drawbar-cli/editing.md)
+- [Files and edits](drawbar-cli/overview.md)
 - [Instrument](drawbar-cli/instrument.md)
 - [Samples and pianos](drawbar-cli/libraries.md)
 
@@ -43,6 +39,9 @@
 - [USB protocol](reference/usb-protocol.md)
 - [Testing](reference/testing.md)
 - [Contributing](reference/contributing.md)
+  - [Tools and checks](reference/developing.md)
+  - [Releases](reference/releasing.md)
+  - [RFCs](reference/rfcs.md)
 
 ---
 

@@ -16,9 +16,9 @@
 //! format.
 //!
 //! For [`Layout::V2`], the Electro 5 loads and plays one under either predictor, at
-//! the pitch of its source. Confirmed on hardware. The wide generations
-//! reproduce the editor's renders, but the Electro 5 plays only v2. Their playback:
-//! Inferred from specimens; not confirmed on hardware.
+//! the pitch of its source. Confirmed on hardware. The Electro 5 plays only v2. The
+//! wide generations reproduce the editor's renders, and instruments play them.
+//! Reported by an owner; not confirmed on this project's hardware.
 //!
 //! ```no_run
 //! # use drawbar_format::formats::nsmp::encode;

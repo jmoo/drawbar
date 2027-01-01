@@ -1,26 +1,21 @@
 # Make a sample instrument
 
-A sample instrument spreads a few recordings across the keyboard. Suppose you
-recorded a marimba at C3 and C4. Each recording covers the keys near it, and
-that range of keys is its *zone*. The zone's *root key* is the note you
-recorded, where the sample plays at its original pitch.
+A sample instrument spreads a few recordings across the keys. Each recording covers
+a range of keys, its *zone*. The zone's *root key* is the note you recorded.
 
 ## Start with WAV files
 
-1. Prepare one WAV per recorded note, mono or stereo, in **16-bit PCM at
-   44.1 kHz**. If your recorder uses 24-bit or 48 kHz, convert copies first.
-2. Choose **New ▸ Sample Editor project (.nsmpproj)…** and select the WAVs.
-   Name the project and set each root key: C3 and C4 for the marimba.
-3. Choose **Create**. drawbar makes a folder holding the project and copies of
-   its WAVs. Keep them together.
+1. Prepare one WAV per recorded note, mono or stereo, in **16-bit PCM at 44.1 kHz**.
+2. Choose **New ▸ Sample Editor project (.nsmpproj)…** and select the WAVs. Name
+   the project and set each root key.
+3. Choose **Create**. drawbar makes a folder holding the project and copies of its
+   WAVs; keep them together.
 4. Open the project and shape the zones (see below).
-5. Choose **Build → .nsmp** at the top. The instrument opens in its own tab.
-6. [Send the instrument](sending.md#sync), and play keys on either side of a
-   zone boundary to hear where the sound changes. The build is v2:
+5. Choose **Build → .nsmp** at the top. The build is v2:
    [check that your instrument plays it](../getting-started/support.md#sample-generations).
+6. [Send the instrument](sending.md#sync), and play the keys on either side of each
+   zone boundary.
 
-The build writes the instrument beside the project and uses the project as it
-is in drawbar, unsaved edits included. A later build gets a numbered name.
 Keep the project for future changes. It also opens in Nord Sample Editor.
 
 | To change | Do this in the project |
@@ -28,66 +23,24 @@ Keep the project for future changes. It also opens in Nord Sample Editor.
 | Which keys a zone covers | Drag a zone edge on the **Key map**. |
 | Root, trim, loop or crossfade | Open the zone's row in **Source strokes**. |
 | The WAV a zone plays | Change its **Source file** in the same row. |
-| How hard a key must be played | Set the zone's *velocity window*. |
-
-<details>
-<summary>Skip the project</summary>
-
-If you already know the root keys and want only a playable instrument, choose
-**New ▸ Sample instrument (.nsmp)…**, select your WAVs, set the roots and
-choose **Create**. You won't have a project to rebuild from later.
-
-</details>
 
 ## Open an existing project
 
-Use **File ▸ Open folder…** on the folder that holds the project and its WAVs.
-If the WAVs live beside the project folder, open their common parent. That
-keeps the paths the project uses to find its WAVs. See
-[Opening another folder](folders.md#opening-another-folder).
+Use **File ▸ Open folder…** on the folder that holds the project and its WAVs. If
+the WAVs live beside the project folder, open their common parent.
 
-<details>
-<summary>The build button says WAVs missing</summary>
-
-Hover over it to see each filename and the reason. Check the **Source file**
-path in each affected zone. It should lead from the project's folder to a WAV
-inside the library. Two names that differ only in capitalization can be
-ambiguous.
-
-If the build stops on a setting the instrument can't reproduce, click the
-status line for details.
-
-</details>
+If the build button says WAVs are missing, hover over it to see which. Correct the
+**Source file** path in each affected zone.
 
 ## Edit a finished sample instrument
 
-A `.nsmp`, `.nsmp3` or `.nsmp4` file carries its own audio, so you can change
-it without the original WAVs. To keep the original, right-click it and choose
-**Duplicate**, then open the copy.
+You can change a `.nsmp`, `.nsmp3` or `.nsmp4` file without the original WAVs. To
+keep the original, right-click it and choose **Duplicate**, then open the copy.
 
-- **Move a boundary.** Drag the edge of a band above the keys. A hatched range
-  has no zone.
-- **Work on one recording.** Open its zone row for the root, top note and
-  level.
-- **Balance keys.** In a v2 instrument, the **Per key** section sets level and
-  tuning. Drag across a lane, or use its table for one key.
+- **Move a boundary.** Drag the edge of a band above the keys. A hatched range is
+  silent.
+- **Work on one recording.** Open its zone row for the root, top note and level.
+- **Balance keys.** In a v2 instrument, **Per key** sets level and tuning. Drag
+  across a lane, or use its table for one key.
 
-Choose **Save** to keep the changes, or **Export…** for a copy to use
-elsewhere. [Check sample format support](../getting-started/support.md#files).
-
-<details>
-<summary>Differences between v2, v3 and v4</summary>
-
-In v2, moving one zone's top also moves the start of the next zone. In v3 and
-v4 you can leave a gap between zones. The **Per key** section is for v2.
-
-Velocity windows are read-only in a finished instrument; change them in the
-source project. When a zone has a velocity window, how hard you strike a key
-decides whether it plays.
-
-</details>
-
-## WAVs
-
-To listen to a WAV, change its level or turn a recording of several notes into
-a piano, see [Make a piano from a recording](recording.md).
+Choose **Save** to keep the changes, or **Export…** for a copy.
