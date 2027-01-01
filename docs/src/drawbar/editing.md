@@ -36,7 +36,7 @@ nothing to the instrument. A **Revert** is a step too.
 
 Undo passes over a save and leaves the file as you saved it, so the sound reads
 unsaved. When the save itself is next, the menu reads **Undo Save**, which puts
-the file back. In a sample instrument or piano library edited in its file, a
+the file back. In a piano library, or a sample instrument edited in its file, a
 save ends what Undo can take back.
 
 ## Work with the panel controls

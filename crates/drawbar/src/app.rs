@@ -2475,6 +2475,141 @@ mod tests {
         }
     }
 
+    /// Drag the piano in front's instrument gain up, as one gesture.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn drag_gain(ctx: &egui::Context, app: &mut DrawbarApp) {
+        input(ctx, app, Vec::new());
+        let said = input(ctx, app, Vec::new());
+        let gain = said.iter().find(|word| word.text.ends_with(" dB"));
+        let gain = gain.expect("the gain is painted").rect.center();
+        input(ctx, app, vec![egui::Event::PointerMoved(gain)]);
+        input(ctx, app, vec![crate::testing::button(gain, true)]);
+        let mut at = gain;
+        for _ in 0..3 {
+            at += egui::vec2(8.0, -8.0);
+            input(ctx, app, vec![egui::Event::PointerMoved(at)]);
+        }
+        input(ctx, app, vec![crate::testing::button(at, false)]);
+        input(ctx, app, Vec::new());
+    }
+
+    /// Edit the piano `id`, named `name`, revert it, and undo and redo each. Whatever was
+    /// done before, which the menu named as `older`, stays done.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn piano_steps(
+        ctx: &egui::Context,
+        app: &mut DrawbarApp,
+        id: u64,
+        name: &str,
+        older: (String, bool),
+    ) {
+        let unsaved = |app: &DrawbarApp| app.workspace.get(id).unwrap().is_unsaved();
+        let holds = |app: &DrawbarApp| app.document.working(&app.workspace, id);
+        let (edit, revert) = (
+            (format!("Undo Edit “{name}”"), true),
+            (format!("Undo Revert “{name}”"), true),
+        );
+        let (count, _) = steps(app);
+        let opened = holds(app);
+        assert!(!unsaved(app));
+
+        drag_gain(ctx, app);
+        assert!(unsaved(app), "the drag edits it");
+        assert_eq!(undo_line(app), edit);
+        let edited = holds(app);
+        assert!(edited != opened);
+        assert_eq!(steps(app), (count + 1, 0), "one drag is one step");
+
+        input(ctx, app, vec![undo_key(false)]);
+        assert!(holds(app) == opened && !unsaved(app));
+        assert_eq!(undo_line(app), older, "the older step is still to undo");
+        let redo = app.offer(crate::menu::Command::Redo).unwrap();
+        assert_eq!(redo.label, format!("Redo Edit “{name}”"));
+        input(ctx, app, vec![undo_key(true)]);
+        assert!(holds(app) == edited && unsaved(app));
+
+        act(ctx, app, vec![browser::Act::Revert(id)]);
+        input(ctx, app, Vec::new());
+        assert!(holds(app) == opened && !unsaved(app));
+        assert_eq!(undo_line(app), revert);
+        input(ctx, app, vec![undo_key(false)]);
+        assert!(holds(app) == edited && unsaved(app));
+        assert_eq!(undo_line(app), edit);
+        assert_eq!(steps(app), (count + 1, 1));
+    }
+
+    /// A piano library is edited in the file it rests in, or, where its bytes came in with
+    /// the window open, over the body in memory. Undo takes back either's edits, and a
+    /// save ends that.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_edit_and_a_revert_of_a_library_piano_are_steps_until_a_save() {
+        for resting in [true, false] {
+            let root = crate::testing::Temp::new();
+            let (name, piano) = ("Grand.npno", crate::testing::piano(1));
+            if resting {
+                std::fs::write(root.at(name), &piano).unwrap();
+            }
+            let (ctx, mut app) = opened_over(&root);
+            app.platform = crate::platform::Platform::Web;
+            if !resting {
+                let (name, bytes) = (name.to_string(), piano.clone());
+                act(&ctx, &mut app, vec![browser::Act::Import { name, bytes }]);
+            }
+            until(&ctx, &mut app, "the library holds it", |app| {
+                idle(app) && app.workspace.listed().count() == 1 && root.at(name).exists()
+            });
+            let id = app.workspace.listed().next().unwrap().id;
+            app.tabs.open(id);
+            until(&ctx, &mut app, "it is read", |app| {
+                idle(app) && !app.workspace.get(id).unwrap().unread()
+            });
+            let rests = app.workspace.get(id).unwrap().rests().is_some();
+            assert_eq!(rests, resting);
+            app.browser.tags.make("Encore").expect("a new tag");
+            input(&ctx, &mut app, Vec::new());
+            until(&ctx, &mut app, "the tag is made", idle);
+            let tagged = ("Undo New tag “Encore”".to_string(), true);
+            assert_eq!(undo_line(&app), tagged);
+
+            piano_steps(&ctx, &mut app, id, name, tagged.clone());
+
+            input(&ctx, &mut app, vec![save_key()]);
+            until(&ctx, &mut app, "the save writes the file", |app| {
+                idle(app) && !app.workspace.get(id).unwrap().is_unsaved()
+            });
+            assert!(root.read(name) != piano, "the edit is saved");
+            let save = (format!("Undo Save “{name}”"), true);
+            assert_eq!(undo_line(&app), save, "resting {resting}");
+            input(&ctx, &mut app, vec![undo_key(false)]);
+            until(&ctx, &mut app, "the save is undone", |app| {
+                idle(app) && root.read(name) == piano
+            });
+            for _ in 0..3 {
+                input(&ctx, &mut app, Vec::new());
+            }
+            assert_eq!(undo_line(&app), tagged, "resting {resting}");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_edit_and_a_revert_of_a_slots_piano_are_steps() {
+        let (ctx, mut app) = keyed();
+        let at = drawbar_usb::Location { bank: 0, slot: 0 };
+        let class = drawbar_usb::ObjectClass::Piano;
+        let id = app.workspace.view(
+            "Grand.npno".into(),
+            Origin::Device { class, at },
+            crate::testing::piano(1),
+            &mut app.log,
+        );
+        app.tabs.open(id);
+        input(&ctx, &mut app, Vec::new());
+        let nothing = ("Undo".to_string(), false);
+        piano_steps(&ctx, &mut app, id, "Grand.npno", nothing);
+    }
+
     fn save_key() -> egui::Event {
         egui::Event::Key {
             key: egui::Key::S,

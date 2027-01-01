@@ -31,11 +31,11 @@ use crate::led;
 use crate::log::Log;
 use crate::ondisk::{self, OnDisk};
 use crate::panel::cut;
-use crate::rewrite::Rewrite;
+use crate::rewrite::{Edit, Rewrite};
 use crate::room;
 use crate::strings;
 use crate::work;
-use crate::workspace::{Bytes, LocalEntity, Workspace};
+use crate::workspace::{Bytes, LocalEntity, Working, Workspace};
 
 fn piano(entity: &Entity) -> Option<&npno::Piano> {
     match entity {
@@ -183,6 +183,10 @@ pub struct Plan {
     trims: BTreeMap<(u8, u8, u8), i16>,
     /// The root a re-routed key plays, `None` where it plays nothing.
     key_roots: BTreeMap<u8, Option<u8>>,
+    /// The unsaved body the plan edits, carried by the undo step of a revert that
+    /// replaces that body.
+    #[serde(skip)]
+    ground: super::wav::Ground,
 }
 
 /// A plan's banks and kind as a working copy writes them: by the codes the file stores.
@@ -278,6 +282,7 @@ impl Plan {
             + entries::<(u8, i8)>(self.fine_tune.len())
             + entries::<((u8, u8, u8), i16)>(self.trims.len())
             + entries::<(u8, Option<u8>)>(self.key_roots.len())
+            + self.ground.0.as_ref().map_or(0, |body| body.len())
     }
 
     /// Whether one root keeps one layer: its own exception, or what the switch says.
@@ -1302,6 +1307,101 @@ impl State {
         }
     }
 
+    /// The plan of a library held whole, `None` where it has none, and the
+    /// [`LocalEntity::stamp`] of the body it edits. Laying the plan out moves neither.
+    ///
+    /// While a save of the lay-out is unanswered, as `saving` says, the plan is the one
+    /// saved, which a refused save gives back. Once it lands, the library holds no plan
+    /// over the body saved.
+    fn holding(&self, entity: &LocalEntity, saving: bool) -> Option<(Option<&Plan>, u64)> {
+        let Mark::Held(over) = self.baseline(entity) else {
+            return None;
+        };
+        let plan = self.plan(entity);
+        if saving && plan.is_none_or(Plan::is_empty) {
+            let id = &entity.id;
+            let folded = self.folded.get(id);
+            let saved = [
+                self.plans.get(id).zip(self.laid.get(id)),
+                folded.and_then(|folded| Some((&folded.plan, folded.laid.as_ref()?))),
+            ];
+            let sent = saved
+                .into_iter()
+                .flatten()
+                .find(|(plan, laid)| laid.made == entity.stamp && **plan == laid.plan);
+            if let Some((plan, Mark::Held(over))) = sent.map(|(plan, _)| (plan, plan.against)) {
+                return Some((Some(plan), over));
+            }
+        }
+        Some((plan, over))
+    }
+
+    /// What this document holds of a library held whole: its plan, empty where nothing is
+    /// edited, over the body it edits. `None` for one resting in its file, whose plan the
+    /// workspace holds. `saving` is as in [`State::holding`].
+    pub fn working(&self, entity: &LocalEntity, saving: bool) -> Option<Working> {
+        let (plan, over) = self.holding(entity, saving)?;
+        let plan = plan.map(Plan::unmarked).unwrap_or_default();
+        let edit = Some(Edit::Piano(plan));
+        Some(Working::Edit { over, edit })
+    }
+
+    /// [`State::working`] as a revert's undo step keeps it: with the body the plan edits
+    /// where the library was not saved as that body, so the revert lets it go.
+    pub fn reverting(&self, entity: &LocalEntity) -> Option<Working> {
+        let mut working = self.working(entity, false)?;
+        if let Working::Edit {
+            over,
+            edit: Some(Edit::Piano(plan)),
+        } = &mut working
+        {
+            let kept = *over == entity.saved.stamp();
+            plan.ground.0 = (!kept).then(|| self.body(entity).clone());
+        }
+        Some(working)
+    }
+
+    /// Make `plan`, over the body stamped `over`, what a library held whole holds, and
+    /// return whether it does. Nothing changes where neither the library nor `plan` has
+    /// that body, or where the plan does not apply to it. Acts waiting on the lay-out of
+    /// the plan before go as [`State::adopt`] lets them go.
+    pub fn restore(&mut self, id: u64, over: u64, plan: &Plan, workspace: &mut Workspace) -> bool {
+        let Some(entity) = workspace.get(id).filter(|entity| is_piano(entity)) else {
+            return false;
+        };
+        let edits_it = self
+            .holding(entity, false)
+            .is_some_and(|(_, at)| at == over);
+        let body = match (edits_it, over == entity.saved.stamp()) {
+            (true, _) => Some(self.body(entity)),
+            (false, true) if entity.saved.file().is_none() => Some(entity.saved.bytes()),
+            (false, _) => plan.ground.0.as_ref(),
+        };
+        let Some(body) = body.filter(|body| planned(body, plan).is_ok()).cloned() else {
+            return false;
+        };
+        let plan = Plan {
+            against: Mark::Held(over),
+            ground: Default::default(),
+            ..plan.clone()
+        };
+        // A plan whose lay-out has been saved since is no edit of that body anymore.
+        if edits_it && edits(entity, Some(&plan), self.laid.get(&id)) != plan.against {
+            return false;
+        }
+        self.held.retain(|(_, act)| waits_on(act) != Some(id));
+        if !edits_it {
+            self.unplan(id);
+            workspace.put_back(id, body, over);
+        }
+        if let Some(entity) = workspace.get(id) {
+            if let Some((body, over)) = self.commit(entity, plan) {
+                workspace.put_back(id, body, over);
+            }
+        }
+        true
+    }
+
     fn facts(&self) -> Option<&Facts> {
         self.open.as_ref()?.facts.as_ref().ok()
     }
@@ -1369,17 +1469,17 @@ impl State {
 
     /// Keep a plan the library accepted. An empty plan needs no lay-out: where one has
     /// reached the working bytes, this returns the body the plan edits for them to hold
-    /// again.
+    /// again, and the stamp it was held under.
     #[must_use]
-    pub fn commit(&mut self, entity: &LocalEntity, plan: Plan) -> Option<Bytes> {
-        let id = self.open.as_ref()?.id;
-        let over = match plan.is_empty() {
-            true => self
+    pub fn commit(&mut self, entity: &LocalEntity, plan: Plan) -> Option<(Bytes, u64)> {
+        let id = entity.id;
+        let over = match plan.against {
+            Mark::Held(over) if plan.is_empty() => self
                 .laid
                 .remove(&id)
                 .filter(|laid| laid.made == entity.stamp)
-                .map(|laid| laid.over),
-            false => None,
+                .map(|laid| (laid.over, over)),
+            _ => None,
         };
         self.plans.insert(id, plan);
         over
@@ -4633,8 +4733,8 @@ mod tests {
         /// What [`super::super::Document::replan`] does with a plan the library takes.
         fn commit(&mut self, plan: Plan) {
             let entity = self.workspace.get(self.id).expect("it is open");
-            if let Some(body) = self.state.commit(entity, plan) {
-                self.workspace.lay_out(self.id, body, &mut self.log);
+            if let Some((body, over)) = self.state.commit(entity, plan) {
+                self.workspace.put_back(self.id, body, over);
             }
         }
 

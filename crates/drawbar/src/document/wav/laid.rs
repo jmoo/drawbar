@@ -17,8 +17,8 @@ pub struct Take {
     pub ground: Ground,
 }
 
-/// Bytes a take's undo step carries: no part of what the take is, so takes compare
-/// equal whatever they carry, and none is kept across a quit.
+/// Bytes the undo step of an edit carries to put back under it: no part of what the edit
+/// is, so edits compare equal whatever they carry, and none is kept across a quit.
 #[derive(Clone, Default)]
 pub struct Ground(pub Option<Bytes>);
 
@@ -27,6 +27,8 @@ impl PartialEq for Ground {
         true
     }
 }
+
+impl Eq for Ground {}
 
 impl std::fmt::Debug for Ground {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
