@@ -43,7 +43,7 @@ Use `get` and `put` with `sample`, `piano` or `setlist` to transfer those sounds
 
 Before writing over a slot, `drawbar-cli` saves what it holds in the working directory,
 or the folder `--rescue-dir` or `DRAWBAR_RESCUE_DIR` names. If the write fails and cannot
-be undone, the file `drawbar-rescued-…` there holds it. Send it back with `put`.
+be undone, run the command it prints to restore the sound from `drawbar-rescued-…`.
 [How a slot is replaced](../reference/usb-protocol.md#writing-over-a-slot).
 
 If a command says the instrument answered out of step after an interruption, run

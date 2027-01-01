@@ -1,21 +1,59 @@
 //! Words as a shell reads them back, for the commands a message prints.
 
-/// `word` as one argument: in single quotes unless the shell reads every character in it
-/// as itself. A POSIX shell's quoting, and PowerShell's on Windows.
-pub(crate) fn quoted(word: &str) -> String {
-    const PLAIN: &str = if cfg!(windows) { "/\\._-:" } else { "/._-:" };
-    const QUOTE: &str = if cfg!(windows) { "''" } else { r"'\''" };
-
-    let plain = |c: char| c.is_ascii_alphanumeric() || PLAIN.contains(c);
-    match !word.is_empty() && word.chars().all(plain) {
-        true => word.to_string(),
-        false => format!("'{}'", word.replace('\'', QUOTE)),
-    }
+/// The shell a printed command is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shell {
+    /// Any POSIX shell.
+    Posix,
+    /// Windows PowerShell 5.1 and PowerShell 7.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    PowerShell,
 }
 
-/// Whether a command printed on a terminal and copied back still holds `word`.
-pub(crate) fn printable(word: &str) -> bool {
-    !word.chars().any(char::is_control)
+const HERE: Shell = match cfg!(windows) {
+    true => Shell::PowerShell,
+    false => Shell::Posix,
+};
+
+/// `word` as one argument: in single quotes unless the shell reads every character in it
+/// as itself. It reaches the command whole only where it [`survives`].
+pub(crate) fn quoted(word: &str) -> String {
+    quoted_for(HERE, word)
+}
+
+fn quoted_for(shell: Shell, word: &str) -> String {
+    let plain = |c: char| {
+        c.is_ascii_alphanumeric()
+            || "/._-:".contains(c)
+            || (shell == Shell::PowerShell && c == '\\')
+    };
+    if !word.is_empty() && word.chars().all(plain) {
+        return word.to_string();
+    }
+    let mut out = String::from("'");
+    for c in word.chars() {
+        match (shell, c) {
+            (Shell::Posix, '\'') => out.push_str(r"'\''"),
+            // PowerShell ends a quoted word at a curly quote too.
+            (Shell::PowerShell, '\'' | '\u{2018}'..='\u{201b}') => out.extend([c, c]),
+            _ => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// Whether a command printed on a terminal and copied back can hold `word`.
+pub(crate) fn survives(word: &str) -> bool {
+    survives_in(HERE, word)
+}
+
+fn survives_in(shell: Shell, word: &str) -> bool {
+    // Windows PowerShell 5.1 passes a program its arguments with `"` unescaped, and puts
+    // one holding a space in `"` without escaping a `\` before the last.
+    let altered = shell == Shell::PowerShell
+        && (word.contains('"') || (word.ends_with('\\') && word.contains(char::is_whitespace)));
+    !altered && !word.chars().any(char::is_control)
 }
 
 /// The arguments a POSIX shell passes for `line`.
@@ -46,11 +84,27 @@ mod tests {
         assert_eq!(quoted(""), "''");
     }
 
-    #[cfg(windows)]
     #[test]
-    fn powershell_doubles_a_quote_and_takes_a_backslash_as_itself() {
+    fn powershell_doubles_every_quote_that_ends_a_word() {
+        let quoted = |word| quoted_for(Shell::PowerShell, word);
         assert_eq!(quoted(r"C:\gig\a.ne5p"), r"C:\gig\a.ne5p");
         assert_eq!(quoted("it's.wav"), "'it''s.wav'");
+        assert_eq!(quoted("a\u{2018}b"), "'a\u{2018}\u{2018}b'");
+        assert_eq!(quoted("O\u{2019}Connor"), "'O\u{2019}\u{2019}Connor'");
+        assert_eq!(quoted("a\u{201a}b"), "'a\u{201a}\u{201a}b'");
+        assert_eq!(quoted("a\u{201b}b"), "'a\u{201b}\u{201b}b'");
+    }
+
+    #[test]
+    fn powershell_loses_a_double_quote_and_a_backslash_closing_spaced_words() {
+        let survives = |word| survives_in(Shell::PowerShell, word);
+        for word in [r"C:\", r"C:\a b\c", r"ab\", "O\u{2019}Connor", "two words"] {
+            assert!(survives(word), "{word:?}");
+        }
+        for word in ["A\"B", r"\\host\my share\", "a\nb"] {
+            assert!(!survives(word), "{word:?}");
+        }
+        assert!(survives_in(Shell::Posix, "A\"B"));
     }
 
     #[cfg(unix)]
@@ -73,10 +127,10 @@ mod tests {
     }
 
     #[test]
-    fn a_word_a_terminal_would_act_on_is_not_printable() {
-        assert!(printable("Bass (2.0) 'Übung'"));
+    fn a_word_a_terminal_would_act_on_does_not_survive() {
+        assert!(survives("Bass (2.0) 'Übung'"));
         for word in ["a\nb", "a\u{1b}[2J", "a\0"] {
-            assert!(!printable(word), "{word:?}");
+            assert!(!survives(word), "{word:?}");
         }
     }
 }
