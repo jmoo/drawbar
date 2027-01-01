@@ -1,7 +1,8 @@
 # Contributing
 
 [CONTRIBUTING.md](https://github.com/jmoo/drawbar/blob/master/CONTRIBUTING.md) is
-the authority on the research boundary, style, tests, tooling and releases. Issues
+the authority on the research boundary, style and tests. [Tools and checks](developing.md),
+[Releases](releasing.md) and [RFCs](rfcs.md) have pages of their own. Issues
 and pull requests are on [GitHub](https://github.com/jmoo/drawbar/issues).
 
 Two rules bear repeating. All reverse engineering is black-box work for
