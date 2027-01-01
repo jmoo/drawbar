@@ -562,13 +562,7 @@ impl<F: Fs> Keeper<F> {
             Mode::ReadOnly(why @ Why::Unfinished { .. }) => {
                 Err(Unwritable::Unfinished(read_only(why)))
             }
-            Mode::ReadOnly(
-                why @ (Why::NewerOwnHistory { .. }
-                | Why::NewerLayout { .. }
-                | Why::FolderNotWritable
-                | Why::ClockExhausted
-                | Why::NotDurable),
-            ) => Err(Unwritable::ReadOnly(read_only(why))),
+            Mode::ReadOnly(why) => Err(Unwritable::ReadOnly(read_only(why))),
         };
         self.told_read_only = writable.is_err();
         let view = library.view();
@@ -2852,11 +2846,15 @@ fn told(e: &Error) -> String {
             .to_string(),
         Error::InvalidId { .. } => "drawbar found a record of its own it cannot read".to_string(),
         Error::DuplicateKey { .. } | Error::InvalidKey { .. } => FAULT.to_string(),
+        _ => UNNAMED.to_string(),
     }
 }
 
 /// What a refusal only a fault in drawbar itself can cause says.
 const FAULT: &str = "drawbar has a fault that stops it making the change; please report it";
+
+/// What a reason this drawbar has no words for says.
+const UNNAMED: &str = "the library could not make the change";
 
 /// What `path` in `root` is, in the user's words.
 fn place(root: Root, path: &RelPath) -> String {
@@ -2885,6 +2883,7 @@ fn read_only(why: &Why) -> String {
                             library to a folder on a local disk to change it"
             .to_string(),
         Why::Unfinished { label, path, error } => unfinished(label, path, error),
+        _ => "drawbar cannot change it".to_string(),
     }
 }
 
@@ -2934,6 +2933,7 @@ fn refused(refusal: &Refusal) -> String {
                 Unbindable::Changed => "the file there holds something else now",
                 Unbindable::Unscanned => "drawbar has not looked at it yet",
                 Unbindable::Bound(_) => "it is another asset's file",
+                _ => "it cannot be used",
             };
             format!("the file at {path} cannot be taken: {why}")
         }
@@ -2950,6 +2950,7 @@ fn refused(refusal: &Refusal) -> String {
         Refusal::Invalid(
             Invalid::UndeclaredKey(_) | Invalid::Unencodable { .. } | Invalid::JoinedIntoItself(_),
         ) => FAULT.to_string(),
+        _ => UNNAMED.to_string(),
     }
 }
 
