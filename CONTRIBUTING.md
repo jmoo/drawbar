@@ -194,18 +194,28 @@ Tests do not need comments that repeat those three things.
 ## Documentation
 
 `docs/` is the user guide and the READMEs are shop windows. A pull request that
-changes what a user sees, or adds a feature, updates both in the same change.
-Review the pages that describe the touched behavior even when nothing seems to
-need editing; stale text is a bug.
+adds a feature, or changes the steps a user follows, updates both in the same
+change. A fix does not touch the guide unless those steps changed. Stale text is a
+bug.
 
 - Write for the reader in front of the page. The drawbar and drawbar-cli sections
   are for people using the app or the command. Engineering detail belongs in
   Reference, and format or protocol evidence in the code's own documentation.
-- Describe the current state. Readers do not need a feature's history, the
-  designs that were rejected, or the count of specimens behind a claim.
-- State each claim once, where it belongs. Instrument support and hardware
-  qualifiers live on What is supported; other pages link there rather than
-  repeating them, and name a specific instrument only there and in examples.
+- Write the task: what the reader wants, the steps, and what they should see. A
+  sentence that does not change what the reader does goes.
+- Do not say what the screen says. Name a control only to tell the reader to use it,
+  with the app's label verbatim in bold.
+- Describe the current state. Version numbers, fixed bugs, rejected designs and
+  counts of specimens do not belong in the guide.
+- Outside Reference, leave out internals: bytes, ids, storage, thresholds and how
+  detection decides.
+- An edge case gets one sentence, and only if it loses data or most users meet it.
+- Use one name per thing. The device is "the instrument"; marketing lines may say
+  keyboard.
+- Keep a sentence to 25 words and a step to two sentences. Use no `<details>`.
+- State each claim once, on the page that owns it, and link from elsewhere.
+  Instrument support and hardware qualifiers live on What is supported. Link what a
+  spec document or an RFC states.
 - A README sells its package in a few lines: what it is, why, how to start, and
   where to learn more. Each package has its own tagline, not the repository's.
   README links to `docs/` are relative paths, so they hold on GitHub and
@@ -215,11 +225,40 @@ need editing; stale text is a bug.
   padded to three, no marketing words. If a page can lose a paragraph without
   losing a fact a reader needs, lose it.
 - Links to the running app point at https://drawbar.app/.
-- A screenshot's alt text is its recipe. It names the file that is open, the view,
-  what is selected and what the picture must show, so that a person or an agent
-  can retake it when the app changes. Each comes as a pair at one size, `<name>-light.png#gh-light-mode-only` and
+- A screenshot's alt text is at most 25 words. It names the file that is open, the
+  view and what the picture must show, so that it can be retaken. Each comes as a
+  pair at one size, `<name>-light.png#gh-light-mode-only` and
   `<name>-dark.png#gh-dark-mode-only`; the guide and GitHub show the one that
   fits the reader's theme.
+- Command help starts with an imperative of at most 12 words. An option gets at most
+  two sentences: what it does, and its default. Use no protocol words, capitals for
+  emphasis or emoji.
+
+Each guide page has a word budget, as `wc -w` counts it. Cut a page before you add to
+one that is at its budget.
+
+| Page under `docs/src` | Words |
+|---|---|
+| `introduction.md` | 250 |
+| `getting-started/install.md`, `getting-started/support.md` | 400 each |
+| `drawbar/overview.md` | 250 |
+| `drawbar/organize.md`, `drawbar/folders.md` | 450 each |
+| `drawbar/recovery.md` | 550 |
+| `drawbar/instrument.md`, `drawbar/sending.md`, `drawbar/editing.md` | 400 each |
+| `drawbar/setlists.md` | 180 |
+| `drawbar/shortcuts.md`, `drawbar/help.md` | 200 each |
+| `drawbar/building.md` | 110 |
+| `drawbar/samples.md` | 400 |
+| `drawbar/pianos.md` | 450 |
+| `drawbar/recording.md` | 750 |
+| `drawbar-cli/overview.md` | 600 |
+| `drawbar-cli/instrument.md` | 350 |
+| `drawbar-cli/libraries.md` | 450 |
+| `privacy.md` | 620 |
+| `reference/takes.md` | 2,000 |
+| `reference/data-model.md` | 2,500 |
+| `reference/building.md` | 700 |
+| `reference/testing.md` | 1,000 |
 
 ## Tooling and checks
 
@@ -297,7 +336,7 @@ Before declaring a change done:
    formatting, Clippy, and the applicable Nix builds.
 5. Run corpus tests when the change touches decoded layout or protocol evidence.
 6. Remove dead code, redundant tests, stale comments, and temporary diagnostics.
-7. Update `docs/` and the READMEs for any behavior a user can see.
+7. Update `docs/` and the READMEs when a feature is added or a user's steps change.
 
 Refactors are behavior-preserving. The default suite and, where available, the
 corpus round trip are the proof. Do not commit unless asked. When commits are
