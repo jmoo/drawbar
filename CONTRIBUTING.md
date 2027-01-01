@@ -1,15 +1,5 @@
 # Contributing
 
-Rust tools for Clavia Nord instruments:
-
-- `drawbar-format` decodes reverse-engineered file formats.
-- `drawbar-usb` implements the USB vendor protocol.
-- `drawbar-cli` exposes both from a terminal.
-- `drawbar-bits-derive` generates the bitfield implementations.
-- `drawbar` is the desktop and browser application.
-- `toshokan` keeps tags and edit history beside files in a folder that syncs.
-  drawbar's library is built on it.
-
 The guide covers [tools, checks and the corpus](docs/src/reference/developing.md),
 [versions and releases](docs/src/reference/releasing.md), and
 [RFCs](docs/src/reference/rfcs.md).
@@ -55,7 +45,7 @@ All reverse engineering is black-box work for interoperability.
 - Delete duplication before adding an abstraction, and delete options no caller uses.
 - A dependency, trait, cache, background task or setting must solve a current problem.
   Prefer the standard library and existing dependencies.
-- Output must not depend on hash order or the order of prior events.
+- Deterministic output must not depend on hash iteration or incidental event order.
 
 In `drawbar-format`:
 
@@ -98,6 +88,7 @@ through its generator.
   faults into cleanup, recovery, timeout and partial I/O.
 - Assert exact bytes only where the bytes are the contract. State their origin, and
   never generate them with the logic under test.
+- Helpers clarify setup but must not hide the claim.
 - Test code names no corpus path. A claim about one file lives in its `.oracle.json`
   sidecar.
 
@@ -128,7 +119,6 @@ through its generator.
 
 - Keep a change as small as correctness permits. Separate mechanical cleanup from
   behavior, and do not mix unrelated format discoveries.
-- Refactors preserve behavior.
 - Keep changes already present in a worktree. Do not commit unless asked. Branch from
   `master`, in small logical commits.
 - Before calling a change done, read the final diff, check the malformed, maximum-size,
@@ -149,16 +139,18 @@ through its generator.
 
 ## Pull requests
 
-- The title is the commit that lands: `type(scope)!: what a user notices`. The scope is
-  usually a crate and is optional. `!`, or a `BREAKING CHANGE:` line in the description,
-  marks a breaking change.
-- Release notes list each commit by its title. drawbar's What changed sheet shows only
-  `feat`, `fix` and `perf`.
-- A `Release-note:` line in the description replaces the title there. It may wrap, and
-  ends only at a blank line, `BREAKING CHANGE:`, `Co-authored-by:`, `Signed-off-by:` or
-  `Claude-Session:`. The last one counts.
+- The title is the commit that lands: `type[(scope)][!]: description`. The scope is
+  usually a crate, and the description says what a user notices.
+- Types: `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`, `revert`,
+  `style`, `test`.
+- `!`, or a `BREAKING CHANGE:` line in the PR body, marks a breaking change.
+- Release notes list each commit by the description after the prefix. drawbar's What
+  changed sheet shows only `feat`, `fix` and `perf`.
+- A `Release-note:` line in the PR body replaces the description after the prefix. It may
+  wrap, and ends only at a blank line, `BREAKING CHANGE:`, `Co-authored-by:`,
+  `Signed-off-by:` or `Claude-Session:`. The last `Release-note:` counts.
 - `Release-note: none` leaves out a commit that breaks nothing.
-- A change to what the app shows carries screenshots in the description.
+- A change to what the app shows carries screenshots in the PR body.
 - The only labels are `rfc` and [`bump`](docs/src/reference/releasing.md#raise-versions).
 
 ## This file

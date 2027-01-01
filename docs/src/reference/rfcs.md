@@ -1,7 +1,8 @@
 # RFCs
 
-An RFC, in [`rfc/`](https://github.com/jmoo/drawbar/tree/master/rfc), records a
-decision that is hard to reverse, crosses crates, or has real alternatives worth keeping. Anything else is an issue or a pull request.
+RFCs live in [`rfc/`](https://github.com/jmoo/drawbar/tree/master/rfc).
+[CONTRIBUTING.md](https://github.com/jmoo/drawbar/blob/master/CONTRIBUTING.md#changes) says
+which decisions take one.
 
 1. Copy [`rfc/0000-template.md`](https://github.com/jmoo/drawbar/blob/master/rfc/0000-template.md)
    and open a pull request with the `rfc` label.
@@ -10,7 +11,7 @@ decision that is hard to reverse, crosses crates, or has real alternatives worth
 3. Discuss it on the pull request. The maintainer decides: merged is accepted, closed is
    rejected or withdrawn, and the closing comment says which.
 4. Cite it in the titles of the issues and pull requests that implement it, such as
-   `feat: rfc-0268 …`. Code and comments do not cite RFC numbers.
+   `feat: rfc-0268 …`.
 
 An RFC carries its own evidence. It may state aggregate facts measured on the private
 corpus. Specimens, their paths and anything proprietary stay out.

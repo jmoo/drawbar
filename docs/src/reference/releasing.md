@@ -32,8 +32,8 @@ A manifest already at or past that version is left alone.
 
 ## When something fails
 
-- **The site did not deploy.** It waits for every release file: rerun the run's failed
-  jobs. A run older than the commit already deployed skips it.
+- **The site did not deploy.** It waits for missing files the newest releases can build:
+  rerun the run's failed jobs. A run older than the commit already deployed skips it.
 - **A release lacks a file.** `scripts/assets.bash --missing` lists what is left, and
   `scripts/assets.bash --tag <crate>-v<version>` attaches it, from a host of the system the
   table names. It needs no crates.io credentials.

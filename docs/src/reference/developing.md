@@ -23,13 +23,11 @@ braces for two or more.
 
 ## The corpus
 
-Proprietary specimens live in the private `jmoo/nord-corpus`. The `corpus` Cargo feature
-reads the tree `DRAWBAR_CORPUS_ROOT` names, which can be any tree of Nord files;
-[`crates/drawbar-format/tests/fixtures`](https://github.com/jmoo/drawbar/tree/master/crates/drawbar-format/tests/fixtures)
-is the public example. `tests/corpus` finds files
-by content and applies the `.oracle.json` beside one.
+Proprietary specimens live in the private `jmoo/nord-corpus`.
+[Testing](testing.md#drawbar-format) covers running the suites over it or any other tree of
+Nord files.
 
-CI's `corpus` job reads the repository through the read-only `NORD_CORPUS_DEPLOY_KEY`
+CI's `corpus` job reads it through the read-only `NORD_CORPUS_DEPLOY_KEY`
 secret. Forks cannot receive it, so the job skips them.
 
 ## Guide page budgets
