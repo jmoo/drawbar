@@ -3,7 +3,8 @@
 //!
 //! Each row is one [`Event`] of a kind [`KINDS`] declares, and carries enums, codes and
 //! versions only. The collector (`js/telemetry/`) accepts exactly the fields in
-//! `telemetry.json` beside this crate's manifest, and the privacy page lists them.
+//! `telemetry.json` beside this crate's manifest. The privacy page describes them: a new
+//! field needs its words there.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;

@@ -1,73 +1,70 @@
 # Privacy
 
-Your sounds, tags, folders and edits stay in the library you chose. In the
-browser, drawbar sends anonymous usage and error counts unless you turn them
-off. On the desktop, the only reports sent are ones you choose to submit.
+Your sounds, tags, folders and edits stay in the library you chose. In the browser,
+drawbar sends anonymous counts unless you turn them off. On the desktop, it sends only
+the reports you submit.
 
 ## Anonymous usage and error counts
 
 To turn off counts at drawbar.app, uncheck **Help ▸ Share anonymous usage**.
-drawbar also honors Do Not Track and Global Privacy Control. It keeps the
-date of your last visit in your browser to count return visits. Turning
-sharing off deletes that date.
+drawbar also honors Do Not Track and Global Privacy Control. To count return visits
+it keeps the date of your last visit in your browser; turning sharing off deletes it.
 
-Counts help the developer decide which problems to fix and which instruments
-and languages to support. They contain no filenames, sounds, email addresses
-or personal identifiers. There is no identifier to link one visit to an error
-or another visit. Individual rows are kept for three months. Aggregate totals,
-such as monthly visits, may be kept longer.
+Counts show which problems to fix and which instruments and languages to support. Every
+count holds the drawbar version and your browser and operating system. The rest depends
+on what happened:
+
+- **You open drawbar:** how the page was opened and the website that linked to it, your
+  language and country, whether this is your first visit today or this month, whether
+  your browser can connect an instrument, and whether the window is large enough.
+- **drawbar can't load:** the step that failed and the kind of error.
+- **drawbar crashes:** the place in drawbar's code, and your instrument's model and
+  firmware.
+- **Something else goes wrong, or you close the device list without choosing:** the part
+  of drawbar, the kind of error, and your instrument's model and firmware.
+- **An action on the instrument fails, or one you asked for finishes:** the action, the
+  type of sound or setting, the result, roughly how long it took, and your instrument's
+  model and firmware.
+
+Counts contain no filenames, sounds, email addresses or personal identifiers. Nothing
+links one visit to an error or another visit. The server discards the user agent your
+browser sends, and does not store IP addresses or keep logs. Counts are kept for three
+months; totals may be kept longer.
 
 ## Reports you send
 
-**Help ▸ Report a problem…** and **Help ▸ Send feedback…** send what you write
-and an email address if you give one. You decide whether to include recent
-errors, details of the build and connected instrument, and an activity log
-that names your files. A problem report starts with all three attachments
-selected. Feedback starts with none. Review the preview before sending. After
-a crash, the desktop app keeps a crash report in its own data folder, never in
-your library, and offers it as a further attachment. It holds the error, where
-in drawbar's code it happened, and the newest activity log entries, which go
-only while the activity log is attached. The error itself can name a file. The
-form works even when usage sharing is off. This guide's [feedback
-form](feedback.md) sends what you write, an email address if you give one, and
-a note that it came from the guide.
+Reports are sent only when you choose **Send**. The form works even when usage sharing
+is off. A report holds:
 
-Reports are emailed privately to drawbar's developer and deleted after 90
-days. To see your report or have it deleted sooner, give the report number
-shown after sending, or the email address you supplied. For reports and other
-privacy questions, contact John Moore at [contact@drawbar.app](mailto:contact@drawbar.app).
+- whether it is a problem or feedback, what you write, a report number, the drawbar
+  version, and any email address you give;
+- if selected, recent errors;
+- if selected, your browser, system or processor, USB status, connected instrument and number
+  of files, and in a browser the storage used, its limit and whether it is kept;
+- if selected, the activity log, which names your files;
+- after a desktop crash, if selected: the error, which can name a file, where it
+  happened, how often, the thread and the steps in drawbar's code, and the
+  version, processor and system. Its log entries go only with the activity log.
+
+A problem report starts with everything selected, feedback with nothing.
+
+This guide's [feedback form](feedback.md) sends what you write, any email address you
+give, a report number, and a note that it came from the guide.
+
+Reports are emailed privately to drawbar's developer and deleted after 90 days. To see
+yours, have it deleted sooner, or ask about privacy, write to John Moore at
+[contact@drawbar.app](mailto:contact@drawbar.app) with the report number or your email
+address.
 
 ## What stays in your browser
 
-- **Library and drafts.** The browser's private file storage holds its own
-  library of sounds, folders, tags and change history. It also keeps drafts
-  and the recovery copies made before overwriting instrument slots, including
-  when you're working from a folder on disk.
-- **Recent folders.** Your browser keeps references to folders you've opened
-  in an IndexedDB database named `drawbar`. Unless you granted continuing
-  access, it asks again before opening a folder on a later visit.
-- **Settings and older libraries.** Local storage holds your settings. For
-  libraries from drawbar 0.10 and earlier it can also hold sounds, folders and
-  tags, and a record of which files and drafts were brought into a library.
+- Your library, drafts and recovery copies of instrument slots. Drafts and recovery
+  copies stay here even when you work from a folder on disk.
+- References to folders you've opened.
+- Settings.
 
-Clearing browser storage can delete your work. [Keep a copy of your library](drawbar/backup.md#keeping-a-copy-in-the-browser).
-
-## Fields in an anonymous count
-
-Every row includes the drawbar `version`.
-
-| Row | Sent when | Fields |
-|---|---|---|
-| `visit` | drawbar opens | `navigation` (a new page or a reload), `first_day` and `first_month` (whether this browser has visited today or this month), `webusb` (whether the browser can connect an instrument), `fits` (whether the window is large enough), `referrer` (the website that linked here, without the page), `language` (the browser's language, such as `de`) |
-| `start_failed` | drawbar could not load | `step` (downloading or starting, or the browser lacking what drawbar needs), `error` (the kind of error, such as `TypeError`, or `WebGL` when the browser cannot provide it) |
-| `panic` | drawbar crashed | `location` (the line of drawbar's code that crashed), `model` and `firmware` of the connected instrument |
-| `error` | something went wrong outside an instrument operation, or you closed the browser's device list without choosing a device | `domain` (such as `usb`, `audio` or `library`), `kind` (such as `lost`, or the step at which connecting stopped), `model`, `firmware` |
-| `op` | an instrument operation failed, or one you asked for finished | `op` (such as `put`), `class` (programs, samples and so on, by name), `outcome` (`ok` or the kind of failure), `took` (under one second, ten seconds, a minute, or longer), `model`, `firmware` |
-
-The server reads your browser's user agent to add `browser` (such as
-`chrome 141`) and `os` (such as `macos`), then discards the user agent. It
-adds `country` from the network to `visit` rows only to help prioritize
-translations. It does not store IP addresses or keep server logs.
+Clearing browser storage can delete your work.
+[Keep a copy of your library](drawbar/folders.md#keeping-a-copy-in-the-browser).
 
 ## Who else is involved
 
