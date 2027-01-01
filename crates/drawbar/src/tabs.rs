@@ -256,8 +256,8 @@ impl Tabs {
         self.documents().any(|held| held == id)
     }
 
-    /// Drop tabs whose asset is no longer on this computer, or no longer
-    /// [`opens`](crate::document::opens). A session's tab moves to another WAV of its folder
+    /// Drop tabs whose asset is no longer on this computer, or is one drawbar cannot read
+    /// that holds no unsaved edits. A session's tab moves to another WAV of its folder
     /// where its own went, and becomes that WAV's tab where the folder went.
     pub fn prune(&mut self, workspace: &Workspace, folders: &Folders, sessions: &Sessions) {
         let mut active = None;

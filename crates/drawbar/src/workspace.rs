@@ -2222,7 +2222,7 @@ impl Workspace {
     }
 
     /// Take a copy of a slot without putting it in the local list. It goes when its tab
-    /// closes, or at once where no tab [`opens`](crate::document::opens) on it.
+    /// closes, or at once where drawbar cannot read it, since no tab opens on it.
     pub fn view(&mut self, name: String, origin: Origin, bytes: Vec<u8>, log: &mut Log) -> u64 {
         let (id, _) = self.add(name, origin, bytes, log);
         let Some(entity) = self.get_mut(id) else {
