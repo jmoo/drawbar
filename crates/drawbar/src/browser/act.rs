@@ -158,6 +158,9 @@ pub enum Act {
         ids: Vec<u64>,
         slots: Vec<(ObjectClass, Location)>,
         reading: Vec<u64>,
+        /// Whether what the assets need and this computer lacks has already been copied
+        /// from the instrument, so it is not asked again.
+        gathered: bool,
     },
     LoadOnInstrument {
         class: ObjectClass,
@@ -568,6 +571,7 @@ pub fn bulk(action: Bulk, checked: &[Item], state: &DeviceState) -> Vec<Act> {
                     ids,
                     slots,
                     reading: Vec::new(),
+                    gathered: false,
                 }],
             }
         }
@@ -782,9 +786,12 @@ pub fn apply(
             ),
             Act::CopyAll { class, slots } => device.send(DeviceCmd::CopyAll { class, slots }, log),
             Act::Arrive(fetched) => arrive(browser, workspace, &device.state, fetched),
-            Act::ExportBundle { ids, slots, .. } => {
-                export_bundle(browser, workspace, device, log, ids, slots)
-            }
+            Act::ExportBundle {
+                ids,
+                slots,
+                gathered,
+                ..
+            } => export_bundle(browser, workspace, device, log, ids, slots, gathered),
             Act::LoadOnInstrument { class, at } => {
                 device.send(DeviceCmd::Select { class, at }, log)
             }
@@ -1179,8 +1186,10 @@ fn arrive(browser: &Browser, workspace: &mut Workspace, state: &DeviceState, fet
 }
 
 /// Write `ids` and what they need as one bundle. Slots are copied to this computer first,
-/// in one session per class, and the bundle waits for them; see
+/// in one session per class, and so is what `ids` need that only the instrument holds,
+/// unless it was `gathered` already. The bundle waits for the copies; see
 /// [`Workspace::bundle_after`].
+#[allow(clippy::too_many_arguments)]
 fn export_bundle(
     browser: &mut Browser,
     workspace: &mut Workspace,
@@ -1188,50 +1197,71 @@ fn export_bundle(
     log: &mut Log,
     ids: Vec<u64>,
     slots: Vec<(ObjectClass, Location)>,
+    gathered: bool,
 ) {
     if !slots.is_empty() {
         log.say(format!(
             "Copying {} and what they play from the instrument for the bundle…",
             crate::strings::counted(slots.len(), "sound", "sounds")
         ));
-        let (roots, also) = slots
-            .into_iter()
-            .partition(|(class, _)| matches!(class, ObjectClass::SetList | ObjectClass::Program));
-        if !device.state.connected() {
-            return log.trouble("No instrument is attached.");
-        }
-        let request = workspace.bundle_after(ids);
-        return device.send(
-            DeviceCmd::Gather {
-                roots,
-                also,
-                request,
-            },
-            log,
-        );
+        return gather(workspace, device, log, ids, slots, gathered);
     }
     match crate::bundle::lay_out(&ids, workspace, &device.state) {
         Ok(crate::bundle::Laid::Read(reading)) => browser.held.push(Act::ExportBundle {
             ids,
             slots: Vec::new(),
             reading,
+            gathered,
         }),
         Ok(crate::bundle::Laid::Ready(export)) => {
+            let there = match gathered {
+                true => Vec::new(),
+                false => crate::bundle::only_there(&export, workspace, &device.state),
+            };
+            if !there.is_empty() {
+                log.say(format!(
+                    "Copying {} the bundle needs from the instrument…",
+                    crate::strings::counted(there.len(), "sound", "sounds")
+                ));
+                return gather(workspace, device, log, ids, there, true);
+            }
             for why in &export.left_out {
                 log.trouble(format!("Left out of the bundle: {why}."));
             }
-            for (path, need) in &export.plan.unmet {
-                let stem = path.rsplit('/').next().unwrap_or(path);
-                let program = crate::device::slot_label(stem).unwrap_or_default();
-                log.trouble(format!(
-                    "Left out: {}, which “{program}” plays, is not on this computer.",
-                    crate::bundle::needed(*need, workspace, &device.state)
-                ));
+            for why in crate::bundle::unmet(&export, workspace, &device.state) {
+                log.trouble(why);
             }
             workspace.export_bundle(export);
         }
         Err(why) => log.trouble(format!("No bundle was written: {why}.")),
     }
+}
+
+/// Copy `slots` and what they play to this computer, and write them with `ids` as one
+/// bundle once they are here.
+fn gather(
+    workspace: &mut Workspace,
+    device: &mut Device,
+    log: &mut Log,
+    ids: Vec<u64>,
+    slots: Vec<(ObjectClass, Location)>,
+    gathered: bool,
+) {
+    if !device.state.connected() {
+        return log.trouble("No instrument is attached.");
+    }
+    let (roots, also) = slots
+        .into_iter()
+        .partition(|(class, _)| matches!(class, ObjectClass::SetList | ObjectClass::Program));
+    let request = workspace.bundle_after(ids, gathered);
+    device.send(
+        DeviceCmd::Gather {
+            roots,
+            also,
+            request,
+        },
+        log,
+    );
 }
 
 /// A file from outside the library, copied over the file of the asset `id`.
@@ -2199,6 +2229,164 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// A program file named `name` playing the piano “Tine” and the sample “Marimba”.
+    fn keys(bench: &mut Bench, name: &str) -> u64 {
+        let id = |class, name| crate::plays::slot_key(class, name).1.to_string();
+        let sets = [
+            ("piano_panel.id".into(), id(ObjectClass::Piano, "Tine")),
+            ("sample_panel.id".into(), id(ObjectClass::Sample, "Marimba")),
+        ];
+        let program = crate::fields::apply(&Fresh::Program.bytes().unwrap(), &sets);
+        let (workspace, log) = (&mut bench.workspace, &mut bench.log);
+        workspace.ingest(name.into(), Origin::Fresh, program.unwrap().1, log)
+    }
+
+    /// Check `id` and choose Export as bundle…. Gives what the instrument is asked to
+    /// gather: roots, the rest, and the request.
+    #[allow(clippy::type_complexity)]
+    fn gathering(
+        bench: &mut Bench,
+        id: u64,
+    ) -> (
+        Vec<(ObjectClass, Location)>,
+        Vec<(ObjectClass, Location)>,
+        u64,
+    ) {
+        let acts = bulk(Bulk::Bundle, &[Item::Local(id)], &bench.device.state);
+        bench.act(acts);
+        let queued = bench.device.queued();
+        let Some(DeviceCmd::Gather {
+            roots,
+            also,
+            request,
+        }) = queued.front()
+        else {
+            panic!("the instrument was asked for nothing");
+        };
+        (roots.clone(), also.clone(), *request)
+    }
+
+    #[test]
+    fn a_program_here_exports_with_what_only_the_instrument_holds_linked_or_not() {
+        use crate::device::{DeviceEvent, Purpose};
+
+        for linked in [false, true] {
+            let mut bench = Bench::new();
+            let id = keys(&mut bench, "Keys.ne5p");
+            let bytes = bench.workspace.get(id).unwrap().bytes.to_vec();
+            let print = crate::workspace::print_of(&bytes).unwrap();
+            let (piano, sample) = (Location::from_user(3, 1), Location::from_user(1, 2));
+            let device = &mut bench.device;
+            device.pretend_bodies(ObjectClass::Program, 1, &[Some(("Keys", print.crc))]);
+            device.pretend_scanned(ObjectClass::Piano, 3, &["Tine"]);
+            device.pretend_scanned(ObjectClass::Sample, 1, &["Other", "Marimba"]);
+            if linked {
+                let (class, at) = (ObjectClass::Program, Location::from_user(1, 1));
+                let workspace = &mut bench.workspace;
+                crate::device::link_copy(&bench.device.state, workspace, id, class, at, print);
+                assert_eq!(
+                    crate::device::slot_of(&bench.device.state, workspace.get(id).unwrap()),
+                    Some((class, at))
+                );
+            }
+
+            let (roots, also, request) = gathering(&mut bench, id);
+            assert_eq!(roots, [], "linked: {linked}");
+            let wanted = [(ObjectClass::Piano, piano), (ObjectClass::Sample, sample)];
+            assert_eq!(also, wanted, "linked: {linked}");
+
+            for ((class, at), bytes) in wanted
+                .into_iter()
+                .zip([crate::testing::piano(1), crate::testing::sample_bytes()])
+            {
+                let info = bench.device.state.slot(class, at).flatten().unwrap();
+                let info = info.clone();
+                bench.device.pretend(DeviceEvent::Got {
+                    info,
+                    origin: Origin::Device { class, at },
+                    bytes,
+                    why: Purpose::Copy,
+                });
+            }
+            bench.land();
+            bench.workspace.bundle_gathered(request, also);
+            let (ids, gathered) = bench.workspace.bundle_ready().expect("both are copied");
+            assert!(gathered, "the instrument is not asked for them again");
+            let laid = crate::bundle::lay_out(&ids, &bench.workspace, &bench.device.state);
+            let Ok(crate::bundle::Laid::Ready(export)) = laid else {
+                panic!("the bundle was not laid out");
+            };
+            assert_eq!(export.plan.unmet, [], "linked: {linked}");
+            assert_eq!(export.plan.members.len(), 3, "linked: {linked}");
+        }
+    }
+
+    #[test]
+    fn a_set_list_here_exports_with_the_program_only_the_instrument_holds() {
+        use drawbar_format::formats::ne5;
+        use drawbar_format::{Entity, Song};
+
+        let mut bench = Bench::new();
+        let two = (0, 1).try_into().unwrap();
+        let song = ne5::song::new((0, 0).try_into().unwrap(), 1, [two; 4]).unwrap();
+        let song = drawbar_format::to_bytes(&Entity::Song(Song::Electro5(song))).unwrap();
+        let (workspace, log) = (&mut bench.workspace, &mut bench.log);
+        let id = workspace.ingest("Sunday.ne5t".into(), Origin::Fresh, song, log);
+        bench
+            .device
+            .pretend_scanned(ObjectClass::Program, 1, &["Other", "Keys"]);
+
+        let (roots, also, _) = gathering(&mut bench, id);
+        assert_eq!(
+            roots,
+            [(ObjectClass::Program, Location::from_user(1, 2))],
+            "what the program plays is walked too"
+        );
+        assert_eq!(also, []);
+    }
+
+    #[test]
+    fn a_sound_a_bundle_cannot_copy_is_left_out_and_says_why() {
+        let mut bench = Bench::new();
+        let id = keys(&mut bench, "Keys.ne5p");
+        let marimba = |bench: &Bench| {
+            let (workspace, state) = (&bench.workspace, &bench.device.state);
+            let laid = crate::bundle::lay_out(&[id], workspace, state);
+            let Ok(crate::bundle::Laid::Ready(export)) = laid else {
+                panic!("the bundle was not laid out");
+            };
+            let there = crate::bundle::only_there(&export, workspace, state);
+            assert_eq!(there, [], "nothing to copy");
+            crate::bundle::unmet(&export, workspace, state).remove(1)
+        };
+        let sample = crate::plays::slot_key(ObjectClass::Sample, "Marimba").1;
+        let unnamed = format!("Left out: the sample {sample:#010x}, which “Keys” plays,");
+        assert_eq!(
+            marimba(&bench),
+            format!("{unnamed} is not on this computer, and no instrument is attached.")
+        );
+
+        let class = ObjectClass::Sample;
+        bench.device.pretend_scanned(class, 1, &["Other", ""]);
+        assert_eq!(
+            marimba(&bench),
+            format!("{unnamed} is not on this computer, and the instrument is not fully read yet.")
+        );
+        bench.device.pretend_geometry(class, &[("Samples", 2)]);
+        assert_eq!(
+            marimba(&bench),
+            format!("{unnamed} is on neither this computer nor the instrument.")
+        );
+        bench
+            .device
+            .pretend_scanned(class, 1, &["Marimba", "Marimba"]);
+        assert_eq!(
+            marimba(&bench),
+            "Left out: “Marimba”, which “Keys” plays, is not on this computer, and more than \
+             one slot holds it."
+        );
     }
 
     /// A piano queued after the program that plays it is still written first.

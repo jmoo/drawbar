@@ -1243,6 +1243,7 @@ fn s7_a_program_on_the_instrument_exports_as_drawbar_cli_bundles_it() {
             ids,
             slots,
             reading,
+            gathered: false,
         }]);
         let started = Instant::now();
         loop {
@@ -1262,7 +1263,7 @@ fn s7_a_program_on_the_instrument_exports_as_drawbar_cli_bundles_it() {
             } = &mut rig.bench;
             rig.store
                 .sync(workspace, browser, crate::store::Pass::Files);
-            if let Some(ids) = rig.bench.workspace.bundle_ready() {
+            if let Some((ids, _)) = rig.bench.workspace.bundle_ready() {
                 return ids;
             }
             assert!(

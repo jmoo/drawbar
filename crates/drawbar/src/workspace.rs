@@ -1690,6 +1690,8 @@ struct Bundling {
     /// The slots the gather copies, once it has said.
     slots: Option<Vec<(ObjectClass, Location)>>,
     after: u64,
+    /// Whether those slots are what `ids` need, so nothing is left to ask for.
+    gathered: bool,
 }
 
 /// A bundle whose directory has been read, to be unpacked into a new folder in `dir`.
@@ -3918,15 +3920,16 @@ impl Workspace {
 
     /// Write `ids` as a bundle once every slot the gather sent with it reports has been
     /// copied to this computer: see [`Workspace::bundle_ready`]. A later request replaces
-    /// this one.
+    /// this one. `gathered` says the slots are what `ids` need.
     /// Returns the request the gather carries, which [`Workspace::bundle_gathered`]
     /// matches.
-    pub fn bundle_after(&mut self, ids: Vec<u64>) -> u64 {
+    pub fn bundle_after(&mut self, ids: Vec<u64>, gathered: bool) -> u64 {
         let after = self.next_id;
         self.bundling = Some(Bundling {
             ids,
             slots: None,
             after,
+            gathered,
         });
         after
     }
@@ -3946,8 +3949,9 @@ impl Workspace {
     }
 
     /// The assets to write as the bundle [`Workspace::bundle_after`] waits on, once every
-    /// slot it waits on has become an asset on this computer.
-    pub fn bundle_ready(&mut self) -> Option<Vec<u64>> {
+    /// slot it waits on has become an asset on this computer, and whether those slots were
+    /// what the assets need.
+    pub fn bundle_ready(&mut self) -> Option<(Vec<u64>, bool)> {
         let waiting = self.bundling.as_ref()?;
         let mut ids = waiting.ids.clone();
         for &(class, at) in waiting.slots.as_ref()? {
@@ -3958,8 +3962,9 @@ impl Workspace {
             })?;
             ids.push(copied.id);
         }
+        let gathered = waiting.gathered;
         self.bundling = None;
-        Some(ids)
+        Some((ids, gathered))
     }
 
     /// The bundles whose directories have been read since the last call.

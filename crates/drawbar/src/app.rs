@@ -1346,13 +1346,14 @@ impl eframe::App for DrawbarApp {
         if let Some((request, slots)) = self.device.take_gathered() {
             self.workspace.bundle_gathered(request, slots);
         }
-        if let Some(ids) = self.workspace.bundle_ready() {
+        if let Some((ids, gathered)) = self.workspace.bundle_ready() {
             let slots = Vec::new();
             let reading = Vec::new();
             arrived.push(browser::Act::ExportBundle {
                 ids,
                 slots,
                 reading,
+                gathered,
             });
         }
         let fetched = self.device.take_fetched();

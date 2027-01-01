@@ -6527,6 +6527,7 @@ mod tests {
             ids: vec![open.id, carried],
             slots: Vec::new(),
             reading: Vec::new(),
+            gathered: false,
         };
 
         assert_eq!(open.settled(vec![bundle]), []);
