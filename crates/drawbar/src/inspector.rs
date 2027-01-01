@@ -20,7 +20,7 @@ use crate::device::{fit, occupancy, Device, DeviceState, Fit};
 use crate::document::Click;
 use crate::icon::{icon, painted, Glyph};
 use crate::library::{mark_ink, row_of, Mark, Row, Where};
-use crate::panel::{cut, signal_pill, tonal_button, CARD_RADIUS, GAP, GUTTER};
+use crate::panel::{cut, guarded, signal_pill, tonal_button, CARD_RADIUS, GAP, GUTTER};
 use crate::plays::Catalog;
 use crate::queue::Queue;
 use crate::room;
@@ -724,12 +724,18 @@ fn actions(
             _ => None,
         };
         if let Some((id, (label, hint, click))) = own {
-            let live = *click != Click::Nothing;
-            let mut button = ui.add_enabled(live, egui::Button::new(label));
-            if !hint.is_empty() {
-                button = button.on_hover_text(hint).on_disabled_hover_text(hint);
-            }
-            if let (true, Some(act)) = (button.clicked(), clicked(*click, id)) {
+            let draw = |ui: &mut egui::Ui, live| {
+                let button = ui.add_enabled(live, egui::Button::new(label));
+                match hint.is_empty() {
+                    true => button,
+                    false => button.on_hover_text(hint).on_disabled_hover_text(hint),
+                }
+            };
+            let pressed = match click {
+                Click::Load(..) => guarded(ui, egui::Id::new("inspector load"), draw),
+                _ => draw(ui, *click != Click::Nothing).clicked(),
+            };
+            if let (true, Some(act)) = (pressed, clicked(*click, id)) {
                 acts.push(act);
             }
         }

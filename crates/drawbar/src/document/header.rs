@@ -16,7 +16,7 @@ use crate::device::{loadable, place_of, read_only, standing_of, DeviceState};
 use crate::icon::{icon, painted, Glyph};
 use crate::library::{keyboard_mark, mark_ink, mark_sign, Mark, UNSAVED};
 use crate::link::Standing;
-use crate::panel::caps;
+use crate::panel::{caps, guarded};
 use crate::queue::Queue;
 use crate::room;
 use crate::strings::{counted, display_name, folder, kind_word, place, tagged};
@@ -697,29 +697,39 @@ fn loud(
         Stage::Narrow => &loud.short,
         _ => &loud.label,
     };
-    let (stroke, mark, ink) = match loud.tone {
-        Tone::Ready => (accent(&visuals), accent(&visuals), visuals.text_color()),
-        Tone::Blocked => (warn(&visuals), warn(&visuals), visuals.text_color()),
-        Tone::Idle => (visuals.widgets.noninteractive.bg_stroke.color, quiet, quiet),
+    let draw = |ui: &mut egui::Ui, live: bool| {
+        let tone = match live {
+            true => loud.tone,
+            false => Tone::Idle,
+        };
+        let (stroke, mark, ink) = match tone {
+            Tone::Ready => (accent(&visuals), accent(&visuals), visuals.text_color()),
+            Tone::Blocked => (warn(&visuals), warn(&visuals), visuals.text_color()),
+            Tone::Idle => (visuals.widgets.noninteractive.bg_stroke.color, quiet, quiet),
+        };
+        let drawn = pill(
+            ui,
+            Pill {
+                glyph: Some((loud.glyph, LOUD, mark)),
+                label: Some(label),
+                ink,
+                mono: false,
+                stroke,
+                dashed: tone == Tone::Idle,
+                pad: 8.0,
+                height: CONTROL,
+                live: tone == Tone::Ready,
+            },
+        );
+        match loud.hint.is_empty() {
+            true => drawn,
+            false => drawn.on_hover_text(&loud.hint),
+        }
     };
-    let drawn = pill(
-        ui,
-        Pill {
-            glyph: Some((loud.glyph, LOUD, mark)),
-            label: Some(label),
-            ink,
-            mono: false,
-            stroke,
-            dashed: loud.tone == Tone::Idle,
-            pad: 8.0,
-            height: CONTROL,
-            live: loud.tone == Tone::Ready,
-        },
-    );
-    let clicked = drawn.clicked();
-    if !loud.hint.is_empty() {
-        drawn.on_hover_text(&loud.hint);
-    }
+    let clicked = match loud.click {
+        Click::Load(..) => guarded(ui, egui::Id::new("header load"), draw),
+        _ => draw(ui, true).clicked(),
+    };
     match (clicked, loud.click) {
         (true, Click::Pick) => act.pick = true,
         (true, Click::Save) => act.save = true,

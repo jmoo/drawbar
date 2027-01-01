@@ -2121,7 +2121,9 @@ pub(crate) fn metrics(style: &mut egui::Style) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device::{DeviceCmd, DeviceEvent, Purpose};
     use crate::workspace::Origin;
+    use drawbar_usb::{Location, ObjectClass};
 
     /// eframe's store holding a list as drawbar 0.10 kept it, one program saved under the
     /// name Grand, beside a preference.
@@ -4600,6 +4602,109 @@ mod tests {
             "one act, the tree's, for Programs 7:4; got {} acts",
             acts.len()
         );
+    }
+
+    /// The slots asked to be copied here and the slots asked to be loaded, each waiting for
+    /// the instrument.
+    fn asked_of_slots(app: &DrawbarApp) -> (Vec<Vec<Location>>, Vec<Location>) {
+        let (mut copies, mut loads) = (Vec::new(), Vec::new());
+        for cmd in app.device.queued() {
+            match cmd {
+                DeviceCmd::CopyAll { slots, .. } => copies.push(slots.clone()),
+                DeviceCmd::Select { at, .. } => loads.push(*at),
+                _ => {}
+            }
+        }
+        (copies, loads)
+    }
+
+    /// A click where Copy to this computer was loads nothing, which would discard what was
+    /// edited on the panel, until the pointer has left Load on instrument.
+    #[test]
+    fn two_clicks_on_copy_to_this_computer_copy_once_and_load_nothing() {
+        let (ctx, mut app) = keyed();
+        let (class, at) = (ObjectClass::Program, Location { bank: 6, slot: 0 });
+        let bytes = crate::workspace::Fresh::Program.bytes().unwrap();
+        let crc = crate::workspace::print_of(&bytes).unwrap().crc;
+        app.device
+            .pretend_bodies(class, 7, &[Some(("Africa Split", crc))]);
+        app.browser.check(browser::Item::Slot { class, at });
+        // Holds the protocol's one place, so what is asked for stays where it can be read.
+        app.device.state.in_flight = Some(DeviceCmd::ScanClass { class }.words());
+        input(&ctx, &mut app, Vec::new());
+        let said = input(&ctx, &mut app, Vec::new());
+        let copy = crate::testing::where_(&said, browser::Bulk::Copy.label());
+        let spot = egui::pos2(copy.left() + 4.0, copy.center().y);
+
+        input(&ctx, &mut app, crate::testing::click(spot));
+        assert_eq!(asked_of_slots(&app), (vec![vec![at]], vec![]), "one copy");
+
+        let info = app.device.state.slot(class, at).flatten().unwrap().clone();
+        app.device.pretend(DeviceEvent::Got {
+            info,
+            origin: Origin::Device { class, at },
+            bytes,
+            why: Purpose::Copy,
+        });
+        // The copy lands while the button is held, so the release is on what took its place.
+        input(&ctx, &mut app, vec![crate::testing::button(spot, true)]);
+        input(&ctx, &mut app, vec![crate::testing::button(spot, false)]);
+        let said = input(&ctx, &mut app, Vec::new());
+        let load = crate::testing::where_(&said, browser::LOAD_ON_INSTRUMENT);
+        assert!(load.contains(spot), "{load:?} is where Copy was, {spot:?}");
+        for _ in 0..2 {
+            input(&ctx, &mut app, crate::testing::click(spot));
+        }
+        assert_eq!(asked_of_slots(&app), (vec![vec![at]], vec![]), "no load");
+
+        let away = egui::pos2(spot.x, load.bottom() + 60.0);
+        input(&ctx, &mut app, vec![egui::Event::PointerMoved(away)]);
+        input(&ctx, &mut app, Vec::new());
+        input(&ctx, &mut app, crate::testing::click(spot));
+        let loaded = (vec![vec![at]], vec![at]);
+        assert_eq!(asked_of_slots(&app), loaded, "back on it, a click loads");
+    }
+
+    /// The header's Load on instrument takes the place of Sync… once the two sides agree.
+    #[test]
+    fn a_click_where_the_headers_sync_was_loads_nothing_until_the_pointer_has_left() {
+        let (ctx, mut app) = keyed();
+        let (class, at) = (ObjectClass::Program, Location { bank: 6, slot: 0 });
+        let (id, _) = in_front(&ctx, &mut app, crate::workspace::Fresh::Program);
+        let print = app.workspace.get(id).unwrap().saved_print().unwrap();
+        let holds = |app: &mut DrawbarApp, crc| {
+            app.device.pretend_bodies(class, 7, &[Some(("Grand", crc))]);
+        };
+        holds(&mut app, print.crc);
+        crate::device::link_copy(&app.device.state, &mut app.workspace, id, class, at, print);
+        holds(&mut app, !print.crc);
+        app.device.state.in_flight = Some(DeviceCmd::ScanClass { class }.words());
+        input(&ctx, &mut app, Vec::new());
+
+        // The header's, left of the inspector's own.
+        let header = |said: &[crate::testing::Word], label: &str| {
+            said.iter()
+                .filter(|word| word.text == label)
+                .map(|word| word.rect)
+                .min_by(|a, b| a.top().total_cmp(&b.top()))
+                .unwrap_or_else(|| panic!("{label} was never painted"))
+        };
+        let spot = header(&input(&ctx, &mut app, Vec::new()), browser::SYNC).center();
+        input(&ctx, &mut app, vec![egui::Event::PointerMoved(spot)]);
+        holds(&mut app, print.crc);
+        input(&ctx, &mut app, Vec::new());
+        let said = input(&ctx, &mut app, Vec::new());
+        let load = header(&said, browser::LOAD_ON_INSTRUMENT);
+        assert!(load.contains(spot), "{load:?} is where Sync… was, {spot:?}");
+
+        input(&ctx, &mut app, crate::testing::click(spot));
+        assert_eq!(asked_of_slots(&app).1, [], "no load");
+
+        let away = spot + egui::vec2(0.0, 200.0);
+        input(&ctx, &mut app, vec![egui::Event::PointerMoved(away)]);
+        input(&ctx, &mut app, Vec::new());
+        input(&ctx, &mut app, crate::testing::click(spot));
+        assert_eq!(asked_of_slots(&app).1, [at], "back on it, a click loads");
     }
 
     #[test]
