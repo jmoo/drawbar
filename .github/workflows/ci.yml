@@ -106,7 +106,7 @@ jobs:
       - name: deploy key is present
         run: |
           if [ -z "$DEPLOY_KEY" ]; then
-            echo "::error::NORD_CORPUS_DEPLOY_KEY is unset; see CONTRIBUTING.md"
+            echo "::error::NORD_CORPUS_DEPLOY_KEY is unset; see DEVELOPING.md"
             exit 1
           fi
       - uses: ./.github/actions/nix
