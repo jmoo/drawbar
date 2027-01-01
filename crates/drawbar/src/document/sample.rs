@@ -8,14 +8,13 @@ use std::io::Cursor;
 use drawbar_format::cbin::Cbin;
 use drawbar_format::error::Error;
 use drawbar_format::formats::nsmp::{
-    self, keymap, zone, Chain, Fields, KeyTable, Level, NarrowFields, Outline, Sty, StyV2,
-    WideFields, ZoneV3,
+    self, keymap, zone, Fields, KeyTable, Level, NarrowFields, Outline, Sty, StyV2, WideFields,
+    ZoneV3,
 };
 use drawbar_format::note;
 use drawbar_format::{Entity, Sample};
 use eframe::egui;
 
-use super::capability::{self, Fact, Offset, Stands, State as Cap};
 use super::controls::{self, Sets};
 use super::header::Cell;
 use super::keys;
@@ -66,9 +65,6 @@ pub struct Snapshot {
     /// The longest name the file stores, or `None` where it stores none and the
     /// instrument goes by its asset's name.
     pub max_name_len: Option<usize>,
-    /// The v3/v4 second name, which follows the `_` in the vendor's filenames. Empty on
-    /// a v2 instrument, which has one name.
-    pub sub_name: String,
     /// `v2`, `v3` or `v4`, taken from the content version, not the filename.
     pub generation: &'static str,
     pub categories: Vec<String>,
@@ -77,13 +73,9 @@ pub struct Snapshot {
     pub zones_editable: bool,
     /// The keyboard map ahead of the v2 zone table, where the section holds one.
     pub key_table: Option<KeyTable>,
-    /// Bytes per zone record on this body's own chain, for the Advanced face.
-    pub record_len: usize,
     /// What the `sty` preset states. Read-only: it is the preset the loader installs for
     /// the instrument's category.
     pub sound: Vec<(&'static str, String)>,
-    /// The content version, which decides the generation.
-    pub version: u32,
 }
 
 pub fn snapshot(entity: &Entity) -> Option<Result<Snapshot, String>> {
@@ -153,7 +145,6 @@ pub fn outlined(index: &nsmp::Index, outline: &Outline, roots: &[u8]) -> Result<
             max_name_len: outline.name_is_editable().then(|| outline.max_name_len()),
             generation: outline.generation(),
             zones_editable: outline.zones_are_editable(),
-            version: index.header().version,
         },
         own,
         placed.collect(),
@@ -172,17 +163,12 @@ fn read(sample: &Sample) -> Result<Snapshot, String> {
         low_note: zone.low_note,
         bytes: zone.stream.len(),
     });
-    let version = match sample {
-        Sample::V2(body) => body.header.version,
-        Sample::V3(body) => body.header.version,
-    };
     Ok(gathered(
         Named {
             name: sample.name().map_err(|e| e.to_string())?,
             max_name_len: sample.name_is_editable().then(|| sample.max_name_len()),
             generation: sample.generation(),
             zones_editable: sample.zones_are_editable(),
-            version,
         },
         own,
         placed.collect(),
@@ -195,7 +181,6 @@ struct Named {
     max_name_len: Option<usize>,
     generation: &'static str,
     zones_editable: bool,
-    version: u32,
 }
 
 /// A zone's notes and the length of the stroke that plays it.
@@ -210,7 +195,6 @@ fn gathered(named: Named, own: Told, placed: Vec<Placed>) -> Snapshot {
     Snapshot {
         name: named.name,
         max_name_len: named.max_name_len,
-        sub_name: own.sub_name,
         generation: named.generation,
         categories: own.categories,
         zones: placed
@@ -230,20 +214,15 @@ fn gathered(named: Named, own: Told, placed: Vec<Placed>) -> Snapshot {
             .collect(),
         zones_editable: named.zones_editable,
         key_table: own.key_table,
-        record_len: own.record_len,
         sound: own.sound,
-        version: named.version,
     }
 }
 
 /// What one generation's own sections state, read once.
 struct Told {
-    /// Empty on the narrow chain, which has one name.
-    sub_name: String,
     /// The `cat` section, which only the narrow chain carries.
     categories: Vec<String>,
     key_table: Option<KeyTable>,
-    record_len: usize,
     /// One per zone, in stored order.
     records: Vec<Stated>,
     sound: Vec<(&'static str, String)>,
@@ -260,7 +239,6 @@ struct Stated {
 /// The narrow chain's sections, as a whole decode and an index's outline both read
 /// them.
 trait Narrow {
-    fn chain(&self) -> Result<Chain, Error>;
     fn zones(&self) -> Result<Vec<zone::Zone>, Error>;
     fn key_table(&self) -> Result<KeyTable, Error>;
     fn sty(&self) -> Result<StyV2, Error>;
@@ -269,18 +247,13 @@ trait Narrow {
 
 /// The wide chain's sections, as [`Narrow`] is the narrow one's.
 trait Wide {
-    fn sub_name(&self) -> Result<String, Error>;
     fn zones(&self) -> Result<Vec<ZoneV3>, Error>;
-    fn zone_table(&self) -> Result<zone::Table, Error>;
     fn sty(&self) -> Result<Sty, Error>;
 }
 
 macro_rules! narrow {
     ($held:ty) => {
         impl Narrow for $held {
-            fn chain(&self) -> Result<Chain, Error> {
-                <$held>::chain(self)
-            }
             fn zones(&self) -> Result<Vec<zone::Zone>, Error> {
                 <$held>::zones(self)
             }
@@ -300,14 +273,8 @@ macro_rules! narrow {
 macro_rules! wide {
     ($held:ty) => {
         impl Wide for $held {
-            fn sub_name(&self) -> Result<String, Error> {
-                <$held>::sub_name(self)
-            }
             fn zones(&self) -> Result<Vec<ZoneV3>, Error> {
                 <$held>::zones(self)
-            }
-            fn zone_table(&self) -> Result<zone::Table, Error> {
-                <$held>::zone_table(self)
             }
             fn sty(&self) -> Result<Sty, Error> {
                 <$held>::sty(self)
@@ -323,14 +290,8 @@ wide!(WideFields<'_>);
 
 fn told_narrow(body: &impl Narrow) -> Result<Told, String> {
     Ok(Told {
-        sub_name: String::new(),
         categories: body.categories(),
         key_table: body.key_table().ok(),
-        // A `map` version with no zone layout means the zones did not read either,
-        // and the zone read's error is the one to show.
-        record_len: body
-            .chain()
-            .map_or(zone::RECORD_LEN, |chain| chain.zone_record_len()),
         records: body
             .zones()
             .map_err(|e| e.to_string())?
@@ -349,12 +310,8 @@ fn told_narrow(body: &impl Narrow) -> Result<Told, String> {
 
 fn told_wide(body: &impl Wide) -> Result<Told, String> {
     Ok(Told {
-        sub_name: body.sub_name().map_err(|e| e.to_string())?,
         categories: Vec::new(),
         key_table: None,
-        record_len: body
-            .zone_table()
-            .map_or(zone::RECORD_LEN, |table| table.wide.record_len()),
         records: body
             .zones()
             .map_err(|e| e.to_string())?
@@ -1912,196 +1869,6 @@ fn identity(categories: Option<Vec<String>>, sub: Option<String>) -> Option<Cell
     }
 }
 
-/// What the file says about itself.
-pub fn metadata(ui: &mut egui::Ui, snapshot: &Snapshot) {
-    let mut rows = vec![
-        Fact {
-            key: "Format",
-            value: format!("nsmp {}", snapshot.generation),
-            note: "a sample instrument",
-        },
-        Fact {
-            key: "Content version",
-            value: snapshot.version.to_string(),
-            note: "what decides which fields this format has",
-        },
-        match snapshot.max_name_len {
-            Some(len) => Fact {
-                key: "Name in file",
-                value: format!("{len} B, {} used", snapshot.name.trim_end().len()),
-                note: "the whole field is written; the rest is padding",
-            },
-            None => Fact {
-                key: "Name in file",
-                value: "none".to_string(),
-                note: "the hdr holds no name field; the file name is the name",
-            },
-        },
-        Fact {
-            key: "Zones",
-            value: format!("{} × {} B", snapshot.zones.len(), snapshot.record_len),
-            note: "one record per zone, in the map section",
-        },
-    ];
-    if !snapshot.sub_name.trim().is_empty() {
-        rows.push(Fact {
-            key: "Sub name",
-            value: snapshot.sub_name.clone(),
-            note: "the vendor's second name",
-        });
-    }
-    if snapshot.key_table.is_some() {
-        rows.push(Fact {
-            key: "Keyboard map",
-            value: format!("{} × {} B", keymap::KEYS, keymap::RECORD_LEN),
-            note: "gain and detune per key, ahead of the zone table",
-        });
-    }
-    capability::about(ui, &rows);
-}
-
-/// The nineteen capabilities of the instrument editor, and where this generation stands
-/// on each.
-///
-/// `Editable` is a field a control on the Basic face writes or an act it performs,
-/// `ReadOnly` a field the format states that this app does not write, and `Absent` a
-/// field the format does not have. The tests check the table against the paths [`set`]
-/// accepts.
-pub fn capabilities(generation: &str) -> Stands {
-    let v2 = generation == "v2";
-    let by = |two: (Cap, &'static str), wide: (Cap, &'static str)| match v2 {
-        true => two,
-        false => wide,
-    };
-    [
-        by(
-            (Cap::Editable, "32 B in the hdr section"),
-            (Cap::Editable, "66 B in the hdr section"),
-        ),
-        by(
-            (Cap::ReadOnly, "the cat section, on the identity row"),
-            (Cap::ReadOnly, "the sub name, on the identity row"),
-        ),
-        by(
-            (
-                Cap::Editable,
-                "the zone table; each low is derived from the zone below",
-            ),
-            (Cap::Editable, "the wide zone record states all three"),
-        ),
-        by(
-            (Cap::Absent, "dropped by v2"),
-            (
-                Cap::ReadOnly,
-                "one wide window per zone, and no setter for it",
-            ),
-        ),
-        by(
-            (
-                Cap::ReadOnly,
-                "a u24 gain in the record, and no detune beside it",
-            ),
-            (
-                Cap::ReadOnly,
-                "a dB float in the stroke header, which is not read here",
-            ),
-        ),
-        by(
-            (Cap::Editable, "128 records of gain and detune"),
-            (
-                Cap::ReadOnly,
-                "128 records of gain and detune in the wide map, not read here",
-            ),
-        ),
-        by(
-            (
-                Cap::ReadOnly,
-                "the map's own record, read on the Per key heading",
-            ),
-            (
-                Cap::ReadOnly,
-                "the map's own record, which is not read here",
-            ),
-        ),
-        (
-            Cap::Absent,
-            "baked into the stroke, with no mark this editor reads",
-        ),
-        by(
-            (Cap::Absent, "dropped by v2"),
-            (
-                Cap::Absent,
-                "in the stroke header, which is written back unchanged",
-            ),
-        ),
-        (Cap::Absent, "a piano library's bank 2"),
-        (Cap::Absent, "a piano library's bank 1"),
-        (
-            Cap::ReadOnly,
-            "the sty preset the loader installs for this category",
-        ),
-        (Cap::ReadOnly, "per stroke, which is not read here"),
-        by(
-            (Cap::NeedsEncode, "encode a WAV; played on hardware"),
-            (
-                Cap::NeedsEncode,
-                "encode a WAV; byte-exact, never played here",
-            ),
-        ),
-        (
-            Cap::ReadOnly,
-            "the zone table is read; nothing here removes a zone",
-        ),
-        (
-            Cap::ReadOnly,
-            "each zone's bytes are read; nothing here drops one",
-        ),
-        by(
-            (
-                Cap::Editable,
-                "the header's Queue send, into the sample library",
-            ),
-            (Cap::Editable, "the header's Queue send"),
-        ),
-        (Cap::Verified, "every stroke is written back byte for byte"),
-    ]
-}
-
-/// Where each field the Basic face reads or writes lands in the file.
-///
-/// Every figure is one of `drawbar_format`'s own declarations, not a measurement.
-pub fn offsets(snapshot: &Snapshot) -> Vec<Offset> {
-    let mut rows = vec![Offset {
-        at: format!("map+{}", zone::COUNT_AT),
-        holds: "u8".to_string(),
-        note: "how many zone records follow",
-    }];
-    if snapshot.key_table.is_some() {
-        rows.insert(
-            0,
-            Offset {
-                at: "map+0".to_string(),
-                holds: format!("{} B", keymap::RECORD_LEN),
-                note: "the instrument's own gain and detune",
-            },
-        );
-        rows.insert(
-            1,
-            Offset {
-                at: format!("map+{}", keymap::KEY_TABLE_AT),
-                holds: format!("{} × {} B", keymap::KEYS, keymap::RECORD_LEN),
-                note: "a u24 gain and an s24 detune per MIDI note",
-            },
-        );
-    }
-    rows.push(Offset {
-        at: format!("map+{}", zone::RECORDS_AT),
-        holds: format!("{} × {} B", snapshot.zones.len(), snapshot.record_len),
-        note: "root, top note, stroke id, gain, relative strength",
-    });
-    rows
-}
-
 /// A MIDI note as a name: `C4` is middle C. Typing a number works too. With no note it
 /// shows `?`, a drag starting from middle C, and any note typed is picked.
 pub fn note_picker(ui: &mut egui::Ui, id: (&str, usize), note: Option<u8>) -> Option<u8> {
@@ -2171,15 +1938,14 @@ mod tests {
         assert_eq!(range(&stated, 0), "C3 up to B4");
     }
 
-    /// A wide-chain instrument reads its own name, sub-name and generation, and its
-    /// zones are editable where the `map` layout does not name every key.
+    /// A wide-chain instrument reads its own name and generation, and its zones are
+    /// editable where the `map` layout does not name every key.
     #[test]
     fn a_later_generation_reads_and_edits() {
         let entity = Entity::Sample(Sample::V3(v3_sample(300)));
 
         let snapshot = snapshot(&entity).expect("a sample").expect("it reads");
         assert_eq!(snapshot.name, "Bass Clarinet");
-        assert_eq!(snapshot.sub_name, "KG  mono");
         assert_eq!(snapshot.generation, "v3");
         assert!(snapshot.zones_editable);
         let zones: Vec<(u8, u8, Option<u8>)> = snapshot
@@ -2416,60 +2182,6 @@ mod tests {
         assert!(apply(&wide, &[("key60.gain".into(), "+1.5 dB".into())]).is_err());
     }
 
-    /// The capability rows this editor may call editable, each with a path [`apply`]
-    /// must accept, or `None` for an act.
-    const EDITS: [(&str, Option<&str>); 5] = [
-        ("name", Some("name")),
-        ("key zones: root / top / low", Some("zone1.top_note")),
-        ("per-key table", Some("key60.gain")),
-        // An act the Basic face performs, which writes no field.
-        ("write to the instrument", None),
-        // No generation calls this editable; the check below keeps it read-only.
-        ("velocity layers", None),
-    ];
-
-    /// A row called editable must name a path the editor writes, or an act in
-    /// [`EDITS`].
-    #[test]
-    fn every_editable_capability_names_a_path_the_editor_accepts() {
-        let bytes = v2_bytes();
-        for generation in ["v2", "v3", "v4"] {
-            for row in capability::rows(&capabilities(generation)) {
-                if row.state != Cap::Editable {
-                    continue;
-                }
-                let named = EDITS
-                    .iter()
-                    .find(|(name, _)| *name == row.name)
-                    .unwrap_or_else(|| {
-                        panic!("{generation}: {} is editable and unlisted", row.name)
-                    });
-                let Some(path) = named.1 else { continue };
-                if generation != "v2" {
-                    continue;
-                }
-                assert!(
-                    apply(&bytes, &[(path.into(), example(path))]).is_ok(),
-                    "{}: {path} is not a path the editor accepts",
-                    row.name
-                );
-            }
-        }
-        // Nothing here writes a velocity window, so the wide generations list it as
-        // read-only.
-        assert!(capability::rows(&capabilities("v3"))
-            .all(|row| row.name != "velocity layers" || row.state == Cap::ReadOnly));
-    }
-
-    /// A value each example path takes.
-    fn example(path: &str) -> String {
-        match path {
-            "name" => "Vibes".to_string(),
-            "zone1.top_note" => "C6".to_string(),
-            _ => "+1.5 dB".to_string(),
-        }
-    }
-
     /// The identity row carries what the strip cannot: a narrow instrument's category
     /// and a wide one's second name, both read-only.
     #[test]
@@ -2483,14 +2195,6 @@ mod tests {
         let cell = stated(&narrow).expect("the encoder writes a cat section");
         assert_eq!(cell.label, "Category");
         assert!(!cell.value.is_empty(), "the cat section is read");
-    }
-
-    /// A body with no keyboard map prints no keyboard map offsets.
-    #[test]
-    fn a_body_with_no_key_table_prints_no_key_table_offsets() {
-        let entity = Entity::Sample(Sample::V3(v3_sample(300)));
-        let wide = snapshot(&entity).unwrap().unwrap();
-        assert_eq!(offsets(&wide).len(), 2);
     }
 
     /// Picking from the map opens a row and scrolls to it; clicking an open, selected

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use drawbar_usb::{Location, ObjectClass};
 
-use super::{Connection, DeviceCmd};
+use super::{user_bank, Connection, DeviceCmd};
 use crate::browser::{apply, Act};
 use crate::ondisk::OnDisk;
 use crate::store::Store;
@@ -1029,17 +1029,18 @@ fn s3_a_file_changed_mid_send_restores_the_occupant() {
     assert_eq!(rig.backups(), [], "no backup is left once it is restored");
     assert_streamed(&sending, file.len);
 
-    rig.bench.device.state.detail = Default::default();
-    let ask = DeviceCmd::SlotInfo { class, at: slot };
+    rig.bench.device.state.banks.clear();
+    let bank = user_bank(slot.bank).expect("the slot is in a bank");
+    let ask = DeviceCmd::ScanBank { class, bank };
     let Bench { device, log, .. } = &mut rig.bench;
     device.send(ask, log);
     rig.until("drawbar reads the slot again", ATTACH_LIMIT, |rig| {
-        rig.bench.device.state.detail.info.is_some()
+        rig.bench.device.state.slot(class, slot).is_some()
     });
-    let info = rig.bench.device.state.detail.info.clone().flatten();
+    let info = rig.bench.device.state.slot(class, slot).flatten();
     assert_eq!(
-        info.map(|info| info.name),
-        Some("drawbar-hw-piano".to_string()),
+        info.map(|info| info.name.as_str()),
+        Some("drawbar-hw-piano"),
         "drawbar still reads the slot, and finds the occupant"
     );
 

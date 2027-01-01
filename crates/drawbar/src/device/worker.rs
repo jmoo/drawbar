@@ -224,27 +224,6 @@ async fn execute<T: Transport>(
             )))
         }
 
-        DeviceCmd::SlotInfo { class, at } => {
-            let info = match device.read(class, async |s| op::info(s, at).await).await {
-                Ok(info) => Some(info),
-                // Status 1 is a vacant slot, not a failure.
-                Err(Error::DeviceStatus(op::VACANT)) => None,
-                Err(e) => return Err(spoil(fault, Some(at))(e)),
-            };
-            emit.send(DeviceEvent::SlotInfo { class, at, info });
-            Ok(None)
-        }
-
-        DeviceCmd::Deps { class, at } => {
-            let deps = device
-                .read(class, async |s| op::dependencies(s, at).await)
-                .await
-                .map_err(spoil(fault, Some(at)))?;
-            let note = format!("{}: {} dependencies", shown(at), deps.len());
-            emit.send(DeviceEvent::Deps { class, at, deps });
-            Ok(Some(note))
-        }
-
         DeviceCmd::Get { class, at, why } => {
             let (info, bytes) = match read_object(device, class, at).await {
                 Ok(read) => read,
@@ -2745,9 +2724,10 @@ mod wire_tests {
     fn a_transport_that_fails_is_the_instrument_going_away() {
         let (flow, _) = drive(
             &mut Puppet::deaf(),
-            DeviceCmd::SlotInfo {
+            DeviceCmd::Get {
                 class: ObjectClass::Program,
                 at: Location { bank: 6, slot: 3 },
+                why: Purpose::View,
             },
         );
         assert!(flow == Flow::Lost);
@@ -3644,9 +3624,10 @@ mod wire_tests {
     fn a_refusal_is_not_a_disconnection() {
         let (flow, _) = drive(
             &mut Puppet::new(3),
-            DeviceCmd::SlotInfo {
+            DeviceCmd::Get {
                 class: ObjectClass::Program,
                 at: Location { bank: 30, slot: 3 },
+                why: Purpose::View,
             },
         );
         assert!(flow == Flow::Continue);

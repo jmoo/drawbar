@@ -1,4 +1,4 @@
-//! The pieces every face of a document is built out of: the per-field cache a cell reads
+//! The pieces every document is built out of: the per-field cache a cell reads
 //! through, the sets a frame collects, and the heading a page is divided by.
 //!
 //! Nothing here writes: a control hands back a `path = value` set, the document collects

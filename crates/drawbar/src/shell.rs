@@ -3057,7 +3057,7 @@ mod tests {
     }
 
     #[test]
-    fn the_morph_card_shows_for_a_program_with_morphs_on_its_basic_face_alone() {
+    fn the_morph_card_shows_for_a_program_with_morphs_alone() {
         use crate::workspace::Fresh;
         let ctx = egui::Context::default();
         let mut app = app(&ctx, None);
@@ -3065,17 +3065,13 @@ mod tests {
         assert!(morph(&mut app).is_none(), "with no document");
 
         front(&ctx, &mut app, Fresh::Stage4Program);
-        let basic = settled(&ctx, &mut app, LARGE);
+        let program = settled(&ctx, &mut app, LARGE);
         for chip in ["Morph", "Panel", "Wheel", "Aftertouch", "Control pedal"] {
             assert!(
-                in_inspector(&basic, chip).is_some(),
+                in_inspector(&program, chip).is_some(),
                 "{chip} is not in the card"
             );
         }
-
-        let advanced = basic.at("Advanced").expect("the face switch says Advanced");
-        let _ = frame_of(&ctx, &mut app, LARGE, testing::click(advanced.center()));
-        assert!(morph(&mut app).is_none(), "on the Advanced face");
 
         front(&ctx, &mut app, Fresh::Settings);
         assert!(morph(&mut app).is_none(), "for a body with no morph slots");

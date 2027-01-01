@@ -19,9 +19,7 @@ use crate::strings;
 use crate::workspace::{Cause, LocalEntity, VerifyState, Working, Workspace};
 
 mod adding;
-mod advanced;
 pub(crate) mod audition;
-pub mod capability;
 pub mod controls;
 mod field;
 mod header;
@@ -38,14 +36,12 @@ pub(crate) mod setlist;
 mod table;
 mod take;
 pub(crate) mod text;
-mod verbatim;
 pub(crate) mod wav;
 
-use advanced::Advanced;
 use controls::{Ctx, Sets};
 
 pub(crate) use header::action;
-pub use header::{Cell, Click, Extras, Face, Ink, Loud, SizeLine, Stage, StateLine, Tone};
+pub use header::{Cell, Click, Extras, Ink, Loud, SizeLine, Stage, StateLine, Tone};
 pub use sample::{note_field, note_picker};
 
 /// The body's scroll id. See [`crate::tabs::SCROLL`].
@@ -55,11 +51,14 @@ pub const SCROLL: &str = "document_body";
 /// does not depend on how many widgets were drawn before it.
 pub const PAGE: &str = "document_page";
 
+/// What the page of a [`Shape::Opaque`] file warns of.
+const BAD_CHECKSUM: &str = "The checksum in this file does not match its contents.";
+
 /// The body's margin inside the central panel. The header is full bleed and has none.
 const BODY_MARGIN: f32 = 8.0;
 
-/// The kind of document, which decides its body, the faces it offers, its header, and
-/// what an edit to it produces.
+/// The kind of document, which decides its body, its header, and what an edit to it
+/// produces.
 ///
 /// ⚠️ Decided once per frame by an exhaustive match on [`drawbar_format::Entity`], so a
 /// family the library adds fails to compile here until it is given a shape.
@@ -76,12 +75,11 @@ pub(super) enum Shape {
     Piano,
     /// Undecoded bytes that are text, edited as text.
     Text,
-    /// A body no registry describes, kept byte for byte.
-    Verbatim,
+    /// A file with nothing to edit, kept byte for byte: no registry describes its body, or
+    /// its bytes did not decode.
+    Opaque,
     /// A WAV: its waveform, audition, and gain.
     Wav,
-    /// Bytes that did not decode.
-    Undecoded,
 }
 
 /// One asset and its shape, kept together so that no frame draws one asset's body with
@@ -117,7 +115,7 @@ fn shape(entity: &LocalEntity) -> Shape {
         return match crate::browser::Kind::of(entity) {
             crate::browser::Kind::Wav => Shape::Wav,
             crate::browser::Kind::Text => Shape::Text,
-            _ => Shape::Undecoded,
+            _ => Shape::Opaque,
         };
     };
     match decoded {
@@ -126,7 +124,7 @@ fn shape(entity: &LocalEntity) -> Shape {
         E::Piano(_) => Shape::Piano,
         E::Song(_) => match fields::is_set_list(decoded) {
             true => Shape::SetList,
-            false => Shape::Verbatim,
+            false => Shape::Opaque,
         },
         // ⚠️ A Stage Classic piano library is not a `Shape::Piano`. Only `npno` decodes
         // into strokes; the others are containers over a body this app keeps unchanged.
@@ -144,7 +142,7 @@ fn shape(entity: &LocalEntity) -> Shape {
         | E::Synth(_)
         | E::Sysex(_) => match fields::has_registry(decoded) {
             true => Shape::Fields,
-            false => Shape::Verbatim,
+            false => Shape::Opaque,
         },
     }
 }
@@ -181,7 +179,7 @@ pub struct Wants {
     pub rename: Option<String>,
 }
 
-/// Requests from the Basic face that cannot run while the asset is borrowed for drawing:
+/// Requests from the page that cannot run while the asset is borrowed for drawing:
 /// audio, or a new asset made from this one.
 #[derive(Clone, Copy)]
 enum Asked {
@@ -189,8 +187,6 @@ enum Asked {
     Audition,
     /// Play the open take's picked sample as the instrument will, as its controls ask.
     Hear(audition::Ask),
-    /// The header's Export, offered by a body with nothing to edit.
-    Export,
     Open(crate::browser::Item),
 }
 
@@ -263,8 +259,7 @@ impl Opened {
                 | Shape::Project
                 | Shape::Piano
                 | Shape::Text
-                | Shape::Verbatim
-                | Shape::Undecoded => None,
+                | Shape::Opaque => None,
             },
             sample: sample::State::default(),
             fields: field::State::default(),
@@ -292,15 +287,10 @@ impl Opened {
 pub struct Document {
     /// The open document's state, including which asset it is on.
     open: Option<Opened>,
-    /// Which face each document was left on.
-    views: std::collections::HashMap<u64, Face>,
     /// The WAV documents left for another tab, so their view, their pick and the noise
     /// found for them outlive the switch. Only those still in a tab are kept; see
     /// [`Document::keep_wavs`].
     parked: std::collections::HashMap<u64, wav::State>,
-    /// The Advanced table's filter and selected cell. One table serves every tab; see
-    /// [`Advanced::leave`].
-    advanced: Advanced,
     /// The sounding WAV, and the audio backend that plays it.
     player: crate::audio::Player,
     /// Edits the open document's cards in the dock asked for, applied with its own.
@@ -420,7 +410,6 @@ impl Document {
             if let (Some(zoom), Some(state)) = (zoom, opened) {
                 state.zoom_to(zoom);
             }
-            self.advanced.leave();
             // ⚠️ Leaving the tab stops playback: a WAV still playing over another
             // document has no control on screen to stop it.
             self.player.stop();
@@ -442,9 +431,6 @@ impl Document {
                 .request_repaint_after(std::time::Duration::from_millis(100));
         }
 
-        let faces = faces(shape);
-        let face = showing(faces, self.views.get(&id).copied().unwrap_or_default());
-
         // ⚠️ Only a registry body. Reading the saved bytes means decoding them, and a
         // piano library is hundreds of megabytes with no fields.
         if let (Shape::Fields, Some(open)) = (shape, self.open.as_mut()) {
@@ -458,10 +444,12 @@ impl Document {
             _ => None,
         };
         if let Some(open) = self.open.as_mut() {
-            let basic = shape == Shape::Fields && face == Face::Basic;
             // ⚠️ The document's cards are drawn before the document, so they show a change
             // only in a frame of its own.
-            if open.fields.publish(doc.as_ref().filter(|_| basic)) {
+            if open
+                .fields
+                .publish(doc.as_ref().filter(|_| shape == Shape::Fields))
+            {
                 ui.ctx().request_repaint();
             }
         }
@@ -492,12 +480,9 @@ impl Document {
                 },
                 _ => extras(asset, device, workspace, pending),
             },
-            Shape::Fields
-            | Shape::SetList
-            | Shape::Sample
-            | Shape::Text
-            | Shape::Verbatim
-            | Shape::Undecoded => extras(asset, device, workspace, pending),
+            Shape::Fields | Shape::SetList | Shape::Sample | Shape::Text | Shape::Opaque => {
+                extras(asset, device, workspace, pending)
+            }
         };
 
         if let Some(held) = (self.open.as_mut())
@@ -558,8 +543,6 @@ impl Document {
             ui,
             entity,
             &header::Facts {
-                faces,
-                showing: face,
                 device: &device.state,
                 queue: around.queue,
                 sync: around.sync,
@@ -575,7 +558,6 @@ impl Document {
         if act.cancelled {
             open.error = None;
         }
-        self.views.insert(id, act.face.unwrap_or(face));
         if let Some(held) = open.wav.as_mut() {
             if let Some(limit) = act.limit {
                 held.detect.limit = limit;
@@ -595,9 +577,7 @@ impl Document {
             rename: act.rename,
             ..Wants::default()
         };
-        let mut details = None;
-        let mut typed = false;
-        let mut asked = Vec::new();
+        let mut asked = None;
         let mut lookup = piano_lookup(registry.as_deref(), workspace, device);
         // A child `Ui` with a salted id keeps the body's scroll state under one id,
         // whatever the header drew above it. See [`PAGE`].
@@ -619,66 +599,41 @@ impl Document {
             if let Some(why) = self.open.as_ref().and_then(|open| open.error.as_ref()) {
                 ui.label(egui::RichText::new(why).color(crate::app::bad(ui.visuals())));
             }
-            if face == Face::Basic {
-                self.pinned(ui, asset, doc.as_ref(), &mut sets);
-            }
+            self.pinned(ui, asset, doc.as_ref(), &mut sets);
             egui::ScrollArea::vertical()
                 .id_salt(SCROLL)
                 .auto_shrink([false; 2])
                 .show(ui, |ui| {
                     // ⚠️ Widget state keyed only by field path leaks between tabs of
                     // the same format, so every control also answers to the document id.
-                    ui.push_id(id, |ui| match face {
-                        Face::Basic => {
-                            let from_body = self.body(
-                                ui,
-                                asset,
-                                doc.as_ref(),
-                                &mut lookup,
-                                &setlist::Catalog {
-                                    device: &device.state,
-                                    workspace,
-                                },
-                                &mut sets,
-                            );
-                            asked.extend(from_body);
-                        }
-                        // What the file states about itself, the record of its bytes,
-                        // then the body, which is the longest and so goes last.
-                        Face::Advanced => {
-                            self.states(ui, asset, doc.as_ref());
-                            details = Advanced::meta(ui, entity, device);
-                            typed = self.deep(
-                                ui,
-                                asset,
-                                doc.as_ref(),
-                                registry.as_deref().unwrap_or_default(),
-                                &mut sets,
-                            );
-                        }
+                    ui.push_id(id, |ui| {
+                        asked = self.body(
+                            ui,
+                            asset,
+                            doc.as_ref(),
+                            &mut lookup,
+                            &setlist::Catalog {
+                                device: &device.state,
+                                workspace,
+                            },
+                            &mut sets,
+                        );
                     });
                 });
         }
         let drawn = page.min_rect();
         ui.advance_cursor_after_rect(drawn.expand(BODY_MARGIN));
 
-        if let Some(details) = details {
-            for cmd in advanced::commands(details) {
-                device.send(cmd, log);
-            }
-        }
-        for asked in asked {
-            match asked {
-                Asked::Open(item) => wants.open = Some(item),
-                Asked::Export => self.export(ui.ctx(), id, workspace, log),
-                Asked::Audition => self.audition(id, log),
-                Asked::Hear(ask) => {
-                    let player = &mut self.player;
-                    if let Some(held) = self.open.as_mut().and_then(|open| open.wav.as_mut()) {
-                        refused(audition::hear(ask, held, player, id), log, "sample");
-                    }
+        match asked {
+            Some(Asked::Open(item)) => wants.open = Some(item),
+            Some(Asked::Audition) => self.audition(id, log),
+            Some(Asked::Hear(ask)) => {
+                let player = &mut self.player;
+                if let Some(held) = self.open.as_mut().and_then(|open| open.wav.as_mut()) {
+                    refused(audition::hear(ask, held, player, id), log, "sample");
                 }
             }
+            None => {}
         }
         if act.export {
             self.export(ui.ctx(), id, workspace, log);
@@ -686,16 +641,10 @@ impl Document {
         // The take's cards in the dock ran earlier this frame.
         sets.append(&mut self.docked);
         if !sets.is_empty() {
-            // The table writes exactly the cell typed; the panel picks a piano.
-            if face == Face::Basic {
-                let fields = registry.as_deref().unwrap_or_default();
-                sets.extend(piano_follows(&sets, fields, device));
-            }
-            let outcome = self.apply(id, sets, workspace, log);
-            if typed {
-                // The table keeps a refused cell open with what was typed in it.
-                self.advanced.settled(outcome);
-            }
+            let fields = registry.as_deref().unwrap_or_default();
+            sets.extend(piano_follows(&sets, fields, device));
+            // A refusal shows on the page; see [`Document::refused`].
+            let _ = self.apply(id, sets, workspace, log);
         }
         self.replan(id, workspace, log);
         // The strip was drawn before this frame's edit reached the document; one more
@@ -941,7 +890,6 @@ impl Document {
 
     /// Let go of what is kept about an asset that has left the workspace.
     pub fn forget(&mut self, id: u64) {
-        self.views.remove(&id);
         self.parked.remove(&id);
         self.piano.forget(id);
         self.samples.forget(id);
@@ -1157,7 +1105,7 @@ impl Document {
     }
 
     /// Draw the inspector cards of document `id`, from what it last drew, and say whether
-    /// there were any: a program's Morph card while its Basic face has morph slots.
+    /// there were any: a program's Morph card while it has morph slots.
     pub fn cards(&mut self, ui: &mut egui::Ui, id: u64) -> bool {
         let Some(open) = self.open.as_mut().filter(|open| open.id == id) else {
             return false;
@@ -1209,15 +1157,6 @@ impl Document {
     ) -> Option<Asked> {
         match asset.shape {
             Shape::Wav => self.wav_body(ui, asset.entity.id, sets),
-            Shape::Undecoded => {
-                ui.label(
-                    egui::RichText::new(
-                        "This file did not decode, so there is nothing to show but its bytes.",
-                    )
-                    .weak(),
-                );
-                None
-            }
             Shape::Sample => {
                 self.sample_body(ui, asset.entity, sets);
                 None
@@ -1244,7 +1183,15 @@ impl Document {
                 open.text.ui(ui, asset.entity, sets);
                 None
             }
-            Shape::Verbatim => verbatim::ui(ui, asset.entity).then_some(Asked::Export),
+            Shape::Opaque => {
+                let container = asset.entity.container.as_ref();
+                if container.is_some_and(|held| !held.checksum_ok) {
+                    ui.label(
+                        egui::RichText::new(BAD_CHECKSUM).color(crate::app::warn(ui.visuals())),
+                    );
+                }
+                None
+            }
         }
     }
 
@@ -1287,86 +1234,6 @@ impl Document {
         };
         if let Some(open) = self.open.as_mut() {
             sample::ui(ui, &mut open.sample, &snapshot, sets);
-        }
-    }
-
-    /// What the file states about itself, shown at the top of the Advanced face.
-    fn states(&mut self, ui: &mut egui::Ui, asset: Asset<'_>, doc: Option<&field::Doc<'_>>) {
-        match asset.shape {
-            Shape::Fields => {
-                if let Some(doc) = doc {
-                    Advanced::about(ui, &field::about(doc, asset.entity));
-                }
-            }
-            Shape::Piano => self.piano.meta(ui),
-            Shape::Sample => {
-                if let Some(Ok(snapshot)) = self.sample_snapshot(asset.entity) {
-                    sample::metadata(ui, &snapshot);
-                }
-            }
-            Shape::Project => {
-                if let Some(Ok(snapshot)) = asset.decoded().and_then(project::snapshot) {
-                    project::metadata(ui, &snapshot);
-                }
-            }
-            Shape::SetList | Shape::Verbatim | Shape::Text | Shape::Wav | Shape::Undecoded => {}
-        }
-    }
-
-    /// The body, under the record: the field table where a registry describes the bytes,
-    /// and the format's capabilities where none does. Returns whether the table made an
-    /// edit this frame.
-    fn deep(
-        &mut self,
-        ui: &mut egui::Ui,
-        asset: Asset<'_>,
-        doc: Option<&field::Doc<'_>>,
-        registry: &[Field],
-        sets: &mut Sets,
-    ) -> bool {
-        match asset.shape {
-            Shape::Fields => {
-                let (Some(doc), Some(open)) = (doc, self.open.as_ref()) else {
-                    return false;
-                };
-                let table = advanced::Table {
-                    fields: registry,
-                    saved: open.fields.settled(),
-                    changed: open.fields.pending(),
-                    doc: Some(doc),
-                };
-                self.advanced.table(ui, &table, sets);
-                !sets.is_empty()
-            }
-            Shape::Piano => {
-                self.piano.advanced(ui);
-                false
-            }
-            Shape::Sample => {
-                if let Some(Ok(snapshot)) = self.sample_snapshot(asset.entity) {
-                    capability::table(ui, &sample::capabilities(snapshot.generation));
-                    capability::offsets(ui, &sample::offsets(&snapshot));
-                }
-                false
-            }
-            Shape::Project => {
-                if let Some(Ok(snapshot)) = asset.decoded().and_then(project::snapshot) {
-                    capability::table(ui, &project::CAPABILITIES);
-                    capability::offsets(ui, &project::offsets(&snapshot));
-                }
-                false
-            }
-            Shape::SetList => {
-                if let Some(decoded) = asset.decoded() {
-                    setlist::stored(ui, decoded);
-                }
-                false
-            }
-            Shape::Verbatim => {
-                verbatim::bytes(ui, asset.entity);
-                false
-            }
-            Shape::Text | Shape::Wav | Shape::Undecoded => false,
         }
     }
 
@@ -1413,9 +1280,8 @@ impl Document {
             | Shape::Sample
             | Shape::SetList
             | Shape::Text
-            | Shape::Verbatim
-            | Shape::Wav
-            | Shape::Undecoded => {}
+            | Shape::Opaque
+            | Shape::Wav => {}
         }
     }
 
@@ -1443,7 +1309,7 @@ impl Document {
             ),
             Shape::Piano => self.piano.reads(),
             Shape::Fields | Shape::SetList | Shape::Project | Shape::Text | Shape::Wav => true,
-            Shape::Verbatim | Shape::Undecoded => false,
+            Shape::Opaque => false,
         }
     }
 
@@ -1539,7 +1405,7 @@ impl Document {
                     }
                 })
             }
-            Shape::Fields | Shape::Verbatim | Shape::Undecoded => {
+            Shape::Fields | Shape::Opaque => {
                 fields::apply(&entity.bytes, &sets).map(|(_, out)| Some(out))
             }
         };
@@ -1657,21 +1523,6 @@ fn shares(held: &mut crate::workspace::Bytes, body: &crate::workspace::Bytes) ->
     true
 }
 
-/// The faces this document offers, in the order the control shows them.
-fn faces(shape: Shape) -> &'static [Face] {
-    match shape {
-        Shape::Fields
-        | Shape::SetList
-        | Shape::Sample
-        | Shape::Project
-        | Shape::Piano
-        | Shape::Text
-        | Shape::Verbatim => &[Face::Basic, Face::Advanced],
-        Shape::Wav => &[Face::Basic],
-        Shape::Undecoded => &[Face::Advanced],
-    }
-}
-
 /// What the header strip shows in place of its own defaults.
 fn extras(
     asset: Asset<'_>,
@@ -1679,7 +1530,6 @@ fn extras(
     workspace: &Workspace,
     pending: usize,
 ) -> header::Extras {
-    let entity = asset.entity;
     match asset.shape {
         Shape::Fields => header::Extras {
             edited: (pending > 0).then(|| StateLine {
@@ -1701,36 +1551,12 @@ fn extras(
             }),
             ..header::Extras::default()
         },
-        Shape::Verbatim => {
-            // The strip's own write, relabeled for a body that cannot be edited.
-            let loud = header::action(entity, &device.state).map(|loud| match loud.click {
-                header::Click::Load(..) => loud,
-                _ => Loud {
-                    label: "Send as-is".to_string(),
-                    short: "Send".to_string(),
-                    ..loud
-                },
-            });
-            header::Extras {
-                loud,
-                ..header::Extras::default()
-            }
-        }
         Shape::Sample
         | Shape::Project
         | Shape::Piano
         | Shape::Text
         | Shape::Wav
-        | Shape::Undecoded => header::Extras::default(),
-    }
-}
-
-/// The face to show: the one this document was last left on if it is still offered,
-/// otherwise the first face offered.
-fn showing(faces: &[Face], remembered: Face) -> Face {
-    match faces.contains(&remembered) {
-        true => remembered,
-        false => faces.first().copied().unwrap_or(Face::Advanced),
+        | Shape::Opaque => header::Extras::default(),
     }
 }
 
@@ -2150,10 +1976,6 @@ mod tests {
         }
     }
 
-    fn render(sets: &[(&str, &str)], kind: Fresh) {
-        render_view(sets, kind, Face::Basic);
-    }
-
     /// A sample instrument resting in its file opens from its index: the document draws
     /// with no stroke read, and an open row reads none either.
     #[cfg(not(target_arch = "wasm32"))]
@@ -2371,7 +2193,7 @@ mod tests {
 
     /// Every kind, in both the dark and the light theme.
     #[test]
-    fn every_kind_shows_the_header_and_names_its_faces() {
+    fn every_kind_shows_the_header_and_its_actions() {
         let every = Fresh::FAMILIES.iter().flat_map(|family| family.kinds);
         for kind in every.copied() {
             for dark in [true, false] {
@@ -2382,10 +2204,8 @@ mod tests {
                 });
                 let said = open.twice();
                 let has = |word: &str| said.iter().any(|held| held == word);
-                assert!(has("Basic"), "{kind:?} in {dark}: {said:?}");
-                assert!(has("Advanced"), "{kind:?} in {dark}: {said:?}");
-                assert!(has("Send to…"), "the loud action: {said:?}");
-                assert!(has("Export…"), "the quiet one: {said:?}");
+                assert!(has("Send to…"), "{kind:?} in {dark}: {said:?}");
+                assert!(has("Export…"), "{kind:?} in {dark}: {said:?}");
             }
         }
     }
@@ -2439,7 +2259,7 @@ mod tests {
         }
         // The controls, and the glyphs painted where their icons would load. The kind
         // glyph at the far left is the only glyph that is not a control.
-        const CONTROLS: [&str; 6] = ["Send", "Send to…", "Save", "Basic", "Advanced", "Export…"];
+        const CONTROLS: [&str; 4] = ["Send", "Send to…", "Save", "Export…"];
         type Placed<'a> = Vec<&'a (String, egui::Rect)>;
         let (right, left): (Placed, Placed) = header.iter().partition(|(word, rect)| {
             CONTROLS.contains(&word.as_str()) || (word == "⚠" && rect.left() > 300.0)
@@ -2493,8 +2313,8 @@ mod tests {
         }
     }
 
-    /// The quiet actions go first, then the faces. The loud action keeps a short label
-    /// and never becomes a bare glyph.
+    /// The quiet actions go first. The loud action keeps a short label and never becomes a
+    /// bare glyph.
     #[test]
     fn a_narrowing_header_drops_labels_in_a_fixed_order() {
         let at = |width: f32| {
@@ -2505,20 +2325,11 @@ mod tests {
 
         let full = at(1100.0);
         assert!(full.contains(&"Export…".to_string()), "{full:?}");
-        assert!(full.contains(&"Basic".to_string()));
         assert!(full.contains(&"Send to…".to_string()));
 
         let quiet = at(900.0);
         assert!(!quiet.contains(&"Export…".to_string()), "{quiet:?}");
-        assert!(
-            quiet.contains(&"Basic".to_string()),
-            "the faces keep their labels"
-        );
         assert!(quiet.contains(&"Send to…".to_string()));
-
-        let faces = at(800.0);
-        assert!(!faces.contains(&"Basic".to_string()), "{faces:?}");
-        assert!(faces.contains(&"Send to…".to_string()));
 
         let narrow = at(700.0);
         assert!(!narrow.contains(&"Send to…".to_string()), "{narrow:?}");
@@ -2890,9 +2701,8 @@ mod tests {
     /// note's box only if the box fills the page.
     const PAGE_CORNER: egui::Pos2 = egui::pos2(SCREEN.x - 24.0, SCREEN.y - 24.0);
 
-    fn render_view(sets: &[(&str, &str)], kind: Fresh, face: Face) {
+    fn render(sets: &[(&str, &str)], kind: Fresh) {
         let mut open = Open::fresh(kind);
-        open.document.views.insert(open.id, face);
         if !sets.is_empty() {
             open.set(sets);
         }
@@ -3011,7 +2821,7 @@ mod tests {
     }
 
     /// A group is not in use when the file's state leaves its controls without effect.
-    /// Basic folds it away, and the registration in use is drawn.
+    /// The page folds it away, and the registration in use is drawn.
     #[test]
     fn a_group_the_instrument_is_not_using_is_not_drawn() {
         let mut open = Open::fresh(Fresh::Program);
@@ -3024,79 +2834,6 @@ mod tests {
             !said.iter().any(|word| word.contains("Vox")),
             "a B3 program keeps the other models' registrations out of sight: {said:?}"
         );
-    }
-
-    /// Advanced opens on the file's own record, and the table under it holds every
-    /// field, including those Basic hides, with a count of how many that is.
-    #[test]
-    fn the_advanced_face_holds_the_record_and_the_fields_basic_hides() {
-        let mut open = Open::fresh(Fresh::Program);
-        open.document.views.insert(open.id, Face::Advanced);
-        let said = open.twice();
-        let reading = said
-            .iter()
-            .find(|word| word.contains("hidden from Basic"))
-            .unwrap_or_else(|| panic!("the table counts what Basic does not draw: {said:?}"));
-        assert!(!reading.contains("· 0 hidden"), "{reading}");
-        for section in ["About this file", "Every field"] {
-            assert!(
-                said.iter().any(|word| word == section),
-                "{section}: {said:?}"
-            );
-        }
-    }
-
-    /// The body is the longest block, so it comes last.
-    #[test]
-    fn the_advanced_face_reads_from_the_record_down_to_the_body() {
-        let mut open = Open::fresh(Fresh::Program);
-        open.document.views.insert(open.id, Face::Advanced);
-        open.frame(Vec::new());
-        let placed = open.painted(Vec::new());
-        let top = |word: &str| testing::where_(&placed, word).top();
-
-        let order = ["About this file", "Container", "Every field"];
-        for pair in order.windows(2) {
-            assert!(
-                top(pair[0]) < top(pair[1]),
-                "{} is not above {}",
-                pair[0],
-                pair[1],
-            );
-        }
-    }
-
-    #[test]
-    fn every_column_of_the_advanced_face_reads_down_from_its_heading() {
-        let mut open = Open::fresh(Fresh::Program);
-        open.document.views.insert(open.id, Face::Advanced);
-        open.frame(Vec::new());
-        let placed = open.painted(Vec::new());
-        let left = |word: &str| testing::where_(&placed, word).left();
-
-        let edge = left("Format");
-        for word in ["Fields", "Layout", "Stored at", "Instrument", "PATH"] {
-            assert_eq!(left(word), edge, "{word} is not aligned with Format");
-        }
-        assert!(
-            left("program v4") > edge,
-            "the value column starts right of the labels"
-        );
-
-        for (head, cell) in [
-            ("PATH", "center_panel.lower_part"),
-            ("BITS", "0..=2"),
-            ("CONTROL", "selector"),
-            ("RAW", "Organ"),
-        ] {
-            let under = left(head);
-            assert!(
-                placed
-                    .iter()
-                    .any(|word| word.text == cell && word.rect.left() == under),
-                "no {cell} cell is aligned under {head} at {under}",
-            );
-        }
     }
 
     /// The playing registration says so, and the other offers a switch to it.
@@ -3153,7 +2890,7 @@ mod tests {
         let mut open = Open::file("blank.ns4y", Fresh::Stage4Synth.bytes().unwrap());
         open.frame(Vec::new());
         let output = open.output(Vec::new());
-        assert!(!strings::known("synth_a_volume"));
+        assert!(strings::section("synth_a_volume").is_none());
         let font = testing::painted(&output)
             .into_iter()
             .find(|word| word.text == "SYNTH A VOLUME")
@@ -3192,95 +2929,14 @@ mod tests {
         }
     }
 
-    /// The Advanced face paints for a program with an edit and for a settings file
-    /// without one, including the container grid and the folded dump.
+    /// A value the library refuses leaves the file as it was, and its message shows until an
+    /// edit is taken.
     #[test]
-    fn the_advanced_face_paints() {
-        render_view(
-            &[("center_panel.gain", "96")],
-            Fresh::Program,
-            Face::Advanced,
-        );
-        render_view(&[], Fresh::Settings, Face::Advanced);
-    }
-
-    /// Anything with a panel offers both faces. Bytes that did not decode offer only
-    /// Advanced, which holds their record.
-    #[test]
-    fn the_faces_offered_are_the_ones_the_asset_has() {
-        let Bench {
-            mut workspace,
-            mut log,
-            ..
-        } = Bench::new();
-
-        let offered = |workspace: &Workspace, id: u64| -> Vec<&'static str> {
-            faces(shape(workspace.get(id).unwrap()))
-                .iter()
-                .map(|face| face.label())
-                .collect()
-        };
-
-        let program = workspace.create(Fresh::Program, &mut log).unwrap();
-        assert_eq!(offered(&workspace, program), ["Basic", "Advanced"]);
-
-        let song = workspace.ingest(
-            "blank.ne5t".into(),
-            Origin::File("blank.ne5t".into()),
-            Fresh::SetList.bytes().unwrap(),
-            &mut log,
-        );
-        assert_eq!(
-            offered(&workspace, song),
-            ["Basic", "Advanced"],
-            "the four entries, and the record with the addresses as stored"
-        );
-
-        let stub = workspace.ingest(
-            "blank.ns3s".into(),
-            Origin::File("blank.ns3s".into()),
-            crate::fields::blank::stage3_song(),
-            &mut log,
-        );
-        assert_eq!(
-            offered(&workspace, stub),
-            ["Basic", "Advanced"],
-            "a body no registry describes still says so, and shows its bytes"
-        );
-
-        let junk = workspace.ingest(
-            "junk.bin".into(),
-            Origin::File("junk.bin".into()),
-            junk_bytes(),
-            &mut log,
-        );
-        assert_eq!(offered(&workspace, junk), ["Advanced"]);
-    }
-
-    /// A document opens on the face it was left on, or Basic if it was never left on
-    /// one. When that face is not offered, it falls back to one that is.
-    #[test]
-    fn a_document_falls_back_to_a_face_it_has() {
-        let both = [Face::Basic, Face::Advanced];
-        assert_eq!(showing(&both, Face::default()), Face::Basic);
-        assert_eq!(showing(&both, Face::Advanced), Face::Advanced);
-
-        let record_only = [Face::Advanced];
-        for left_on in [Face::Basic, Face::Advanced] {
-            assert_eq!(showing(&record_only, left_on), Face::Advanced);
-        }
-    }
-
-    /// A cell the library refuses stays open with what was typed in it, because that is
-    /// the only copy of what the user meant.
-    #[test]
-    fn a_refused_cell_keeps_its_error() {
+    fn a_refused_edit_keeps_its_error_until_one_is_taken() {
         let mut open = Open::fresh(Fresh::Program);
         open.frame(Vec::new());
         let (id, before) = (open.id, open.entity().bytes.to_vec());
 
-        // The same call the frame makes, so this covers how the table handles the
-        // library's answer.
         let refused = open.document.apply(
             id,
             vec![("center_panel.gain".into(), "200".into())],
@@ -3297,7 +2953,6 @@ mod tests {
             before,
             "a refused value leaves the file untouched"
         );
-        open.document.advanced.settled(refused);
         assert!(open.document.refusal().is_some());
 
         let taken = open.document.apply(
@@ -3307,7 +2962,6 @@ mod tests {
             &mut open.log,
         );
         assert!(taken.is_ok());
-        open.document.advanced.settled(taken);
         assert!(open.document.refusal().is_none());
     }
 
@@ -3484,13 +3138,7 @@ mod tests {
         );
 
         open.frame(Vec::new());
-        let asked = open
-            .device
-            .queued()
-            .into_iter()
-            .filter(|cmd| matches!(cmd, crate::device::DeviceCmd::Deps { .. }))
-            .count();
-        assert_eq!(asked, 0);
+        assert!(open.device.queued().is_empty());
     }
 
     /// Without a scan, the dial stays numeric and never shows a guessed name.
@@ -3663,83 +3311,6 @@ mod tests {
         );
     }
 
-    /// ⚠️ A cell being edited belongs to the document it was opened in. One table serves
-    /// every tab, and two programs declare the same paths, so a half-typed value must be
-    /// dropped on a switch. Otherwise it follows the user into the next tab and lands
-    /// there on Enter.
-    #[test]
-    fn a_half_typed_cell_does_not_follow_the_operator_into_the_next_document() {
-        let Bench {
-            ctx,
-            mut workspace,
-            mut device,
-            mut log,
-            ..
-        } = Bench::new();
-        let mut document = Document::default();
-
-        let queue = Queue::default();
-
-        let first = workspace.create(Fresh::Program, &mut log).unwrap();
-        let second = workspace.create(Fresh::Program, &mut log).unwrap();
-
-        let mut show = |document: &mut Document, id: u64| {
-            testing::run(&ctx, egui::RawInput::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    document.ui(
-                        ui,
-                        id,
-                        &mut workspace,
-                        &mut device,
-                        &mut log,
-                        &Around {
-                            sync: &Rows::default(),
-                            queue: &queue,
-                            builds: &crate::builds::Builds::default(),
-                            folders: &crate::folders::Folders::default(),
-                        },
-                    );
-                });
-            });
-        };
-
-        show(&mut document, first);
-        document.advanced.pretend_editing("center_panel.gain", "0");
-        assert_eq!(document.advanced.editing(), Some("center_panel.gain"));
-
-        show(&mut document, second);
-        assert_eq!(document.advanced.editing(), None, "dropped on the switch");
-    }
-
-    /// ⚠️ Only an Enter in the cell submits it. A refused cell stays open with what was
-    /// typed, and an Enter read from the window would submit it again, and log the
-    /// refusal again, wherever the user was typing.
-    #[test]
-    fn an_enter_elsewhere_does_not_submit_a_refused_cell_again() {
-        let mut open = Open::fresh(Fresh::Program);
-        open.document.views.insert(open.id, Face::Advanced);
-        open.frame(Vec::new());
-        open.document
-            .advanced
-            .pretend_editing("center_panel.gain", "200");
-        // One frame takes the focus the cell asked for, the next types Enter in it.
-        open.frame(Vec::new());
-        open.frame(vec![testing::key(egui::Key::Enter)]);
-        assert!(open.document.refusal().is_some(), "the library refused 200");
-        assert_eq!(
-            open.document.advanced.editing(),
-            Some("center_panel.gain"),
-            "and the cell keeps what was typed"
-        );
-
-        // Move the focus to the header's name box; the cell stays open behind it.
-        open.frame(Vec::new());
-        open.frame(vec![open.on_name_box("untitled")]);
-        let said = open.log.len();
-        open.frame(vec![testing::key(egui::Key::Enter)]);
-        assert_eq!(open.log.len(), said, "nothing was submitted a second time");
-    }
-
     /// The registry spells an id in decimal; a person spells it the way `drawbar-cli deps` does.
     #[test]
     fn a_library_id_reads_in_either_spelling() {
@@ -3750,10 +3321,8 @@ mod tests {
     }
 
     /// Paint a document over bytes the workspace has no fresh default for.
-    fn render_file(name: &str, bytes: Vec<u8>, face: Face) {
-        let mut open = Open::file(name, bytes);
-        open.document.views.insert(open.id, face);
-        open.twice();
+    fn render_file(name: &str, bytes: Vec<u8>) {
+        Open::file(name, bytes).twice();
     }
 
     /// The Stage bodies have no panel of their own here, so their field table is the
@@ -3768,65 +3337,19 @@ mod tests {
             ("blank.ns4n", Fresh::Stage4Piano.bytes().unwrap()),
             ("blank.ns4y", Fresh::Stage4Synth.bytes().unwrap()),
         ] {
-            render_file(name, bytes, Face::Advanced);
+            render_file(name, bytes);
         }
     }
 
     /// An Electro 5 set list's view shows its four entries and does not come from the
-    /// registry, which lists nothing for that body. Both faces paint.
+    /// registry, which lists nothing for that body.
     #[test]
     fn a_set_list_has_its_own_view() {
         let bytes = Fresh::SetList.bytes().unwrap();
         let song = drawbar_format::from_stream(&mut std::io::Cursor::new(&bytes)).unwrap();
         assert!(fields::is_set_list(&song));
         assert!(!fields::has_registry(&song));
-        for face in [Face::Basic, Face::Advanced] {
-            render_file("blank.ne5t", bytes.clone(), face);
-        }
-    }
-
-    /// A body no registry describes says there is nothing to draw (not that nothing was
-    /// read) and lists what the container records. Only the Advanced face shows its bytes.
-    #[test]
-    fn a_body_with_no_registry_says_why_and_shows_its_bytes() {
-        let bytes = crate::fields::blank::stage3_song();
-        let song = drawbar_format::from_stream(&mut std::io::Cursor::new(&bytes)).unwrap();
-        assert!(!fields::is_set_list(&song));
-        assert!(!fields::has_registry(&song));
-
-        let mut open = Open::file("blank.ns3s", bytes);
-        let said = open.twice();
-        let has = |word: &str| said.iter().any(|held| held == word);
-        assert!(has("Nothing to edit here yet"), "{said:?}");
-        assert!(
-            said.iter()
-                .any(|word| word.starts_with("No registry declares this model's fields yet")),
-            "the sentence: {said:?}"
-        );
-        for fact in ["Format", "Model", "Container", "Body", "Version", "Where"] {
-            assert!(has(fact), "{fact} is one of the facts: {said:?}");
-        }
-        assert!(has("Save a copy…"), "the only action left: {said:?}");
-        assert!(
-            has("Send as-is"),
-            "the loud action is the send, relabeled for this body: {said:?}"
-        );
-        assert!(
-            !has("0000"),
-            "the hex dump belongs on the Advanced face: {said:?}"
-        );
-
-        open.document.views.insert(open.id, Face::Advanced);
-        let said = open.twice();
-        assert!(
-            said.iter().any(|word| word == "Body bytes"),
-            "the Advanced face shows the whole body: {said:?}"
-        );
-        assert!(said.iter().any(|word| word == "3 rows"), "{said:?}");
-        assert!(
-            said.iter().any(|word| word == "0000"),
-            "the bytes: {said:?}"
-        );
+        render_file("blank.ne5t", bytes);
     }
 
     /// A Stage Classic piano library (`nsp`): a container over a body this app does not
@@ -3845,9 +3368,9 @@ mod tests {
     }
 
     /// Each editor claims the bodies it has a view for, and any other decoded body is
-    /// verbatim.
+    /// opaque.
     #[test]
-    fn a_body_with_no_editor_of_its_own_is_verbatim_whatever_kind_it_is() {
+    fn a_body_with_no_editor_of_its_own_is_opaque_whatever_kind_it_is() {
         let held = |bytes: Vec<u8>| shape(Open::file("held", bytes).entity());
         assert_eq!(
             held(crate::workspace::Fresh::Stage4Program.bytes().unwrap()),
@@ -3860,10 +3383,10 @@ mod tests {
         assert_eq!(held(sample_bytes()), Shape::Sample);
         assert_eq!(held(project_bytes()), Shape::Project);
         assert_eq!(held(piano_bytes()), Shape::Piano);
-        assert_eq!(held(fields::blank::stage3_song()), Shape::Verbatim);
-        assert_eq!(held(piano_library_bytes()), Shape::Verbatim);
+        assert_eq!(held(fields::blank::stage3_song()), Shape::Opaque);
+        assert_eq!(held(piano_library_bytes()), Shape::Opaque);
         assert_eq!(held(wav_bytes()), Shape::Wav);
-        assert_eq!(held(junk_bytes()), Shape::Undecoded);
+        assert_eq!(held(junk_bytes()), Shape::Opaque);
         assert_eq!(
             held(b"Set 1\n  1. One More Time\n".to_vec()),
             Shape::Text,
@@ -3876,11 +3399,6 @@ mod tests {
         let mut open = Open::file("Set 1.txt", b"Set 1\n".to_vec());
         assert!(!open.entity().is_unsaved(), "just opened, it is saved");
         let said = open.twice();
-        assert_eq!(
-            faces(Shape::Text),
-            vec![Face::Basic, Face::Advanced],
-            "the box is the page, and the record is under Advanced"
-        );
         assert!(
             said.iter().any(|word| word == "1 line"),
             "the strip counts the lines, and the page is only the words: {said:?}"
@@ -3942,24 +3460,6 @@ mod tests {
         );
     }
 
-    /// A piano library this app cannot decode opens like any other verbatim body: a page
-    /// that says so, its bytes, and Send as-is.
-    #[test]
-    fn a_stage_classic_piano_library_gets_the_verbatim_faces() {
-        let mut open = Open::file("Grand.nsp", piano_library_bytes());
-        assert_eq!(
-            faces(shape(open.entity()))
-                .iter()
-                .map(|face| face.label())
-                .collect::<Vec<_>>(),
-            ["Basic", "Advanced"],
-        );
-        let said = open.twice();
-        let has = |word: &str| said.iter().any(|held| held == word);
-        assert!(has("Nothing to edit here yet"), "{said:?}");
-        assert!(has("Send as-is"), "{said:?}");
-    }
-
     /// A set list's header reports problems only after the instrument has been read: an
     /// unread bank is not four problems.
     #[test]
@@ -3996,14 +3496,47 @@ mod tests {
         );
     }
 
-    /// Bytes that do not decode still open a document that says so.
+    /// The words under the header of the document `name`.
+    fn page(name: &str, bytes: Vec<u8>) -> Vec<String> {
+        let mut open = Open::file(name, bytes);
+        open.frame(Vec::new());
+        let said = open.painted(Vec::new());
+        let header = testing::where_(&said, "Export…").bottom();
+        (said.into_iter())
+            .filter(|word| word.rect.top() > header)
+            .map(|word| word.text)
+            .collect()
+    }
+
+    /// A file drawbar cannot read has its header and nothing under it, unless its checksum
+    /// does not match.
     #[test]
-    fn a_file_that_did_not_decode_still_paints() {
-        let said = Open::file("junk.bin", junk_bytes()).twice();
-        assert!(
-            said.iter().any(|word| word.contains("did not decode")),
-            "the record is all these bytes have: {said:?}"
-        );
+    fn a_file_drawbar_cannot_read_gets_a_page_that_says_nothing_but_a_bad_checksum() {
+        for (name, bytes) in [
+            ("blank.ns3s", fields::blank::stage3_song()),
+            ("Grand.nsp", piano_library_bytes()),
+            ("junk.bin", junk_bytes()),
+        ] {
+            assert_eq!(page(name, bytes), Vec::<String>::new(), "{name}");
+        }
+
+        let mut flipped = fields::blank::stage3_song();
+        *flipped.last_mut().unwrap() ^= 0xff;
+        assert_eq!(page("blank.ns3s", flipped), [BAD_CHECKSUM]);
+    }
+
+    /// The header of a file drawbar cannot read names it and offers what any other does.
+    #[test]
+    fn a_file_drawbar_cannot_read_can_be_sent_and_exported() {
+        for (name, shown, bytes) in [
+            ("blank.ns3s", "blank", fields::blank::stage3_song()),
+            ("Grand.nsp", "Grand", piano_library_bytes()),
+        ] {
+            let said = Open::file(name, bytes).twice();
+            for word in [shown, "Send to…", "Export…"] {
+                assert!(said.iter().any(|held| held == word), "{word}: {said:?}");
+            }
+        }
     }
 
     /// What a view of a slot holding `bytes` paints, and its shape.
@@ -4034,9 +3567,9 @@ mod tests {
                 "Preset.ne7r",
                 ObjectClass::SynthPreset,
                 junk_bytes(),
-                Shape::Undecoded,
+                Shape::Opaque,
             ),
-            ("Song.ns3s", ObjectClass::SetList, song, Shape::Verbatim),
+            ("Song.ns3s", ObjectClass::SetList, song, Shape::Opaque),
             (
                 "Marimba.nsmp",
                 ObjectClass::Sample,
@@ -4105,21 +3638,6 @@ mod tests {
     /// Bytes that are neither a format this app reads nor a note.
     fn junk_bytes() -> Vec<u8> {
         vec![0x00, 0xff, 0x01, 0xfe]
-    }
-
-    #[test]
-    fn a_wav_offers_only_its_basic_face_and_no_face_control() {
-        let mut open = Open::file("Marimba hit.wav", wav_bytes());
-        assert_eq!(faces(shape(open.entity())), [Face::Basic]);
-        open.document.views.insert(open.id, Face::Advanced);
-        let said = open.twice();
-        for absent in ["Basic", "Advanced", "Container"] {
-            assert!(
-                !said.iter().any(|word| word == absent),
-                "{absent}: {said:?}"
-            );
-        }
-        assert!(said.iter().any(|word| word == "Play"), "{said:?}");
     }
 
     /// A WAV edit the take refuses puts the pick back where it was before the edit moved
@@ -4915,36 +4433,10 @@ mod tests {
         assert!(open.wants(testing::click(build)).build);
     }
 
-    /// Basic shows the panel, and Advanced the record with the format's capability
-    /// table.
     #[test]
-    fn an_instrument_and_a_project_offer_both_faces() {
-        for (name, bytes) in [
-            ("Marimba.nsmp", sample_bytes()),
-            ("clarinet.nsmpproj", project_bytes()),
-        ] {
-            let open = Open::file(name, bytes);
-            let entity = open.entity();
-            let registry = entity.entity.as_deref().and_then(fields::fields_of);
-            assert!(registry.is_none(), "{name} declares no field registry");
-            assert_eq!(
-                faces(shape(entity))
-                    .iter()
-                    .map(|face| face.label())
-                    .collect::<Vec<_>>(),
-                ["Basic", "Advanced"],
-                "{name}",
-            );
-        }
-    }
-
-    /// Both faces of an instrument and of a project paint, two frames each.
-    #[test]
-    fn a_project_document_paints_on_every_face() {
-        for face in [Face::Basic, Face::Advanced] {
-            render_file("clarinet.nsmpproj", project_bytes(), face);
-            render_file("Marimba.nsmp", sample_bytes(), face);
-        }
+    fn an_instrument_and_a_project_paint() {
+        render_file("clarinet.nsmpproj", project_bytes());
+        render_file("Marimba.nsmp", sample_bytes());
     }
 
     /// ⚠️ Inside the scroll area the key map would scroll away, and it is how a zone is
@@ -5021,40 +4513,21 @@ mod tests {
     }
 
     #[test]
-    fn a_piano_document_offers_every_face_and_paints_on_each_of_them() {
-        let mut open = Open::file("Test Piano.npno", piano_bytes());
-        assert_eq!(
-            faces(shape(open.entity()))
-                .iter()
-                .map(|face| face.label())
-                .collect::<Vec<_>>(),
-            ["Basic", "Advanced"],
-        );
-
-        for face in [Face::Basic, Face::Advanced] {
-            for dark in [true, false] {
-                let mut open = Open::file("Test Piano.npno", piano_bytes());
-                open.ctx.set_theme(match dark {
-                    true => egui::ThemePreference::Dark,
-                    false => egui::ThemePreference::Light,
-                });
-                open.document.views.insert(open.id, face);
-                let said = open.twice();
-                let has = |word: &str| said.iter().any(|held| held == word);
-                assert!(has("Test Piano"), "{face:?} in {dark}: {said:?}");
-                match face {
-                    Face::Basic => assert!(has("Trim to fit"), "{said:?}"),
-                    Face::Advanced => {
-                        assert!(has("About this file") && has("Container"), "{said:?}");
-                        assert!(has("What this format holds"), "{said:?}");
-                        assert!(!has("Key map"), "the map is only on Basic: {said:?}");
-                    }
-                }
+    fn a_piano_document_paints_in_both_themes() {
+        for dark in [true, false] {
+            let mut open = Open::file("Test Piano.npno", piano_bytes());
+            open.ctx.set_theme(match dark {
+                true => egui::ThemePreference::Dark,
+                false => egui::ThemePreference::Light,
+            });
+            let said = open.twice();
+            for word in ["Test Piano", "Trim to fit", "Key map"] {
+                assert!(
+                    said.iter().any(|held| held == word),
+                    "{word} in {dark}: {said:?}"
+                );
             }
         }
-        // Basic shows the map.
-        open.document.views.insert(open.id, Face::Basic);
-        assert!(open.twice().iter().any(|word| word == "Key map"));
     }
 
     /// ⚠️ A library is hundreds of megabytes, so an edit to one is a plan and the bytes

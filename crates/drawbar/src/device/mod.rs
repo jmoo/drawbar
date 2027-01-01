@@ -82,14 +82,6 @@ pub enum DeviceCmd {
         class: ObjectClass,
         bank: u32,
     },
-    SlotInfo {
-        class: ObjectClass,
-        at: Location,
-    },
-    Deps {
-        class: ObjectClass,
-        at: Location,
-    },
     Get {
         class: ObjectClass,
         at: Location,
@@ -360,8 +352,6 @@ impl DeviceCmd {
         match self {
             DeviceCmd::ScanClass { class } => format!("scan {}", class.label()),
             DeviceCmd::ScanBank { bank, .. } => format!("scan bank {bank}"),
-            DeviceCmd::SlotInfo { at, .. } => format!("info {}", shown(*at)),
-            DeviceCmd::Deps { at, .. } => format!("deps {}", shown(*at)),
             DeviceCmd::Get { at, why, .. } => match why {
                 Purpose::Compare => format!("get {} (to compare)", shown(*at)),
                 Purpose::Pull => format!("get {} (to bring in)", shown(*at)),
@@ -409,8 +399,6 @@ impl DeviceCmd {
             | DeviceCmd::CopyAll { .. }
             | DeviceCmd::Gather { .. }
             | DeviceCmd::Select { .. }
-            | DeviceCmd::SlotInfo { .. }
-            | DeviceCmd::Deps { .. }
             | DeviceCmd::Reload { .. }
             | DeviceCmd::ScanBank { .. } => true,
             DeviceCmd::ScanClass { .. } | DeviceCmd::Disconnect => false,
@@ -423,8 +411,6 @@ impl DeviceCmd {
         let (name, class, asked) = match self {
             DeviceCmd::ScanClass { class } => ("scan-class", class, false),
             DeviceCmd::ScanBank { class, .. } => ("scan-bank", class, false),
-            DeviceCmd::SlotInfo { class, .. } => ("info", class, false),
-            DeviceCmd::Deps { class, .. } => ("deps", class, false),
             DeviceCmd::Get { class, why, .. } => ("get", class, !matches!(why, Purpose::Compare)),
             DeviceCmd::Put { class, .. } => ("put", class, true),
             DeviceCmd::SendAll { class, .. } => ("send-all", class, true),
@@ -458,10 +444,6 @@ impl DeviceCmd {
             DeviceCmd::ScanClass { class } => words(READING, folder(*class).to_string()),
             DeviceCmd::ScanBank { class, bank, .. } => {
                 words(READING, format!("{} — bank {bank}", folder(*class)))
-            }
-            DeviceCmd::SlotInfo { class, at } => words(READING, place(*class, *at)),
-            DeviceCmd::Deps { class, at } => {
-                words(READING, format!("what {} needs", place(*class, *at)))
             }
             DeviceCmd::Get {
                 class,
@@ -636,11 +618,6 @@ pub enum DeviceEvent {
         /// asked for when the device said the class ends here.
         slots: Vec<Option<ProgramInfo>>,
     },
-    SlotInfo {
-        class: ObjectClass,
-        at: Location,
-        info: Option<ProgramInfo>,
-    },
     Deps {
         class: ObjectClass,
         at: Location,
@@ -748,7 +725,7 @@ pub enum Connection {
     Connected(DeviceCard),
 }
 
-/// One slot's detail, as the last `info`/`deps` reported it.
+/// What one slot depends on, as the instrument last listed it.
 #[derive(Default)]
 pub struct Detail {
     /// The slot it answers for, by class and address.
@@ -756,9 +733,6 @@ pub struct Detail {
     /// ⚠️ Both are needed: every class uses the same bank and slot numbers (a program and
     /// a sample can both sit at 1:1), so only the class tells the two answers apart.
     pub at: Option<(ObjectClass, Location)>,
-    /// What the last `info` reported, shaped as [`DeviceState::slot`] shapes a scanned
-    /// slot: `Some(None)` is a slot answered empty, and `None` is one never asked about.
-    pub info: Option<Option<ProgramInfo>>,
     pub deps: Option<Vec<Dependency>>,
 }
 
@@ -909,15 +883,12 @@ impl DeviceState {
 
     /// Record what a slot said it depends on. The list belongs to that slot.
     fn depends(&mut self, class: ObjectClass, at: Location, deps: Vec<Dependency>) {
-        if self.detail.at != Some((class, at)) {
-            self.detail = Detail {
-                at: Some((class, at)),
-                ..Detail::default()
-            };
-        }
         let key = (class, at.bank, at.slot);
         self.needs.insert(key, drawbar_usb::bundle::needs(&deps));
-        self.detail.deps = Some(deps);
+        self.detail = Detail {
+            at: Some((class, at)),
+            deps: Some(deps),
+        };
     }
 
     /// What the set list or program in a slot needs, as the instrument last listed it.
@@ -2710,13 +2681,6 @@ impl Device {
                     follow_names(&self.state, workspace, class, bank);
                     crate::queue::refresh(&self.state, queue);
                     crate::queue::refit(workspace, &self.state, queue, log);
-                }
-                DeviceEvent::SlotInfo { class, at, info } => {
-                    self.state.detail = Detail {
-                        at: Some((class, at)),
-                        info: Some(info),
-                        deps: None,
-                    };
                 }
                 DeviceEvent::Deps { class, at, deps } => self.state.depends(class, at, deps),
                 // A view belongs to its tab, a copied read becomes a local entity, and

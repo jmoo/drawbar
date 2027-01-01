@@ -1,7 +1,6 @@
 //! The header strip at the top of every document. Left to right: what the document is,
-//! its name, where it lives, how big it is, its state, which face is showing, and the one
-//! action this kind of document is for. A kind with nothing for one of those parts leaves
-//! the part out.
+//! its name, where it lives, how big it is, its state, and the one action this kind of
+//! document is for. A kind with nothing for one of those parts leaves the part out.
 
 use drawbar_format::accept::Family;
 use drawbar_usb::{Location, ObjectClass};
@@ -32,7 +31,7 @@ const GAP: f32 = 10.0;
 const CONTROL: f32 = 20.0;
 const RADIUS: f32 = crate::app::CONTROL_RADIUS as f32;
 
-/// The glyph sizes: the kind, a face or a quiet action, the loud action.
+/// The glyph sizes: the kind, a quiet action, the loud action.
 const KIND: f32 = 15.0;
 const SMALL: f32 = 11.0;
 const LOUD: f32 = 12.0;
@@ -61,67 +60,29 @@ const FIXED: f32 = 12.5;
 /// The identity row's indent, measured from the strip's outer edge.
 const INDENT: f32 = 37.0;
 
-/// Which face of a document is showing.
-///
-/// Basic is the sound. Advanced is what the file says about itself and the engineering
-/// under it. `faces` decides which faces a document has.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Face {
-    /// The panel, in the instrument's own words. Happy-path edits.
-    #[default]
-    Basic,
-    /// What the file says about itself, the whole body as a table, and the record the
-    /// container keeps.
-    Advanced,
-}
-
-impl Face {
-    pub fn label(self) -> &'static str {
-        match self {
-            Face::Basic => "Basic",
-            Face::Advanced => "Advanced",
-        }
-    }
-
-    fn glyph(self) -> Glyph {
-        match self {
-            Face::Basic => Glyph::Pencil,
-            Face::Advanced => Glyph::Wrench,
-        }
-    }
-
-    fn hint(self) -> &'static str {
-        match self {
-            Face::Basic => "the fields that change the sound",
-            Face::Advanced => "engineering detail: the record, the offsets, the raw values",
-        }
-    }
-}
-
 /// How much of the header fits, measured on the header's own width.
 ///
-/// The collapse order, widest first: the quiet actions lose their words, then the faces
-/// lose theirs, then the loud action keeps only its number. The left group wraps only
-/// at the last stage, and the identity row after all three.
+/// The collapse order, widest first: the quiet actions lose their words, then the loud
+/// action keeps only its number. The left group wraps only at the last stage, and the
+/// identity row with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     Full,
     Quiet,
-    Faces,
     Narrow,
 }
 
 /// The passes one frame may take, so that a header settles in the frame its left group
 /// changes: the first pass, one to start again from [`Stage::Full`], and one for each
 /// stage it then steps down.
-pub(crate) const PASSES: std::num::NonZeroUsize = std::num::NonZeroUsize::new(5).unwrap();
+pub(crate) const PASSES: std::num::NonZeroUsize = std::num::NonZeroUsize::new(4).unwrap();
 
-/// The least widths of [`Stage::Full`], [`Stage::Quiet`] and [`Stage::Faces`].
-const BREAKPOINTS: [f32; 3] = [1000.0, 860.0, 720.0];
+/// The least widths of [`Stage::Full`] and [`Stage::Quiet`].
+const BREAKPOINTS: [f32; 2] = [1000.0, 720.0];
 
 /// The widest stage whose least width in `least` is `width` or under.
-fn staged(width: f32, least: &[f32; 3]) -> Stage {
-    [Stage::Full, Stage::Quiet, Stage::Faces]
+fn staged(width: f32, least: &[f32; 2]) -> Stage {
+    [Stage::Full, Stage::Quiet]
         .into_iter()
         .zip(least)
         .find(|(_, least)| width >= **least)
@@ -137,7 +98,7 @@ fn staged(width: f32, least: &[f32; 3]) -> Stage {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Learned {
     shows: u64,
-    least: [f32; 3],
+    least: [f32; 2],
 }
 
 impl Default for Learned {
@@ -163,7 +124,6 @@ impl Learned {
         let index = match stage {
             Stage::Full => Some(0),
             Stage::Quiet => Some(1),
-            Stage::Faces => Some(2),
             Stage::Narrow => None,
         };
         if let (true, Some(index)) = (wrapped, index) {
@@ -281,8 +241,6 @@ pub struct Cell {
 
 /// Everything the strip draws from besides the asset itself.
 pub(super) struct Facts<'a> {
-    pub faces: &'a [Face],
-    pub showing: Face,
     pub device: &'a DeviceState,
     pub queue: &'a Queue,
     pub sync: &'a Rows,
@@ -312,8 +270,6 @@ pub(super) struct Clicked {
     pub limit: Option<f64>,
     /// The slot the panel is to play, where Load on instrument was clicked.
     pub load: Option<(ObjectClass, Location)>,
-    /// The face picked, where one was.
-    pub face: Option<Face>,
     /// The asset's new name, where a rename settled. Applied once nothing is borrowing
     /// the asset.
     pub rename: Option<String>,
@@ -577,8 +533,8 @@ fn claim(ui: &mut egui::Ui, words: &str, ink: egui::Color32) -> egui::Response {
     response
 }
 
-/// The faces where there is more than one, the quiet actions, and the loud action, left
-/// to right. The layout runs right to left, so they are drawn in reverse.
+/// The quiet actions and the loud action, left to right. The layout runs right to left, so
+/// they are drawn in reverse.
 fn right(
     ui: &mut egui::Ui,
     entity: &LocalEntity,
@@ -628,11 +584,6 @@ fn right(
             words,
         ))
         .clicked();
-
-    if facts.faces.len() > 1 {
-        rule(ui);
-        act.face = segments(ui, facts, stage);
-    }
 }
 
 /// What the too-quiet limit beside Detect says on hover.
@@ -739,86 +690,6 @@ fn hint(label: &str, why: &str, words: bool) -> String {
         true => why.to_string(),
         false => format!("{why} ({label})"),
     }
-}
-
-/// The faces as one control: one stroke around the group, a rule between segments, and
-/// the showing face filled. It holds only the faces this document has.
-fn segments(ui: &mut egui::Ui, facts: &Facts<'_>, stage: Stage) -> Option<Face> {
-    let visuals = ui.visuals().clone();
-    let painter = ui.painter().clone();
-    let words = matches!(stage, Stage::Full | Stage::Quiet);
-    let pad = match words {
-        true => 8.0,
-        false => 6.0,
-    };
-    let ink = |face: Face| match face == facts.showing {
-        true => visuals.text_color(),
-        false => caption(&visuals),
-    };
-    let laid: Vec<(Face, Option<std::sync::Arc<egui::Galley>>, f32)> = facts
-        .faces
-        .iter()
-        .map(|face| {
-            let word = words.then(|| {
-                painter.layout_no_wrap(
-                    face.label().to_string(),
-                    egui::FontId::proportional(WORD),
-                    ink(*face),
-                )
-            });
-            let width = pad * 2.0 + SMALL + word.as_ref().map_or(0.0, |laid| INSET + laid.size().x);
-            (*face, word, width)
-        })
-        .collect();
-
-    let total: f32 = laid.iter().map(|(_, _, width)| width).sum();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(total, CONTROL), egui::Sense::hover());
-    let border = egui::Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color);
-    let mut picked = None;
-    let mut x = rect.left();
-    let last = laid.len().saturating_sub(1);
-    for (nth, (face, word, width)) in laid.into_iter().enumerate() {
-        let cell = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(width, CONTROL));
-        let response = ui.interact(
-            cell,
-            ui.id().with(("face", face.label())),
-            egui::Sense::click(),
-        );
-        let fill = match (face == facts.showing, response.hovered()) {
-            (true, _) => Some(visuals.widgets.active.weak_bg_fill),
-            (false, true) => Some(visuals.widgets.hovered.weak_bg_fill),
-            (false, false) => None,
-        };
-        if let Some(fill) = fill {
-            painter.rect_filled(cell, 0.0, fill);
-        }
-        if nth < last {
-            painter.vline(cell.right() - 0.5, cell.y_range(), border);
-        }
-        painted(
-            ui,
-            face.glyph(),
-            egui::Rect::from_center_size(
-                egui::pos2(cell.left() + pad + SMALL / 2.0, cell.center().y),
-                egui::Vec2::splat(SMALL),
-            ),
-            ink(face),
-        );
-        if let Some(word) = word {
-            let at = egui::pos2(
-                cell.left() + pad + SMALL + INSET,
-                cell.center().y - word.size().y / 2.0,
-            );
-            painter.galley(at, word, ink(face));
-        }
-        if response.clicked() {
-            picked = Some(face);
-        }
-        response.on_hover_text(hint(face.label(), face.hint(), words));
-        x = cell.right();
-    }
-    painter.rect_stroke(rect, RADIUS, border, egui::StrokeKind::Inside);
-    picked
 }
 
 /// The identity row under the name: one cell after another, each a MICRO-caps label and
@@ -1002,12 +873,7 @@ fn stored_name(
                 name.unwrap_or(held.name),
             ))
         }
-        Shape::Fields
-        | Shape::SetList
-        | Shape::Text
-        | Shape::Verbatim
-        | Shape::Wav
-        | Shape::Undecoded => None,
+        Shape::Fields | Shape::SetList | Shape::Text | Shape::Opaque | Shape::Wav => None,
     }
 }
 
@@ -1594,9 +1460,7 @@ mod tests {
         assert_eq!(stage(1600.0), Stage::Full);
         assert_eq!(stage(1000.0), Stage::Full);
         assert_eq!(stage(999.0), Stage::Quiet);
-        assert_eq!(stage(860.0), Stage::Quiet);
-        assert_eq!(stage(859.0), Stage::Faces);
-        assert_eq!(stage(720.0), Stage::Faces);
+        assert_eq!(stage(720.0), Stage::Quiet);
         assert_eq!(stage(719.0), Stage::Narrow);
         assert_eq!(stage(0.0), Stage::Narrow);
     }
@@ -1796,8 +1660,6 @@ mod tests {
 
     fn facts<'a>(device: &'a DeviceState, queue: &'a Queue) -> Facts<'a> {
         Facts {
-            faces: &[Face::Basic],
-            showing: Face::Basic,
             device,
             queue,
             sync: Box::leak(Box::default()),
