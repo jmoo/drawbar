@@ -1,69 +1,29 @@
 # The window
 
-drawbar shows your files and a connected keyboard side by side, with the sound
-you're working on in the middle.
-
-## Parts of the window
-
 - **On the left**, **This computer** holds your files. A connected instrument
-  appears under its own name, with folders for the sounds on the keyboard.
-- **In the center**, the **Library** tab helps you find sounds across both
-  places. Double-click a sound to open its editor in a tab of its own. The
-  **Keyboard** tab shows the connected instrument bank by bank.
-- **On the right**, the inspector shows what you selected and actions you can
-  take. **Room** shows how much space the connected instrument has left.
-- **At the bottom**, the status line tells you what just happened. Click it for
-  the activity log. The magnifier changes the size of text and controls.
+  appears under its own name.
+- **In the center**, the **Library** tab lists sounds from both places.
+  Double-click a sound to edit it in a tab of its own. The **Keyboard** tab shows
+  the instrument bank by bank.
+- **On the right**, the inspector shows what you selected and what you can do with
+  it. **Room** shows how much space the instrument has left.
+- **At the bottom**, the status line says what just happened. Click it for the
+  activity log.
 
-Use the buttons at either end of the tab row to hide or show the side panels.
-Drag a panel's inside edge to give it more room. The sun and moon control
-switches between the system, light and dark themes.
-
-## Menus
-
-On a Mac, the desktop app's menus are in the system menu bar. On Windows,
-they're at the left of the top bar. On Linux and in a browser, open **☰** at the
-right end of the top bar.
-
-| Menu | What you'll find there |
-|---|---|
-| **File** | New files and folders, **Import…**, **Open folder…** for a library, **Save** and **Export…** |
-| **Edit** | **Undo**, **Redo** and **Clear selection** |
-| **View** | The **Keyboard** tab, the side panels, the **Activity log**, zoom and **Theme** |
-| **Instrument** | **Connect…** and **Sync…** |
-| **Help** | This guide, **Welcome**, **Report a problem…** and **About drawbar** |
-
-The menus show the shortcuts for your platform, and
-[Keyboard shortcuts](shortcuts.md) lists them.
+On Linux and in a browser, the menus are under **☰** at the top right.
 
 ## Bring in your own sounds
 
 Drop a file on the window to add a copy to **This computer**. To start with a
-sound that's on your keyboard, follow [Copy and send sounds](sending.md).
+sound on your instrument, [copy it](sending.md).
 
-## Try it without a keyboard
+## Try it without an instrument
 
-drawbar comes with a demo electric piano and pad. You need a connection to
-download them.
-
-1. [Open drawbar](https://drawbar.app/). On the welcome screen, choose **Start with a demo**. If you're already in the
-   app, choose **Help ▸ Welcome** first.
+1. [Open drawbar](https://drawbar.app/) and choose **Start with a demo**. If
+   you're already in the app, choose **Help ▸ Welcome** first.
 2. Under **This computer**, expand **Demo sounds** and double-click
    **drawbar-tine**.
-3. Find **Key map**. Each band covers the keys one recording plays. Keys beyond
-   the last band are silent.
+3. Find **Key map**. Each band covers the keys one recording plays.
 
-<details>
-<summary>More about the demo</summary>
-
-A *root* is the note at which a sound was recorded. Under **Roots**, open a row
-to see that recording's layers and adjust its level.
-
-![The top of drawbar's window after Start with a demo. Under This computer, the Demo sounds folder is open with drawbar-tine selected. Its tab shows the document header and the Key map: three roots, E3, E5 and E7, above the on-screen keyboard.](../assets/demo-piano-light.png#gh-light-mode-only)
-![The top of drawbar's window after Start with a demo. Under This computer, the Demo sounds folder is open with drawbar-tine selected. Its tab shows the document header and the Key map: three roots, E3, E5 and E7, above the on-screen keyboard.](../assets/demo-piano-dark.png#gh-dark-mode-only)
-
-The demo folder also holds a pad in two sample formats. Double-click
-**drawbar-pad v2** to try its key map. Choose **Start with a demo** again to
-bring back a demo file you removed.
-
-</details>
+![The demo piano drawbar-tine open from Demo sounds, its Key map showing three roots, E3, E5 and E7, above the on-screen keyboard.](../assets/demo-piano-light.png#gh-light-mode-only)
+![The demo piano drawbar-tine open from Demo sounds, its Key map showing three roots, E3, E5 and E7, above the on-screen keyboard.](../assets/demo-piano-dark.png#gh-dark-mode-only)

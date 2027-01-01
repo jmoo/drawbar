@@ -3,14 +3,12 @@
 ## Official software
 
 [Nord Sound Manager](https://www.nordkeyboards.com/software-tools/nord-sound-manager)
-is Clavia's app for the keyboard's memory. Use it to make a full backup of the
-instrument before drawbar changes sounds on it. Close it before you connect
-drawbar, so it releases the USB connection.
+is Clavia's app for the instrument's memory.
 
 [Nord Sample Editor](https://www.nordkeyboards.com/software/nord-sample-editor-4/)
 is Clavia's app for building sample instruments. drawbar
-[opens its projects](drawbar/samples.md#open-an-existing-project), and the
-projects drawbar makes from your WAVs open in Sample Editor too.
+[opens its projects](drawbar/samples.md#open-an-existing-project), and Sample Editor
+opens drawbar's.
 
 ## Community projects
 
