@@ -37,8 +37,9 @@
 //! For [`Layout::V2`], the Electro 5 plays both this crate's encodes and vendor content
 //! as this format reads them, a transposed note plays as exact `2^(n/12)` resampling,
 //! and a stereo stroke's two channels reach the outputs in stream order, the first on
-//! the left. Confirmed on hardware. The Electro 5 plays only v2. The V3 and V4
-//! constants: Inferred from specimens; not confirmed on hardware.
+//! the left. Confirmed on hardware. The Electro 5 plays only v2. Instruments play this
+//! crate's V3 and V4 encodes. Reported by an owner; not confirmed on this project's
+//! hardware. The V3 and V4 constants: Inferred from specimens; not confirmed on hardware.
 
 /// Stream units for one sample generation.
 /// V4 alone alternates stereo channel words instead of fields.

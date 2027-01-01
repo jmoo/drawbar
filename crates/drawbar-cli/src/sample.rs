@@ -83,9 +83,7 @@ pub struct CodingArgs {
     #[arg(long)]
     pub plain: bool,
 
-    /// Which generation to write: 2 (`.nsmp`), 3 (`.nsmp3`) or 4 (`.nsmp4`). The
-    /// audio is the same in all three. The container and the stream's units differ.
-    /// 3 and 4 need `--unverified`.
+    /// Which generation to write: 2 (`.nsmp`), 3 (`.nsmp3`) or 4 (`.nsmp4`).
     #[arg(long, value_name = "N", default_value_t = 2, value_parser = clap::value_parser!(u8).range(2..=4))]
     pub generation: u8,
 
@@ -93,32 +91,20 @@ pub struct CodingArgs {
     #[arg(long, hide = true, value_name = "BITS", value_parser = clap::value_parser!(u8).range(0..=15))]
     pub shift: Option<u8>,
 
-    /// Acknowledge that no v3 or v4 encode has been played on an instrument.
-    /// Required with `--generation 3` and `--generation 4`.
-    #[arg(long)]
+    /// Accepted for older scripts; does nothing.
+    #[arg(long, hide = true)]
     pub unverified: bool,
 }
 
 impl CodingArgs {
-    /// The generation `--generation` names, once `--unverified` admits it.
-    ///
-    /// v2 has no gate: mono, stereo and looped v2 encodes play on an Electro 5. Confirmed
-    /// on hardware.
+    /// The generation `--generation` names.
     fn layout(&self) -> Result<codec::Layout, String> {
-        let layout = match self.generation {
-            2 => codec::Layout::V2,
-            3 => codec::Layout::V3,
-            4 => codec::Layout::V4,
-            n => return Err(format!("--generation {n}: the format has 2, 3 and 4")),
-        };
-        if layout == codec::Layout::V2 || self.unverified {
-            return Ok(layout);
+        match self.generation {
+            2 => Ok(codec::Layout::V2),
+            3 => Ok(codec::Layout::V3),
+            4 => Ok(codec::Layout::V4),
+            n => Err(format!("--generation {n}: the format has 2, 3 and 4")),
         }
-        Err(format!(
-            "no v{} encode has been played on an instrument; pass --unverified to write \
-             it anyway",
-            self.generation
-        ))
     }
 
     fn predictor(&self) -> encode::Predictor {
@@ -522,7 +508,7 @@ mod tests {
         crate::edit::tests::scratch("sample")
     }
 
-    fn encode_args(wav: &Path, out: PathBuf, generation: u8, unverified: bool) -> EncodeArgs {
+    fn encode_args(wav: &Path, out: PathBuf, generation: u8) -> EncodeArgs {
         EncodeArgs {
             wav: wav.to_path_buf(),
             out: Some(out),
@@ -535,34 +521,39 @@ mod tests {
                 plain: false,
                 generation,
                 shift: None,
-                unverified,
+                unverified: false,
             },
         }
     }
 
     #[test]
-    fn a_v2_encode_writes_unasked_and_the_unplayed_generations_do_not() {
+    fn every_generation_encodes_and_reads_back_as_itself() {
         let dir = scratch();
         let source = dir.join("tone.wav");
         std::fs::write(&source, wav(codec::SOURCE_RATE, 4096)).unwrap();
-        let ui = Ui::new(crate::ui::ColorChoice::Never);
 
-        let played = dir.join("gate.nsmp");
-        encode(&ui, encode_args(&source, played.clone(), 2, false))
-            .expect("v2 is confirmed on hardware and needs no --unverified");
-        assert!(played.is_file());
-
-        for generation in [3u8, 4] {
-            let out = dir.join(format!("gate.nsmp{generation}"));
-            let refused =
-                encode(&ui, encode_args(&source, out.clone(), generation, false)).unwrap_err();
-            assert!(refused.contains("--unverified"), "v{generation}: {refused}");
-            assert!(!out.exists(), "v{generation} was written anyway");
-
-            encode(&ui, encode_args(&source, out.clone(), generation, true)).expect("acknowledged");
-            assert!(out.is_file(), "v{generation}");
+        for (generation, extension) in [(2, "nsmp"), (3, "nsmp3"), (4, "nsmp4")] {
+            let out = dir.join(format!("gate.{extension}"));
+            encode(&Ui::piped(), encode_args(&source, out.clone(), generation)).unwrap();
+            let Ok(Entity::Sample(sample)) = drawbar_format::from_path(&out) else {
+                panic!("{extension} is not a sample instrument");
+            };
+            assert_eq!(sample.generation(), format!("v{generation}"));
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_script_that_passes_unverified_still_runs() {
+        use clap::Parser;
+
+        for args in [
+            &["encode", "a.wav", "--generation", "4", "--unverified"][..],
+            &["build", "a.nsmpproj", "--generation", "3", "--unverified"],
+        ] {
+            let argv = ["drawbar-cli", "sample"].iter().chain(args);
+            assert!(crate::Cli::try_parse_from(argv).is_ok(), "{args:?}");
+        }
     }
 
     #[test]
@@ -735,14 +726,14 @@ mod tests {
         let source = dir.join("c4.wav");
         std::fs::write(&source, wav(codec::SOURCE_RATE, 4096)).unwrap();
         crate::edit::tests::assert_never_replaced(&source, |out| {
-            encode(&Ui::piped(), encode_args(&source, out.into(), 2, false))
+            encode(&Ui::piped(), encode_args(&source, out.into(), 2))
         });
 
         // With no -o, the output is named after the WAV, and may be the WAV.
         let named = dir.join("c4.nsmp");
         std::fs::copy(&source, &named).unwrap();
         crate::edit::tests::assert_never_replaced(&named, |_| {
-            let mut args = encode_args(&named, PathBuf::new(), 2, false);
+            let mut args = encode_args(&named, PathBuf::new(), 2);
             args.out = None;
             encode(&Ui::piped(), args)
         });
