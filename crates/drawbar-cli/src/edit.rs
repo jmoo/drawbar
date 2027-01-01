@@ -68,7 +68,7 @@ pub fn run(ui: &Ui, args: EditArgs, class: ObjectClass) -> Result<(), String> {
             class,
             args.common.yes,
             what,
-            None,
+            crate::device::SlotName::Kept,
             None,
         ),
         (None, None) => {
