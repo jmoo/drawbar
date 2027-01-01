@@ -30,8 +30,6 @@ All reverse engineering is black-box work for interoperability.
 - Derive formats and protocol behavior from self-generated specimen files, captured
   USB traffic, public documentation, and hardware observation on instruments the
   researcher owns.
-- Public documentation may be consulted. Its text and data still have licenses;
-  consultation is not permission to copy.
 - Do not copy code, tables, or data from GPL, unlicensed, or otherwise incompatible
   projects. BSD, MIT, and Apache sources require attribution.
 - Do not commit factory presets, sample or piano libraries, firmware, files shipped
