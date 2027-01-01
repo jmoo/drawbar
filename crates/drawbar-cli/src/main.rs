@@ -515,15 +515,15 @@ enum SlotAction {
         #[arg(value_name = "BANK:SLOT")]
         at: String,
 
-        /// Name the slot exactly this, as the command printed after a failed replace does.
-        /// ⚠️ A program or set list given a name with a symbol in it can be hidden.
-        #[arg(long, hide = true, value_name = "NAME")]
-        original_name: Option<String>,
-
         /// Confirm the overwrite. Without this the command stops after reporting what
         /// currently occupies the slot.
         #[arg(long)]
         yes: bool,
+
+        /// Name the slot exactly NAME, as the printed restore command does. ⚠️ A program or
+        /// set list whose name holds a symbol can be hidden on the instrument.
+        #[arg(long, hide = true, value_name = "NAME")]
+        original_name: Option<String>,
     },
 
     /// Move an object between slots, SWAPPING with any occupant. Requires --yes.
