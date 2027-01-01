@@ -3107,6 +3107,57 @@ mod tests {
         assert_eq!(first.right(), inspector.right() - GUTTER);
     }
 
+    /// A double click on a file drawbar cannot read, in the browser's tree with a document
+    /// in front or in the library's table, shows it in the Selection card, where Export is.
+    #[test]
+    fn a_double_click_on_an_unreadable_file_shows_it_in_the_selection_card() {
+        let warning = "The checksum in this file does not match its contents.";
+        let song = crate::fields::blank::stage3_song();
+        let mut flipped = song.clone();
+        *flipped.last_mut().unwrap() ^= 0xff;
+        for (bytes, warned) in [(song, false), (flipped, true)] {
+            for region in ["browser", "center"] {
+                let ctx = egui::Context::default();
+                let mut app = app(&ctx, None);
+                let origin = crate::workspace::Origin::Fresh;
+                let id =
+                    (app.workspace).ingest("Tune.ns3s".into(), origin, bytes.clone(), &mut app.log);
+                if region == "browser" {
+                    front(&ctx, &mut app, crate::workspace::Fresh::Stage4Program);
+                }
+                let before = app.tabs.showing();
+                let painted = settled(&ctx, &mut app, LARGE);
+                let browser = painted.region("browser").expect("the browser is open");
+                let row = painted
+                    .words
+                    .iter()
+                    .find(|said| {
+                        let inside = browser.contains_rect(said.rect);
+                        said.text == "Tune" && inside == (region == "browser")
+                    })
+                    .unwrap_or_else(|| panic!("no row in the {region}"));
+                let at = row.rect.center();
+                for _ in 0..2 {
+                    let _ = frame_of(&ctx, &mut app, LARGE, testing::click(at));
+                }
+                let painted = settled(&ctx, &mut app, LARGE);
+
+                assert!(!app.tabs.holds(id), "{region}");
+                assert_eq!(app.tabs.showing(), before, "{region}");
+                assert!(in_inspector(&painted, "Tune").is_some(), "{region}");
+                assert!(in_inspector(&painted, "Send to…").is_some(), "{region}");
+                let said = painted.words.iter().find(|said| said.text == warning);
+                let ink = said.map(|said| said.ink);
+                let warn = crate::app::warn(&ctx.style().visuals);
+                assert_eq!(ink, warned.then_some(warn), "{region}");
+
+                let more = in_inspector(&painted, "…").expect("the more menu");
+                let _ = frame_of(&ctx, &mut app, LARGE, testing::click(more.center()));
+                assert!(settled(&ctx, &mut app, LARGE).wrote("Export…"), "{region}");
+            }
+        }
+    }
+
     #[test]
     fn a_documents_cards_stand_above_the_selections_folded_cards_while_it_is_followed() {
         use crate::workspace::Fresh;

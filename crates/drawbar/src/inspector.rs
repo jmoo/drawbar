@@ -227,6 +227,9 @@ fn header(ui: &mut egui::Ui, head: Head) -> bool {
     open.unwrap_or(true)
 }
 
+/// What the Selection card warns of for a file no tab opens on.
+const BAD_CHECKSUM: &str = "The checksum in this file does not match its contents.";
+
 /// A selection of more than this many rows is summed up rather than described row by
 /// row, and only this many of its assets are read for it.
 pub const MANY: usize = 64;
@@ -460,6 +463,8 @@ struct Single {
     about: String,
     /// Why the attached instrument refuses it.
     refused: Option<String>,
+    /// Whether to warn [`BAD_CHECKSUM`].
+    flipped: bool,
 }
 
 /// One line about a single picked asset: its label, its value, and the full text when
@@ -543,6 +548,10 @@ fn about(
             Fit::Refuses(why) => Some(why),
             _ => None,
         },
+        flipped: entity.is_some_and(|entity| {
+            let container = entity.container.as_ref();
+            !crate::document::opens(entity) && container.is_some_and(|held| !held.checksum_ok)
+        }),
     }))
 }
 
@@ -587,6 +596,9 @@ fn one(ui: &mut egui::Ui, picked: &Single, acts: &mut Vec<Act>) {
     if let Some(why) = &picked.refused {
         let (what, said, hint) = ("refused", why.clone(), None);
         fact_line(ui, &Fact { what, said, hint });
+    }
+    if picked.flipped {
+        ui.label(egui::RichText::new(BAD_CHECKSUM).color(warn(ui.visuals())));
     }
 }
 

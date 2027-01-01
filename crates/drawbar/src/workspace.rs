@@ -2222,13 +2222,16 @@ impl Workspace {
     }
 
     /// Take a copy of a slot without putting it in the local list. It goes when its tab
-    /// closes.
+    /// closes, or at once where no tab [`opens`](crate::document::opens) on it.
     pub fn view(&mut self, name: String, origin: Origin, bytes: Vec<u8>, log: &mut Log) -> u64 {
         let (id, _) = self.add(name, origin, bytes, log);
         let Some(entity) = self.get_mut(id) else {
             return id;
         };
         entity.kept = false;
+        if !crate::document::opens(entity) {
+            return id;
+        }
         let where_ = match entity.origin.slot() {
             Some((class, at)) => crate::strings::place(class, at),
             None => "the instrument".to_string(),

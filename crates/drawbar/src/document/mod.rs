@@ -51,9 +51,6 @@ pub const SCROLL: &str = "document_body";
 /// does not depend on how many widgets were drawn before it.
 pub const PAGE: &str = "document_page";
 
-/// What the page of a [`Shape::Opaque`] file warns of.
-const BAD_CHECKSUM: &str = "The checksum in this file does not match its contents.";
-
 /// The body's margin inside the central panel. The header is full bleed and has none.
 const BODY_MARGIN: f32 = 8.0;
 
@@ -75,8 +72,8 @@ pub(super) enum Shape {
     Piano,
     /// Undecoded bytes that are text, edited as text.
     Text,
-    /// A file with nothing to edit, kept byte for byte: no registry describes its body, or
-    /// its bytes did not decode.
+    /// A file with nothing to show, kept byte for byte: no registry describes its body, or
+    /// its bytes did not decode. In a tab only while it holds unsaved edits; see [`opens`].
     Opaque,
     /// A WAV: its waveform, audition, and gain.
     Wav,
@@ -145,6 +142,12 @@ fn shape(entity: &LocalEntity) -> Shape {
             false => Shape::Opaque,
         },
     }
+}
+
+/// Whether a tab can be open on `entity`: there is something of it to show, or it holds
+/// unsaved edits. One still being read or decoded counts, as what it holds is not known.
+pub(crate) fn opens(entity: &LocalEntity) -> bool {
+    entity.is_unsaved() || entity.unread() || entity.reading() || shape(entity) != Shape::Opaque
 }
 
 /// The window state a document reads.
@@ -1183,15 +1186,7 @@ impl Document {
                 open.text.ui(ui, asset.entity, sets);
                 None
             }
-            Shape::Opaque => {
-                let container = asset.entity.container.as_ref();
-                if container.is_some_and(|held| !held.checksum_ok) {
-                    ui.label(
-                        egui::RichText::new(BAD_CHECKSUM).color(crate::app::warn(ui.visuals())),
-                    );
-                }
-                None
-            }
+            Shape::Opaque => None,
         }
     }
 
@@ -3394,6 +3389,22 @@ mod tests {
         );
     }
 
+    /// The edits of a file that no longer decodes are still the user's to save or revert.
+    #[test]
+    fn a_tab_opens_on_what_has_a_page_or_unsaved_edits() {
+        for (name, bytes) in [
+            ("blank.ns3s", fields::blank::stage3_song()),
+            ("Grand.nsp", piano_library_bytes()),
+            ("junk.bin", junk_bytes()),
+        ] {
+            let mut open = Open::file(name, bytes);
+            assert!(!opens(open.entity()), "{name}");
+            open.workspace.mark_pending(open.id, true);
+            assert!(opens(open.entity()), "{name}, unsaved");
+        }
+        assert!(opens(Open::file("held.nsmp", sample_bytes()).entity()));
+    }
+
     #[test]
     fn typing_in_a_note_edits_its_bytes_and_marks_it_unsaved() {
         let mut open = Open::file("Set 1.txt", b"Set 1\n".to_vec());
@@ -3496,49 +3507,6 @@ mod tests {
         );
     }
 
-    /// The words under the header of the document `name`.
-    fn page(name: &str, bytes: Vec<u8>) -> Vec<String> {
-        let mut open = Open::file(name, bytes);
-        open.frame(Vec::new());
-        let said = open.painted(Vec::new());
-        let header = testing::where_(&said, "Export…").bottom();
-        (said.into_iter())
-            .filter(|word| word.rect.top() > header)
-            .map(|word| word.text)
-            .collect()
-    }
-
-    /// A file drawbar cannot read has its header and nothing under it, unless its checksum
-    /// does not match.
-    #[test]
-    fn a_file_drawbar_cannot_read_gets_a_page_that_says_nothing_but_a_bad_checksum() {
-        for (name, bytes) in [
-            ("blank.ns3s", fields::blank::stage3_song()),
-            ("Grand.nsp", piano_library_bytes()),
-            ("junk.bin", junk_bytes()),
-        ] {
-            assert_eq!(page(name, bytes), Vec::<String>::new(), "{name}");
-        }
-
-        let mut flipped = fields::blank::stage3_song();
-        *flipped.last_mut().unwrap() ^= 0xff;
-        assert_eq!(page("blank.ns3s", flipped), [BAD_CHECKSUM]);
-    }
-
-    /// The header of a file drawbar cannot read names it and offers what any other does.
-    #[test]
-    fn a_file_drawbar_cannot_read_can_be_sent_and_exported() {
-        for (name, shown, bytes) in [
-            ("blank.ns3s", "blank", fields::blank::stage3_song()),
-            ("Grand.nsp", "Grand", piano_library_bytes()),
-        ] {
-            let said = Open::file(name, bytes).twice();
-            for word in [shown, "Send to…", "Export…"] {
-                assert!(said.iter().any(|held| held == word), "{word}: {said:?}");
-            }
-        }
-    }
-
     /// What a view of a slot holding `bytes` paints, and its shape.
     fn viewed(name: &str, class: ObjectClass, bytes: Vec<u8>) -> (Shape, Vec<String>) {
         let mut open = Open::empty();
@@ -3557,19 +3525,10 @@ mod tests {
     const EDITS: &str = "Edits and Send back work from here; it is not on this computer.";
     const NO_EDITS: &str = "drawbar cannot edit it, and it is not on this computer.";
 
-    /// A view of a slot this app cannot edit offers no edits on its banner, whether its
-    /// bytes did not decode, only the container did, or its editor cannot read the body.
+    /// A view of a slot whose editor cannot read the body offers no edits on its banner.
     #[test]
     fn a_view_of_a_slot_this_app_cannot_edit_offers_no_edits() {
-        let song = fields::blank::stage3_song();
         for (name, class, bytes, expected) in [
-            (
-                "Preset.ne7r",
-                ObjectClass::SynthPreset,
-                junk_bytes(),
-                Shape::Opaque,
-            ),
-            ("Song.ns3s", ObjectClass::SetList, song, Shape::Opaque),
             (
                 "Marimba.nsmp",
                 ObjectClass::Sample,

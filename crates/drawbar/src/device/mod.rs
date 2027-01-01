@@ -2728,7 +2728,9 @@ impl Device {
                     Purpose::View => {
                         let id = workspace.view(worker::entity_name(&info), origin, bytes, log);
                         workspace.note_slot_name(id, &info.name);
-                        tabs.open(id);
+                        if workspace.get(id).is_some_and(crate::document::opens) {
+                            tabs.open(id);
+                        }
                     }
                     Purpose::Copy => {
                         let print = crate::workspace::print_of(&bytes);

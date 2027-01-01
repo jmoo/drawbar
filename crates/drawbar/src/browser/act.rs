@@ -760,6 +760,15 @@ pub fn apply(
                 );
             }
             Act::Open(Item::Tag(_)) => {}
+            Act::Open(item @ Item::Local(id))
+                if workspace
+                    .get(id)
+                    .is_some_and(|it| !crate::document::opens(it)) =>
+            {
+                browser.select(item);
+                shell.browsing = tabs.active();
+                shell.inspector_open = true;
+            }
             Act::Open(Item::Local(id)) => {
                 let folders = &browser.folders;
                 crate::sessions::open(id, tabs, workspace, folders, &browser.sessions, log);
@@ -4479,6 +4488,68 @@ mod tests {
         let (_, said) = bench.log.status();
         assert!(said.contains("from the list"), "{said}");
         assert!(!said.contains("from this computer"), "{said}");
+    }
+
+    /// Files this app has nothing to show of: bytes that did not decode, and a format no
+    /// editor has a view for, its checksum sound and not.
+    fn unreadable() -> [(&'static str, Vec<u8>); 3] {
+        let song = crate::fields::blank::stage3_song();
+        let mut flipped = song.clone();
+        *flipped.last_mut().unwrap() ^= 0xff;
+        [
+            ("junk.ne5p", vec![0x00, 0xff, 0x01, 0xfe]),
+            ("song.ns3s", song),
+            ("flipped.ns3s", flipped),
+        ]
+    }
+
+    #[test]
+    fn opening_a_file_this_app_cannot_read_selects_it_and_opens_no_tab() {
+        let mut bench = Bench::new();
+        let front = bench
+            .workspace
+            .create(crate::workspace::Fresh::Program, &mut bench.log);
+        let front = front.unwrap();
+        bench.act(vec![Act::Open(Item::Local(front))]);
+        for (name, bytes) in unreadable() {
+            let name = name.to_string();
+            bench.act(vec![Act::Import { name, bytes }]);
+            let id = bench.workspace.listed().last().unwrap().id;
+            assert!(!bench.tabs.holds(id), "adding it opens nothing");
+
+            bench.shell.inspector_open = false;
+            bench.act(vec![Act::Open(Item::Local(id))]);
+            assert_eq!(bench.tabs.documents().collect::<Vec<_>>(), [front]);
+            assert_eq!(bench.tabs.active(), Some(front), "the tab in front stays");
+            assert_eq!(bench.browser.picked().sole(), Some(Item::Local(id)));
+            assert!(bench.shell.inspector_open);
+        }
+    }
+
+    #[test]
+    fn opening_a_slot_this_app_cannot_read_opens_no_tab_and_keeps_no_view() {
+        let (class, at) = (ObjectClass::SetList, Location { bank: 0, slot: 1 });
+        for (name, bytes) in unreadable() {
+            let mut bench = Bench::new();
+            bench.device.pretend(crate::device::DeviceEvent::Got {
+                info: crate::device::reported(at, name),
+                origin: Origin::Device { class, at },
+                bytes,
+                why: Purpose::View,
+            });
+            bench.device.poll(
+                &mut bench.log,
+                &mut bench.workspace,
+                &mut bench.tabs,
+                &mut bench.queue,
+            );
+            assert_eq!(bench.tabs.documents().count(), 0, "{name}");
+            let said = bench.log.status().1;
+            assert!(!said.contains("Viewing"), "{name}: {said}");
+            let tabs = &bench.tabs;
+            (bench.workspace).close_views(|id| tabs.holds(id), &bench.queue, &mut bench.log);
+            assert!(bench.workspace.entities().is_empty(), "{name}");
+        }
     }
 
     /// ⚠️ One view per slot. A second read of a slot already viewed would make two
