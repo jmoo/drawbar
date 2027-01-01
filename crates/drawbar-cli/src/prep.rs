@@ -29,7 +29,7 @@ pub struct PrepArgs {
     #[arg(long, value_name = "NOTES", value_delimiter = ',')]
     pub notes: Vec<String>,
 
-    /// Keep at most N layers per note, chosen by `--order`; not for one WAV per layer.
+    /// Keep at most N layers per note; not for one WAV per layer.
     /// Default: all.
     #[arg(long, value_name = "N")]
     pub layers: Option<usize>,

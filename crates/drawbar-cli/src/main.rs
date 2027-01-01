@@ -45,8 +45,8 @@ struct Cli {
     #[arg(long, global = true, value_name = "WHEN", value_enum, default_value_t)]
     color: ColorChoice,
 
-    /// Record USB traffic, except `device info`, to a replay script at PATH. Transferred
-    /// files are written to it in full.
+    /// Record bulk USB traffic to a replay script at PATH. Transferred files are written to
+    /// it in full.
     #[arg(long, global = true, value_name = "PATH")]
     record: Option<PathBuf>,
 
