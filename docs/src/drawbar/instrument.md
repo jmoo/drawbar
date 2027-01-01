@@ -46,6 +46,5 @@ A sound you drag from **This computer** onto a slot waits until you
 drawbar keeps a program or song name to 16 letters, numbers, spaces and hyphens. The
 instrument keeps one piano or sample of each name.
 
-Live slots and settings are written with no recovery copy. For other sounds, if a write
-fails and the old sound can't be put back,
+If a write fails and the old sound can't be put back,
 [recover it](recovery.md#a-write-to-the-instrument-was-interrupted).

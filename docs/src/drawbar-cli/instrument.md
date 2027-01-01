@@ -41,10 +41,10 @@ Use `get` and `put` with `sample`, `piano` or `setlist` to transfer those sounds
 
 ## What a write does
 
-Before replacing a program, song, piano or sample, `drawbar-cli` saves the old sound in
-the working directory, or the folder `--rescue-dir` or `DRAWBAR_RESCUE_DIR` names. If the
-write fails and cannot be undone, the file `drawbar-rescued-…` there holds it. Send it back with `put`.
-Live slots and settings are written with no copy kept. [How a slot is replaced](../reference/usb-protocol.md#writing-over-a-slot).
+Before writing over a slot, `drawbar-cli` saves what it holds in the working directory,
+or the folder `--rescue-dir` or `DRAWBAR_RESCUE_DIR` names. If the write fails and cannot
+be undone, the file `drawbar-rescued-…` there holds it. Send it back with `put`.
+[How a slot is replaced](../reference/usb-protocol.md#writing-over-a-slot).
 
 If a command says the instrument answered out of step after an interruption, run
 `drawbar-cli device recover` and try again.

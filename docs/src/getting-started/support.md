@@ -19,7 +19,7 @@ Tested on an Electro 5, an Electro 7 and a Stage 4.
 
 | Instrument | Confirmed on hardware |
 |---|---|
-| Electro 5 | Reading and writing, from macOS, Linux and the browser. Moving, deleting, renaming, duplicating and selecting slots, from macOS. |
+| Electro 5 | Reading and writing, from macOS, Linux and the browser. Moving, deleting, renaming, duplicating and selecting, from macOS. |
 | Electro 7 | Reading and writing programs, and sending settings and small pianos, from Windows. |
 | Stage 4 | Connecting and listing storage, from Windows. No file has been read or written. |
 | Other models | Untested. |
@@ -27,7 +27,7 @@ Tested on an Electro 5, an Electro 7 and a Stage 4.
 ## Sample generations
 
 An instrument plays one generation of sample. If drawbar recognizes the
-instrument, it sends no other.
+instrument's sample generation, it sends no other.
 
 | Generation | Instruments |
 |---|---|

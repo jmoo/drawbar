@@ -36,17 +36,20 @@ months; totals may be kept longer.
 Reports are sent only when you choose **Send**. The form works even when usage sharing
 is off. A report holds:
 
-- what you write, a report number, the drawbar version, and your email address if you
-  give one;
-- if selected: recent errors; your browser or system, connected instrument, and how many
-  files you keep; and the activity log, which names your files. A problem report starts
-  with all three, feedback with none;
+- whether it is a problem or feedback, what you write, a report number, the drawbar
+  version, and any email address you give;
+- if selected, recent errors;
+- if selected, your browser, system or processor, USB status, connected instrument and number
+  of files, and in a browser the storage used, its limit and whether it is kept;
+- if selected, the activity log, which names your files;
 - after a desktop crash, if selected: the error, which can name a file, where it
-  happened, how often, and the version, processor and system. Log entries go with
-  it only while the activity log is selected.
+  happened, how often, the thread and the steps in drawbar's code, and the
+  version, processor and system. Its log entries go only with the activity log.
 
-This guide's [feedback form](feedback.md) sends what you write, your email address if
-you give one, and a note that it came from the guide.
+A problem report starts with everything selected, feedback with nothing.
+
+This guide's [feedback form](feedback.md) sends what you write, any email address you
+give, a report number, and a note that it came from the guide.
 
 Reports are emailed privately to drawbar's developer and deleted after 90 days. To see
 yours, have it deleted sooner, or ask about privacy, write to John Moore at
