@@ -215,17 +215,6 @@ pub(crate) fn counted(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// `path` as a shell reads it back: in single quotes where it holds anything but
-/// letters, digits and `/\._-:`, so the shell expands nothing in it, each `'` written
-/// as `'\''`.
-pub(crate) fn quoted(path: &str) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/\\._-:".contains(c);
-    match path.chars().all(plain) {
-        true => path.to_string(),
-        false => format!("'{}'", path.replace('\'', r"'\''")),
-    }
-}
-
 /// What a shell reports for a process `SIGPIPE` killed: 128 plus the signal's number.
 const BROKEN_PIPE: i32 = 141;
 
@@ -252,21 +241,6 @@ mod tests {
         assert_eq!(ui.dim("x"), "x");
         assert_eq!(ui.dash(), "-");
         assert!(!ui.unicode());
-    }
-
-    #[test]
-    fn a_printed_path_is_quoted_where_a_shell_would_split_it() {
-        assert_eq!(quoted("out/C4.wav"), "out/C4.wav");
-        assert_eq!(
-            quoted("out/Upright Piano/C4.wav"),
-            "'out/Upright Piano/C4.wav'"
-        );
-        assert_eq!(
-            quoted("Rhodes $5.wav"),
-            "'Rhodes $5.wav'",
-            "nothing expands"
-        );
-        assert_eq!(quoted("it's.wav"), r"'it'\''s.wav'");
     }
 
     #[test]

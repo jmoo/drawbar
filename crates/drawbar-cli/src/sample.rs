@@ -38,7 +38,7 @@ pub struct EncodeArgs {
     #[arg(short, long, value_name = "FILE")]
     pub out: Option<PathBuf>,
 
-    /// Instrument name. Default: the WAV's file name.
+    /// Instrument name. Default: the WAV's file name without its extension.
     #[arg(long)]
     pub name: Option<String>,
 
@@ -50,11 +50,12 @@ pub struct EncodeArgs {
     #[arg(long, value_name = "NOTE")]
     pub top_note: Option<String>,
 
-    /// Loop over `START:END`, in frames of the WAV.
+    /// Loop over `START:END`, in frames of the WAV. Audio after END is discarded.
     #[arg(long = "loop", value_name = "START:END")]
     pub loop_points: Option<String>,
 
-    /// Frames at the loop's end to fade into the frames before its start.
+    /// Frames at the loop's end to fade into the frames before its start. The fade changes
+    /// the stored audio.
     #[arg(
         long,
         value_name = "FRAMES",
@@ -74,9 +75,7 @@ pub struct CodingArgs {
     #[arg(long)]
     pub plain: bool,
 
-    /// Which generation to write: 2 (`.nsmp`), 3 (`.nsmp3`) or 4 (`.nsmp4`). The
-    /// audio is the same in all three. The container and the stream's units differ.
-    /// 3 and 4 need `--unverified`.
+    /// Which generation to write: 2 (`.nsmp`), 3 (`.nsmp3`) or 4 (`.nsmp4`).
     #[arg(long, value_name = "N", default_value_t = 2, value_parser = clap::value_parser!(u8).range(2..=4))]
     pub generation: u8,
 
@@ -127,7 +126,8 @@ pub struct BuildArgs {
     #[arg(value_name = "PROJECT")]
     pub project: PathBuf,
 
-    /// The file to write. Default: the project's name, with the generation's extension.
+    /// The file to write. Default: the project file's path, with the generation's
+    /// extension.
     #[arg(short, long, value_name = "FILE")]
     pub out: Option<PathBuf>,
 
@@ -153,7 +153,7 @@ pub struct ProjectNewArgs {
     #[arg(long = "zone", required = true, value_name = "WAV=NOTE")]
     pub zones: Vec<String>,
 
-    /// Instrument name. Default: the output file's name.
+    /// Instrument name. Default: the output file's name without its extension.
     #[arg(long)]
     pub name: Option<String>,
 
@@ -299,7 +299,12 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let out = instrument.to_bytes().map_err(|e| e.to_string())?;
 
-    ui.out(format!("{} — {} zone(s)", ui.bold(name), plan.zones.len()));
+    ui.out(format!(
+        "{} {} {} zone(s)",
+        ui.bold(name),
+        ui.dash(),
+        plan.zones.len()
+    ));
     let warnings = plan.warnings();
     let warn = |zone: Option<u32>| {
         for warning in warnings.iter().filter(|w| w.zone() == zone) {

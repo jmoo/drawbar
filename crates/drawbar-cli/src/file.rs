@@ -47,7 +47,7 @@ fn check(path: &Path, format: &str, class: ObjectClass) -> Result<(), String> {
     match tag(class) {
         Some(want) if want != format => {
             let steer = match noun(format) {
-                Some(n) => format!(" — try `drawbar-cli {n}`"),
+                Some(n) => format!("; try `drawbar-cli {n}`"),
                 None => String::new(),
             };
             Err(format!(

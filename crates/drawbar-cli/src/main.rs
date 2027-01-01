@@ -45,8 +45,8 @@ struct Cli {
     #[arg(long, global = true, value_name = "WHEN", value_enum, default_value_t)]
     color: ColorChoice,
 
-    /// Record the USB exchange to a replay script at PATH. Transferred files are written to
-    /// it in full.
+    /// Record USB traffic, except `device info`, to a replay script at PATH. Transferred
+    /// files are written to it in full.
     #[arg(long, global = true, value_name = "PATH")]
     record: Option<PathBuf>,
 
@@ -94,7 +94,7 @@ enum Command {
         action: DeviceAction,
     },
 
-    /// Work with programs, on the instrument or in `.ne5p` files.
+    /// Programs, on the instrument or in `.ne5p` files.
     ///
     /// A slot is `BANK:SLOT`, as the instrument displays it.
     Program {
@@ -102,37 +102,37 @@ enum Command {
         action: ProgramAction,
     },
 
-    /// Work with set lists, on the instrument or in `.ne5t` files.
+    /// Set lists, on the instrument or in `.ne5t` files.
     Setlist {
         #[command(subcommand)]
         action: SetlistAction,
     },
 
-    /// Work with live slots, on the instrument or in `.ne5l` files.
+    /// Live slots, on the instrument or in `.ne5l` files.
     Live {
         #[command(subcommand)]
         action: LiveAction,
     },
 
-    /// Work with the global settings, on the instrument or in a `.ne5s` file.
+    /// Global settings, on the instrument or in a `.ne5s` file.
     Settings {
         #[command(subcommand)]
         action: SettingsAction,
     },
 
-    /// Work with sample instruments, on the instrument or in files.
+    /// Sample instruments, on the instrument or in files.
     Sample {
         #[command(subcommand)]
         action: SampleAction,
     },
 
-    /// Work with piano libraries, on the instrument or in `.npno` files.
+    /// Piano libraries, on the instrument or in `.npno` files.
     Piano {
         #[command(subcommand)]
         action: PianoAction,
     },
 
-    /// Run the slot commands on any partition, by its index.
+    /// Address a partition by index.
     #[command(hide = true)]
     Raw {
         /// The partition's index, as `drawbar-cli device geometry` prints it.
@@ -146,7 +146,7 @@ enum Command {
 
 #[derive(Subcommand)]
 enum DeviceAction {
-    /// Try each vendor control request and print the answers, for reverse engineering.
+    /// Try each vendor control request and print the answers.
     #[command(hide = true)]
     Controls(device::ControlsArgs),
 
@@ -932,7 +932,7 @@ mod tests {
     }
 
     #[test]
-    fn engineering_commands_and_flags_are_callable_and_absent_from_help() {
+    fn engineering_commands_and_flags_are_absent_from_help() {
         use clap::CommandFactory;
 
         let cli = Cli::command();
@@ -951,6 +951,19 @@ mod tests {
             let mut flags = sub(path).get_arguments();
             let hidden = flags.any(|arg| arg.get_id() == flag && arg.is_hide_set());
             assert!(hidden, "{path:?} --{flag}");
+        }
+    }
+
+    #[test]
+    fn hidden_commands_and_flags_still_parse() {
+        for args in [
+            &["program", "probe", "0x20", "--yes"][..],
+            &["program", "probe", "0x20", "--yes", "--bare"],
+            &["device", "controls", "--to", "3"],
+            &["program", "get", "7:4", "-o", "captures", "--sweep"],
+            &["program", "get", "7:4", "-o", "body.bin", "--body"],
+        ] {
+            assert_eq!(parses(args), Ok(()), "{args:?}");
         }
     }
 

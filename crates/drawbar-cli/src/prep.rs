@@ -18,8 +18,9 @@ use crate::ui::{counted, Ui};
 
 #[derive(Args)]
 pub struct PrepArgs {
-    /// One WAV, several (one per velocity layer, loudest first, or one per key range with
-    /// `--ranges`), or a folder of one-note WAVs. 8 to 32-bit PCM or float.
+    /// An 8 to 32-bit PCM or float WAV, several (one per velocity layer, loudest first, or
+    /// one per key range with `--ranges`), or a folder of one-note WAVs. With one WAV per
+    /// layer, a note played twice keeps only its last hit.
     #[arg(value_name = "TAKE", required = true, num_args = 1..)]
     pub takes: Vec<PathBuf>,
 
@@ -28,7 +29,8 @@ pub struct PrepArgs {
     #[arg(long, value_name = "NOTES", value_delimiter = ',')]
     pub notes: Vec<String>,
 
-    /// Keep at most N layers per note, loudest first. Default: all.
+    /// Keep at most N layers per note, chosen by `--order`; not for one WAV per layer.
+    /// Default: all.
     #[arg(long, value_name = "N")]
     pub layers: Option<usize>,
 
@@ -212,9 +214,15 @@ pub fn prep(ui: &Ui, args: PrepArgs) -> Result<(), String> {
     if set {
         std::fs::create_dir_all(&args.out).map_err(|e| format!("{}: {e}", args.out.display()))?;
     }
+    let mut written = Vec::new();
     for (out, bytes) in planned {
         write_file(ui, out, &bytes)?;
+        written.push(quoted(&out.display().to_string()));
     }
+    ui.note(format!(
+        "build a library from them with `drawbar-cli piano build {} --name NAME -o NAME.npno`",
+        written.join(" ")
+    ));
     Ok(())
 }
 
@@ -421,12 +429,18 @@ fn prep_set(ui: &Ui, dir: &Path, args: &PrepArgs, layers: Option<usize>) -> Resu
             dir.display()
         ));
     }
+    let mut written = Vec::new();
     for (out, bytes) in planned {
         if let Some(parent) = out.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
         write_file(ui, out, &bytes)?;
+        written.push(quoted(&out.display().to_string()));
     }
+    ui.note(format!(
+        "build a library from them with `drawbar-cli piano build {} --name NAME -o NAME.npno`",
+        written.join(" ")
+    ));
     Ok(())
 }
 
@@ -454,6 +468,17 @@ fn pitch_reads(note: u8, struck: Option<&detect::Hit>) -> Option<u8> {
     (struck?.pitch)
         .map(|pitch| pitch.round().clamp(0.0, 127.0) as u8)
         .filter(|heard| *heard != note)
+}
+
+/// `path` as a shell reads it back: in single quotes where it holds anything but
+/// letters, digits and `/\._-:`, so the shell expands nothing in it, each `'` written
+/// as `'\''`.
+fn quoted(path: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/\\._-:".contains(c);
+    match path.chars().all(plain) {
+        true => path.to_string(),
+        false => format!("'{}'", path.replace('\'', r"'\''")),
+    }
 }
 
 /// The WAV files under `dir`, in its subfolders too, in path order, leaving out any
@@ -1323,6 +1348,21 @@ mod tests {
         assert_eq!(pitch_reads(71, Some(&hit(Some(70.6)))), None);
         assert_eq!(pitch_reads(71, Some(&hit(None))), None);
         assert_eq!(pitch_reads(71, None), None);
+    }
+
+    #[test]
+    fn a_printed_path_is_quoted_where_a_shell_would_split_it() {
+        assert_eq!(quoted("out/C4.wav"), "out/C4.wav");
+        assert_eq!(
+            quoted("out/Upright Piano/C4.wav"),
+            "'out/Upright Piano/C4.wav'"
+        );
+        assert_eq!(
+            quoted("Rhodes $5.wav"),
+            "'Rhodes $5.wav'",
+            "nothing expands"
+        );
+        assert_eq!(quoted("it's.wav"), r"'it'\''s.wav'");
     }
 
     /// A folder of one-note files, named for nothing they hold: each is placed by its

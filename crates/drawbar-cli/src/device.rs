@@ -16,7 +16,7 @@ use drawbar_usb::wire::{Bank, Location, ProgramInfo, Status};
 use drawbar_usb::{op as usb_op, Device, FileSource, Geometry, ObjectClass, ReadOnly, Session};
 
 use crate::slot::{addr, noun, shown};
-use crate::ui::{counted, quoted, Ui};
+use crate::ui::{counted, Ui};
 
 #[derive(clap::Args)]
 pub struct ControlsArgs {
@@ -64,7 +64,7 @@ pub struct ProbeArgs {
     #[arg(long)]
     yes: bool,
 
-    /// Send with no session, the only way to reach a wedged instrument.
+    /// Send with no session.
     #[arg(long, hide = true)]
     bare: bool,
 
@@ -1242,13 +1242,10 @@ fn send_linking<T: Transport + Recorded>(
     };
 
     // Read before deletion so geometry failure leaves the occupant intact.
-    let partition = match read_geometry(device) {
-        Ok(geometry) => geometry.classes().index(class),
-        Err(e) => {
-            discard(ui, backup.as_ref());
-            return Err(e);
-        }
-    };
+    if let Err(e) = read_geometry(device) {
+        discard(ui, backup.as_ref());
+        return Err(e);
+    }
 
     if let (Some(backup), false) = (&backup, in_place) {
         ui.note(format!("deleting {} to make room", shown(at)));
@@ -1272,8 +1269,6 @@ fn send_linking<T: Transport + Recorded>(
             };
             return Err(spill(
                 backup,
-                &put_back(class, partition),
-                at,
                 format!("{} {lost}: {}", shown(at), explain(e, at)),
             ));
         }
@@ -1347,8 +1342,6 @@ fn send_linking<T: Transport + Recorded>(
                     ui.warn("restoring failed too");
                     Err(spill(
                         &backup,
-                        &put_back(class, partition),
-                        at,
                         format!(
                             "{} (restoring failed as well: {}) {}",
                             explain(e, at),
@@ -1542,25 +1535,12 @@ fn fail_after_delete() -> bool {
 }
 
 /// Last resort: the slot's former contents exist only in the file they were read into,
-/// which is left where it is. Say where, and the `put` that sends it back to `at`.
-fn spill(backup: &Backup, put: &str, at: Location, lost: String) -> String {
-    let path = backup.0.display().to_string();
+/// which is left where it is. Say where.
+fn spill(backup: &Backup, lost: String) -> String {
     format!(
-        "{lost}; its former contents were saved to {path}; send them back with \
-         `drawbar-cli {put} {} {}`",
-        quoted(&path),
-        addr(at),
+        "{lost}; its former contents were saved to {}; send them back with `put`",
+        backup.0.display(),
     )
-}
-
-/// The `put` that writes to `class`, whose partition is at `partition`. A class whose
-/// noun has no `put` is reached through `raw`.
-fn put_back(class: ObjectClass, partition: Option<u32>) -> String {
-    use ObjectClass::{Piano, Program, Sample, SetList};
-    match (class, partition) {
-        (Piano | Program | Sample | SetList, _) | (_, None) => format!("{} put", noun(class)),
-        (_, Some(index)) => format!("raw --class {index} put"),
-    }
 }
 
 /// Validate the write allocation before removing an occupant that may need restoring.
@@ -2215,7 +2195,7 @@ pub fn geometry(ui: &Ui) -> Result<(), String> {
                 .map(|bank| u64::from(bank.slots))
                 .sum::<u64>()
                 .to_string(),
-            false => "—".to_string(),
+            false => ui.dash().to_string(),
         };
         let names: Vec<&str> = banks.iter().map(|b| b.name.as_str()).collect();
         // The allocation granularity is what `device status` counts in for this
@@ -2226,7 +2206,7 @@ pub fn geometry(ui: &Ui) -> Result<(), String> {
             Err(e) => e.to_string(),
         };
         let holds = match geometry.classes().at(p.index) {
-            ObjectClass::Unknown(_) => "—".to_string(),
+            ObjectClass::Unknown(_) => ui.dash().to_string(),
             class => class.label(),
         };
         ui.out(format!(
@@ -2241,7 +2221,10 @@ pub fn geometry(ui: &Ui) -> Result<(), String> {
         ));
     }
     ui.note("");
-    ui.note("holds is the class a partition's name gives it, and — marks a name with none;");
+    ui.note(format!(
+        "holds is the class a partition's name gives it, and {} marks a name with none;",
+        ui.dash()
+    ));
     ui.note("(Native) partitions are a second view of the same library, so their capacity");
     ui.note("is a sentinel, not a size");
     ui.note("the unit is net of the block's own overhead");
@@ -2334,7 +2317,10 @@ pub fn controls(ui: &Ui, args: ControlsArgs) -> Result<(), String> {
                 ));
                 ui.out(format!("{:>16}  {}", "", ui.dim(text)));
             }
-            Err(_) => ui.out(ui.dim(format!("{request:#04x} ({request:>3})     -  —"))),
+            Err(_) => ui.out(ui.dim(format!(
+                "{request:#04x} ({request:>3})     -  {}",
+                ui.dash()
+            ))),
         }
     }
     ui.note("");
@@ -2684,30 +2670,6 @@ mod tests {
         assert_eq!(n("items"), 3);
         assert_eq!(n("available"), 100 + 7);
         assert_eq!(n("capacity"), 100 + 20 + 7 + 1);
-    }
-
-    /// The panel classes have no `put` of their own.
-    #[test]
-    fn a_saved_occupant_goes_back_through_a_command_that_exists() {
-        use clap::Parser;
-
-        for (class, put) in [
-            (ObjectClass::Program, "program put"),
-            (ObjectClass::SetList, "setlist put"),
-            (ObjectClass::Sample, "sample put"),
-            (ObjectClass::Piano, "piano put"),
-            (ObjectClass::Live, "raw --class 5 put"),
-            (ObjectClass::Settings, "raw --class 5 put"),
-            (ObjectClass::SynthPreset, "raw --class 5 put"),
-            (ObjectClass::Unknown(5), "raw --class 5 put"),
-        ] {
-            assert_eq!(put_back(class, Some(5)), put);
-            let line = format!("drawbar-cli {put} x 1:1");
-            assert!(
-                crate::Cli::try_parse_from(line.split(' ')).is_ok(),
-                "{line}"
-            );
-        }
     }
 
     /// The reply a stale session gives `device status` after an interrupted write.
@@ -3354,10 +3316,8 @@ mod tests {
             assert!(err.contains("restoring failed as well"), "{err}");
             assert!(err.contains("were saved to"), "{err}");
             assert_eq!(rescued(&dir), [RESCUE]);
-            let path = quoted(&dir.join(RESCUE).display().to_string());
-            let put = format!("`drawbar-cli program put {path} 7:10`");
-            assert!(err.contains(&put), "{err}");
-            // `put` reads it this way before touching the instrument.
+            // The error says to send it back with `put`, which reads it this way before
+            // touching the instrument.
             let saved = std::fs::read(dir.join(RESCUE)).unwrap();
             assert!(drawbar_usb::envelope::unwrap(&saved).is_ok());
         }

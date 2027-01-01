@@ -204,10 +204,10 @@ pub(crate) fn mismatch(entity: &mut Entity, class: ObjectClass) -> String {
 /// the message never points at a command that does not exist.
 fn steer(entity: &mut Entity) -> String {
     match crate::file::noun(entity.identity().format) {
-        Some(noun) => format!(" — try `drawbar-cli {noun} edit`"),
+        Some(noun) => format!("; try `drawbar-cli {noun} edit`"),
         // Everything else editable (the Stage bodies, the Sample Editor project)
         // has no noun and is edited with the file verb.
-        None if editable(entity) => " — try `drawbar-cli edit`".to_string(),
+        None if editable(entity) => "; try `drawbar-cli edit`".to_string(),
         None => String::new(),
     }
 }

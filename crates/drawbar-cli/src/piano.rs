@@ -116,9 +116,9 @@ pub struct TrimArgs {
 #[derive(Args)]
 pub struct BuildArgs {
     /// A folder of WAVs named like `060-b0-l00.wav` (MIDI note, bank, layer), or takes
-    /// marked by `piano prep`.
+    /// marked by `piano prep`, which are converted to 16 bits.
     ///
-    /// Naming rules: <https://drawbar.app/docs/reference/takes.html>
+    /// Naming rules: <https://drawbar.app/docs/reference/takes.html#file-names>
     #[arg(value_name = "DIR|TAKE", required = true, num_args = 1..)]
     pub input: Vec<PathBuf>,
 
