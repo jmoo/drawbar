@@ -64,8 +64,8 @@ of these needs a whole read:
 Every decoded layout generates a registry. `fields()` lists each field with its
 path, placement, current value, accepted values and control kind, and
 `set_field(path, value)` writes one back through the type's own parser. That is
-what `drawbar-cli edit --fields` prints and what drawbar's Advanced table shows, so a
-field becomes editable by being declared, unless its declaration marks it read-only. [`panel::of`](https://docs.rs/drawbar-format/latest/drawbar_format/panel/fn.of.html)
+what `drawbar-cli edit --fields` prints, so a field becomes editable by being declared,
+unless its declaration marks it read-only. [`panel::of`](https://docs.rs/drawbar-format/latest/drawbar_format/panel/fn.of.html)
 adds the layout for formats that have one: which controls sit together, in what
 order, and which the instrument is using for the state the file holds.
 

@@ -272,19 +272,10 @@ enum SampleAction {
     /// one. `--fields` lists them.
     Edit(sample::EditArgs),
 
-    /// Build a one-zone sample instrument from a 44.1 kHz mono or stereo 16-bit WAV.
-    ///
-    /// The output matches what Nord Sample Editor writes for the same input, byte for
-    /// byte, except for an occasional audio value off by one from resampler rounding.
-    /// The v3 and v4 outputs need `--unverified`.
+    /// Build a one-zone sample instrument from a 16-bit, 44.1 kHz WAV.
     Encode(sample::EncodeArgs),
 
-    /// Build a sample instrument from a Nord Sample Editor project.
-    ///
-    /// The project supplies the zones, their root keys, top notes and trim points,
-    /// and the WAVs they play. Unsupported layer, detune, velocity and enabled EQ
-    /// settings are refused by name, and settings the instrument has no place for are
-    /// ignored and reported. The v3 and v4 outputs need `--unverified`.
+    /// Build a sample instrument from a Sample Editor project.
     Build(sample::BuildArgs),
 
     /// Round-trip a sample instrument from a file or a slot. A slot is only read.

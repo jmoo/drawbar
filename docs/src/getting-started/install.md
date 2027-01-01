@@ -6,12 +6,12 @@
 ## In the browser
 
 [Open drawbar](https://drawbar.app/) and choose **Start with a demo** to open
-a sound right away. Files you import stay in this browser's library. If you
-want to keep your work when you clear browser data or change computers,
-[export a backup](../drawbar/backup.md#keeping-a-copy-in-the-browser).
+a sound right away. Files you import stay in this browser's library, so
+[export a copy](../drawbar/folders.md#keeping-a-copy-in-the-browser) before you
+clear browser data.
 
-Use the [browser comparison](support.md#the-library-in-the-browser) if you want
-to connect a keyboard by USB or open a folder on disk.
+[Compare browsers](support.md#the-library-in-the-browser) to connect an instrument
+by USB or open a folder on disk.
 
 ## On the desktop
 
@@ -45,7 +45,7 @@ chmod +x drawbar-*-x86_64-linux.AppImage
 ```
 
 If it reports that FUSE is missing, add `--appimage-extract-and-run` to the
-second command. To connect a keyboard, also [allow USB access](#connecting-on-linux).
+second command. To connect an instrument, also [allow USB access](#connecting-on-linux).
 
 With Nix and flakes enabled, you can run the desktop app with
 `nix run github:jmoo/drawbar#drawbar`. With Cargo, use `cargo install drawbar`
@@ -65,7 +65,7 @@ Linux, choose the archive for your processor, unpack it, and put `drawbar-cli` o
 
 With Rust installed, use `cargo install drawbar-cli`. With Nix and flakes enabled,
 try `nix run github:jmoo/drawbar#drawbar-cli -- --help`. Once installed, follow
-[Start with the drawbar-cli command](../drawbar-cli/overview.md).
+[Files and edits](../drawbar-cli/overview.md).
 
 ## Connecting on Linux
 
@@ -79,16 +79,3 @@ sudo udevadm control --reload
 ```
 
 Unplug the instrument, plug it back in, then [connect in drawbar](../drawbar/instrument.md#connecting).
-
-## If drawbar does not load
-
-The loading page says which step failed and offers to try again.
-
-- **A file could not be downloaded.** Reload the page. If an extension or a
-  content blocker stopped it, allow drawbar.app and reload.
-- **drawbar arrived but could not start.** drawbar needs WebAssembly and WebGL2,
-  which every current browser has. If the page asks for hardware acceleration,
-  turn it on in the browser's settings and restart the browser.
-- **The browser cannot keep drawbar's library.** The page says so before
-  downloading anything. Use a recent browser or the desktop app.
-  [Supported browsers](support.md#the-library-in-the-browser).

@@ -24,9 +24,13 @@ command = "mdbook-mermaid"
 
 # Pages that moved, for links made before the move.
 [output.html.redirect]
-"/drawbar/this-computer.html" = "backup.html"
-"/nord-cli/editing.html" = "../drawbar-cli/editing.html"
-"/nord-cli/files.html" = "../drawbar-cli/files.html"
+"/drawbar-cli/editing.html" = "overview.html#edit-a-file"
+"/drawbar-cli/files.html" = "overview.html"
+"/drawbar/backup.html" = "folders.html"
+"/drawbar/bundles.html" = "organize.html#export-a-bundle"
+"/drawbar/this-computer.html" = "folders.html"
+"/nord-cli/editing.html" = "../drawbar-cli/overview.html#edit-a-file"
+"/nord-cli/files.html" = "../drawbar-cli/overview.html"
 "/nord-cli/instrument.html" = "../drawbar-cli/instrument.html"
 "/nord-cli/libraries.html" = "../drawbar-cli/libraries.html"
 "/nord-cli/overview.html" = "../drawbar-cli/overview.html"
