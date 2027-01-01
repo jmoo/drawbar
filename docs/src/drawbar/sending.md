@@ -37,7 +37,8 @@ To copy programs or songs with the sounds they play,
 5. Choose **Sync**.
 6. To hear a program, choose **Load on instrument** in its header.
 
-**Edit ▸ Undo** puts back a file Sync brought in. A write to the instrument has no
+**Edit ▸ Undo** puts back a file Sync brought in. After
+that, the next Sync overwrites the instrument's version unless you click `↓`. A write to the instrument has no
 undo.
 
 ## When a sync stops

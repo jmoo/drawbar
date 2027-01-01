@@ -226,11 +226,69 @@ test("the user agent is reduced to a family, a major version and an os", () => {
   }
 });
 
-test("the privacy page names every row and field", () => {
-  const page = read("../../../docs/src/privacy.md");
+// The words in which the privacy page discloses each row and field. `every` covers the
+// fields all rows carry. A new row or field needs words here and on the page.
+const INSTRUMENT = { model: "your instrument's model", firmware: "firmware" };
+const DISCLOSED = {
+  every: {
+    when: "Every count holds",
+    fields: { version: "the drawbar version", browser: "your browser", os: "operating system" },
+  },
+  visit: {
+    when: "**You open drawbar:**",
+    fields: {
+      navigation: "how the page was opened",
+      first_day: "first visit today",
+      first_month: "or this month",
+      webusb: "your browser can connect an instrument",
+      fits: "the window is large enough",
+      referrer: "the website that linked to it",
+      language: "your language",
+      country: "country",
+    },
+  },
+  start_failed: {
+    when: "**drawbar can't load:**",
+    fields: { step: "the step that failed", error: "the kind of error" },
+  },
+  panic: {
+    when: "**drawbar crashes:**",
+    fields: { location: "the place in drawbar's code", ...INSTRUMENT },
+  },
+  error: {
+    when: "**Something else goes wrong, or you close the device list without choosing:**",
+    fields: { domain: "the part of drawbar", kind: "the kind of error", ...INSTRUMENT },
+  },
+  op: {
+    when: "**An action on the instrument fails, or one you asked for finishes:**",
+    fields: {
+      op: "the action",
+      class: "the type of sound or setting",
+      outcome: "the result",
+      took: "how long it took",
+      ...INSTRUMENT,
+    },
+  },
+};
+
+test("the privacy page describes every row and field", () => {
+  const { every, ...kinds } = DISCLOSED;
+  assert.deepEqual(Object.keys(kinds).sort(), Object.keys(schema).sort());
   for (const [kind, { fields, edge: added }] of Object.entries(schema)) {
-    for (const name of [kind, ...Object.keys(fields), ...added]) {
-      assert.ok(page.includes(`\`${name}\``), `the privacy page does not name \`${name}\` of \`${kind}\``);
+    assert.deepEqual(
+      Object.keys({ ...every.fields, ...kinds[kind].fields }).sort(),
+      [...Object.keys(fields), ...added].sort(),
+      `\`${kind}\` sends other fields than the page describes`,
+    );
+  }
+  const parts = read("../../../docs/src/privacy.md")
+    .split(/\n\n|\n(?=- )/)
+    .map((part) => part.replace(/\s+/g, " "));
+  for (const [kind, { when, fields }] of Object.entries(DISCLOSED)) {
+    const part = parts.find((part) => part.includes(when));
+    assert.ok(part, `the privacy page does not say when \`${kind}\` is sent`);
+    for (const [name, words] of Object.entries(fields)) {
+      assert.ok(part.includes(words), `the privacy page does not describe \`${name}\` of \`${kind}\``);
     }
   }
 });

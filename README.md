@@ -25,9 +25,8 @@ your terminal, or from your own code.
 
 ## Try it
 
-Open [drawbar.app](https://drawbar.app/) in Chrome, Edge, Safari, Firefox, or Brave.
-Safari and Firefox cannot connect to an instrument:
-[What is supported](docs/src/getting-started/support.md#the-library-in-the-browser).
+Open [drawbar.app](https://drawbar.app/) in Chrome, Edge or Brave, or in Safari or
+Firefox [without an instrument](docs/src/getting-started/support.md#the-library-in-the-browser).
 Or, with [Nix](https://nixos.org/download/):
 
 ```sh

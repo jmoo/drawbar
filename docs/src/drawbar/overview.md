@@ -1,14 +1,8 @@
 # The window
 
-- **On the left**, **This computer** holds your files. A connected instrument
-  appears under its own name.
-- **In the center**, the **Library** tab lists sounds from both places.
-  Double-click a sound to edit it in a tab of its own. The **Keyboard** tab shows
-  the instrument bank by bank.
-- **On the right**, the inspector shows what you selected and what you can do with
-  it. **Room** shows how much space the instrument has left.
-- **At the bottom**, the status line says what just happened. Click it for the
-  activity log.
+Double-click a sound in the **Library** tab to edit it in a tab of its own. The
+**Keyboard** tab shows the instrument bank by bank. Click the status line at the bottom
+for the activity log.
 
 On Linux and in a browser, the menus are under **☰** at the top right.
 

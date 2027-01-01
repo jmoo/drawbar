@@ -27,18 +27,15 @@ Click the search box, or press Command-K (Ctrl-K), and type part of a name. In
 **Library**, choose a kind or tag on the left to narrow the list. Two tags show
 the sounds that have both.
 
-| Column | Shows |
-|---|---|
-| **Where** | Computer, instrument or both |
-| **At** | The file's linked slot |
-| **Needs** | Pianos and samples played |
-
 The mark before a name says [which way it will sync](sending.md#sync).
 
 ## Rename, remove or undo
 
 Select a file and press F2 to rename it. **Edit ▸ Undo** takes back the last
 change.
+
+Deleting a file loses its unsaved edits. Undo can bring back the saved file only
+until you close the library.
 
 ## Export files for someone else
 

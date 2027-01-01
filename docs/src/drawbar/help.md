@@ -2,7 +2,7 @@
 
 | What happened? | Where to look |
 |---|---|
-| drawbar won't start in my browser | [Supported browsers](../getting-started/support.md#the-library-in-the-browser) |
+| drawbar won't start in my browser | Reload, and allow drawbar.app in any content blocker. If asked, turn on hardware acceleration in the browser's settings and restart it. |
 | My instrument isn't listed | [Connect over USB](instrument.md#connecting) |
 | A transfer stopped | [When a sync stops](sending.md#when-a-sync-stops) |
 | I can't find my sounds, tags or unsaved edits | [Recover files and edits](recovery.md) |
@@ -11,7 +11,7 @@
 ## The activity log
 
 Click the status line at the bottom of the window, then choose **Problems**. **Help ▸
-Copy activity log** copies the whole log, including filenames.
+Copy activity log** copies it, including filenames.
 
 ## Report a problem
 
@@ -23,5 +23,5 @@ Copy activity log** copies the whole log, including filenames.
 After a crash the desktop app offers to send a report. Nothing is sent until you choose
 **Send**.
 
-For an idea or comment, use **Help ▸ Send feedback…** or this guide's
+For an idea, use **Help ▸ Send feedback…** or this guide's
 [feedback form](../feedback.md). [What a report carries](../privacy.md#reports-you-send).

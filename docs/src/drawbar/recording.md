@@ -12,8 +12,6 @@ library. If each stroke is already a WAV of its own,
 2. Choose **Detect**. Look for **E3**, **E5** and **E7** over the waveform.
 3. Select **E3** and try **Loop wrap** to hear where the held note repeats.
 
-You can [build a piano](#build-and-try-the-piano) from these marks.
-
 ## Record and find the notes
 
 1. Start recording with three to five seconds of quiet.
@@ -64,8 +62,9 @@ hold the key, and the **release** sounds when you lift it.
 1. Choose the take's **Category**.
 2. Leave **Clean audio** on to reduce hum and hiss.
 3. Choose **Build piano library…** in the inspector's **Build** card, then **Build**.
-4. To fix a cut after playing it, adjust the mark and choose **Rebuild**. Rebuild
-   replaces the piano; one **Undo** puts it back.
+4. To fix a cut after playing it, save or revert the piano, adjust the mark and choose
+   **Rebuild**. Rebuild replaces the piano, its trims and tuning included; one **Undo**
+   puts it back.
 5. In the WAV tab, choose **Save** to keep the marks.
 6. [Trim or send the piano](pianos.md#trim-to-fit).
 

@@ -12,8 +12,6 @@ opens drawbar's.
 
 ## Community projects
 
-Other people's projects that work with Nord files.
-
 ### Explore a program
 
 [NS3 Program Viewer](https://chris55.github.io/ns3-program-viewer/) displays

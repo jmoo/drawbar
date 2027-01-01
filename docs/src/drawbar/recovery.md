@@ -10,21 +10,20 @@ open that slot.
 
 When a file or slot has changed since you edited it, drawbar asks which to use:
 
-| Choice | What happens |
-|---|---|
-| **Keep mine** | Your next save can replace the changed copy. |
-| **Take theirs** | Drops your edits. |
-| **Keep both** | Keeps your edits as a separate file. |
+- **Keep mine**: your next save can replace the changed copy.
+- **Take theirs**: drops your edits.
+- **Keep both**: keeps your edits as a separate file.
 
 ![The question about a changed file.](../assets/changed-on-disk-light.png#gh-light-mode-only)
 ![The question about a changed file.](../assets/changed-on-disk-dark.png#gh-dark-mode-only)
 
 ## A file is missing or has lost its tags
 
-1. If you moved the file, return to the drawbar window. drawbar usually finds it,
-   tags included.
+1. If you moved the file, return to the drawbar window so it can look again.
 2. If the library is syncing, wait for the files to arrive before you remove
    anything.
+3. To recreate a missing sound that has unsaved edits, save it.
+4. If there are two identical copies, move the right one back to its old location.
 
 ![Slow Strings marked missing.](../assets/file-missing-light.png#gh-light-mode-only)
 ![Slow Strings marked missing.](../assets/file-missing-dark.png#gh-dark-mode-only)
@@ -34,21 +33,20 @@ When a file or slot has changed since you edited it, drawbar asks which to use:
 Hover over the library name for the reason. New sounds, moves and deletions last
 only until you quit, so export what you want to keep.
 
-![The reason a library is read-only.](../assets/read-only-light.png#gh-light-mode-only)
-![The reason a library is read-only.](../assets/read-only-dark.png#gh-dark-mode-only)
+![A read-only library.](../assets/read-only-light.png#gh-light-mode-only)
+![A read-only library.](../assets/read-only-dark.png#gh-dark-mode-only)
 
-| Reason | What to try |
-|---|---|
-| No permission to write | Restore write access, then reopen the folder. |
-| A newer drawbar wrote the library | Update drawbar. |
-| A drive cannot save reliably | Copy the folder to a local disk and open the copy. |
-| The library stopped answering | Read which recent edits reopening would lose, then reopen it. |
-| A browser gives drawbar no storage | Export your files, then use a regular window or the desktop app. |
+- **No permission to write:** restore write access, then reopen the folder.
+- **A newer drawbar wrote the library:** update drawbar.
+- **A drive cannot save reliably:** copy the folder to a local disk and open the copy.
+- **The library stopped answering:** read which edits would be lost, then reopen it.
+- **A browser gives drawbar no storage:** export your files, then use a regular window or
+  the desktop app.
 
 ## A change was interrupted
 
-drawbar may ask about a change another copy of it left unfinished. **Finish**
-completes it, and **Roll back** restores the files as they were.
+If drawbar asks, **Finish** completes the change, and **Roll back** restores the files
+as they were.
 
 ![The question about an unfinished save.](../assets/change-unfinished-light.png#gh-light-mode-only)
 ![The question about an unfinished save.](../assets/change-unfinished-dark.png#gh-dark-mode-only)
@@ -57,8 +55,10 @@ completes it, and **Roll back** restores the files as they were.
 
 ### A write to the instrument was interrupted
 
-Look in your library for a file such as `drawbar-rescued-1-4 (Grand).npno`. It may
-be the only copy of the old sound. Send it back to restore it.
+Look in your library for a file such as `drawbar-rescued-1-4 (Grand).npno`, and send
+it back to restore the sound. If drawbar asks about it instead, choose **Show the
+file**, or **Later** to keep it for a writable library. **Discard** can delete the only
+copy.
 
 ## A program is hidden in its slot
 

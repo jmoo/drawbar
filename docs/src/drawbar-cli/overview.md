@@ -64,7 +64,7 @@ settings: the write reloads the selected program.
 drawbar-cli program deps 7:4
 ```
 
-Given a slot, `deps` names them. Given a file, it prints only their IDs.
+Given a slot, `deps` names them.
 
 ## Bundles
 

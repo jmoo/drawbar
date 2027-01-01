@@ -1,7 +1,7 @@
 # Trim or build a piano
 
 A piano library (`.npno`) can hold soft and loud strikes of each note, the sound of the
-pedal, and the release when you lift your finger.
+pedal, and the release when you let go.
 
 ## Trim to fit
 
@@ -11,7 +11,8 @@ pedal, and the release when you lift your finger.
 3. Cut until the piano fits. Try **Pedal resonance**, **Release samples** or a
    velocity layer first.
 4. Check the keys across the range you'll play. A hatched range is silent.
-5. Choose **Save**, or **File ▸ Revert** to discard the cuts.
+5. Choose **Save**, or **File ▸ Revert** to discard the cuts. Exporting or sending the
+   piano saves them too, so revert first.
 6. [Send the piano to the instrument](sending.md#sync).
 
 ![The demo piano drawbar-tine: its Key map with three roots, and Trim to fit with its switches and meter.](../assets/piano-key-map-light.png#gh-light-mode-only)
@@ -29,7 +30,7 @@ pedal, and the release when you lift your finger.
 ## A new library
 
 To build from **one WAV per stroke**, name each file like `060-b0-l00.wav`: middle C,
-attack, loudest layer. [More on names](../drawbar-cli/libraries.md#building-a-piano-library).
+attack, loudest layer. [More on names](../reference/takes.md#file-names).
 
 1. Choose **New ▸ Piano from recordings…** and drop your WAVs on the window.
 2. Enter a **Name** and **Category**. For a sustained organ or pad, choose **Hybrid**

@@ -10,6 +10,16 @@ The reasons and thresholds are in two RFCs:
 and [Piano sessions](https://github.com/jmoo/drawbar/blob/master/rfc/0427-piano-sessions.md),
 which amends it.
 
+## File names
+
+A WAV of one stroke is named like `060-b0-l00.wav`:
+
+| Part | Meaning |
+|---|---|
+| `060` | MIDI root note. 60 is middle C. |
+| `b0` | Bank: 0 for the attack, 1 for pedal resonance, 2 for release. |
+| `l00` | Loudest layer. `l01` and up are softer. `v12` gives a layer value instead. |
+
 ## Finding the strokes
 
 `prep` measures the take's noise floor with its mains hum taken out, finds every hit,
@@ -48,7 +58,7 @@ has the limits.
 | Still sounds at its key-up | A loop |
 | Dies into the floor before its key-up | A fade |
 | Has no room for a loop | A fade before its key-up |
-| Holds one file, and dies away to its end within 4 seconds | Neither: it plays whole, with no release |
+| Fills a one-note file with no rest, key-up or cut, ending within 4 seconds of its strike and at least 50 dB under its loudest | Neither: it plays whole, with no release |
 
 A loop is half a second to 5 seconds, a whole number of the note's periods. It ends
 within a quarter-second of the latest it may: 150 ms before the key-up, or where the note
@@ -123,8 +133,8 @@ A format 5 library plays each stroke's audio at its own level, so nothing is rai
 ## Layers, trims and loops
 
 A layer value is 0 for the hardest strike and grows for softer ones, the opposite way to
-MIDI velocity. A name such as `v20` gives the value itself. Names such as `l00` and `l01`
-are spread by the build:
+MIDI velocity. Names such as `l00` and `l01` are spread by the
+build:
 
 | Layers | `l` names in format 6 | Values `prep` writes |
 |---|---|---|

@@ -17,7 +17,7 @@ drawbar-cli sample build marimba.nsmpproj -o marimba.nsmp
 
 Use 16-bit PCM WAVs at 44.1 kHz. Both commands write v2; for
 [another generation](../getting-started/support.md#sample-generations), add
-`--generation 3` or `--generation 4`, and `--unverified`.
+`--generation 3` or `--generation 4`.
 
 ## Pianos
 
@@ -33,13 +33,8 @@ smaller, and `edit` renames, retunes or remaps it.
 
 ## Building a piano library
 
-Put your 16-bit WAVs in one folder, one per stroke, with names like `060-b0-l00.wav`:
-
-| Part | Meaning |
-|---|---|
-| `060` | MIDI root note. 60 is middle C. |
-| `b0` | 0 for the attack, 1 for pedal resonance, 2 for release. |
-| `l00` | Loudest layer. Use `l01`, `l02` and so on for softer strikes. |
+Put your 16-bit WAVs in one folder, one per stroke, with
+[names like `060-b0-l00.wav`](../reference/takes.md#file-names).
 
 ```sh
 drawbar-cli piano build strokes/ --kind mallet --name Marimba -o marimba.npno

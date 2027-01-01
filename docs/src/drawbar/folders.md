@@ -1,7 +1,6 @@
 # Folders, sync and backup
 
-Your library is everything under **This computer**. On the desktop it is a folder
-of ordinary files. In a browser it lives in the browser's storage unless you open
+On the desktop your library is a folder of ordinary files. In a browser it lives in the browser's storage unless you open
 a folder.
 
 ## Opening another folder
@@ -52,7 +51,8 @@ In a browser, clearing site data deletes the library: export it first.
 1. Open drawbar in the browser you are restoring to. Its library must be empty,
    including hidden files.
 2. Close other drawbar tabs in that browser.
-3. Choose **File ▸ Import library…** and select the ZIP.
+3. Choose **File ▸ Import library…** and select the ZIP. If the import stops partway,
+   import the same ZIP again.
 
 You can also unzip the copy and [open the folder](#opening-another-folder).
 

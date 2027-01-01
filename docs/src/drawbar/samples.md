@@ -11,7 +11,8 @@ a range of keys, its *zone*. The zone's *root key* is the note you recorded.
 3. Choose **Create**. drawbar makes a folder holding the project and copies of its
    WAVs; keep them together.
 4. Open the project and shape the zones (see below).
-5. Choose **Build → .nsmp** at the top. The instrument opens in its own tab.
+5. Choose **Build → .nsmp** at the top. The build is v2:
+   [check that your instrument plays it](../getting-started/support.md#sample-generations).
 6. [Send the instrument](sending.md#sync), and play the keys on either side of each
    zone boundary.
 
@@ -22,7 +23,6 @@ Keep the project for future changes. It also opens in Nord Sample Editor.
 | Which keys a zone covers | Drag a zone edge on the **Key map**. |
 | Root, trim, loop or crossfade | Open the zone's row in **Source strokes**. |
 | The WAV a zone plays | Change its **Source file** in the same row. |
-| How hard a key must be played | Set the zone's *velocity window*. |
 
 ## Open an existing project
 

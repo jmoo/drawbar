@@ -1,7 +1,5 @@
 # Build your own sounds
 
-Pick the route that matches the recordings you have.
-
 <div class="cards">
 <div class="card">
 
@@ -25,8 +23,6 @@ A piano with velocity layers, pedal resonance or release sounds.
 <div class="card">
 
 **One long WAV of notes**
-
-Notes played one after another.
 
 [Make a piano from a recording](recording.md)
 
