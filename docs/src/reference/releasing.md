@@ -1,4 +1,4 @@
-# Releasing
+# Releases
 
 A crate's version lives only in its `Cargo.toml`. Merging a raised version to `master`
 releases the crate. Every release script accepts `--dry-run` and can be run again safely.

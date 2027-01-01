@@ -10,9 +10,9 @@ Rust tools for Clavia Nord instruments:
 - `toshokan` keeps tags and edit history beside files in a folder that syncs.
   drawbar's library is built on it.
 
-[DEVELOPING.md](DEVELOPING.md) covers tools, checks and the corpus,
-[RELEASING.md](RELEASING.md) versions and releases, and
-[rfc/README.md](rfc/README.md) design decisions.
+The guide covers [tools, checks and the corpus](docs/src/reference/developing.md),
+[versions and releases](docs/src/reference/releasing.md), and
+[RFCs](docs/src/reference/rfcs.md).
 
 This repository is public:
 
@@ -109,7 +109,8 @@ through its generator.
   `docs/` and the READMEs.
 - A fix does not touch the guide unless the steps a user follows changed.
 - Guide pages have word budgets, in
-  [one table](DEVELOPING.md#guide-page-budgets). Cut a page before adding to a full one.
+  [one table](docs/src/reference/developing.md#guide-page-budgets). Cut a page before
+  adding to a full one.
 - The drawbar and drawbar-cli pages are for musicians. Engineering detail belongs in
   Reference, and format or protocol evidence in the code's documentation.
 - Describe the current state: no history, rejected designs or specimen counts.
@@ -134,9 +135,9 @@ through its generator.
   `master`, in small logical commits.
 - Before calling a change done, read the final diff, check the malformed, maximum-size,
   empty, timeout and cleanup paths it touches, remove dead code and diagnostics, and
-  run the [checks](DEVELOPING.md#before-a-change-is-done).
+  run the [checks](docs/src/reference/developing.md#before-a-change-is-done).
 - A decision that is hard to reverse, crosses crates, or has real alternatives worth
-  keeping takes an [RFC](rfc/README.md). When in doubt, it does not.
+  keeping takes an [RFC](docs/src/reference/rfcs.md). When in doubt, it does not.
 
 ## Issues
 
@@ -160,7 +161,7 @@ through its generator.
   `Claude-Session:`. The last one counts.
 - `Release-note: none` leaves out a commit that breaks nothing.
 - A change to what the app shows carries screenshots in the description.
-- The only labels are `rfc` and [`bump`](RELEASING.md#raise-versions).
+- The only labels are `rfc` and [`bump`](docs/src/reference/releasing.md#raise-versions).
 
 ## This file
 

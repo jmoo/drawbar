@@ -43,6 +43,9 @@
 - [USB protocol](reference/usb-protocol.md)
 - [Testing](reference/testing.md)
 - [Contributing](reference/contributing.md)
+  - [Tools and checks](reference/developing.md)
+  - [Releases](reference/releasing.md)
+  - [RFCs](reference/rfcs.md)
 
 ---
 

@@ -1,12 +1,12 @@
-# Developing
+# Tools and checks
 
 Tools come from Nix; do not assume one is installed globally. Without Nix, follow
-[Build by hand](docs/src/reference/building.md#build-by-hand) and
-[Checks by hand](docs/src/reference/building.md#checks-by-hand). Run Cargo from
+[Build by hand](building.md#build-by-hand) and
+[Checks by hand](building.md#checks-by-hand). Run Cargo from
 `crates/`, inside `nix develop`.
 
-[Building from source](docs/src/reference/building.md) covers builds, generated files and
-CI's jobs, and [Testing](docs/src/reference/testing.md) what each suite verifies.
+[Building from source](building.md) covers builds, generated files and
+CI's jobs, and [Testing](testing.md) what each suite verifies.
 
 ## Before a change is done
 
@@ -25,7 +25,8 @@ braces for two or more.
 
 Proprietary specimens live in the private `jmoo/nord-corpus`. The `corpus` Cargo feature
 reads the tree `DRAWBAR_CORPUS_ROOT` names, which can be any tree of Nord files;
-`crates/drawbar-format/tests/fixtures` is the public example. `tests/corpus` finds files
+[`crates/drawbar-format/tests/fixtures`](https://github.com/jmoo/drawbar/tree/master/crates/drawbar-format/tests/fixtures)
+is the public example. `tests/corpus` finds files
 by content and applies the `.oracle.json` beside one.
 
 CI's `corpus` job reads the repository through the read-only `NORD_CORPUS_DEPLOY_KEY`

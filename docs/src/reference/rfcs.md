@@ -1,10 +1,11 @@
 # RFCs
 
-An RFC records a decision that is hard to reverse, crosses crates, or has real
-alternatives worth keeping. Anything else is an issue or a pull request.
+An RFC, in [`rfc/`](https://github.com/jmoo/drawbar/tree/master/rfc), records a
+decision that is hard to reverse, crosses crates, or has real alternatives worth keeping. Anything else is an issue or a pull request.
 
-1. Copy `0000-template.md` and open a pull request with the `rfc` label.
-2. Name the file `NNNN-short-title.md`, after the pull request's number padded to four
+1. Copy [`rfc/0000-template.md`](https://github.com/jmoo/drawbar/blob/master/rfc/0000-template.md)
+   and open a pull request with the `rfc` label.
+2. Name the file `rfc/NNNN-short-title.md`, after the pull request's number padded to four
    digits, and fill in the header. A number never changes and is never reused.
 3. Discuss it on the pull request. The maintainer decides: merged is accepted, closed is
    rejected or withdrawn, and the closing comment says which.
