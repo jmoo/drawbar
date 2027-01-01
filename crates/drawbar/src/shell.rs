@@ -1387,6 +1387,9 @@ impl DrawbarApp {
                     &self.queue,
                 ));
             });
+        if let Some((class, at)) = crate::inspector::picked_slot(described, &self.browser) {
+            self.device.read_needs(class, at);
+        }
         if let Some(rect) = laid_out(ctx, "inspector") {
             self.shell.inspector_width = rect.width();
         }

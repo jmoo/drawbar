@@ -215,7 +215,7 @@ struct Opened {
     /// table. Never an edit: edits go to the working copy immediately.
     sample: sample::State,
     /// What the field document keeps between frames: the morph lens, where the reader
-    /// is, and the two decodes a pending count is measured across. Never an edit.
+    /// is, and the paths the working copy changes. Never an edit.
     fields: field::State,
     /// What the set list editor keeps: the half-typed address boxes and whether a
     /// reorder has been made.

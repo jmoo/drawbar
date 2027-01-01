@@ -488,17 +488,14 @@ pub(crate) fn wanted(entity: &LocalEntity, catalog: &Catalog) -> Needs {
     }
 }
 
-/// What the instrument said a slot plays, if that slot is the one it was last asked
-/// about.
+/// What the instrument said a slot plays, if it was asked about that slot.
 ///
 /// ⚠️ Programs only: this column shows the piano or sample a program plays.
 fn played(class: ObjectClass, at: Location, device: &DeviceState) -> Needs {
-    if class != ObjectClass::Program || device.detail.at != Some((class, at)) {
+    if class != ObjectClass::Program {
         return Needs::Nothing;
     }
-    let Some(deps) = device.detail.deps.as_ref() else {
-        return Needs::Nothing;
-    };
+    let deps = device.deps_of(class, at).unwrap_or_default();
     deps.iter()
         // ⚠️ `flag` is whether the section owning it is routed; an unrouted row names a
         // library the program does not play.

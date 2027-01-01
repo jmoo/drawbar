@@ -56,7 +56,7 @@ const SLOTS: [(&str, &str, &str); 3] = [
 ];
 
 /// What the field document keeps that is not an edit: the morph lens, the section in
-/// view, the saved decode, and the paths the working copy changes.
+/// view, and the paths the working copy changes.
 ///
 /// ⚠️ An edit is never kept here. Every set lands on the working copy in the frame it is
 /// made, so leaving the tab drops this state and keeps every edit.
@@ -74,11 +74,10 @@ pub struct State {
     /// Read a frame later, which lets the active chip follow the scroll.
     tops: Vec<(String, f32)>,
     view_top: f32,
-    /// The decode of the bytes this document was last saved as, and the paths whose
-    /// value the working copy spells differently. See [`crate::fields::changed`].
-    settled: Vec<Field>,
+    /// The paths whose value the working copy spells differently from the saved bytes. See
+    /// [`crate::fields::changed`].
     pending: Vec<String>,
-    /// The bytes `settled` and `pending` were read from.
+    /// The bytes `pending` was read from.
     read: Option<(u64, u64, Option<u32>)>,
 }
 
@@ -93,7 +92,6 @@ impl State {
             return;
         }
         self.read = Some(read);
-        self.settled = crate::fields::decoded(entity.saved.bytes()).unwrap_or_default();
         self.pending = crate::fields::changed(entity.saved.bytes(), &entity.bytes);
     }
 

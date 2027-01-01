@@ -82,6 +82,11 @@ pub enum DeviceCmd {
         class: ObjectClass,
         bank: u32,
     },
+    /// List what the object in a slot depends on. See [`Device::read_needs`].
+    Deps {
+        class: ObjectClass,
+        at: Location,
+    },
     Get {
         class: ObjectClass,
         at: Location,
@@ -352,6 +357,7 @@ impl DeviceCmd {
         match self {
             DeviceCmd::ScanClass { class } => format!("scan {}", class.label()),
             DeviceCmd::ScanBank { bank, .. } => format!("scan bank {bank}"),
+            DeviceCmd::Deps { at, .. } => format!("deps {}", shown(*at)),
             DeviceCmd::Get { at, why, .. } => match why {
                 Purpose::Compare => format!("get {} (to compare)", shown(*at)),
                 Purpose::Pull => format!("get {} (to bring in)", shown(*at)),
@@ -399,6 +405,7 @@ impl DeviceCmd {
             | DeviceCmd::CopyAll { .. }
             | DeviceCmd::Gather { .. }
             | DeviceCmd::Select { .. }
+            | DeviceCmd::Deps { .. }
             | DeviceCmd::Reload { .. }
             | DeviceCmd::ScanBank { .. } => true,
             DeviceCmd::ScanClass { .. } | DeviceCmd::Disconnect => false,
@@ -411,6 +418,7 @@ impl DeviceCmd {
         let (name, class, asked) = match self {
             DeviceCmd::ScanClass { class } => ("scan-class", class, false),
             DeviceCmd::ScanBank { class, .. } => ("scan-bank", class, false),
+            DeviceCmd::Deps { class, .. } => ("deps", class, false),
             DeviceCmd::Get { class, why, .. } => ("get", class, !matches!(why, Purpose::Compare)),
             DeviceCmd::Put { class, .. } => ("put", class, true),
             DeviceCmd::SendAll { class, .. } => ("send-all", class, true),
@@ -444,6 +452,9 @@ impl DeviceCmd {
             DeviceCmd::ScanClass { class } => words(READING, folder(*class).to_string()),
             DeviceCmd::ScanBank { class, bank, .. } => {
                 words(READING, format!("{} — bank {bank}", folder(*class)))
+            }
+            DeviceCmd::Deps { class, at } => {
+                words(READING, format!("what {} needs", place(*class, *at)))
             }
             DeviceCmd::Get {
                 class,
@@ -725,17 +736,6 @@ pub enum Connection {
     Connected(DeviceCard),
 }
 
-/// What one slot depends on, as the instrument last listed it.
-#[derive(Default)]
-pub struct Detail {
-    /// The slot it answers for, by class and address.
-    ///
-    /// ⚠️ Both are needed: every class uses the same bank and slot numbers (a program and
-    /// a sample can both sit at 1:1), so only the class tells the two answers apart.
-    pub at: Option<(ObjectClass, Location)>,
-    pub deps: Option<Vec<Dependency>>,
-}
-
 /// The UI's cache of the instrument. Nothing here is authoritative: it is what the device
 /// last said, and [`Scan::read_at`] says when.
 #[derive(Default)]
@@ -754,10 +754,10 @@ pub struct DeviceState {
     /// means unknown, not an instrument with no folders.
     partitions: Vec<Partition>,
     banks: HashMap<(ObjectClass, u32), Vec<Option<ProgramInfo>>>,
-    /// What each set list or program the instrument has listed dependencies for needs,
-    /// by class and slot. Cleared when the instrument reports a change or disconnects.
-    needs: HashMap<(ObjectClass, u32, u32), Vec<drawbar_format::bundle::Key>>,
-    pub detail: Detail,
+    /// What each slot depends on, as the instrument listed it, by class, bank and slot.
+    /// `None` is a slot asked about that has not answered, or refused to. A write drops
+    /// its slot's, and a change on the instrument or a disconnection drops them all.
+    needs: HashMap<(ObjectClass, u32, u32), Option<Vec<Dependency>>>,
     /// The keyboard the card last attached names. See [`DeviceState::attached`].
     keyboard: Option<Keyboard>,
     /// Whether the library has links for several keyboards the attached one may be.
@@ -883,12 +883,13 @@ impl DeviceState {
 
     /// Record what a slot said it depends on. The list belongs to that slot.
     fn depends(&mut self, class: ObjectClass, at: Location, deps: Vec<Dependency>) {
-        let key = (class, at.bank, at.slot);
-        self.needs.insert(key, drawbar_usb::bundle::needs(&deps));
-        self.detail = Detail {
-            at: Some((class, at)),
-            deps: Some(deps),
-        };
+        self.needs.insert((class, at.bank, at.slot), Some(deps));
+    }
+
+    /// The rows the instrument listed for what a slot depends on. `None` is a slot with no
+    /// answer, which is not the same as needing nothing.
+    pub fn deps_of(&self, class: ObjectClass, at: Location) -> Option<&[Dependency]> {
+        self.needs.get(&(class, at.bank, at.slot))?.as_deref()
     }
 
     /// What the set list or program in a slot needs, as the instrument last listed it.
@@ -896,9 +897,8 @@ impl DeviceState {
         &self,
         class: ObjectClass,
         at: Location,
-    ) -> Option<&[drawbar_format::bundle::Key]> {
-        let key = (class, at.bank, at.slot);
-        self.needs.get(&key).map(Vec::as_slice)
+    ) -> Option<Vec<drawbar_format::bundle::Key>> {
+        self.deps_of(class, at).map(drawbar_usb::bundle::needs)
     }
 
     /// The Pianos bank a program's Type dial picks by its stored value, which counts the
@@ -1069,7 +1069,6 @@ impl DeviceState {
         self.partitions.clear();
         self.inventory.clear();
         self.needs.clear();
-        self.detail = Detail::default();
         self.scan.clear();
     }
 
@@ -1963,8 +1962,8 @@ struct Running {
     writing: Option<Writing>,
     /// Whether leaving should wait for the command. See [`DeviceCmd::must_finish`].
     must_finish: bool,
-    /// A rescan or reload the app queued after a change. Its success stays off the status
-    /// line, which keeps saying what the change did.
+    /// A rescan or reload the app queued after a change, or a read of what a slot needs.
+    /// Its success stays off the status line, which keeps saying what the user did last.
     follow_up: bool,
     /// The links the command moves once it succeeds. See [`respot`].
     respot: Option<Respot>,
@@ -2195,6 +2194,20 @@ impl Device {
         self.pending.push_back((cmd, respot));
     }
 
+    /// Queue a read of what the object in a slot depends on, unless the instrument was
+    /// asked already or is not known to hold anything there. Cheap enough to call every
+    /// frame.
+    pub fn read_needs(&mut self, class: ObjectClass, at: Location) {
+        let key = (class, at.bank, at.slot);
+        let held = self.state.slot(class, at).flatten().is_some();
+        if !held || !class.reports_dependencies() || self.state.needs.contains_key(&key) {
+            return;
+        }
+        self.state.needs.insert(key, None);
+        self.pending
+            .push_back((DeviceCmd::Deps { class, at }, None));
+    }
+
     /// Whether anything failed since the last call, once.
     pub fn take_failed(&mut self) -> bool {
         std::mem::take(&mut self.failed)
@@ -2308,7 +2321,10 @@ impl Device {
                 _ => None,
             },
             must_finish: cmd.must_finish(),
-            follow_up: matches!(cmd, DeviceCmd::ScanBank { .. } | DeviceCmd::Reload { .. }),
+            follow_up: matches!(
+                cmd,
+                DeviceCmd::ScanBank { .. } | DeviceCmd::Reload { .. } | DeviceCmd::Deps { .. }
+            ),
             respot,
             renamed,
             pulling: match &cmd {
@@ -3986,7 +4002,7 @@ mod tests {
         assert_eq!(state.needs_of(program, written), None);
         assert_eq!(
             state.needs_of(program, beside),
-            Some(&[drawbar_format::bundle::Key::Piano(2)][..])
+            Some(vec![drawbar_format::bundle::Key::Piano(2)])
         );
         let state = after_a_put(ObjectClass::Piano, Location { bank: 0, slot: 0 });
         assert!(state.needs_of(program, written).is_some());

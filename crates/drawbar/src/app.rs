@@ -2205,6 +2205,7 @@ mod tests {
                 request: 1,
             },
             DeviceCmd::Select { class, at },
+            DeviceCmd::Deps { class, at },
         ];
         let polled = |app: &mut DrawbarApp| {
             let (log, workspace) = (&mut app.log, &mut app.workspace);

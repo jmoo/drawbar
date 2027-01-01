@@ -224,6 +224,21 @@ async fn execute<T: Transport>(
             )))
         }
 
+        DeviceCmd::Deps { class, at } => {
+            let deps = match device
+                .read(class, async |s| op::dependencies(s, at).await)
+                .await
+            {
+                Ok(deps) => deps,
+                // The user did not ask for this read, so a refusal is only logged.
+                Err(e @ Error::DeviceStatus(_)) => return Ok(Some(explain(e, at))),
+                Err(e) => return Err(spoil(fault, Some(at))(e)),
+            };
+            let note = format!("{}: {} dependencies", shown(at), deps.len());
+            emit.send(DeviceEvent::Deps { class, at, deps });
+            Ok(Some(note))
+        }
+
         DeviceCmd::Get { class, at, why } => {
             let (info, bytes) = match read_object(device, class, at).await {
                 Ok(read) => read,
@@ -1414,7 +1429,7 @@ mod wire_tests {
     use super::*;
     use crate::device::Purpose;
     use crate::ondisk::OnDisk;
-    use drawbar_usb::wire::{cmd, ui, Message, Service};
+    use drawbar_usb::wire::{cmd, ui, Dependency, Message, Service};
     use drawbar_usb::Transport;
     use std::sync::Arc;
 
@@ -1455,6 +1470,9 @@ mod wire_tests {
         spoiled: Option<std::path::PathBuf>,
         /// A folder removed when the first read is heard.
         pulled: Option<std::path::PathBuf>,
+        /// What it answers for a slot's dependencies, whatever the class: the rows, or the
+        /// status it refuses with. A slot not in here needs nothing.
+        needs: Vec<(Location, Result<Vec<Dependency>, u32>)>,
     }
 
     /// The Electro 5's partition names, which a default Puppet declares.
@@ -1508,6 +1526,7 @@ mod wire_tests {
                 at_reads: Vec::new(),
                 spoiled: None,
                 pulled: None,
+                needs: Vec::new(),
             }
         }
 
@@ -1722,6 +1741,15 @@ mod wire_tests {
                     p.extend((offset..offset + want).map(occupant_byte));
                     Some((0, p))
                 }
+                cmd::DEPENDENCIES => {
+                    let at = at();
+                    let listed = self.needs.iter().find(|(held, _)| *held == at);
+                    Some(match listed.map(|(_, answer)| answer) {
+                        Some(Ok(rows)) => (0, dependency_list(at, rows)),
+                        Some(Err(status)) => (*status, Vec::new()),
+                        None => (0, dependency_list(at, &[])),
+                    })
+                }
                 cmd::INFO => {
                     let at = at();
                     // Confirmed on hardware.
@@ -1800,6 +1828,28 @@ mod wire_tests {
             };
             p.extend_from_slice(&unit.to_be_bytes());
             p.resize(p.len() + UNREAD_FIELDS, 0);
+        }
+        p
+    }
+
+    /// Encode `rows` as the dependency list of the slot at `at`, each class by its row in
+    /// [`ELECTRO5_PARTITIONS`].
+    fn dependency_list(at: Location, rows: &[Dependency]) -> Vec<u8> {
+        let mut p = words(&[at.bank, at.slot, rows.len() as u32]);
+        for row in rows {
+            let class = ELECTRO5_PARTITIONS
+                .iter()
+                .position(|name| ObjectClass::of_partition(name) == Some(row.class))
+                .expect("a class the Electro 5 declares");
+            p.push(row.flag);
+            p.extend(words(&[0, class as u32, row.id, row.name.len() as u32]));
+            p.extend_from_slice(row.name.as_bytes());
+            let held = row.location.unwrap_or(Location { bank: 0, slot: 0 });
+            p.extend(words(&[
+                row.location.is_some().into(),
+                held.bank,
+                held.slot,
+            ]));
         }
         p
     }
@@ -2641,6 +2691,162 @@ mod wire_tests {
         assert_eq!(counted(&device, cmd::RENAME), 0);
         let refused = "“Pad” was not renamed: Programs 1:1 is empty now.";
         assert_eq!(bench.log.status().1, refused);
+    }
+
+    const SPLIT: Location = Location { bank: 0, slot: 0 };
+    const PAD: Location = Location { bank: 0, slot: 1 };
+    const SUNDAY: Location = Location { bank: 0, slot: 2 };
+
+    /// The app over an instrument holding two programs and a set list, with the instrument
+    /// that answers it: Africa Split plays a piano, Pad refuses to say, and Sunday lists
+    /// Africa Split.
+    fn app_over_a_puppet() -> (egui::Context, crate::app::DrawbarApp, Puppet) {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = crate::app::DrawbarApp::with_library(&cc, None);
+        let (program, list) = (ObjectClass::Program, ObjectClass::SetList);
+        app.device
+            .pretend_scanned(program, 1, &["Africa Split", "Pad"]);
+        app.device.pretend_scanned(list, 1, &["", "", "Sunday"]);
+
+        let row = |class, id, name: &str, location| Dependency {
+            flag: 1,
+            class,
+            id,
+            name: name.into(),
+            location,
+        };
+        let filled = [(SPLIT, "Africa Split"), (PAD, "Pad"), (SUNDAY, "Sunday")];
+        let mut puppet = Puppet::stocked(&[("Bank 1", 50)], &filled);
+        puppet.needs = vec![
+            (
+                SPLIT,
+                Ok(vec![row(ObjectClass::Piano, 7, "Royal Grand 3D", None)]),
+            ),
+            (PAD, Err(0x12)),
+            (
+                SUNDAY,
+                Ok(vec![row(program, 0, "Africa Split", Some(SPLIT))]),
+            ),
+        ];
+        (ctx, app, puppet)
+    }
+
+    /// Draw the inspector over one slot, run what that asked the instrument for, and draw
+    /// it again: what it says then, and how many dependency lists the instrument was asked
+    /// for.
+    fn inspect(
+        ctx: &egui::Context,
+        app: &mut crate::app::DrawbarApp,
+        puppet: &mut Puppet,
+        class: ObjectClass,
+        at: Location,
+    ) -> (Vec<String>, usize) {
+        let before = counted(puppet, cmd::DEPENDENCIES);
+        app.browser.unpick();
+        app.browser.check(crate::browser::Item::Slot { class, at });
+        let mut said = Vec::new();
+        for _ in 0..3 {
+            let screen = crate::testing::screen(egui::vec2(1400.0, 1000.0), Vec::new());
+            let output = crate::testing::run(ctx, screen, |ctx| {
+                app.inspector_cards(ctx, &mut Vec::new());
+            });
+            said = crate::testing::words(&output);
+            answered(app, puppet);
+        }
+        (said, counted(puppet, cmd::DEPENDENCIES) - before)
+    }
+
+    /// Run everything the app has queued through `puppet`, and hand the app its answers.
+    fn answered(app: &mut crate::app::DrawbarApp, puppet: &mut Puppet) {
+        while let Some(cmd) = app.device.queued().front().copied().cloned() {
+            app.device.pump();
+            let (_, events) = drive(puppet, cmd);
+            for event in events.try_iter() {
+                app.device.pretend(event);
+            }
+            app.device.poll(
+                &mut app.log,
+                &mut app.workspace,
+                &mut app.tabs,
+                &mut app.queue,
+            );
+        }
+    }
+
+    /// What the library's "plays" cell says of a program's slot.
+    fn plays(app: &crate::app::DrawbarApp, at: Location) -> String {
+        let class = ObjectClass::Program;
+        let item = crate::browser::Item::Slot { class, at };
+        let state = &app.device.state;
+        let sync = crate::bring::Rows::of(state, &app.workspace, &app.queue);
+        let tags = app.browser.tags();
+        crate::library::row_of(item, &app.workspace, state, tags, &sync)
+            .expect("the slot has a row")
+            .needs
+            .text()
+    }
+
+    #[test]
+    fn selecting_a_slot_reads_what_it_needs_once_per_connection() {
+        let program = ObjectClass::Program;
+        let (ctx, mut app, mut puppet) = app_over_a_puppet();
+        let status = app.log.status().1.to_string();
+
+        let (said, asked) = inspect(&ctx, &mut app, &mut puppet, program, SPLIT);
+        for word in ["Dependencies", "Royal Grand 3D"] {
+            assert!(said.iter().any(|it| it == word), "{word}: {said:?}");
+        }
+        assert_eq!(asked, 1);
+        assert_eq!(plays(&app, SPLIT), "Royal Grand 3D");
+
+        let (said, asked) = inspect(&ctx, &mut app, &mut puppet, program, PAD);
+        assert!(!said.iter().any(|it| it == "Dependencies"), "{said:?}");
+        assert_eq!(asked, 1, "a refusal is an answer too");
+        assert_eq!(app.log.status().1, status, "neither read is announced");
+        assert_eq!(plays(&app, SPLIT), "Royal Grand 3D", "kept for its slot");
+
+        for at in [SPLIT, PAD] {
+            let (_, asked) = inspect(&ctx, &mut app, &mut puppet, program, at);
+            assert_eq!(asked, 0, "{at:?} was asked about already");
+        }
+
+        app.device
+            .pretend(DeviceEvent::Disconnected { lost: false });
+        answered(&mut app, &mut puppet);
+        app.device.poll(
+            &mut app.log,
+            &mut app.workspace,
+            &mut app.tabs,
+            &mut app.queue,
+        );
+        app.device.pretend_scanned(program, 1, &["Africa Split"]);
+        let (_, asked) = inspect(&ctx, &mut app, &mut puppet, program, SPLIT);
+        assert_eq!(asked, 1, "another connection");
+    }
+
+    #[test]
+    fn a_gathered_set_list_keeps_its_own_dependencies_beside_its_programs() {
+        let (program, list) = (ObjectClass::Program, ObjectClass::SetList);
+        let (ctx, mut app, mut puppet) = app_over_a_puppet();
+        let gather = DeviceCmd::Gather {
+            roots: vec![(list, SUNDAY)],
+            also: Vec::new(),
+            request: 1,
+        };
+        app.device.send(gather, &mut app.log);
+        answered(&mut app, &mut puppet);
+
+        for (class, at, needed) in [
+            (list, SUNDAY, "Africa Split"),
+            (program, SPLIT, "Royal Grand 3D"),
+        ] {
+            let (said, asked) = inspect(&ctx, &mut app, &mut puppet, class, at);
+            for word in ["Dependencies", needed] {
+                assert!(said.iter().any(|it| it == word), "{word}: {said:?}");
+            }
+            assert_eq!(asked, 0, "the gather read it");
+        }
     }
 
     #[test]

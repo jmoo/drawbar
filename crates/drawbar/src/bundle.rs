@@ -261,7 +261,7 @@ fn member(
     let listed = crate::device::slot_of(device, entity).filter(holds);
     let mut unnamed = None;
     if let Some(needs) = listed.and_then(|(class, at)| device.needs_of(class, at)) {
-        item.needs = needs.to_vec();
+        item.needs = needs;
     } else if let Some((category, model)) = dialed(decoded) {
         match device.piano_at(category, model) {
             Some(piano) => item.needs.insert(0, Key::Piano(library_id(piano))),
