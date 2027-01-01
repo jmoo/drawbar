@@ -139,6 +139,20 @@ fn off_warning(pitch: f64, note: u8) -> Option<String> {
     })
 }
 
+/// What a hit of `pitch` named `note` is warned about: a note an octave or more from the
+/// pitch, chosen to fit `context`, then a pitch off the note's.
+fn name_warning(pitch: f64, note: u8, context: &str) -> Option<String> {
+    let octaves = ((f64::from(note) - pitch) / 12.0).round();
+    let moved = (octaves != 0.0).then(|| {
+        format!(
+            "named {}, {octaves:+} octave(s) from its pitch, to fit {context}",
+            crate::note::name(note)
+        )
+    });
+    let warnings: Vec<String> = moved.into_iter().chain(off_warning(pitch, note)).collect();
+    (!warnings.is_empty()).then(|| warnings.join("; "))
+}
+
 /// A hit's note and any warning about its pitch, or none for a hit left out.
 pub(crate) type Named = Option<(u8, Option<String>)>;
 
@@ -158,17 +172,7 @@ pub(crate) fn self_named(hits: &[Hit], skipped: impl Fn(&Hit) -> bool + Copy) ->
             match (note, hit.pitch) {
                 (Some(note), Some(pitch)) => {
                     last = Some(note);
-                    let octaves = ((f64::from(note) - pitch) / 12.0).round();
-                    let moved = (octaves != 0.0).then(|| {
-                        format!(
-                            "named {}, {octaves:+} octave(s) from its pitch, to fit the notes \
-                             around it",
-                            crate::note::name(note)
-                        )
-                    });
-                    let warnings: Vec<String> =
-                        moved.into_iter().chain(off_warning(pitch, note)).collect();
-                    Some((note, (!warnings.is_empty()).then(|| warnings.join("; "))))
+                    Some((note, name_warning(pitch, note, "the notes around it")))
                 }
                 _ => last.map(|note| (note, Some("no pitch found".to_string()))),
             }
@@ -176,33 +180,101 @@ pub(crate) fn self_named(hits: &[Hit], skipped: impl Fn(&Hit) -> bool + Copy) ->
         .collect()
 }
 
+/// What [`assign`] counts each octave between a hit's pitch and its note as, in
+/// semitones. Chosen, not measured: over what stretch tuning puts a note off, and low
+/// enough that several hits of one note read an octave off cost less than the notes after
+/// it named wrong.
+pub const OCTAVE_COST: u64 = 2;
+
+/// How badly `pitch` fits `note`, in thousandths of a semitone, and the octaves it was
+/// moved to fit: as read, or moved by octaves at [`OCTAVE_COST`] each where that is less.
+fn misfit(pitch: f64, note: u8) -> (u64, u64) {
+    let apart = ((pitch - f64::from(note)).abs() * 1000.0).round() as u64;
+    let octaves = (apart + 6_000) / 12_000;
+    let moved = apart.abs_diff(octaves * 12_000) + octaves * OCTAVE_COST * 1000;
+    (apart, 0).min((moved, octaves))
+}
+
+/// The index into `notes` each of `pitches` plays, none before the one the pitch before
+/// it plays, so that their [`misfit`]s sum to the least. Of equal sums the one with the
+/// fewest octaves moved is taken, then the earlier notes.
+fn in_order(pitches: &[f64], notes: &[u8]) -> Vec<usize> {
+    // The least sum with the last pitch so far on each note, and for each pitch, the
+    // note the pitch before it is best on.
+    let mut sums = vec![(0, 0); notes.len()];
+    let mut before: Vec<Vec<usize>> = Vec::with_capacity(pitches.len());
+    for &pitch in pitches {
+        let mut best = 0;
+        let from: Vec<usize> = (0..notes.len())
+            .map(|j| {
+                if sums[j] < sums[best] {
+                    best = j;
+                }
+                best
+            })
+            .collect();
+        sums = from
+            .iter()
+            .zip(notes)
+            .map(|(&from, &note)| {
+                let (cost, octaves) = misfit(pitch, note);
+                (sums[from].0 + cost, sums[from].1 + octaves)
+            })
+            .collect();
+        before.push(from);
+    }
+    let mut j = (0..notes.len()).min_by_key(|&j| sums[j]).unwrap_or(0);
+    let mut played: Vec<usize> = before
+        .iter()
+        .rev()
+        .map(|from| {
+            let note = j;
+            j = from[j];
+            note
+        })
+        .collect();
+    played.reverse();
+    played
+}
+
 /// The index into `notes` each of `hits` plays, or none for a hit `skipped` leaves out,
 /// with a warning where its pitch disagrees.
 ///
-/// The notes are walked in playing order. A hit moves on to the next note when its
-/// pitch class is nearer that note's than the current one's, which tolerates the octave
-/// errors pitch estimates make on low notes. A hit more than half a semitone from its
-/// note's pitch class is warned about.
+/// `notes` are in playing order, and no hit is given a note before that of the hit before
+/// it. Within that order the whole take is matched at once, so its pitches fit their notes
+/// best. A listed note may be left with no hit. Estimates of low notes can be an octave
+/// off, so a pitch may be matched to a note octaves away, each octave counting as
+/// [`OCTAVE_COST`] semitones. A hit with no pitch plays the note of the hit before it, or
+/// the first.
+///
+/// A hit named an octave or more from its pitch is warned about, and so is one more than
+/// half a semitone from its note's pitch class, as hits played out of the list's order
+/// are.
 pub fn assign(
     hits: &[Hit],
     notes: &[u8],
     skipped: impl Fn(&Hit) -> bool,
 ) -> Vec<Option<(usize, Option<String>)>> {
-    let mut j = 0;
+    if notes.is_empty() {
+        return vec![None; hits.len()];
+    }
+    let pitches: Vec<f64> = hits
+        .iter()
+        .filter(|hit| !skipped(hit))
+        .filter_map(|hit| hit.pitch)
+        .collect();
+    let mut played = in_order(&pitches, notes).into_iter();
+    let mut last = 0;
     hits.iter()
         .map(|hit| {
-            if skipped(hit) || notes.is_empty() {
+            if skipped(hit) {
                 return None;
             }
             let Some(pitch) = hit.pitch else {
-                return Some((j, Some("no pitch found".to_string())));
+                return Some((last, Some("no pitch found".to_string())));
             };
-            while j + 1 < notes.len()
-                && class_distance(pitch, notes[j + 1]) < class_distance(pitch, notes[j])
-            {
-                j += 1;
-            }
-            Some((j, off_warning(pitch, notes[j])))
+            last = played.next()?;
+            Some((last, name_warning(pitch, notes[last], "the note list")))
         })
         .collect()
 }
@@ -593,7 +665,7 @@ mod tests {
     }
 
     #[test]
-    fn hits_walk_the_note_list_and_tolerate_an_octave_off() {
+    fn hits_follow_the_note_list_and_one_an_octave_off_says_so() {
         let hits = [
             hit(1, -10.0, 40.0),
             hit(2, -20.0, 52.1),
@@ -604,9 +676,145 @@ mod tests {
         let found = assign(&hits, &[40, 43, 47], |h| h.number == 4);
         let notes: Vec<Option<usize>> = found.iter().map(|a| a.as_ref().map(|a| a.0)).collect();
         assert_eq!(notes, [Some(0), Some(0), Some(1), None, Some(2)]);
-        assert!(found.iter().flatten().all(|(_, warning)| warning.is_none()));
+        let warnings: Vec<&str> = found
+            .iter()
+            .flatten()
+            .filter_map(|(_, warning)| warning.as_deref())
+            .collect();
+        assert_eq!(
+            warnings,
+            ["named E2, -1 octave(s) from its pitch, to fit the note list"]
+        );
         let off = assign(&[hit(1, -10.0, 40.8)], &[40], |_| false);
         assert!(off[0].as_ref().unwrap().1.is_some());
+    }
+
+    #[test]
+    fn listed_notes_octaves_apart_each_get_their_own_hits() {
+        // E3, E5, E7, then G7, each a little off its pitch.
+        let hits = played(&[52.1, 75.9, 100.03, 103.0], 2);
+        let found: Vec<_> = assign(&hits, &[52, 76, 100, 103], |_| false)
+            .into_iter()
+            .map(|a| a.expect("assigned"))
+            .collect();
+        let each = [0, 0, 1, 1, 2, 2, 3, 3].map(|j| (j, None));
+        assert_eq!(found, each);
+
+        assert_eq!(
+            assign(&hits[4..6], &[52, 76, 100], |_| false),
+            [Some((2, None)), Some((2, None))],
+            "only E7 played"
+        );
+    }
+
+    #[test]
+    fn a_listed_note_never_played_leaves_the_other_hits_on_their_notes() {
+        let hits = played(&[52.1, 75.9, 100.03], 2);
+        for (list, place) in [
+            ([52, 57, 76, 100], "between"),
+            ([40, 52, 76, 100], "at the start"),
+            ([52, 76, 100, 103], "at the end"),
+        ] {
+            let found: Vec<(u8, Option<String>)> = assign(&hits, &list, |_| false)
+                .into_iter()
+                .map(|a| a.expect("assigned"))
+                .map(|(j, warning)| (list[j], warning))
+                .collect();
+            let each = [52, 52, 76, 76, 100, 100].map(|note| (note, None));
+            assert_eq!(found, each, "unplayed {place}");
+        }
+    }
+
+    /// The notes of `list` that hits read at `pitches` are given, one hit each, and the
+    /// numbers of the hits warned about.
+    fn listed(pitches: &[f64], list: &[u8]) -> (Vec<u8>, Vec<usize>) {
+        let found = assign(&played(pitches, 1), list, |_| false);
+        let warned = (1..=found.len())
+            .filter(|&n| found[n - 1].as_ref().expect("assigned").1.is_some())
+            .collect();
+        let notes = found.iter().flatten().map(|(j, _)| list[*j]).collect();
+        (notes, warned)
+    }
+
+    /// Every note by minor thirds from B1 to D4, so each note's octave is listed too.
+    const THIRDS: [u8; 10] = [35, 38, 41, 44, 47, 50, 53, 56, 59, 62];
+
+    #[test]
+    fn a_note_read_an_octave_high_keeps_its_place_in_a_list_that_holds_its_octave() {
+        for misread in [&[1][..], &[1, 3], &[1, 2], &[0], &[9], &[0, 9]] {
+            let mut pitches = THIRDS.map(f64::from);
+            for &i in misread {
+                pitches[i] += 12.0;
+            }
+            let warned: Vec<usize> = misread.iter().map(|i| i + 1).collect();
+            assert_eq!(listed(&pitches, &THIRDS), (THIRDS.to_vec(), warned));
+        }
+    }
+
+    #[test]
+    fn every_layer_of_a_note_read_an_octave_high_keeps_its_place() {
+        let mut hits = played(&THIRDS.map(f64::from), 4);
+        for hit in &mut hits[4..8] {
+            hit.pitch = Some(50.0);
+        }
+        let found = assign(&hits, &THIRDS, |_| false);
+        for (i, found) in found.iter().enumerate() {
+            let (j, warning) = found.as_ref().expect("assigned");
+            assert_eq!(
+                (*j, warning.is_some()),
+                (i / 4, i / 4 == 1),
+                "hit {}",
+                i + 1
+            );
+        }
+    }
+
+    /// Only the notes played between two octaves tell a misread low one from the high one.
+    #[test]
+    fn of_two_octaves_side_by_side_a_hit_plays_the_one_it_reads() {
+        assert_eq!(listed(&[48.0, 48.0], &[36, 48]), (vec![48, 48], vec![]));
+        assert_eq!(
+            listed(&[48.0, 40.0, 48.0], &[36, 40, 48]),
+            (vec![36, 40, 48], vec![1])
+        );
+    }
+
+    #[test]
+    fn a_stretched_top_note_is_not_taken_for_a_low_one_octaves_off() {
+        assert_eq!(listed(&[96.66], &[49, 96]).0, [96]);
+        assert_eq!(listed(&[96.66], &[85, 96]).0, [96]);
+    }
+
+    /// No hit goes back in the list. One that would have to is named the best note in
+    /// order, and warned about, and the hits in order keep their notes.
+    #[test]
+    fn hits_out_of_the_list_s_order_are_warned_about() {
+        let (notes, warned) = listed(&[48.0, 55.0, 52.0, 59.0], &[48, 52, 55, 59]);
+        assert_eq!(notes, [48, 52, 52, 59], "two notes swapped");
+        assert_eq!(warned, [2]);
+        let (notes, warned) = listed(&[48.0, 52.0, 55.0, 59.0, 48.0], &[48, 52, 55, 59]);
+        assert_eq!(
+            notes,
+            [48, 52, 55, 59, 59],
+            "the first note again at the end"
+        );
+        assert_eq!(warned, [5]);
+        let (notes, warned) = listed(&[72.0, 60.0, 48.0], &[48, 60, 72]);
+        assert_eq!(notes, [60, 60, 60], "octaves played downward");
+        assert_eq!(warned, [1, 3]);
+    }
+
+    #[test]
+    fn a_hit_far_from_every_listed_note_is_warned_about() {
+        for pitch in [57.0, 81.0, 105.0] {
+            let found = assign(&[hit(1, -10.0, pitch)], &[52, 76, 100], |_| false);
+            let (_, warning) = found[0].clone().expect("assigned");
+            assert_eq!(
+                warning.as_deref(),
+                Some("its pitch is +5.0 semitones off its note's"),
+                "a hit at {pitch}"
+            );
+        }
     }
 
     #[test]
