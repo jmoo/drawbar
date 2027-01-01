@@ -19,7 +19,7 @@ use drawbar_format::wav;
 use drawbar_format::Entity;
 
 use crate::edit::{refuse_input_as_output, write_edit, write_file};
-use crate::ui::Ui;
+use crate::ui::{counted, Ui};
 
 /// The banks a trim can drop, named as [`Bank::name`] spells them. Dropping the attack
 /// bank would leave silence, so it is not offered.
@@ -58,37 +58,33 @@ pub struct EditArgs {
     #[arg(value_name = "FILE")]
     pub file: PathBuf,
 
-    /// Rename the library. The name shares a fixed-width field with the variant and
-    /// is split from it on a `#`, so a name holding one is refused.
+    /// Rename the library. The name cannot contain a `#`.
     #[arg(long)]
     pub name: Option<String>,
 
-    /// Replace the variant: the text after the `#`, whose last word the instrument shows
-    /// as the library's size. It cannot contain a `#`.
+    /// Replace the variant, whose last word the instrument shows as the library's size. It
+    /// cannot contain a `#`.
     #[arg(long)]
     pub variant: Option<String>,
 
-    /// Replace the description, a separate field that only the newer stream version
-    /// has.
+    /// Replace the description. A format 5 library has none.
     #[arg(long)]
     pub description: Option<String>,
 
-    /// `KEY=UNITS`, repeatable: retune one key. A bare number is fine-tune units;
-    /// a number suffixed with `c` is cents, rounded to the nearest unit.
+    /// Retune one key, repeatable: in fine-tune units, or in cents with a `c` suffix.
     #[arg(long = "tune", value_name = "KEY=UNITS")]
     pub tune: Vec<String>,
 
-    /// `KEY=ROOT`, repeatable: play KEY with ROOT's strokes. `KEY=-` uncovers the
-    /// key. Both sides take a note name or a number. A KEY more than a semitone above
-    /// ROOT is refused.
+    /// Play KEY with ROOT's strokes, repeatable; `KEY=-` leaves the key silent. KEY can be
+    /// at most a semitone above ROOT.
     #[arg(long = "map", value_name = "KEY=ROOT")]
     pub map: Vec<String>,
 
-    /// Write the edit here instead of over the input file.
+    /// Write the edit to this file instead of over the input.
     #[arg(short, long, value_name = "FILE")]
     pub out: Option<PathBuf>,
 
-    /// Confirm the write. Editing a file in place needs it.
+    /// Skip the question asked before writing over the input file.
     #[arg(long)]
     pub yes: bool,
 }
@@ -99,18 +95,16 @@ pub struct TrimArgs {
     #[arg(value_name = "FILE")]
     pub file: PathBuf,
 
-    /// Drop every stroke of one bank. Dropping the resonance set is what turns a
-    /// large library into a small one.
+    /// Drop every stroke of one bank.
     #[arg(long, value_name = "BANK", value_parser = droppable_bank())]
     pub drop_bank: Vec<Bank>,
 
-    /// `N` keeps the N loudest layers of each root and bank; `=0,3,7` keeps only
-    /// those layer values. The layers kept keep their numbers.
+    /// Keep the N loudest layers of each root and bank, or with `=0,3,7` only those layer
+    /// values.
     #[arg(long, value_name = "N|=LIST")]
     pub layers: Option<String>,
 
-    /// `LO..HI`, inclusive: uncover every key outside it and drop the roots nothing
-    /// plays anymore. Both ends take a note name or a number.
+    /// Keep only the keys from LO to HI, as note names or numbers.
     #[arg(long, value_name = "LO..HI")]
     pub range: Option<String>,
 
@@ -121,68 +115,44 @@ pub struct TrimArgs {
 
 #[derive(Args)]
 pub struct BuildArgs {
-    /// A directory of WAVs, one per stroke, named `<root>-b<bank>-l<layer>.wav`:
-    /// `060-b0-l00.wav` is MIDI note 60, the attack bank, the loudest layer. Banks are
-    /// 0 attack, 1 pedal resonance and 2 release. `l00`, `l01`, … count from the
-    /// loudest. Write `v12` in place of `l00` to set a layer's value directly; every
-    /// layer of one root and bank must use the same form. Files that are not WAVs are
-    /// skipped, and a WAV named any other way is refused.
+    /// A folder of WAVs named like `060-b0-l00.wav` (MIDI note, bank, layer), or takes
+    /// marked by `piano prep`.
     ///
-    /// Or one WAV, a take, whose regions are the strokes: each region labeled as a
-    /// stroke's WAV is named (`060-b0-l00`), with the `smpl` loop it holds, if any, as
-    /// its loop. The take may be PCM of 8 to 32 bits or float; each region is rounded to
-    /// 16 bits, as a 16-bit WAV of it would be. In a format 6 library a softer region
-    /// is first raised to its root's loudest layer's peak, which keeps its detail and
-    /// does not change how loud it plays.
-    ///
-    /// The `frames` column in the output counts the WAV's frames. A stroke pads them
-    /// out to whole blocks, or ends with the block holding its loop's end.
-    ///
-    /// Several takes build one library, such as one take per velocity layer, each
-    /// holding every note.
+    /// Naming rules: <https://drawbar.app/docs/reference/takes.html>
     #[arg(value_name = "DIR|TAKE", required = true, num_args = 1..)]
     pub input: Vec<PathBuf>,
 
-    /// The piano format to write. Format 6 states velocity on a finer scale, and format
-    /// 5 is for instruments that do not play format 6.
+    /// The piano format to write. Use 5 for an instrument that does not play 6.
     #[arg(long, value_enum, default_value_t = FormatName::Six)]
     pub format: FormatName,
 
-    /// The kind of instrument the library holds. It sets the damper limit and how the
-    /// instrument files the library. Defaults to the kind the takes state, as drawbar's
-    /// take editor saves it, and otherwise to grand.
+    /// The kind of instrument. Default: the kind the takes state, else grand.
     #[arg(long, value_parser = kind_parser())]
     pub kind: Option<encode::Kind>,
 
-    /// A gain over the whole library, in decibels. Stored in tenths, so the range is
-    /// -12.8 to 12.7.
+    /// Gain over the whole library, in decibels, from -12.8 to 12.7.
     #[arg(long, value_name = "DB", default_value_t = 5.0)]
     pub gain: f64,
 
-    /// The highest key the instrument damps at note-off; keys above it ring on. A note
-    /// name or 0-127, defaulting to what `--kind` implies. Anything above the top key
-    /// the instrument plays damps every key.
+    /// The highest key damped at note-off; keys above it ring on. Default: set by `--kind`.
     #[arg(long, value_name = "KEY")]
     pub damper_top: Option<String>,
 
-    /// How fast a held loop at middle C fades, in decibels per second, from the loop's
-    /// start until the key is released. The rate rises up the keyboard as it does on
-    /// the instrument's own pianos of `--kind`, which also sets the default. 0 holds
-    /// every loop at its level.
+    /// How fast a held loop fades, in dB per second at middle C; 0 holds it. Default: set
+    /// by `--kind`.
     #[arg(long, value_name = "DB_PER_S")]
     pub loop_fade: Option<f64>,
 
-    /// Held notes keep their level: no fade from note-on, and loops held at their
-    /// level, for sounds that sustain, such as organ, strings or pads. A note still has
-    /// its recording's own decay.
+    /// Add no fade to held notes or loops, for sounds that sustain, such as organ, strings
+    /// or pads.
     #[arg(long, conflicts_with = "loop_fade")]
     pub no_decay: bool,
 
-    /// The library's name, the half of its name field before the `#`.
+    /// The library's name.
     #[arg(long)]
     pub name: String,
 
-    /// The half after the `#`, whose last word the instrument shows as the library's size.
+    /// The library's variant, whose last word the instrument shows as its size.
     #[arg(long, default_value = "")]
     pub variant: String,
 
@@ -241,7 +211,7 @@ pub struct SplitArgs {
     #[arg(long, value_name = "KEY")]
     pub at: String,
 
-    /// Directory for the two halves, named after the input.
+    /// Folder for the two halves, named after the input.
     #[arg(short, long, value_name = "DIR")]
     pub out: PathBuf,
 }
@@ -306,19 +276,19 @@ fn inspect_one(ui: &Ui, path: &Path, args: &InspectArgs) -> Result<(), String> {
         format!("{name} ({variant})")
     };
     ui.out(format!(
-        "  {title}  format {} (stream {:#06x})  {} channel(s)  {} bytes",
+        "  {title}  format {} (stream {:#06x})  {}  {} bytes",
         library.version().number(),
         library.stream_version(),
-        library.channels(),
+        counted(library.channels().into(), "channel", "channels"),
         bytes.len(),
     ));
     if let (Some(long), Some(description)) = (library.long_name(), library.description()) {
         ui.out(ui.dim(format!("  long name {long:?}, description {description:?}")));
     }
     ui.out(format!(
-        "  {} stroke(s) over {} root(s); keys {coverage}",
-        library.strokes().len(),
-        library.roots().len(),
+        "  {} over {}; keys {coverage}",
+        counted(library.strokes().len(), "stroke", "strokes"),
+        counted(library.roots().len(), "root", "roots"),
     ));
 
     let mut by_bank: BTreeMap<u8, usize> = BTreeMap::new();
@@ -401,9 +371,9 @@ fn inspect_one(ui: &Ui, path: &Path, args: &InspectArgs) -> Result<(), String> {
         .collect();
     match (tuned.iter().min(), tuned.iter().max()) {
         (Some(&lo), Some(&hi)) => ui.out(format!(
-            "  fine tune: {} of {} key(s), {lo:+} to {hi:+} units ({:+.1} to {:+.1} c)",
+            "  fine tune: {} of {}, {lo:+} to {hi:+} units ({:+.1} to {:+.1} c)",
             tuned.len(),
-            covered.len(),
+            counted(covered.len(), "key", "keys"),
             f32::from(lo) * npno::FINE_TUNE_CENTS_PER_UNIT,
             f32::from(hi) * npno::FINE_TUNE_CENTS_PER_UNIT,
         )),
@@ -559,8 +529,8 @@ pub fn trim(ui: &Ui, args: TrimArgs) -> Result<(), String> {
         }
         let change = library.drop_bank(bank);
         ui.out(format!(
-            "  dropped the {bank} bank: {} stroke(s)",
-            change.strokes_removed
+            "  dropped the {bank} bank: {}",
+            counted(change.strokes_removed, "stroke", "strokes")
         ));
         total = add(total, change);
     }
@@ -568,9 +538,9 @@ pub fn trim(ui: &Ui, args: TrimArgs) -> Result<(), String> {
         let layers = parse_layers(spec)?;
         let change = library.keep_layers(&layers);
         ui.out(format!(
-            "  kept {}: {} stroke(s) dropped",
+            "  kept {}: {} dropped",
             describe_layers(&layers),
-            change.strokes_removed
+            counted(change.strokes_removed, "stroke", "strokes")
         ));
         total = add(total, change);
     }
@@ -580,11 +550,11 @@ pub fn trim(ui: &Ui, args: TrimArgs) -> Result<(), String> {
             .cut_range(lo..=hi)
             .map_err(|e| format!("--range {spec}: {e}"))?;
         ui.out(format!(
-            "  cut to {}..{}: {} key(s) uncovered, {} stroke(s) dropped",
+            "  cut to {}..{}: {} uncovered, {} dropped",
             note::name(lo),
             note::name(hi),
-            change.keys_uncovered,
-            change.strokes_removed
+            counted(change.keys_uncovered, "key", "keys"),
+            counted(change.strokes_removed, "stroke", "strokes")
         ));
         total = add(total, change);
     }
@@ -601,8 +571,9 @@ pub fn trim(ui: &Ui, args: TrimArgs) -> Result<(), String> {
     report_size(ui, original.len(), trimmed.len());
     if total.keys_uncovered > 0 {
         ui.note(format!(
-            "{} key(s) are left silent, and {} root(s) were dropped",
-            total.keys_uncovered, total.roots_removed
+            "{} left silent, and {} dropped",
+            counted(total.keys_uncovered, "key is", "keys are"),
+            counted(total.roots_removed, "root was", "roots were")
         ));
     }
     Ok(())
@@ -652,9 +623,13 @@ fn parse_layers(spec: &str) -> Result<Layers, String> {
 
 fn describe_layers(layers: &Layers) -> String {
     match layers {
-        Layers::Loudest(n) => format!("the {n} loudest layer(s) of each root and bank"),
+        Layers::Loudest(n) => format!(
+            "the loudest {} of each root and bank",
+            counted(*n, "layer", "layers")
+        ),
         Layers::Only(values) => format!(
-            "layer(s) {}",
+            "{} {}",
+            if values.len() == 1 { "layer" } else { "layers" },
             values
                 .iter()
                 .map(u8::to_string)
@@ -709,9 +684,9 @@ fn verify_one(path: &Path) -> Result<String, String> {
         ));
     }
     Ok(format!(
-        "{} bytes, {} stroke(s)",
+        "{} bytes, {}",
         original.len(),
-        library.strokes().len()
+        counted(library.strokes().len(), "stroke", "strokes")
     ))
 }
 
@@ -745,9 +720,9 @@ pub fn split(ui: &Ui, args: SplitArgs) -> Result<(), String> {
         write_file(ui, &path, &bytes)?;
         let covered = covered_keys(half);
         ui.out(format!(
-            "  {label}: {} stroke(s) over {} root(s), keys {}",
-            half.strokes().len(),
-            half.roots().len(),
+            "  {label}: {} over {}, keys {}",
+            counted(half.strokes().len(), "stroke", "strokes"),
+            counted(half.roots().len(), "root", "roots"),
             key_span(&covered),
         ));
         report_size(ui, original.len(), bytes.len());
@@ -1160,10 +1135,10 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
 
     let covered = covered_keys(&library);
     ui.out(format!(
-        "  {} stroke(s) over {} root(s), {} channel(s); keys {}",
-        library.strokes().len(),
-        library.roots().len(),
-        library.channels(),
+        "  {} over {}, {}; keys {}",
+        counted(library.strokes().len(), "stroke", "strokes"),
+        counted(library.roots().len(), "root", "roots"),
+        counted(library.channels().into(), "channel", "channels"),
         key_span(&covered),
     ));
     let Counts {
@@ -1173,7 +1148,8 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
     } = counts;
     if resampled > 0 {
         ui.note(format!(
-            "{resampled} WAV(s) were resampled to the {} Hz rate the instrument plays at",
+            "{} resampled to the {} Hz rate the instrument plays at",
+            counted(resampled, "WAV was", "WAVs were"),
             codec::RATE
         ));
     }
@@ -1182,16 +1158,18 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
     }
     if let Some(gain) = shared_gain {
         ui.note(format!(
-            "{} release(s) with no attack in the same WAV share one gain of {:+.1} dB \
+            "{} with no attack in the same WAV {} one gain of {:+.1} dB \
              and one trim, which keep their recorded balance",
-            shared.len(),
+            counted(shared.len(), "release", "releases"),
+            if shared.len() == 1 { "has" } else { "share" },
             20.0 * gain.log10()
         ));
     }
     if raised > 0 {
         ui.note(format!(
-            "{raised} stroke(s) were brought to a {TAKE_PEAK_DB} dBFS peak, by {:+.1} to \
+            "{} brought to a {TAKE_PEAK_DB} dBFS peak, by {:+.1} to \
              {:+.1} dB, before rounding to 16 bits, so every root plays as loud as the others",
+            counted(raised, "stroke was", "strokes were"),
             20.0 * least.log10(),
             20.0 * most.log10()
         ));
@@ -1201,7 +1179,8 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
     }
     if looped > 0 {
         ui.note(format!(
-            "{looped} stroke(s) loop where their WAV's smpl chunk says while the key is held"
+            "{} while the key is held, where the WAV's smpl chunk says",
+            counted(looped, "stroke loops", "strokes loop")
         ));
         ui.note(match rules.loop_fade {
             0 => "a held loop keeps its level until the key is released".to_string(),
@@ -1213,15 +1192,19 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
     }
     if clipped > 0 {
         ui.note(format!(
-            "{clipped} resampled sample(s) clipped at the 16-bit limit; the source is \
-             loud enough that the resampling filter overshoots"
+            "{} clipped at the 16-bit limit; the source is \
+             loud enough that the resampling filter overshoots",
+            counted(clipped, "resampled sample", "resampled samples")
         ));
     }
     ui.note(format!(
-        "{} uses playback rules: each stroke decaying as the instrument's own pianos of \
-         its kind do, {}, a fade at key-up, {:+.1} dB of library gain, and the damper \
-         reaching {}",
+        "{} uses playback rules: {}{}, a fade at key-up, {:+.1} dB of library gain, and \
+         the damper reaching {}",
         args.out.display(),
+        match rules.decays {
+            true => "each stroke decaying as the instrument's own pianos of its kind do, ",
+            false => "",
+        },
         match version {
             Version::V5 => "each stroke trimmed by its own layer value",
             Version::V6 =>
@@ -1237,8 +1220,10 @@ pub fn build(ui: &Ui, args: BuildArgs) -> Result<(), String> {
 /// prints.
 fn balance_note(balanced: usize) -> String {
     format!(
-        "{balanced} release(s) play at their recorded level under their own attack, \
-         lifted by at most {:.0} dB toward {:.0} dB under it",
+        "{} recorded level under {} own attack, lifted by at most {:.0} dB toward \
+         {:.0} dB under it",
+        counted(balanced, "release plays at its", "releases play at their"),
+        if balanced == 1 { "its" } else { "their" },
         encode::RELEASE_LIFT,
         encode::RELEASE_NEAREST
     )
@@ -2181,7 +2166,7 @@ mod tests {
         assert_eq!(
             balance_note(3),
             format!(
-                "3 release(s) play at their recorded level under their own attack, lifted \
+                "3 releases play at their recorded level under their own attack, lifted \
                  by at most {lift} dB toward {nearest} dB under it"
             )
         );

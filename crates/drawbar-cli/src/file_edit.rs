@@ -11,9 +11,7 @@ use crate::ui::Ui;
 
 #[derive(Args)]
 pub struct FileEditArgs {
-    /// The file to edit, in any format with settable fields: a program, live
-    /// slot, settings, or synth, organ or piano preset whose body decodes, a set
-    /// list, a sample instrument, or a Sample Editor project.
+    /// The file to edit.
     pub file: PathBuf,
 
     #[command(flatten)]

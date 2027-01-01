@@ -14,7 +14,7 @@ use drawbar_format::note;
 use drawbar_format::{Entity, Live, Program, Settings, Song};
 
 use crate::slot::shown_at;
-use crate::ui::Ui;
+use crate::ui::{counted, Ui};
 
 /// The Stage 2/3 program category, or the raw `aux` word when it names none.
 fn category(header: &drawbar_format::cbin::Header) -> String {
@@ -620,7 +620,10 @@ fn sample(ui: &Ui, s: &Cbin<Sample>) {
             "{} {counted}{}  {} {}",
             ui.dim("packets"),
             if unknown > 0 {
-                format!(" (+{unknown} stroke(s) whose header length is unknown)")
+                format!(
+                    " (+{} whose header length is unknown)",
+                    crate::ui::counted(unknown, "stroke", "strokes")
+                )
             } else {
                 String::new()
             },
@@ -733,10 +736,10 @@ fn body(ui: &Ui, entity: &Entity) {
                     2,
                     "strokes",
                     format!(
-                        "{} over {} root(s), {} channel(s)",
+                        "{} over {}, {}",
                         library.strokes().len(),
-                        library.roots().len(),
-                        library.channels(),
+                        counted(library.roots().len(), "root", "roots"),
+                        counted(library.channels().into(), "channel", "channels"),
                     ),
                 ));
             }

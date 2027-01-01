@@ -124,22 +124,22 @@ pub struct SetArgs {
     #[arg(long = "set", value_name = "PATH=VALUE")]
     pub set: Vec<String>,
 
-    /// Report what would change, including which bytes, and write nothing.
+    /// Show what would change, and write nothing.
     #[arg(long)]
     pub dry_run: bool,
 
-    /// List every settable field with its current value, then exit.
+    /// List every settable field with its current value.
     #[arg(long)]
     pub fields: bool,
 
     #[command(flatten)]
     pub json: JsonArg,
 
-    /// Write the edit here instead of over the input file.
+    /// Write the edit to this file instead of over the input.
     #[arg(short, long, value_name = "FILE")]
     pub out: Option<PathBuf>,
 
-    /// Confirm the write. Editing a slot, or a file in place, needs it.
+    /// Skip the question asked before writing to a slot or over the input file.
     #[arg(long)]
     pub yes: bool,
 }

@@ -20,8 +20,7 @@ use crate::ui::Ui;
 
 #[derive(Args)]
 pub struct EditArgs {
-    /// A `.nsmp` file or a slot on the instrument (`1:14`). Editing a slot reads it,
-    /// changes it and writes it back over USB, so it needs `--yes` or a confirmation.
+    /// A sample file or a slot (`1:14`).
     #[arg(value_name = "FILE|BANK:SLOT")]
     pub target: String,
 
@@ -31,37 +30,31 @@ pub struct EditArgs {
 
 #[derive(Args)]
 pub struct EncodeArgs {
-    /// A 44.1 kHz mono or stereo 16-bit PCM WAV.
+    /// A 16-bit, 44.1 kHz WAV, mono or stereo.
     #[arg(value_name = "WAV")]
     pub wav: PathBuf,
 
-    /// Where to write the instrument. Defaults to the WAV's name with the selected
-    /// generation's extension.
+    /// The file to write. Default: the WAV's name, with the generation's extension.
     #[arg(short, long, value_name = "FILE")]
     pub out: Option<PathBuf>,
 
-    /// Instrument name. Defaults to the WAV's file name without its extension. The
-    /// name field has a fixed width, wider in v3 and v4, and a longer name is refused.
+    /// Instrument name. Default: the WAV's file name.
     #[arg(long)]
     pub name: Option<String>,
 
-    /// The note that plays the sample at its recorded pitch: a name (`C4`, `F#3`) or
-    /// 0-127.
+    /// The note the WAV was recorded at: a name (`C4`, `F#3`) or 0-127.
     #[arg(long, value_name = "NOTE", default_value = "C4")]
     pub root_key: String,
 
-    /// The highest note the zone covers. Defaults to two octaves above the root.
+    /// The highest note that plays the sample. Default: two octaves above the root.
     #[arg(long, value_name = "NOTE")]
     pub top_note: Option<String>,
 
-    /// Loop over `START:END`, in frames of the WAV. The audio after END is not
-    /// stored, but its first few frames shape the loop's last ones: END at the end of
-    /// the WAV reads the loop's start there instead. The loop's crossfade is applied
-    /// to the samples themselves.
+    /// Loop over `START:END`, in frames of the WAV.
     #[arg(long = "loop", value_name = "START:END")]
     pub loop_points: Option<String>,
 
-    /// Frames of the loop's tail to fade into the frames before its start.
+    /// Frames at the loop's end to fade into the frames before its start.
     #[arg(
         long,
         value_name = "FRAMES",
@@ -77,15 +70,12 @@ pub struct EncodeArgs {
 /// How `encode` and `build` code the audio, and which generation they write.
 #[derive(Args)]
 pub struct CodingArgs {
-    /// Store every content field directly, in order-zero records, instead of the
-    /// editor's record coding. The file is larger and differs from the editor's, but
-    /// holds the same audio.
+    /// Use a simpler coding: a larger file with the same audio.
     #[arg(long)]
     pub plain: bool,
 
-    /// Which generation to write: 2 (`.nsmp`), 3 (`.nsmp3`) or 4 (`.nsmp4`). The
-    /// audio is the same in all three. The container and the stream's units differ.
-    /// 3 and 4 need `--unverified`.
+    /// Sample format to write: 2 (`.nsmp`), 3 (`.nsmp3`) or 4 (`.nsmp4`). 3 and 4 need
+    /// `--unverified`.
     #[arg(long, value_name = "N", default_value_t = 2, value_parser = clap::value_parser!(u8).range(2..=4))]
     pub generation: u8,
 
@@ -93,8 +83,7 @@ pub struct CodingArgs {
     #[arg(long, hide = true, value_name = "BITS", value_parser = clap::value_parser!(u8).range(0..=15))]
     pub shift: Option<u8>,
 
-    /// Acknowledge that no v3 or v4 encode has been played on an instrument.
-    /// Required with `--generation 3` and `--generation 4`.
+    /// Allow format 3 or 4, which has not been played on an instrument.
     #[arg(long)]
     pub unverified: bool,
 }
@@ -132,18 +121,15 @@ impl CodingArgs {
 
 #[derive(Args)]
 pub struct BuildArgs {
-    /// A Nord Sample Editor project (`.nsmpproj`). Relative audio paths in it
-    /// resolve from the project's directory, with `/` or `\` between folders.
+    /// A Nord Sample Editor project (`.nsmpproj`).
     #[arg(value_name = "PROJECT")]
     pub project: PathBuf,
 
-    /// Where to write the instrument. Defaults to the project's path with the selected
-    /// generation's extension.
+    /// The file to write. Default: the project's name, with the generation's extension.
     #[arg(short, long, value_name = "FILE")]
     pub out: Option<PathBuf>,
 
-    /// Instrument name. Defaults to the name in the project. The name field has a
-    /// fixed width, wider in v3 and v4, and a longer name is refused.
+    /// Instrument name. Default: the name in the project.
     #[arg(long)]
     pub name: Option<String>,
 
@@ -153,25 +139,23 @@ pub struct BuildArgs {
 
 #[derive(Args)]
 pub struct VerifyArgs {
-    /// The sample instruments to check: `.nsmp`, `.nsmp3` or `.nsmp4` files, or
-    /// slots on the instrument (`3:14`), which are read and never written.
+    /// Sample files, or slots such as 3:14.
     #[arg(required = true, value_name = "FILE|BANK:SLOT")]
     pub targets: Vec<String>,
 }
 
 #[derive(Args)]
 pub struct ProjectNewArgs {
-    /// `WAV=NOTE`, repeatable: one zone per file, at the key it was recorded at.
-    /// Notes are names (`C4`, `F#3`) or numbers (0-127).
+    /// A WAV and the note it was recorded at, repeatable. The note is a name (`C4`, `F#3`)
+    /// or 0-127.
     #[arg(long = "zone", required = true, value_name = "WAV=NOTE")]
     pub zones: Vec<String>,
 
-    /// The instrument's name inside the project. Defaults to the output file's name
-    /// without its extension.
+    /// Instrument name. Default: the output file's name.
     #[arg(long)]
     pub name: Option<String>,
 
-    /// Where to write the project. Defaults to `<name>.nsmpproj`.
+    /// The project to write. Default: `<name>.nsmpproj`.
     #[arg(short, long, value_name = "FILE")]
     pub out: Option<PathBuf>,
 }

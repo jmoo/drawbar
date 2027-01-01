@@ -197,7 +197,11 @@ pub(crate) fn stored_deps(ui: &Ui, label: &str, entity: &Entity, note: &str) -> 
                  `drawbar-cli setlist deps BANK:SLOT` asks the instrument, which resolves them"
                 .into())
         }
-        (None, _) => return Err(format!("{label}: {format} carries no dependency ids")),
+        (None, _) => {
+            return Err(format!(
+                "{label}: drawbar-cli does not read which pianos and samples a {format} file uses"
+            ))
+        }
     };
 
     if refs.is_empty() {

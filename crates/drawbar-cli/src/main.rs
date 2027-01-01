@@ -41,24 +41,17 @@ use ui::{ColorChoice, Ui};
     version
 )]
 struct Cli {
-    /// When to color output. `auto` colors only when stdout is a terminal and `NO_COLOR`
-    /// is not set.
+    /// When to color output.
     #[arg(long, global = true, value_name = "WHEN", value_enum, default_value_t)]
     color: ColorChoice,
 
-    /// Record every frame exchanged with the instrument to a replay script at PATH.
-    ///
-    /// `device status --replay` and the protocol tests read the script back. A
-    /// transferred body is written to it in full.
-    ///
-    /// Only bulk traffic is recorded. `device info` and `device controls` use endpoint 0,
-    /// which never reaches the script.
+    /// Record the USB exchange to a replay script at PATH. Transferred files are written to
+    /// it in full.
     #[arg(long, global = true, value_name = "PATH")]
     record: Option<PathBuf>,
 
-    /// Where a write into an occupied slot keeps the slot's occupant until the new
-    /// object has landed, and leaves it if the write fails. Defaults to the folder
-    /// `DRAWBAR_RESCUE_DIR` names, else the working directory.
+    /// Folder for the copy kept while a slot is replaced. Default: `DRAWBAR_RESCUE_DIR`,
+    /// else the working directory.
     #[arg(long, global = true, value_name = "DIR")]
     rescue_dir: Option<PathBuf>,
 
@@ -68,93 +61,78 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Decode Nord files and print a summary of each.
+    /// Print a summary of each file.
     Inspect {
-        /// Files to read, such as a program (.ne5p), live slot (.ne5l), set list
-        /// (.ne5t), settings (.ne5s), piano (.npno), sample (.nsmp), Sample Editor
-        /// project (.nsmpproj), or a ZIP bundle or backup (.ne5pbundle, .ne5tbundle).
+        /// Nord files, bundles or backups.
         #[arg(required = true)]
         files: Vec<PathBuf>,
 
-        /// Print the full decoded structure (Rust `Debug` output) instead of the summary.
+        /// Print the full decoded structure instead of the summary.
         #[arg(long)]
         raw: bool,
     },
 
-    /// Re-encode files and check that each matches its input byte for byte.
-    ///
-    /// A mismatch is reported with the offset of the first differing byte.
+    /// Check that each file re-encodes to the same bytes.
     Verify {
-        /// Files to round-trip. ZIP bundles and backups cannot be re-encoded.
+        /// Files to check, other than bundles and backups.
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
 
-    /// Change fields in any editable file, whatever its format.
-    ///
-    /// This works out the format from the file itself, so it also edits formats that
-    /// have no command of their own: Stage programs and presets, and Sample Editor
-    /// projects. `--fields` lists what the file offers.
+    /// Change fields in any editable file. `--fields` lists them.
     Edit(file_edit::FileEditArgs),
 
-    /// Nord Sound Manager bundles (`.ne5pbundle`, `.ne5tbundle`): programs or a set list
-    /// in one file with the pianos and samples they play.
+    /// Make and unpack bundles (`.ne5pbundle`, `.ne5tbundle`).
     Bundle {
         #[command(subcommand)]
         action: BundleAction,
     },
 
-    /// The connected instrument: what is attached, and what it holds.
+    /// Identify the instrument, see what it holds, or recover it.
     Device {
         #[command(subcommand)]
         action: DeviceAction,
     },
 
-    /// Programs on the instrument, or `.ne5p` files.
+    /// Work with programs, on the instrument or in `.ne5p` files.
     ///
-    /// Slots are `BANK:SLOT`, as the instrument displays them. The read-only verbs and
-    /// `edit` also take a file.
+    /// A slot is `BANK:SLOT`, as the instrument displays it.
     Program {
         #[command(subcommand)]
         action: ProgramAction,
     },
 
-    /// Set lists on the instrument. Same verbs as `drawbar-cli program`.
+    /// Work with set lists, on the instrument or in `.ne5t` files.
     Setlist {
         #[command(subcommand)]
         action: SetlistAction,
     },
 
-    /// Live slots, which hold the panel as it stands.
+    /// Work with live slots, on the instrument or in `.ne5l` files.
     Live {
         #[command(subcommand)]
         action: LiveAction,
     },
 
-    /// The global settings singleton: the System, MIDI and Sound menus, plus the panel
-    /// state the instrument restores at power-up.
+    /// Work with the global settings, on the instrument or in a `.ne5s` file.
     Settings {
         #[command(subcommand)]
         action: SettingsAction,
     },
 
-    /// Sample instruments in the instrument's library, or `.nsmp` files.
+    /// Work with sample instruments, on the instrument or in files.
     Sample {
         #[command(subcommand)]
         action: SampleAction,
     },
 
-    /// Piano libraries on the instrument, or `.npno` files.
+    /// Work with piano libraries, on the instrument or in `.npno` files.
     Piano {
         #[command(subcommand)]
         action: PianoAction,
     },
 
-    /// The slot verbs for any partition, given by its index.
-    ///
-    /// Use it for a partition with no noun of its own. Every model numbers its
-    /// partitions its own way; `drawbar-cli device geometry` lists them. A partition whose name
-    /// gives it a class is treated as that class.
+    /// Run the slot commands on any partition, by its index.
     #[command(hide = true)]
     Raw {
         /// The partition's index, as `drawbar-cli device geometry` prints it.
@@ -168,21 +146,13 @@ enum Command {
 
 #[derive(Subcommand)]
 enum DeviceAction {
-    /// Try each vendor control request on endpoint 0 and print the answers. For reverse
-    /// engineering.
-    ///
-    /// Endpoint 0 is outside the bulk protocol, so these reads cannot open, desynchronize
-    /// or wedge a session. An unrecognized request stalls the endpoint and has no other
-    /// effect. These requests are reported to carry the model, firmware version, build
-    /// and maximum transfer size.
+    /// Try each vendor control request and print the answers, for reverse engineering.
+    #[command(hide = true)]
     Controls(device::ControlsArgs),
 
-    /// Report what the instrument stores, per object class.
-    ///
-    /// Read-only: this sends one query per class and reads the counters back.
+    /// Show how much the instrument holds and how much room is left.
     Status {
-        /// Replay an exchange recorded with `--record` instead of opening a device, to
-        /// run the command without hardware.
+        /// Replay a script recorded with `--record` instead of opening an instrument.
         #[arg(long, value_name = "SCRIPT")]
         replay: Option<PathBuf>,
 
@@ -190,22 +160,17 @@ enum DeviceAction {
         json: ui::JsonArg,
     },
 
-    /// Identify the attached instrument from its USB descriptors. Read-only.
+    /// Identify the attached instrument.
     ///
-    /// This opens no session, so it is the first thing to run when nothing else answers.
+    /// Run this first when nothing else answers.
     Info,
 
-    /// Clear a session that an interrupted run left open on the instrument.
+    /// Clear a session an interrupted run left open; safe on a healthy instrument.
     ///
-    /// An abandoned UI session makes every slot read as empty, with no error. An
-    /// abandoned class session makes operations fail with status 0x12. One frame clears
-    /// each, and this is safe to run on a healthy instrument.
+    /// Use it when every slot reads as empty or commands fail after an interruption.
     Recover,
 
-    /// Report the instrument's storage layout: partitions, banks and slot capacity.
-    ///
-    /// The layout is read from the instrument, so it is correct even for models this
-    /// tool has not seen, and each partition shows the class its name makes it.
+    /// List the instrument's partitions, banks and slot capacity.
     Geometry,
 
     /// Wedge the instrument by abandoning a session, to test recovery.
@@ -232,12 +197,6 @@ enum ProgramAction {
     Slot(SlotAction),
 
     /// Change fields in a program, in a file or in a slot.
-    ///
-    /// Fields are named by path, such as `center_panel.transpose` or
-    /// `effects_panel.fx1_rate`. `--fields` lists them.
-    ///
-    /// With no target, the edit starts from a default program: `--fields` needs no file,
-    /// and `-o` writes a new `.ne5p`.
     Edit(EditArgs),
 }
 
@@ -250,10 +209,7 @@ enum SetlistAction {
 
     /// Change the programs a set list plays, in a file or in a slot.
     ///
-    /// The four slots are `slot1` to `slot4`, each taking a program address as
-    /// the instrument shows it: `--set slot1=2:5`. `--fields` lists them. With
-    /// no target, the edit starts from a default set list, and `-o` writes a new
-    /// `.ne5t`.
+    /// The fields are `slot1` to `slot4`, each a program's slot: `--set slot1=2:5`.
     Edit(EditArgs),
 }
 
@@ -264,33 +220,19 @@ enum SampleAction {
     #[command(flatten)]
     Slot(SlotAction),
 
-    /// Change fields in a sample instrument, in a file or in a slot.
-    ///
-    /// The editable fields are those the format can patch in place: the name, each
-    /// zone's root key and top note, and its low note in the generations that store
-    /// one. `--fields` lists them.
+    /// Change a sample instrument's name, root keys or key ranges, in a file or in a slot.
     Edit(sample::EditArgs),
 
-    /// Build a one-zone sample instrument from a 44.1 kHz mono or stereo 16-bit WAV.
-    ///
-    /// The output matches what Nord Sample Editor writes for the same input, byte for
-    /// byte, except for an occasional audio value off by one from resampler rounding.
-    /// The v3 and v4 outputs need `--unverified`.
+    /// Build a one-zone sample instrument from a 16-bit, 44.1 kHz WAV.
     Encode(sample::EncodeArgs),
 
-    /// Build a sample instrument from a Nord Sample Editor project.
-    ///
-    /// The project supplies the zones, their root keys, top notes and trim points,
-    /// and the WAVs they play. Unsupported layer, detune, velocity and enabled EQ
-    /// settings are refused by name, and settings the instrument has no place for are
-    /// ignored and reported. The v3 and v4 outputs need `--unverified`.
+    /// Build a sample instrument from a Sample Editor project.
     Build(sample::BuildArgs),
 
-    /// Round-trip a sample instrument from a file or a slot. A slot is only read.
+    /// Check that each sample instrument re-encodes to the same bytes.
     Verify(sample::VerifyArgs),
 
-    /// Sample Editor projects (`.nsmpproj`), the files the editor builds instruments
-    /// from. `drawbar-cli edit` changes one, and this creates one.
+    /// Create a Sample Editor project (`.nsmpproj`).
     Project {
         #[command(subcommand)]
         action: SampleProjectAction,
@@ -306,63 +248,36 @@ enum PianoAction {
     #[command(flatten)]
     Slot(SlotAction),
 
-    /// Report a library's directory: its roots, the layers each holds per bank, the
-    /// keys it covers, its channels and its size. Read-only.
+    /// Show a library's roots, layers, keys and size.
     Inspect(piano::InspectArgs),
 
-    /// Change a library's name, a key's fine tune, or which root a key plays.
-    ///
-    /// The audio is not touched. A key can only be routed to a root the library's
-    /// directory records.
+    /// Change a library's name, a key's tuning, or which root a key plays.
     Edit(piano::EditArgs),
 
-    /// Write a smaller library: without a bank, without the quieter velocity
-    /// layers, or covering fewer keys.
+    /// Write a smaller library: fewer banks, velocity layers or keys.
     ///
-    /// The strokes that remain are copied byte for byte, with no re-encoding. Keys
-    /// whose root loses every stroke are left silent, and their count is reported.
+    /// A key whose root loses every stroke is left silent.
     Trim(piano::TrimArgs),
 
-    /// Cut a library in two at a key, writing both halves.
+    /// Cut a library in two at a key.
     Split(piano::SplitArgs),
 
-    /// Build a piano library from a directory of WAVs, or from the regions of one or more takes.
+    /// Build a piano library from a folder of stroke WAVs or from prepped takes.
     ///
-    /// Each WAV's name gives the root, bank and layer it holds, and any sample rate is
-    /// resampled. A WAV whose `smpl` chunk declares a loop builds a stroke that loops
-    /// there while the key is held. What the audio does not decide comes from
-    /// `--kind`, `--gain`, `--damper-top` and `--loop-fade`.
+    /// A loop marked in a WAV sustains while the key is held.
     Build(piano::BuildArgs),
 
-    /// Find the hits of a recorded take and write a copy of it with them as the regions
-    /// `build` reads.
-    ///
-    /// Each hit is assigned to the next note of `--notes` its pitch is nearest, and a
-    /// note's hits become its layers. Each kept hit is cut into an attack, from its
-    /// strike to its key-up, and a release from the key-up, each a region labeled as
-    /// a stroke's WAV is named. Hits standing too little over the take's hum-free floor
-    /// are left out. The listing shows every hit and what became of it.
-    ///
-    /// Several takes, one per velocity layer, the loudest first, each hold every note
-    /// once: each take is one layer, whatever its level.
+    /// Find the notes in a recording and write a copy marked for `build`.
     Prep(prep::PrepArgs),
 
-    /// Rebuild each library from its decoded model and check that the bytes match.
-    ///
-    /// The rebuild recomputes every count, offset and checksum, so a match shows the
-    /// model accounts for the whole file.
+    /// Check that each library rebuilds to the same bytes.
     Verify(piano::VerifyArgs),
 }
 
 /// `drawbar-cli sample project`: the editor's own save file, which no object class holds.
 #[derive(Subcommand)]
 enum SampleProjectAction {
-    /// Create a project from WAV files, one zone per `--zone WAV=NOTE`.
-    ///
-    /// Key ranges, zone ids and loop points are set the way the editor sets them for a
-    /// new import. Each WAV is stored by the path given, made relative to the project's
-    /// directory when it is inside it. A WAV may have any sample rate, but the project
-    /// states its frame counts at 44.1 kHz.
+    /// Create a Sample Editor project from WAVs, one zone per `--zone WAV=NOTE`.
     New(sample::ProjectNewArgs),
 }
 
@@ -377,23 +292,18 @@ enum LiveAction {
     Slot(LiveSlotAction),
 
     /// Change fields in a live slot, in a `.ne5l` file or on the instrument.
-    ///
-    /// A live slot holds a program body under another tag, so the fields are the same as
-    /// `drawbar-cli program edit`'s. An Electro 5 has slots 1:1 to 1:3 and overwrites them in
-    /// place.
     Edit(EditArgs),
 }
 
 #[derive(Subcommand)]
 enum BundleAction {
-    /// Read programs or set lists off the instrument into a bundle, with every program a
-    /// set list plays and every piano and sample those programs play. Read-only.
+    /// Read programs or set lists into a bundle, with every sound they play.
     Get {
         /// What the slots hold.
         #[arg(value_enum)]
         root: BundleRoot,
 
-        /// Slots to bundle, e.g. 7:4 (repeatable).
+        /// Slots to bundle, such as 7:4 (repeatable).
         #[arg(value_name = "BANK:SLOT", required = true)]
         slots: Vec<String>,
 
@@ -402,10 +312,9 @@ enum BundleAction {
         out: PathBuf,
     },
 
-    /// Write a folder's files into a bundle, each at its path under the folder.
+    /// Write a folder into a bundle.
     ///
-    /// A `meta.xml` at the top of the folder, as `unpack` leaves one, is kept as the
-    /// manifest. Without one, the manifest lists which songs play which programs.
+    /// A `meta.xml` in the folder is kept; otherwise one is made.
     Pack {
         /// The folder to pack.
         dir: PathBuf,
@@ -415,12 +324,12 @@ enum BundleAction {
         out: PathBuf,
     },
 
-    /// Write every member of a bundle into a folder, at its path in the bundle.
+    /// Write a bundle's files into a folder.
     Unpack {
         /// The bundle to read.
         bundle: PathBuf,
 
-        /// The folder to write. Defaults to the bundle's name without its extension.
+        /// The folder to write. Default: the bundle's name without its extension.
         #[arg(short, long, value_name = "DIR")]
         out: Option<PathBuf>,
     },
@@ -438,28 +347,19 @@ enum SettingsAction {
     #[command(flatten)]
     Slot(SettingsSlotAction),
 
-    /// Change fields in the global settings, in a `.ne5s` file or on the instrument.
+    /// Change global settings, in a `.ne5s` file or on the instrument (slot 1:1).
     ///
-    /// Fields are the menu settings plus the `startup_*` state the instrument restores
-    /// at power-up; `--fields` lists them. The singleton is addressed as slot `1:1`, and
-    /// the instrument overwrites it in place.
-    ///
-    /// ⚠️ A settings write reloads the selected program, losing panel state that has
-    /// not been stored.
+    /// Writing to the instrument reloads the selected program: store panel changes first.
     Edit(EditArgs),
 }
 
 /// Read-only actions for the settings singleton.
 #[derive(Subcommand)]
 enum SettingsSlotAction {
-    /// Read the settings from the instrument or a `.ne5s` file. Read-only.
-    ///
-    /// Prints a summary, or with `--out` writes the file. The instrument's settings are
-    /// slot 1:1, and `--sweep` captures one menu setting per prompt.
+    /// Read the settings from the instrument (slot 1:1) or a `.ne5s` file.
     Get(GetArgs),
 
-    /// Report everything the instrument knows about the settings singleton, or a
-    /// `.ne5s` file's header. Read-only.
+    /// Show the format, version and size of the settings or a `.ne5s` file.
     Info {
         /// 1:1 for the instrument's settings, or a file.
         #[arg(value_name = "FILE|BANK:SLOT")]
@@ -470,25 +370,17 @@ enum SettingsSlotAction {
 /// The [`SlotAction`] verbs the live buffer keeps, with the same names and arguments.
 #[derive(Subcommand)]
 enum LiveSlotAction {
-    /// Read a live slot from the instrument or a `.ne5l` file. Read-only.
-    ///
-    /// Prints a summary, or with `--out` writes the file. An Electro 5 has live slots 1:1,
-    /// 1:2 and 1:3. The live slot is the panel itself, so each `--sweep` step can capture
-    /// one change without storing a program.
+    /// Read a live slot, such as 1:1, or a `.ne5l` file.
     Get(GetArgs),
 
-    /// Report everything the instrument knows about a live slot, or a `.ne5l` file's
-    /// header. Read-only.
+    /// Show the format, version and size of a live slot or a `.ne5l` file.
     Info {
         /// Slot to describe, such as 1:1, or a file.
         #[arg(value_name = "FILE|BANK:SLOT")]
         at: String,
     },
 
-    /// List the piano and sample ids the live panel stores. Read-only.
-    ///
-    /// The instrument names no dependencies for live slots, so a slot is read and its
-    /// stored ids printed, as for a file.
+    /// List the ids of the piano and sample a live slot uses.
     Deps {
         /// Slot to inspect, such as 1:1, or a file.
         #[arg(value_name = "FILE|BANK:SLOT")]
@@ -499,13 +391,11 @@ enum LiveSlotAction {
 /// The verbs shared by every object class.
 #[derive(Subcommand)]
 enum SlotAction {
-    /// Read an object from the instrument or a file. Read-only.
-    ///
-    /// Prints a summary, or with `--out` writes the file. A slot is `BANK:SLOT`, such as
-    /// 7:4.
+    /// Print a summary of a slot or a file, or save a slot with `--out`.
     Get(GetArgs),
 
-    /// Write a file into a slot, OVERWRITING it. Requires --yes.
+    /// Write a file into a slot, replacing what it holds. Asks first; `--yes` skips the
+    /// question.
     Put {
         /// The file to send.
         file: PathBuf,
@@ -514,13 +404,13 @@ enum SlotAction {
         #[arg(value_name = "BANK:SLOT")]
         at: String,
 
-        /// Confirm the overwrite. Without this the command stops after reporting what
-        /// currently occupies the slot.
+        /// Skip the question. Required in a script.
         #[arg(long)]
         yes: bool,
     },
 
-    /// Move an object between slots, SWAPPING with any occupant. Requires --yes.
+    /// Move an object between slots, swapping with what is there. Asks first; `--yes` skips
+    /// the question.
     Move {
         /// Source slot, e.g. 8:13.
         #[arg(value_name = "FROM")]
@@ -534,7 +424,7 @@ enum SlotAction {
         yes: bool,
     },
 
-    /// Rename the object in a slot. Requires --yes.
+    /// Rename what a slot holds. Asks first; `--yes` skips the question.
     Rename {
         /// Slot to rename, e.g. 6:13.
         #[arg(value_name = "BANK:SLOT")]
@@ -543,12 +433,9 @@ enum SlotAction {
         /// The new name.
         name: String,
 
-        /// Go ahead on a program or set list slot the instrument lists as empty, to
-        /// bring back what a name with symbols in it hid there. Without this the command
-        /// stops at such a slot.
-        ///
-        /// If nothing was hidden there, the instrument makes an empty program or set list
-        /// under the new name, and the command says so and fails. `delete` removes it.
+        /// Rename a slot that lists as empty, to bring back a program or set list hidden by
+        /// a symbol in its name. If nothing was hidden, this makes an empty one; remove it
+        /// with `delete`.
         #[arg(long)]
         hidden: bool,
 
@@ -556,7 +443,8 @@ enum SlotAction {
         yes: bool,
     },
 
-    /// Duplicate an object into another slot, copied on the instrument. Requires --yes.
+    /// Copy an object into another slot, replacing what it holds. Asks first; `--yes` skips
+    /// the question.
     Duplicate {
         /// Source slot, e.g. 7:2.
         #[arg(value_name = "FROM")]
@@ -570,7 +458,7 @@ enum SlotAction {
         yes: bool,
     },
 
-    /// Delete one or more slots. Requires --yes.
+    /// Delete what one or more slots hold. Asks first; `--yes` skips the question.
     Delete {
         /// Slots to delete, e.g. 7:50 (repeatable).
         #[arg(value_name = "BANK:SLOT", required = true)]
@@ -580,92 +468,66 @@ enum SlotAction {
         yes: bool,
     },
 
-    /// Load an object on the instrument, as a double-click in Nord Sound Manager does.
-    /// Changes nothing stored.
+    /// Load a slot on the instrument. Changes nothing stored.
     Select {
         /// Slot to load, e.g. 2:12.
         #[arg(value_name = "BANK:SLOT")]
         at: String,
     },
 
-    /// Report everything the instrument knows about one slot, or a file's header.
-    /// Read-only.
-    ///
-    /// Shows the CBIN header fields that a USB transfer leaves out (format tag, version,
-    /// CRC-32), plus the slot name, which files do not store.
+    /// Show the format, version and checksum of a slot or a file, and a slot's name.
     Info {
         /// Slot to describe, e.g. 7:4, or a file.
         #[arg(value_name = "FILE|BANK:SLOT")]
         at: String,
     },
 
-    /// List the piano and sample library objects an object depends on. Read-only.
+    /// List the pianos and samples a slot or a file uses.
     ///
-    /// A file gives only the stored ids. For a slot, the instrument also supplies the
-    /// names.
+    /// A file gives only their ids.
     Deps {
         /// Slot to inspect, e.g. 7:3, or a file.
         #[arg(value_name = "FILE|BANK:SLOT")]
         at: String,
     },
 
-    /// Report which object of this class the panel has loaded. Read-only.
-    ///
-    /// The read side of `select`.
+    /// Show which slot of this class is loaded on the panel.
     Focus,
 
-    /// List everything the instrument holds in this class. Read-only.
-    ///
-    /// Walks the instrument's own slot cursor, so it visits only occupied slots. They
-    /// are sparse, and their indices run past the class's item count.
+    /// List what the instrument holds in this class.
     List,
 
-    /// Send a raw command code and print whatever the instrument answers. For reverse
-    /// engineering only.
+    /// Send a raw command code and print the answer, for reverse engineering.
     ///
-    /// The reply is not interpreted: the status word and payload are printed as they
-    /// arrive, since for an unknown command an error status is itself the result. A
-    /// command the instrument ignores is reported as a timeout.
-    ///
-    /// DANGER: no capture has shown the instrument receiving these bytes. An unknown
-    /// command can leave the instrument needing a power cycle, and a command that writes
-    /// will destroy whatever object it reaches. Send only codes that read, and back up
-    /// first.
+    /// An unknown command can destroy what it reaches or leave the instrument needing a
+    /// power cycle: back up first.
+    #[command(hide = true)]
     Probe(device::ProbeArgs),
 }
 
 #[derive(Args)]
 struct GetArgs {
-    /// Slot to read, or a file to read with no instrument attached.
+    /// A slot, such as 7:4, or a file.
     #[arg(value_name = "FILE|BANK:SLOT")]
     at: String,
 
-    /// Write the object to this file instead of printing a summary. With `--sweep`,
-    /// the directory every capture lands in.
-    #[arg(short, long, value_name = "FILE|DIR")]
+    /// Save the slot to this file instead of printing a summary.
+    #[arg(short, long, value_name = "FILE")]
     out: Option<PathBuf>,
 
-    /// Save the body as sent over USB, without a CBIN header. Use this for classes
-    /// whose header layout is unknown, where a header would be wrong. On a file,
-    /// strips the header. Needs `--out`.
-    #[arg(long)]
+    /// Save the body as sent over USB, without a CBIN header. Needs `--out`.
+    #[arg(long, hide = true)]
     body: bool,
 
-    /// Read the slot repeatedly, once per prompt, into the `--out` directory.
-    ///
-    /// Change one thing on the instrument, then type what you changed, and the capture
-    /// is saved under that name. A blank line stops. Comparing the captures shows
-    /// which bytes each control changes.
-    #[arg(long, requires = "out")]
+    /// Read the slot once per prompt into the `--out` directory, to compare what each
+    /// control changes.
+    #[arg(long, hide = true, requires = "out")]
     sweep: bool,
 }
 
 #[derive(Args)]
 pub struct EditArgs {
-    /// A file (`.ne5p` for `drawbar-cli program`, `.ne5t` for `drawbar-cli setlist`, `.ne5l` for
-    /// `drawbar-cli live`, `.ne5s` for `drawbar-cli settings`) or a slot on the instrument (`7:4`).
-    /// Editing a slot reads it, changes it and writes it back over USB, so it needs
-    /// `--yes` or a confirmation. Omit it to start from a default, which then needs `-o`.
+    /// A file or a slot (`7:4`). Omit it to start from a default, with `-o`.
     #[arg(
         value_name = "FILE|BANK:SLOT",
         required_unless_present_any = ["fields", "out"],
@@ -1067,6 +929,29 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(cli.rescue_dir, Some(PathBuf::from("/somewhere")));
+    }
+
+    #[test]
+    fn engineering_commands_and_flags_are_callable_and_absent_from_help() {
+        use clap::CommandFactory;
+
+        let cli = Cli::command();
+        let sub = |path: [&str; 2]| {
+            path.iter().fold(&cli, |command, name| {
+                command.find_subcommand(name).expect("a subcommand")
+            })
+        };
+        assert!(sub(["program", "probe"]).is_hide_set());
+        assert!(sub(["device", "controls"]).is_hide_set());
+        for (path, flag) in [
+            (["program", "get"], "body"),
+            (["program", "get"], "sweep"),
+            (["program", "probe"], "bare"),
+        ] {
+            let mut flags = sub(path).get_arguments();
+            let hidden = flags.any(|arg| arg.get_id() == flag && arg.is_hide_set());
+            assert!(hidden, "{path:?} --{flag}");
+        }
     }
 
     #[test]
