@@ -1358,7 +1358,7 @@ impl DrawbarApp {
     /// drawn at all while hidden.
     pub(crate) fn inspector_cards(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
         if !self.shell.inspector_open {
-            return;
+            return self.device.read_needs(None);
         }
         let described = self.described();
         let most = (ctx.available_rect().width() - CENTER_WIDE).max(SIDE_LEAST);
@@ -1387,9 +1387,8 @@ impl DrawbarApp {
                     &self.queue,
                 ));
             });
-        if let Some((class, at)) = crate::inspector::picked_slot(described, &self.browser) {
-            self.device.read_needs(class, at);
-        }
+        let shown = crate::inspector::picked_slot(described, &self.browser);
+        self.device.read_needs(shown);
         if let Some(rect) = laid_out(ctx, "inspector") {
             self.shell.inspector_width = rect.width();
         }

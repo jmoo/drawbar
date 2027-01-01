@@ -755,8 +755,10 @@ pub struct DeviceState {
     partitions: Vec<Partition>,
     banks: HashMap<(ObjectClass, u32), Vec<Option<ProgramInfo>>>,
     /// What each slot depends on, as the instrument listed it, by class, bank and slot.
-    /// `None` is a slot asked about that has not answered, or refused to. A write drops
-    /// its slot's, and a change on the instrument or a disconnection drops them all.
+    /// `None` is a slot asked about that has not answered, or refused to.
+    ///
+    /// An answer quotes the slots it refers to, so a write to any slot drops them all, as
+    /// do a scan that finds a bank changed, a change on the instrument and a disconnection.
     needs: HashMap<(ObjectClass, u32, u32), Option<Vec<Dependency>>>,
     /// The keyboard the card last attached names. See [`DeviceState::attached`].
     keyboard: Option<Keyboard>,
@@ -2194,18 +2196,30 @@ impl Device {
         self.pending.push_back((cmd, respot));
     }
 
-    /// Queue a read of what the object in a slot depends on, unless the instrument was
-    /// asked already or is not known to hold anything there. Cheap enough to call every
-    /// frame.
-    pub fn read_needs(&mut self, class: ObjectClass, at: Location) {
-        let key = (class, at.bank, at.slot);
-        let held = self.state.slot(class, at).flatten().is_some();
-        if !held || !class.reports_dependencies() || self.state.needs.contains_key(&key) {
+    /// Queue a read of what the object in the slot `shown` depends on, unless the
+    /// instrument was asked already or is not known to hold anything there. A read still
+    /// waiting for any other slot is dropped.
+    ///
+    /// Call every frame, with `None` while no slot is shown.
+    pub fn read_needs(&mut self, shown: Option<(ObjectClass, Location)>) {
+        let mut waiting = false;
+        self.pending.retain(|(cmd, _)| match cmd {
+            DeviceCmd::Deps { class, at } => {
+                let wanted = shown == Some((*class, *at));
+                waiting |= wanted;
+                wanted
+            }
+            _ => true,
+        });
+        let Some((class, at)) = shown.filter(|_| !waiting) else {
             return;
+        };
+        let held = self.state.slot(class, at).flatten().is_some();
+        let asked = self.state.needs.contains_key(&(class, at.bank, at.slot));
+        if held && !asked && class.reports_dependencies() {
+            self.pending
+                .push_back((DeviceCmd::Deps { class, at }, None));
         }
-        self.state.needs.insert(key, None);
-        self.pending
-            .push_back((DeviceCmd::Deps { class, at }, None));
     }
 
     /// Whether anything failed since the last call, once.
@@ -2288,11 +2302,11 @@ impl Device {
             self.state.forget_bank(*class, *bank);
             self.revision += 1;
         }
-        if let Some((class, slots)) = &touched {
-            let slot_touched = |(held, bank, slot): &(ObjectClass, u32, u32)| {
-                held == class && slots.iter().any(|at| at.bank == *bank && at.slot == *slot)
-            };
-            self.state.needs.retain(|key, _| !slot_touched(key));
+        if touched.is_some() {
+            self.state.needs.clear();
+        }
+        if let DeviceCmd::Deps { class, at } = &cmd {
+            self.state.needs.insert((*class, at.bank, at.slot), None);
         }
         // Writing the Electro 5's loaded slot requires SELECT to reload it. Confirmed on
         // hardware. Another model is assumed alike.
@@ -2690,6 +2704,10 @@ impl Device {
                 // An empty bank is still an answer: dropping it would leave its old names
                 // in place.
                 DeviceEvent::BankScanned { class, bank, slots } => {
+                    let held = self.state.banks.get(&(class, bank));
+                    if held.is_some_and(|held| *held != slots) {
+                        self.state.needs.clear();
+                    }
                     self.state.banks.insert((class, bank), slots);
                     self.state.scan.bank(class, bank);
                     self.state.scan.heard(class, now);
@@ -3965,47 +3983,57 @@ mod tests {
         }
     }
 
-    /// A program written back changes what it needs, so the cached answer does not
-    /// outlive the write; a write elsewhere leaves it.
+    /// A set list's answer names its programs and where they are, so it does not outlive
+    /// a change to any of them; a read leaves it.
     #[test]
-    fn a_write_forgets_what_its_slot_needed() {
-        let program = ObjectClass::Program;
-        let (written, beside) = (Location { bank: 6, slot: 0 }, Location { bank: 6, slot: 1 });
-        let plays = |id| {
-            vec![Dependency {
-                flag: 1,
-                class: ObjectClass::Piano,
-                id,
-                name: format!("Grand {id}"),
-                location: None,
-            }]
-        };
-        let after_a_put = |class, at| {
+    fn a_write_to_any_slot_forgets_what_every_slot_needed() {
+        let (class, list) = (ObjectClass::Program, ObjectClass::SetList);
+        let (at, to) = (Location { bank: 6, slot: 0 }, Location { bank: 6, slot: 1 });
+        let (name, expect) = ("Africa Split".to_string(), Expect::Vacant);
+        let kept_after = |cmd: DeviceCmd| {
             let mut device = Device::new(egui::Context::default());
             device.pretend_attached();
-            device.pretend_deps(program, written, plays(1));
-            device.pretend_deps(program, beside, plays(2));
-            let put = DeviceCmd::Put {
-                id: 1,
-                class,
-                at,
-                name: "Africa Split".into(),
-                payload: Payload::Bytes(vec![0; 4]),
-                expect: Expect::Vacant,
-            };
-            device.send(put, &mut Log::default());
+            device.pretend_deps(list, at, Vec::new());
+            device.send(cmd, &mut Log::default());
             device.pump();
-            device.state
+            device.state.deps_of(list, at).is_some()
         };
 
-        let state = after_a_put(program, written);
-        assert_eq!(state.needs_of(program, written), None);
-        assert_eq!(
-            state.needs_of(program, beside),
-            Some(vec![drawbar_format::bundle::Key::Piano(2)])
-        );
-        let state = after_a_put(ObjectClass::Piano, Location { bank: 0, slot: 0 });
-        assert!(state.needs_of(program, written).is_some());
+        let put = DeviceCmd::Put {
+            id: 1,
+            class,
+            at,
+            name: name.clone(),
+            payload: Payload::Bytes(vec![0; 4]),
+            expect: expect.clone(),
+        };
+        let rename = DeviceCmd::Rename {
+            class,
+            at,
+            name,
+            expect,
+        };
+        let items = Vec::new();
+        for cmd in [
+            put,
+            rename,
+            DeviceCmd::SendAll { class, items },
+            DeviceCmd::Move {
+                class,
+                from: at,
+                to,
+            },
+            DeviceCmd::Duplicate {
+                class,
+                from: at,
+                to,
+            },
+            DeviceCmd::Delete { class, at },
+        ] {
+            let label = cmd.label();
+            assert!(!kept_after(cmd), "{label}");
+        }
+        assert!(kept_after(DeviceCmd::Select { class, at }));
     }
 
     #[test]

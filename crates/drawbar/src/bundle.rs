@@ -249,8 +249,8 @@ fn member(
     // The instrument's own list of what the slot an object came from needs counts over
     // the file's while the slot still holds these bytes: it can name a piano or sample
     // the file leaves at zero. Confirmed on hardware.
-    // A write to the slot drops its list, so a bank unread since a write elsewhere in it
-    // still holds what the list was read for.
+    // A write drops every list, so a slot in a bank not read since still holds what its
+    // list was read for.
     let holds = |&(class, at): &(ObjectClass, Location)| {
         let saved = entity.saved.crc32();
         let held = device
