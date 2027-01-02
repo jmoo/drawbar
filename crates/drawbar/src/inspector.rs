@@ -15,7 +15,7 @@ use drawbar_usb::wire::Dependency;
 use drawbar_usb::{Location, ObjectClass};
 
 use crate::app::{accent, bold, caption, good, tint, ui as ui_text, warn};
-use crate::browser::{tag_items, Act, Browser, Bulk, Item, Kind, Offer};
+use crate::browser::{tag_items, Act, Browser, Bulk, Item, Kind, Offer, LOAD};
 use crate::device::{fit, occupancy, Device, DeviceState, Fit};
 use crate::document::Click;
 use crate::icon::{icon, painted, Glyph};
@@ -452,6 +452,8 @@ struct Single {
     id: Option<u64>,
     /// The header's action for an asset: its label, its hover, and what a click asks for.
     action: Option<(String, String, Click)>,
+    /// The slot Load on instrument plays.
+    loads: Option<(ObjectClass, Location)>,
     /// The slots [`crate::device::also_at`] finds for an asset with no slot.
     also: Vec<(ObjectClass, Location)>,
     /// Its kind and size, as the library's table shows them, for the name's hover.
@@ -535,6 +537,7 @@ fn about(
         faint: row.faint,
         id: entity.map(|entity| entity.id),
         action,
+        loads: entity.and_then(|entity| crate::document::loads(entity, &device.state)),
         also,
         about: about_row(row),
         refused: match held {
@@ -548,7 +551,6 @@ fn about(
 fn clicked(click: Click, id: u64) -> Option<Act> {
     match click {
         Click::Pick => Some(Act::SendTo(id)),
-        Click::Load(class, at) => Some(Act::LoadOnInstrument { class, at }),
         Click::Save => Some(Act::SaveDoc(id)),
         Click::Build => Some(Act::Build(id)),
         Click::Sync => Some(Act::Sync(Some(id))),
@@ -565,19 +567,48 @@ fn one(ui: &mut egui::Ui, picked: &Single, acts: &mut Vec<Act>) {
     ui.label(egui::RichText::new(name).font(egui::FontId::new(14.0, bold())))
         .on_hover_text(format!("{} · {}", picked.name, picked.about));
     let quiet = ui.visuals().weak_text_color();
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        let place = picked.at.as_deref().unwrap_or("This computer");
-        let ink = match picked.faint {
-            true => quiet,
-            false => ui.visuals().text_color(),
-        };
-        ui.label(egui::RichText::new(place).text_style(ui_text()).color(ink));
-        if let Some(mark) = picked.mark {
-            let said = format!(" · {}", picked.said);
-            let ink = mark_ink(mark, ui.visuals());
-            ui.label(egui::RichText::new(said).text_style(ui_text()).color(ink));
+    // ⚠️ Load discards what was edited on the panel, so its place is its own whatever the
+    // asset's standing: beside where it is, above everything that comes and goes.
+    let line = |ui: &egui::Ui| egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    let right = egui::Layout::right_to_left(egui::Align::TOP);
+    ui.allocate_ui_with_layout(line(ui), right, |ui| {
+        match picked.loads {
+            Some((class, at)) => {
+                let load = ui.push_id(("load", class, at.bank, at.slot), |ui| {
+                    ui.small_button(LOAD)
+                });
+                let hint = crate::document::load_hint(class, at, false);
+                if load.inner.on_hover_text(hint).clicked() {
+                    acts.push(Act::LoadOnInstrument { class, at });
+                }
+            }
+            // Its room stays empty: text that can be selected takes clicks too.
+            None => {
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let words = LOAD.to_owned();
+                let text = ui.painter().layout_no_wrap(words, font, quiet).size().x;
+                let room = text + 2.0 * ui.spacing().button_padding.x;
+                ui.allocate_space(egui::vec2(room, 0.0));
+            }
         }
+        let left = egui::Layout::left_to_right(egui::Align::TOP);
+        ui.allocate_ui_with_layout(line(ui), left, |ui| {
+            let font = ui_text().resolve(ui.style());
+            let mut words = egui::text::LayoutJob::default();
+            let mut say = |text: &str, ink| {
+                words.append(text, 0.0, egui::TextFormat::simple(font.clone(), ink));
+            };
+            let ink = match picked.faint {
+                true => quiet,
+                false => ui.visuals().text_color(),
+            };
+            say(picked.at.as_deref().unwrap_or("This computer"), ink);
+            if let Some(mark) = picked.mark {
+                let said = format!(" · {}", picked.said);
+                say(&said, mark_ink(mark, ui.visuals()));
+            }
+            ui.add(egui::Label::new(words).truncate());
+        });
     });
     if let (Some(id), false) = (picked.id, picked.also.is_empty()) {
         also_at(ui, id, &picked.also, acts);
@@ -725,7 +756,8 @@ fn actions(
         };
         if let Some((id, (label, hint, click))) = own {
             let live = *click != Click::Nothing;
-            let mut button = ui.add_enabled(live, egui::Button::new(label));
+            let add = |ui: &mut egui::Ui| ui.add_enabled(live, egui::Button::new(label));
+            let mut button = ui.push_id((id, click), add).inner;
             if !hint.is_empty() {
                 button = button.on_hover_text(hint).on_disabled_hover_text(hint);
             }
@@ -744,7 +776,10 @@ fn actions(
         if rest.is_empty() {
             return;
         }
-        let more = ui.button("…").on_hover_text("more actions");
+        let more = ui
+            .push_id("more", |ui| ui.button("…"))
+            .inner
+            .on_hover_text("more actions");
         egui::Popup::menu(&more).show(|ui| {
             for (action, offer) in rest {
                 let items = acted_on(*action, &shown.picked, &shown.checked);
@@ -1377,7 +1412,6 @@ fn faint(ui: &mut egui::Ui, said: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::browser::LOAD_ON_INSTRUMENT;
     use crate::link::Standing;
     use crate::tags::Asked;
     use crate::testing::{self, context, Bench};
@@ -2349,10 +2383,21 @@ mod tests {
     }
 
     fn inspect(bench: &mut Bench, events: Vec<egui::Event>) -> egui::FullOutput {
+        inspect_at(bench, crate::shell::INSPECTOR, events)
+    }
+
+    fn inspect_at(bench: &mut Bench, width: f32, events: Vec<egui::Event>) -> egui::FullOutput {
         let input = testing::screen(egui::vec2(800.0, 900.0), events);
         testing::run(&bench.ctx, input, |ctx| {
+            // The shell's own frame: none, and a gutter at the right.
+            let gutter = crate::panel::GUTTER as i8;
+            let frame = egui::Frame::NONE.inner_margin(egui::Margin {
+                right: gutter,
+                ..egui::Margin::ZERO
+            });
             egui::SidePanel::right("inspector")
-                .exact_width(crate::shell::INSPECTOR)
+                .frame(frame)
+                .exact_width(width)
                 .show(ctx, |panel| {
                     let Bench {
                         shell,
@@ -2408,6 +2453,141 @@ mod tests {
         }
     }
 
+    /// One program and the slot that holds it, in each way the Selection card can show
+    /// them, and whether it offers Load on instrument.
+    fn standings(kind: Fresh, called: &str) -> Vec<(&'static str, Bench, bool)> {
+        let (class, tag) = match kind {
+            Fresh::SetList => (ObjectClass::SetList, "ne5t"),
+            _ => (ObjectClass::Program, "ne5p"),
+        };
+        let at = Location { bank: 6, slot: 0 };
+        ["slot", "unlinked", "same", "ahead", "theirs", "edited"]
+            .map(|label| {
+                let mut bench = Bench::new();
+                let bytes = kind.bytes().unwrap();
+                let name = format!("{called}.{tag}");
+                let print = crate::workspace::print_of(&bytes).unwrap();
+                let holds = |bench: &mut Bench, crc| {
+                    let held = [Some((called, crc))];
+                    bench.device.pretend_bodies(class, 7, &held);
+                };
+                holds(&mut bench, print.crc);
+                let item = match label {
+                    "slot" => Item::Slot { class, at },
+                    _ => {
+                        let (workspace, log) = (&mut bench.workspace, &mut bench.log);
+                        Item::Local(workspace.ingest(name, Origin::Fresh, bytes.clone(), log))
+                    }
+                };
+                bench.browser.check(item);
+                let linked = item.local().filter(|_| label != "unlinked");
+                if let Some(id) = linked {
+                    let (workspace, state) = (&mut bench.workspace, &bench.device.state);
+                    let mut base = print;
+                    if label == "ahead" {
+                        base.crc = !print.crc;
+                    }
+                    crate::device::link_copy(state, workspace, id, class, at, base);
+                    if ["ahead", "theirs"].contains(&label) {
+                        holds(&mut bench, !print.crc);
+                    }
+                    if label == "edited" {
+                        let mut bytes = bytes;
+                        *bytes.last_mut().unwrap() ^= 0xff;
+                        let user = crate::workspace::Cause::User;
+                        (bench.workspace).replace_bytes(id, bytes, user, &mut bench.log);
+                    }
+                }
+                (label, bench, linked.is_some())
+            })
+            .into()
+    }
+
+    #[test]
+    fn a_change_of_standing_puts_the_cards_load_over_no_control() {
+        const LONG: &str = "Royal Grand 3D Bright Large With Strings Under It For Sunday";
+        let least = crate::shell::SIDE_LEAST as usize;
+        for (kind, called) in [
+            (Fresh::Program, "Africa Split"),
+            (Fresh::Program, LONG),
+            (Fresh::SetList, "Second Set"),
+            (Fresh::SetList, LONG),
+        ] {
+            let mut pair = standings(kind, called);
+            let ctx = context();
+            pair.iter_mut().for_each(|held| held.1.ctx = ctx.clone());
+            for width in (least..=400).step_by(10).map(|width| width as f32) {
+                for was in 0..6 {
+                    for is in 0..6 {
+                        ctx.data_mut(|data| data.clear());
+                        for _ in 0..3 {
+                            inspect_at(&mut pair[was].1, width, Vec::new());
+                        }
+                        let held = testing::controls(&ctx);
+                        let was = pair[was].0;
+                        let (is, after, offers) = &mut pair[is];
+                        for _ in 0..3 {
+                            let said = testing::painted(&inspect_at(after, width, Vec::new()));
+                            let shown = said.iter().any(|word| word.text == LOAD);
+                            assert_eq!(shown, *offers, "{called}, {is} at {width}");
+                            if !shown {
+                                continue;
+                            }
+                            let (load, at) = testing::button_of(&ctx, &said, LOAD);
+                            let under = held
+                                .iter()
+                                .find(|(id, rect)| *id != load && rect.shrink(0.5).intersects(at));
+                            assert_eq!(under, None, "{called}, {was} to {is} at {width}: {at:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The place line at the default width, and what of it the least width leaves.
+    #[test]
+    fn the_default_panel_shows_newer_here_beside_load_in_full() {
+        let all = standings(Fresh::Program, "Africa Split");
+        let (_, mut bench, _) = all.into_iter().find(|held| held.0 == "ahead").unwrap();
+        for (width, shows) in [
+            (crate::shell::INSPECTOR, "Programs 7:1 · newer here"),
+            (crate::shell::SIDE_LEAST, "Programs 7:1 ·…"),
+        ] {
+            inspect_at(&mut bench, width, Vec::new());
+            let said = testing::painted(&inspect_at(&mut bench, width, Vec::new()));
+            testing::where_(&said, LOAD);
+            let line = |word: &&testing::Word| word.text == "Programs 7:1 · newer here";
+            let line = said.iter().find(line).expect("the place line");
+            let glyphs = line.galley.rows.iter().flat_map(|row| &row.glyphs);
+            assert_eq!(glyphs.map(|glyph| glyph.chr).collect::<String>(), shows);
+        }
+    }
+
+    #[test]
+    fn where_an_asset_is_can_be_selected_beside_load_or_without_it() {
+        for (is, mut bench, offers) in standings(Fresh::Program, "Africa Split") {
+            inspect(&mut bench, Vec::new());
+            let said = testing::painted(&inspect(&mut bench, Vec::new()));
+            let place = |word: &&testing::Word| {
+                ["Programs 7:1", "This computer"]
+                    .iter()
+                    .any(|at| word.text.starts_with(at))
+            };
+            let at = said
+                .iter()
+                .find(place)
+                .expect("its place")
+                .rect
+                .left_center();
+            let over = testing::controls(&bench.ctx);
+            let text = over
+                .iter()
+                .any(|(_, rect)| rect.contains(at + egui::vec2(2.0, 0.0)));
+            assert!(text, "{is}, with Load: {offers}");
+        }
+    }
+
     #[test]
     fn a_slot_copied_here_is_described_as_the_asset_it_became() {
         let mut bench = Bench::new();
@@ -2448,10 +2628,7 @@ mod tests {
         );
         let said = inspected(&mut bench);
         assert!(said.iter().any(|word| word == "Programs 7:1"), "{said:?}");
-        assert!(
-            said.iter().any(|word| word == LOAD_ON_INSTRUMENT),
-            "{said:?}"
-        );
+        assert!(said.iter().any(|word| word == LOAD), "{said:?}");
         assert!(!copy(&bench), "a copy is already on this computer");
     }
 
@@ -2544,7 +2721,7 @@ mod tests {
             .device
             .pretend_bodies(class, 5, &[Some(("Jazzy", !crc))]);
         let said = inspected(&mut bench);
-        for word in ["Programs 5:1", " · newer here", "Sync…"] {
+        for word in ["Programs 5:1 · newer here", "Sync…"] {
             assert!(said.iter().any(|said| said == word), "{word}: {said:?}");
         }
         assert!(
@@ -2585,8 +2762,9 @@ mod tests {
         link(&mut bench, print);
         bench.browser.check(Item::Local(id));
 
-        let (said, tooltip) = hovered(&mut bench, LOAD_ON_INSTRUMENT);
-        let hint = "plays Programs 5:1 on the keyboard";
+        let (said, tooltip) = hovered(&mut bench, LOAD);
+        let hint = "the panel plays Programs 5:1 as the instrument holds it; nothing here is sent \
+                    (Load on instrument)";
         assert!(said.iter().any(|word| word == hint), "{said:?}");
         assert!(tooltip, "an action with a hint shows it");
 

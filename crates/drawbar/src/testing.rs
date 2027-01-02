@@ -288,6 +288,27 @@ pub(crate) fn where_(said: &[Word], text: &str) -> egui::Rect {
         .rect
 }
 
+/// The id and place of everything a click works in the last frame `ctx` ran, text fields
+/// included.
+pub(crate) fn controls(ctx: &egui::Context) -> Vec<(egui::Id, egui::Rect)> {
+    ctx.viewport(|viewport| {
+        let widgets = &viewport.prev_pass.widgets;
+        widgets
+            .layer_ids()
+            .flat_map(|layer| widgets.get_layer(layer))
+            .filter(|held| held.enabled && held.sense.senses_click())
+            .map(|held| (held.id, held.interact_rect))
+            .collect()
+    })
+}
+
+/// The button of the last frame that `text` was painted on.
+pub(crate) fn button_of(ctx: &egui::Context, said: &[Word], text: &str) -> (egui::Id, egui::Rect) {
+    let at = where_(said, text).center();
+    let over = |(_, rect): &(egui::Id, egui::Rect)| rect.contains(at);
+    controls(ctx).into_iter().rfind(over).expect("a button")
+}
+
 /// Whether the last frame `ctx` ran left a tooltip open.
 pub(crate) fn tooltip_open(ctx: &egui::Context) -> bool {
     ctx.memory(|memory| {

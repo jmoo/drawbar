@@ -5,6 +5,8 @@
 //! read [`menus`], `DrawbarApp::offer`, and [`shortcut`], so a command is named, bound,
 //! and gated in one place.
 
+use std::hash::Hash;
+
 use drawbar_usb::ObjectClass;
 use eframe::egui;
 
@@ -1244,6 +1246,20 @@ pub(crate) fn context(response: &egui::Response, contents: impl FnOnce(&mut egui
         ui.set_min_width(CONTEXT);
         contents(ui);
     });
+}
+
+/// Whether the open menu of `of` still shows the items `shows` stands for. Where it does
+/// not, it closes, so that no item takes another's place under the pointer.
+pub(crate) fn steady(ui: &egui::Ui, of: impl Hash, shows: impl Hash) -> bool {
+    let (key, shows) = (ui.id().with(("steady", of)), egui::Id::new(shows));
+    let frame = ui.ctx().cumulative_frame_nr();
+    let last = ui.data(|data| data.get_temp::<(u64, egui::Id)>(key));
+    ui.data_mut(|data| data.insert_temp(key, (frame, shows)));
+    let steady = last.is_none_or(|(drawn, held)| drawn + 1 < frame || held == shows);
+    if !steady {
+        ui.close();
+    }
+    steady
 }
 
 /// The mark at the right of an item that opens a submenu.

@@ -452,6 +452,19 @@ impl DeviceCmd {
         })
     }
 
+    /// The slots this copies to this computer.
+    fn copies(&self) -> Vec<(ObjectClass, Location)> {
+        match self {
+            DeviceCmd::CopyAll { class, slots } => slots.iter().map(|at| (*class, *at)).collect(),
+            DeviceCmd::Get {
+                class,
+                at,
+                why: Purpose::Copy,
+            } => vec![(*class, *at)],
+            _ => Vec::new(),
+        }
+    }
+
     /// The plain sentences the status strip shows for this operation.
     pub fn words(&self) -> Words {
         match self {
@@ -2001,6 +2014,8 @@ struct Running {
     renamed: Option<Renamed>,
     /// The slot the command reads to bring in, so a failed read brings nothing in later.
     pulling: Option<(ObjectClass, Location)>,
+    /// The slots the command copies to this computer.
+    copying: Vec<(ObjectClass, Location)>,
 }
 
 /// A slot being renamed, and the names it goes from and to.
@@ -2197,6 +2212,14 @@ impl Device {
             log.trouble("No instrument is attached.");
             return;
         }
+        // The same copy again, with nothing but copies asked for since, is a second click.
+        let copies = cmd.copies();
+        let waiting = self.pending.iter().rev().map(|(cmd, _)| cmd.copies());
+        let running = self.running.iter().map(|running| running.copying.clone());
+        let mut ahead = waiting.chain(running).take_while(|held| !held.is_empty());
+        if ahead.any(|held| held == copies) {
+            return;
+        }
         if let DeviceCmd::Rename {
             class,
             at,
@@ -2325,6 +2348,7 @@ impl Device {
             .filter(|(class, _)| self.state.has_focus(*class))
             .map(|(class, written)| DeviceCmd::Reload { class, written });
         self.running = Some(Running {
+            copying: cmd.copies(),
             reading: match &cmd {
                 DeviceCmd::ScanClass { class } => Some(*class),
                 _ => None,
@@ -2920,6 +2944,114 @@ impl Device {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PROGRAM: ObjectClass = ObjectClass::Program;
+
+    fn copy(slots: &[u32]) -> DeviceCmd {
+        DeviceCmd::CopyAll {
+            class: PROGRAM,
+            slots: slots
+                .iter()
+                .map(|slot| Location {
+                    bank: 6,
+                    slot: *slot,
+                })
+                .collect(),
+        }
+    }
+
+    /// An instrument reading the first of `copies`, and the rest asked for after it.
+    fn copying(copies: &[&[u32]]) -> crate::testing::Bench {
+        let mut bench = crate::testing::Bench::new();
+        bench.device.pretend_attached();
+        for slots in copies {
+            bench.device.send(copy(slots), &mut bench.log);
+        }
+        bench.device.pump();
+        bench
+    }
+
+    /// How many commands wait once `cmd` is asked for.
+    fn waiting(bench: &mut crate::testing::Bench, cmd: DeviceCmd) -> usize {
+        bench.device.send(cmd, &mut bench.log);
+        bench.device.queued().len()
+    }
+
+    fn hear(bench: &mut crate::testing::Bench, events: Vec<DeviceEvent>) {
+        for event in events {
+            bench.device.pretend(event);
+        }
+        let (log, workspace) = (&mut bench.log, &mut bench.workspace);
+        bench
+            .device
+            .poll(log, workspace, &mut bench.tabs, &mut bench.queue);
+    }
+
+    #[test]
+    fn a_copy_is_asked_for_once_however_many_copies_wait_behind_it() {
+        let mut bench = copying(&[&[0]]);
+        assert_eq!(waiting(&mut bench, copy(&[0])), 0, "the one running");
+        assert_eq!(waiting(&mut bench, copy(&[1])), 1, "another slot");
+        assert_eq!(waiting(&mut bench, copy(&[0])), 1, "behind that one");
+        assert_eq!(waiting(&mut bench, copy(&[1])), 1, "the one waiting");
+    }
+
+    #[test]
+    fn a_slot_changed_since_its_copy_was_asked_for_is_copied_again() {
+        let at = Location { bank: 6, slot: 0 };
+        let rename = DeviceCmd::Rename {
+            class: PROGRAM,
+            at,
+            name: "Grand".into(),
+            expect: Expect::Vacant,
+        };
+        let put = DeviceCmd::Put {
+            id: 1,
+            class: PROGRAM,
+            at,
+            name: "Grand".into(),
+            payload: Payload::Bytes(crate::workspace::Fresh::Program.bytes().unwrap()),
+            expect: Expect::Vacant,
+        };
+        for change in [rename, put] {
+            let label = change.label();
+            let mut bench = copying(&[&[0]]);
+            assert_eq!(waiting(&mut bench, change), 1, "{label}");
+            assert_eq!(waiting(&mut bench, copy(&[0])), 2, "copied after {label}");
+            assert_eq!(waiting(&mut bench, copy(&[0])), 2, "once after {label}");
+        }
+    }
+
+    #[test]
+    fn a_slot_a_running_copy_of_several_has_delivered_can_be_copied_again() {
+        let at = Location { bank: 6, slot: 0 };
+        let mut bench = copying(&[&[0, 1]]);
+        let got = DeviceEvent::Got {
+            info: reported(at, "Grand.ne5p"),
+            origin: Origin::Device { class: PROGRAM, at },
+            bytes: crate::workspace::Fresh::Program.bytes().unwrap(),
+            why: Purpose::Copy,
+        };
+        hear(&mut bench, vec![got]);
+        assert_eq!(waiting(&mut bench, copy(&[0, 1])), 0, "the same copy");
+        assert_eq!(waiting(&mut bench, copy(&[0])), 1, "delivered");
+    }
+
+    #[test]
+    fn a_copy_that_finished_failed_or_lost_its_instrument_can_be_asked_for_again() {
+        let failed = || DeviceEvent::OpFailed("refused".into());
+        for (how, events) in [
+            ("finished", vec![DeviceEvent::Finished]),
+            ("failed", vec![failed(), DeviceEvent::Finished]),
+            ("lost", vec![DeviceEvent::Disconnected { lost: true }]),
+        ] {
+            let mut bench = copying(&[&[0], &[1]]);
+            hear(&mut bench, events);
+            bench.device.pretend_attached();
+            let before = bench.device.queued().len();
+            assert_eq!(waiting(&mut bench, copy(&[0])), before + 1, "{how}");
+        }
+    }
 
     #[test]
     fn a_slot_is_named_what_this_computer_calls_the_object() {
