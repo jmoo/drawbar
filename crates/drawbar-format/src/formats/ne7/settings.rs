@@ -8,12 +8,11 @@
 //! 1.14, then the settings read back. A menu choice is stored as a number, and the
 //! fields keep that number: no position is named here.
 
-use super::{OrUnknown, TwosComplement};
 use crate::cbin::Cbin;
 use crate::components::Selector;
 use crate::error::Error;
 use crate::fields::Unit;
-use crate::types::RangedU8;
+use crate::types::{OrUnknown, RangedU8, TwosComplement};
 use std::io::{Read, Seek};
 
 pub const FORMAT: &str = "ne7t";
@@ -128,10 +127,12 @@ pub struct Settings {
     // Confirmed on hardware at one menu value, which set this bit. ⚠️ The field's
     // higher bits, up to bit 129, are not placed.
     #[bits(132..=132)]
+    #[read_only("the file holds more of this setting than drawbar reads")]
     pub sustain_left_pedal: Selector<1>,
     // Confirmed on hardware at one menu value, which set this bit. ⚠️ The field's
     // higher bits, up to bit 137, are not placed.
     #[bits(140..=140)]
+    #[read_only("the file holds more of this setting than drawbar reads")]
     pub sustain_right_pedal: Selector<1>,
 
     // Confirmed on hardware at the panel's +6 and -6 dB.
@@ -185,6 +186,7 @@ pub struct Settings {
     // Confirmed on hardware. ⚠️ The field has lower bits, from bit 192, that no menu
     // value captured set; their count is not known.
     #[bits(190..=191)]
+    #[read_only("the file holds more of this setting than drawbar reads")]
     pub rotary_balance: Selector<2>,
 
     // Confirmed on hardware.
@@ -275,6 +277,23 @@ mod tests {
         let why = settings.set_field("version_echo", "57").unwrap_err();
         assert!(why.to_string().contains("is read only"), "{why}");
         assert_eq!(raw(&settings), before);
+    }
+
+    /// Every bit set, those of the fields' unread parts among them.
+    #[test]
+    fn a_setting_drawbar_reads_part_of_is_not_set() {
+        let raw_in = [0xffu8; BODY_LEN];
+        let mut settings = Settings::try_from(raw_in).unwrap();
+        for (path, held) in [
+            ("sustain_left_pedal", "1"),
+            ("sustain_right_pedal", "1"),
+            ("rotary_balance", "3"),
+        ] {
+            assert_eq!(shown(&settings, path), held, "{path}");
+            let why = settings.set_field(path, "0").expect_err(path);
+            assert!(why.to_string().contains("is read only"), "{why}");
+        }
+        assert_eq!(raw(&settings), raw_in);
     }
 
     #[test]

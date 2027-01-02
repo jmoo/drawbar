@@ -2,7 +2,7 @@
 
 use super::OctaveShift;
 use crate::components::{Level, PianoRef, Selector};
-use crate::types::RangedU8;
+use crate::types::{OrUnknown, RangedU8};
 
 #[drawbar_bits_derive::bitbody(17)]
 pub struct PianoHeader {
@@ -33,7 +33,7 @@ pub struct PianoHeader {
     pub string_res_enabled: bool,
     // Confirmed on hardware.
     #[bits(69..=70)]
-    pub touch: RangedU8<2>,
+    pub touch: OrUnknown<RangedU8<2>>,
     // Confirmed on hardware.
     #[bits(71..=72)]
     pub unison_level: Selector<2>,
@@ -98,13 +98,10 @@ mod tests {
     }
 
     #[test]
-    fn touch_3_and_an_octave_shift_of_7_are_refused() {
-        let mut raw = [0u8; 17];
-        raw[8] = 0b0000_0110;
-        assert!(PianoHeader::try_from(raw).is_err(), "touch 3");
-        let mut raw = [0u8; 17];
-        raw[2] = 0x07;
-        assert!(PianoHeader::try_from(raw).is_err(), "+7 octaves");
+    fn touch_3_and_an_octave_shift_of_7_read_as_unknown() {
+        let piano = chunk(&[(2, 0x07), (8, 0b0000_0110)]);
+        assert_eq!(piano.octave_shift.to_string(), "unknown (7)");
+        assert_eq!(piano.touch.to_string(), "unknown (3)");
     }
 
     #[test]

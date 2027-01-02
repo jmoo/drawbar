@@ -22,6 +22,20 @@ pub const UNTABLED: &[&str] = &[
     npno::FORMAT,
 ];
 
+/// A body the reader accepts under `tag`: zeros, or a new Electro 7 body, which carries the
+/// chunk lengths a read requires.
+pub fn body(tag: &str, len: usize) -> Vec<u8> {
+    match tag {
+        ne7::program::FORMAT | ne7::live::FORMAT => {
+            <[u8; ne7::program::BODY_LEN]>::from(&ne7::Program::default()).to_vec()
+        }
+        ne7::settings::FORMAT => {
+            <[u8; ne7::settings::BODY_LEN]>::from(&ne7::Settings::default()).to_vec()
+        }
+        _ => vec![0; len],
+    }
+}
+
 pub fn formats() -> Vec<(&'static str, Option<usize>, u32)> {
     vec![
         (nc2::program::FORMAT, Some(nc2::program::BODY_LEN), 100),

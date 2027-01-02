@@ -23,8 +23,8 @@ pub(super) const CHUNKS: [u8; 12] = [32, 16, 40, 11, 11, 16, 16, 16, 40, 16, 66,
 /// The 336-byte program body.
 ///
 /// Reads and writes byte-exactly. A read verifies the container checksum, gates on
-/// [`KNOWN_VERSIONS`], refuses a chunk whose length byte is not the layout's, and
-/// range-checks every field; unclaimed bits survive a re-encode.
+/// [`KNOWN_VERSIONS`] and refuses a chunk whose length byte is not the layout's. A stored
+/// value past a control's range is kept, and unclaimed bits survive a re-encode.
 ///
 /// While [`Global`] shares the delay, the compressor or the reverb amount, the three
 /// effects chunks hold equal copies of it. Setting a copy through
@@ -259,6 +259,35 @@ mod tests {
         assert_eq!(copies(&file, "reverb_amount"), ["10"; 3]);
         assert_eq!(copies(&file, "comp_amount"), ["20"; 3]);
         assert_eq!(copies(&file, "delay_mix"), ["30"; 3]);
+    }
+
+    #[test]
+    fn a_value_past_a_controls_range_survives_an_unrelated_edit() {
+        const UNKNOWN: [(&str, &str); 4] = [
+            ("organ.model", "unknown (6)"),
+            ("organ_fx.mod_1_type", "unknown (7)"),
+            ("global.reverb_type", "unknown (5)"),
+            ("synth.octave_shift", "unknown (8)"),
+        ];
+        let held = program(&UNKNOWN);
+        let mut edited = program(&UNKNOWN);
+        Registry::set_field(&mut edited, "piano.level", "1").unwrap();
+
+        // The piano's chunk starts at body byte 153, its level at bits 9..=15.
+        let mut expected = <[u8; BODY_LEN]>::from(&held.body);
+        expected[154] = 1;
+        assert_eq!(<[u8; BODY_LEN]>::from(&edited.body), expected);
+        let fields = Registry::fields(&edited);
+        for (path, value) in UNKNOWN {
+            let field = fields.iter().find(|field| field.path == path).unwrap();
+            assert_eq!(field.value, value, "{path}");
+        }
+        for path in ["organ.model", "synth.octave_shift"] {
+            assert!(
+                Registry::set_field(&mut edited, path, "7").is_err(),
+                "{path}"
+            );
+        }
     }
 
     #[test]

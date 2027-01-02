@@ -1,7 +1,7 @@
 //! The program-wide chunk of an Electro 7 program: 33 bytes, a length byte and 32 of payload.
 
 use crate::components::{Level, SplitNoteElectro7};
-use crate::types::RangedU8;
+use crate::types::{OrUnknown, RangedU8};
 
 #[drawbar_bits_derive::bitbody(33)]
 pub struct Global {
@@ -15,7 +15,7 @@ pub struct Global {
     /// Which section's effects chunk the panel's effect controls edit. Position 0 edits
     /// the organ's. Confirmed on hardware.
     #[bits(24..=25)]
-    pub fx_focus: RangedU8<2>,
+    pub fx_focus: OrUnknown<RangedU8<2>>,
     /// The three sections share one delay. ⚠️ While this is on, the instrument holds the
     /// same delay in all three effects chunks. The registry's `set_field` keeps them
     /// equal; assigning a chunk's Rust field does not. Confirmed on hardware.
@@ -31,10 +31,10 @@ pub struct Global {
     pub reverb_enabled: bool,
     // Confirmed on hardware for the upper two bits; the low bit is inferred from specimens.
     #[bits(29..=31)]
-    pub reverb_type: RangedU8<4>,
+    pub reverb_type: OrUnknown<RangedU8<4>>,
     // Confirmed on hardware.
     #[bits(32..=33)]
-    pub reverb_dark_bright: RangedU8<2>,
+    pub reverb_dark_bright: OrUnknown<RangedU8<2>>,
     // Confirmed on hardware.
     #[bits(34..=34)]
     pub reverb_chorale_enabled: bool,
@@ -48,10 +48,10 @@ pub struct Global {
     pub rotary_enabled: bool,
     // Confirmed on hardware by comparing stored programs: 0 stop, 1 slow, 2 fast.
     #[bits(40..=41)]
-    pub rotary_speed: RangedU8<2>,
+    pub rotary_speed: OrUnknown<RangedU8<2>>,
     // Confirmed on hardware.
     #[bits(42..=43)]
-    pub rotary_source: RangedU8<2>,
+    pub rotary_source: OrUnknown<RangedU8<2>>,
     // Confirmed on hardware.
     #[bits(44..=50)]
     pub rotary_drive: Level,
@@ -93,14 +93,11 @@ mod tests {
     }
 
     #[test]
-    fn a_selector_past_the_controllers_full_scale_is_refused() {
-        let mut raw = [0u8; 33];
-        raw[3] = 0b11_000_000;
-        assert!(Global::try_from(raw).is_err(), "focus 3");
-        raw[3] = 0b00_000_101;
-        assert!(Global::try_from(raw).is_err(), "reverb type 5");
-        raw[3] = 0b10_000_100;
-        assert!(Global::try_from(raw).is_ok(), "focus 2, reverb type 4");
+    fn a_selector_past_the_controllers_full_scale_reads_as_unknown() {
+        let global = chunk(&[(3, 0b11_000_101)]);
+        assert_eq!(global.fx_focus.to_string(), "unknown (3)");
+        assert_eq!(global.reverb_type.to_string(), "unknown (5)");
+        assert!(!global.reverb_enabled);
     }
 
     #[test]

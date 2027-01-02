@@ -12,7 +12,7 @@ use std::fmt::{self, Debug, Display, Formatter};
 use crate::bits::{bits_for, Packed};
 use crate::error::ParseError;
 use crate::fields::{ControlKind, Library, PackedOrder, Unit};
-use crate::types::RangedI8;
+use crate::types::{OrUnknown, RangedI8, TwosComplement};
 
 /// Octave shift. Each model fixes its own range and storage bias and names its own
 /// alias.
@@ -547,54 +547,7 @@ impl PartialEq<u8> for Drawbar {
 /// Confirmed on hardware: driven over MIDI, a Stage 4 stores 10 at the lowest setting, 0
 /// at the middle and 6 at the highest. The Stage 2 and 3 center on a stored 7 and 6 and
 /// use [`OctaveShift`] aliases.
-#[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct OctaveShiftNibble {
-    /// The signed reading, -8..=7.
-    inner: i8,
-}
-
-impl OctaveShiftNibble {
-    /// The shift in octaves, `-8..=7`.
-    pub fn octaves(&self) -> i8 {
-        self.inner
-    }
-}
-
-impl Packed for OctaveShiftNibble {
-    const MAX_BITS: u32 = 4;
-    const DECODE_BITS: u32 = 4;
-    const CONTROL: ControlKind = ControlKind::Shift(Unit::Octaves);
-    type Error = ::core::convert::Infallible;
-
-    fn from_bits(bits: u64) -> Result<Self, Self::Error> {
-        let nibble = (bits & 0xf) as i8;
-        Ok(OctaveShiftNibble {
-            inner: if nibble >= 8 { nibble - 16 } else { nibble },
-        })
-    }
-
-    fn to_bits(&self) -> u64 {
-        (self.inner as u8 & 0xf) as u64
-    }
-}
-
-impl Debug for OctaveShiftNibble {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.inner)
-    }
-}
-
-impl Display for OctaveShiftNibble {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "{:+}", self.inner)
-    }
-}
-
-impl PartialEq<i8> for OctaveShiftNibble {
-    fn eq(&self, other: &i8) -> bool {
-        self.inner == *other
-    }
-}
+pub type OctaveShiftNibble = OrUnknown<TwosComplement<4, { Unit::Octaves.code() }, -6, 6>>;
 
 /// A selector whose positions are known to be a fixed set, but whose table is not.
 ///
@@ -2101,120 +2054,23 @@ pub type ExternBankStage4 = ExternNumberStage4<8>;
 /// A MIDI controller number. ⚠️ The slot has no room for 127.
 pub type ExternCcStage4 = ExternNumberStage4<7>;
 
-/// A Stage 4 control with a center: `BITS` bits in two's complement, 0 at the center, and
-/// `LIMIT` steps either side of it, in the unit whose code is `UNIT`.
-///
-/// Name the type through its aliases: [`EqBandStage4`], [`PanStage4`],
-/// [`PitchCoarseStage4`] and [`PitchFineStage4`]. The limits are what a Stage 4 stores at
-/// the two ends of each control. Confirmed on hardware.
-///
-/// ⚠️ The slot holds more than the control reaches. A stored value past `LIMIT` reads as
-/// `unknown (raw)` and is kept.
-#[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SignedStage4<const BITS: u32, const LIMIT: i8, const UNIT: u8> {
-    inner: i8,
-}
-
-impl<const BITS: u32, const LIMIT: i8, const UNIT: u8> SignedStage4<BITS, LIMIT, UNIT> {
-    const VALID: () = assert!(
-        BITS > 1 && BITS < 8 && LIMIT > 0 && (LIMIT as u32) < 1 << (BITS - 1),
-        "the limit must fit the slot"
-    );
-
-    /// The furthest the control goes either side of its center.
-    pub const LIMIT: i8 = {
-        let () = Self::VALID;
-        LIMIT
-    };
-
-    /// `steps` from the center, `-LIMIT..=LIMIT`. Anything past that is refused.
-    pub fn new(steps: i8) -> Result<Self, ParseError> {
-        let set = Self { inner: steps };
-        match set.is_unknown() {
-            true => Err(ParseError::OutOfBounds {
-                value: format!("{steps}"),
-                bound: format!("-{LIMIT}..={LIMIT}"),
-            }),
-            false => Ok(set),
-        }
-    }
-
-    /// The setting in stored steps from the center. ⚠️ Past `±LIMIT` where [`is_unknown`](Self::is_unknown).
-    pub fn steps(&self) -> i8 {
-        self.inner
-    }
-
-    /// Whether the stored value is past the control's ends.
-    pub fn is_unknown(&self) -> bool {
-        !(-Self::LIMIT..=Self::LIMIT).contains(&self.inner)
-    }
-}
-
-impl<const BITS: u32, const LIMIT: i8, const UNIT: u8> Packed for SignedStage4<BITS, LIMIT, UNIT> {
-    const MAX_BITS: u32 = {
-        let () = Self::VALID;
-        BITS
-    };
-    const DECODE_BITS: u32 = BITS;
-    /// A pitch in semitones is stepped; every other control is a dial.
-    const CONTROL: ControlKind = match Unit::expect_code(UNIT) {
-        Unit::Semitones => ControlKind::Shift(Unit::Semitones),
-        unit => ControlKind::Bipolar(unit),
-    };
-    type Error = ::core::convert::Infallible;
-
-    fn from_bits(bits: u64) -> Result<Self, Self::Error> {
-        let above = i8::BITS - BITS;
-        Ok(Self {
-            inner: ((bits as u8) << above) as i8 >> above,
-        })
-    }
-
-    fn to_bits(&self) -> u64 {
-        u64::from(self.inner as u8) & ((1 << BITS) - 1)
-    }
-}
-
-impl<const BITS: u32, const LIMIT: i8, const UNIT: u8> Debug for SignedStage4<BITS, LIMIT, UNIT> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self.is_unknown() {
-            true => write!(f, "unknown ({})", self.to_bits()),
-            false => write!(f, "{}", self.inner),
-        }
-    }
-}
-
-impl<const BITS: u32, const LIMIT: i8, const UNIT: u8> Display for SignedStage4<BITS, LIMIT, UNIT> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self.is_unknown() {
-            true => Debug::fmt(self, f),
-            false => write!(f, "{:+}", self.inner),
-        }
-    }
-}
-
-impl<const BITS: u32, const LIMIT: i8, const UNIT: u8> PartialEq<i8>
-    for SignedStage4<BITS, LIMIT, UNIT>
-{
-    fn eq(&self, other: &i8) -> bool {
-        self.inner == *other
-    }
-}
-
 /// A Stage 4 equalizer band, with 0 flat.
 ///
+/// Like the pan and the pitches, it is bounded by what a Stage 4 stores at the two ends of
+/// the control. Confirmed on hardware.
+///
 /// ⚠️ Not [`EqBand`]: a flat band stores 0 here, not 64, and a cut stores 68..=127.
-pub type EqBandStage4 = SignedStage4<7, 60, { Unit::None.code() }>;
+pub type EqBandStage4 = OrUnknown<TwosComplement<7, { Unit::None.code() }, -60, 60, true>>;
 
 /// A Stage 4 stereo position. MIDI pan 0, which is left, stores -30 and 127 stores 30.
 /// ⚠️ How the panel words the steps has not been read.
-pub type PanStage4 = SignedStage4<6, 30, { Unit::Pan.code() }>;
+pub type PanStage4 = OrUnknown<TwosComplement<6, { Unit::Pan.code() }, -30, 30, true>>;
 
 /// A Stage 4 oscillator's coarse pitch, in semitones.
-pub type PitchCoarseStage4 = SignedStage4<6, 24, { Unit::Semitones.code() }>;
+pub type PitchCoarseStage4 = OrUnknown<TwosComplement<6, { Unit::Semitones.code() }, -24, 24>>;
 
 /// A Stage 4 oscillator's fine pitch.
-pub type PitchFineStage4 = SignedStage4<7, 50, { Unit::None.code() }>;
+pub type PitchFineStage4 = OrUnknown<TwosComplement<7, { Unit::None.code() }, -50, 50, true>>;
 
 #[cfg(test)]
 mod tests {
@@ -2300,12 +2156,16 @@ mod tests {
     /// Stage 4 octave shift is two's complement; Stage 2 and 3 use biased values.
     #[test]
     fn the_stage4_octave_shift_wraps_where_the_others_bias() {
-        let read = |bits| OctaveShiftNibble::from_bits(bits).unwrap().octaves();
+        let read = |bits| OctaveShiftNibble::from_bits(bits).unwrap().known().unwrap();
         assert_eq!(read(0), 0);
         assert_eq!(read(1), 1);
         assert_eq!(read(2), 2);
         assert_eq!(read(15), -1);
         assert_eq!(read(14), -2);
+        for past in 7..=9 {
+            let shift = OctaveShiftNibble::from_bits(past).unwrap();
+            assert_eq!(shift.to_string(), format!("unknown ({past})"));
+        }
         // Every pattern round-trips, including values no specimen holds.
         for bits in 0..16u64 {
             assert_eq!(OctaveShiftNibble::from_bits(bits).unwrap().to_bits(), bits);
@@ -2394,17 +2254,26 @@ mod tests {
         );
     }
 
+    type Pan = TwosComplement<6, { Unit::Pan.code() }, -30, 30, true>;
+
     /// The bits are two's complement, so the negative half stores above the positive.
     #[test]
     fn a_stage4_control_with_a_center_is_signed_around_zero() {
         for (bits, steps) in [(0, 0), (1, 1), (30, 30), (34, -30), (63, -1)] {
             let pan = PanStage4::from_bits(bits).unwrap();
-            assert_eq!(pan, PanStage4::new(steps).unwrap(), "stored {bits}");
-            assert_eq!((pan.steps(), pan.to_bits()), (steps, bits));
+            assert_eq!(
+                pan,
+                PanStage4::from(Pan::new(steps).unwrap()),
+                "stored {bits}"
+            );
+            assert_eq!((pan.known().unwrap().inner(), pan.to_bits()), (steps, bits));
         }
         for (bits, steps) in [(60, 60), (68, -60), (127, -1)] {
             let band = EqBandStage4::from_bits(bits).unwrap();
-            assert_eq!((band.steps(), band.to_bits()), (steps, bits));
+            assert_eq!(
+                (band.known().unwrap().inner(), band.to_bits()),
+                (steps, bits)
+            );
         }
     }
 
@@ -2435,8 +2304,8 @@ mod tests {
             assert_eq!(pan.to_string(), format!("unknown ({bits})"));
             assert_eq!(pan.to_bits(), bits);
         }
-        assert!(PanStage4::new(31).is_err());
-        assert!(PanStage4::new(i8::MIN).is_err());
+        assert!(Pan::new(31).is_err());
+        assert!(Pan::new(i8::MIN).is_err());
     }
 
     /// A unit's code carries it through a const generic and must decode back to the same
