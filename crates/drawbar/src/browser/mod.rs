@@ -1861,11 +1861,11 @@ mod tests {
             class: ObjectClass::Program,
             at,
         };
-        // A second a frame, so that no click is the second of a double-click.
+        // Half a second a frame, so that no click is the second of a double-click.
         let mut time = 0.0;
         let mut frame = |browser: &mut Browser, events: Vec<egui::Event>| {
             let mut acts = Vec::new();
-            time += 1.0;
+            time += 0.5;
             let input = egui::RawInput {
                 events,
                 time: Some(time),
