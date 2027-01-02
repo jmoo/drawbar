@@ -55,7 +55,7 @@ pub type MidiChannel = OrUnknown<RangedU8<16>>;
 /// value past the panel's range is kept, and unclaimed bits survive a re-encode.
 /// Changing one setting on the panel moves only the bits its field claims. Confirmed on
 /// hardware.
-#[drawbar_bits_derive::bitbody(212)]
+#[drawbar_bits_derive::bitbody(212, no_default)]
 pub struct Settings {
     /// The header's schema version again.
     /// Inferred from specimens; not confirmed on hardware.

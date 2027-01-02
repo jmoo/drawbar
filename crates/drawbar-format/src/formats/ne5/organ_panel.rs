@@ -14,9 +14,6 @@ use drawbar_bits_derive::bitbody;
 
 use std::fmt::{self, Debug, Display, Formatter};
 
-/// Length of the organ panel block, 0x4e..=0x92.
-const ORGAN_LEN: usize = 0x92 - 0x4d;
-
 /// The Electro 5's four organ models. b3+bass shares the B3's storage, so it is not a
 /// separate model here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,13 +137,6 @@ pub struct OrganPanel {
     pub pipe_preset1_drawbars: Drawbars,
     #[bits(504..=539)]
     pub pipe_preset2_drawbars: Drawbars,
-}
-
-/// The decode of zeroed bytes, since `[u8; 69]` has no `Default`.
-impl Default for OrganPanel {
-    fn default() -> Self {
-        OrganPanel::try_from([0; ORGAN_LEN]).expect("every organ field decodes totally")
-    }
 }
 
 impl OrganPanel {
@@ -478,6 +468,9 @@ impl Display for Drawbars {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Length of the organ panel block, 0x4e..=0x92.
+    const ORGAN_LEN: usize = 0x92 - 0x4d;
 
     /// Panel-relative index of the byte at absolute Electro 5 file offset `abs`.
     const fn org(abs: usize) -> usize {

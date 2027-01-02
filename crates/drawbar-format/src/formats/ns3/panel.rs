@@ -11,7 +11,7 @@
 use super::program::*;
 use super::synth::SynthPreset;
 use crate::components::{
-    CompressorResponse, DelayCharacter, Drawbar, DrawbarMorph, Effect1Type, Effect2Type, EqBand,
+    CompressorResponse, DelayCharacter, Drawbar, DrawbarMorph, Effect1Type, Effect2Type, EqBand3,
     Frequency, KbZone4, Level, MorphTarget, PianoRef3, Rate, ReverbType, Selector, Time,
 };
 use crate::types::{RangedU16, RangedU8};
@@ -262,11 +262,11 @@ pub struct Panel {
     #[bits(1856..=1858)]
     pub amp_sim_eq_amp_type: AmpSimEqAmpType,
     #[bits(1859..=1865)]
-    pub amp_sim_eq_treble: EqBand,
+    pub amp_sim_eq_treble: EqBand3,
     #[bits(1866..=1872)]
-    pub amp_sim_eq_mid_res: EqBand,
+    pub amp_sim_eq_mid_res: EqBand3,
     #[bits(1873..=1879)]
-    pub amp_sim_eq_bass_dry_wet: EqBand,
+    pub amp_sim_eq_bass_dry_wet: EqBand3,
     #[bits(1880..=1886)]
     pub amp_sim_eq_mid_flt_freq: Frequency,
     #[bits(1887..=1894)]

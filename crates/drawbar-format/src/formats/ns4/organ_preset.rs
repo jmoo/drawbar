@@ -60,6 +60,12 @@ pub struct OrganPreset {
     pub organ_fx: FxChain,
 }
 
+/// A new organ preset, addressed to bank 0 slot 0. Every control whose resting value is known
+/// starts there, and everything else at its stored zero.
+pub fn new() -> Cbin<OrganPreset> {
+    crate::formats::blank(FORMAT, KNOWN_VERSIONS, 4, OrganPreset::blank)
+}
+
 pub fn read_from(reader: &mut (impl Read + Seek)) -> Result<Cbin<OrganPreset>, Error> {
     crate::formats::read_known(reader, FORMAT, KNOWN_VERSIONS)
 }

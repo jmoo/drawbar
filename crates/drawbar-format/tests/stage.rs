@@ -6,7 +6,7 @@
 //! bits, where the invariant can break without any decoded field changing.
 
 use drawbar_format::cbin::{Cbin, Header};
-use drawbar_format::components::{KbZoneStage4, ProgramCategory};
+use drawbar_format::components::{EqBand3, KbZoneStage4, ProgramCategory};
 use drawbar_format::fields::{accepted, ControlKind, Field, FieldSpec, Registry, Unit};
 use drawbar_format::formats::{ns2, ns3, ns4};
 use drawbar_format::layout::{BodyLayout, LayoutField};
@@ -888,5 +888,102 @@ fn a_stage4_program_older_than_3_13_does_not_name_its_oscillator_type() {
         registry.set_field(&path, "FM Harmonic").unwrap();
         let newer = drawbar_format::to_bytes(&named).unwrap();
         assert_eq!(bytes[44..], newer[44..], "{path}: both store 1");
+    }
+}
+
+/// Every value a seven-bit slot holds reads back, and writes the same bytes, whatever the
+/// bits around it hold. `readings` are the field's words at chosen stored values.
+fn every_seven_bit_pattern_survives<const LEN: usize, B>(
+    lo: usize,
+    read: fn(&B) -> (u8, String),
+    readings: &[(u8, &str)],
+) where
+    B: TryFrom<[u8; LEN]>,
+    for<'a> [u8; LEN]: From<&'a B>,
+{
+    for background in [0x00, 0xff] {
+        for stored in 0..=127u8 {
+            let mut raw = [background; LEN];
+            for bit in 0..7 {
+                let (byte, mask) = ((lo + bit) / 8, 0x80 >> ((lo + bit) % 8));
+                match stored >> (6 - bit) & 1 {
+                    1 => raw[byte] |= mask,
+                    _ => raw[byte] &= !mask,
+                }
+            }
+            let body = B::try_from(raw).unwrap_or_else(|_| panic!("{stored} is refused"));
+            assert_eq!(<[u8; LEN]>::from(&body), raw, "{stored} on {background:#x}");
+            let (value, reading) = read(&body);
+            assert_eq!(value, stored, "bit {lo} on {background:#x}");
+            if let Some((_, expected)) = readings.iter().find(|(at, _)| *at == stored) {
+                assert_eq!(reading, *expected, "bit {lo} holding {stored}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_stage_2_first_filter_modulation_reads_up_from_zero() {
+    every_seven_bit_pattern_survives::<249, ns2::Slot>(
+        1404,
+        |slot| {
+            let amount = slot.synth_filter_mod_1;
+            (amount.as_u8(), amount.to_string())
+        },
+        &[(0, "0 (0.0)"), (64, "64 (5.0)"), (127, "127 (10.0)")],
+    );
+}
+
+#[test]
+fn a_stage_3_equalizer_band_is_flat_at_60() {
+    let readings = &[
+        (0, "0 (-15.0)"),
+        (60, "60 (+0.0)"),
+        (64, "64 (+1.0)"),
+        (120, "120 (+15.0)"),
+    ];
+    fn read(band: EqBand3) -> (u8, String) {
+        (band.as_u8(), band.to_string())
+    }
+    let check = |lo, band| every_seven_bit_pattern_survives::<263, ns3::Panel>(lo, band, readings);
+    check(1859, |panel| read(panel.amp_sim_eq_treble));
+    check(1866, |panel| read(panel.amp_sim_eq_mid_res));
+    check(1873, |panel| read(panel.amp_sim_eq_bass_dry_wet));
+}
+
+#[test]
+fn a_new_stage_file_reads_back_byte_for_byte_under_the_newest_known_version() {
+    fn newest(versions: &[u32]) -> Option<u32> {
+        versions.iter().copied().max()
+    }
+    let (ns2p, ns3f, ns3y) = (ns2::program::new(), ns3::program::new(), ns3::synth::new());
+    let (ns4p, ns4o) = (ns4::program::new(), ns4::organ_preset::new());
+    let (ns4n, ns4y) = (ns4::piano_preset::new(), ns4::synth::new());
+    for (header, known) in [
+        (&ns2p.header, ns2::program::KNOWN_VERSIONS),
+        (&ns3f.header, ns3::program::KNOWN_VERSIONS),
+        (&ns3y.header, ns3::synth::KNOWN_VERSIONS),
+        (&ns4p.header, ns4::program::KNOWN_VERSIONS),
+        (&ns4o.header, ns4::organ_preset::KNOWN_VERSIONS),
+        (&ns4n.header, ns4::piano_preset::KNOWN_VERSIONS),
+        (&ns4y.header, ns4::synth::KNOWN_VERSIONS),
+    ] {
+        assert_eq!(Some(header.version), newest(known), "{:?}", header.tag);
+        assert_eq!(header.slot(), (0, 0), "{:?}", header.tag);
+    }
+    for (tag, entity) in [
+        ("ns2p", Entity::Program(Program::Stage2(ns2p))),
+        ("ns3f", Entity::Program(Program::Stage3(ns3f))),
+        ("ns3y", Entity::Synth(Synth::Stage3(ns3y))),
+        ("ns4p", Entity::Program(Program::Stage4(ns4p))),
+        ("ns4o", Entity::OrganPreset(OrganPreset::Stage4(ns4o))),
+        ("ns4n", Entity::PianoPreset(PianoPreset::Stage4(ns4n))),
+        ("ns4y", Entity::Synth(Synth::Stage4(ns4y))),
+    ] {
+        let bytes = drawbar_format::to_bytes(&entity).unwrap();
+        let read = drawbar_format::from_stream(&mut std::io::Cursor::new(&bytes))
+            .unwrap_or_else(|e| panic!("a new {tag} file is refused: {e}"));
+        assert_eq!(read.identity().format, tag);
+        assert_eq!(drawbar_format::to_bytes(&read).unwrap(), bytes, "{tag}");
     }
 }

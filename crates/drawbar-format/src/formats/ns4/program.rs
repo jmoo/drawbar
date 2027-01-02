@@ -352,6 +352,12 @@ impl Registry for Cbin<Program> {
     }
 }
 
+/// A new program, addressed to bank 0 slot 0. Every control whose resting value is known
+/// starts there, and everything else at its stored zero.
+pub fn new() -> Cbin<Program> {
+    crate::formats::blank(FORMAT, KNOWN_VERSIONS, 4, Program::blank)
+}
+
 pub fn read_from(reader: &mut (impl Read + Seek)) -> Result<Cbin<Program>, Error> {
     crate::formats::read_known(reader, FORMAT, KNOWN_VERSIONS)
 }

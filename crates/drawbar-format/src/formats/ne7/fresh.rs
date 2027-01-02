@@ -73,7 +73,8 @@ pub fn settings() -> Cbin<Settings> {
 /// A new program body. See the [module](self) for what it holds.
 impl Default for Program {
     fn default() -> Program {
-        let mut program = Program::try_from(PROGRAM_RAW).expect("every program field decodes zero");
+        let mut program = Program::blank(PROGRAM_RAW);
+        program.version_echo = PROGRAM_VERSION;
         program.synth.pitch_stick_enabled = true;
         program.synth.pitch_bend_range = PitchBendRangeElectro7::Two;
         program
@@ -83,8 +84,8 @@ impl Default for Program {
 /// A new settings body. See the [module](self) for what it holds.
 impl Default for Settings {
     fn default() -> Settings {
-        let mut settings =
-            Settings::try_from(SETTINGS_RAW).expect("every settings field decodes zero");
+        let mut settings = Settings::blank(SETTINGS_RAW);
+        settings.version_echo = SETTINGS_VERSION;
         // Every settings file read holds 2 or 3 here, never 0.
         settings.switch_b = Selector::from_bits(2).unwrap_or_else(|never| match never {});
         settings

@@ -37,7 +37,8 @@ pub const BODY_LEN: usize = 0x4e - 0x2c;
 /// Type-1 file length: 44-byte CBIN header + 34-byte body.
 pub const FILE_LEN: usize = 0x2c + BODY_LEN;
 
-/// A default settings file, addressed to bank 0 slot 0.
+/// A new settings file, addressed to bank 0 slot 0: nothing transposed, detuned or
+/// trimmed, program `1:1`, with Live and set list mode off.
 pub fn new() -> Cbin<Settings> {
     Cbin {
         header: Header::new(FORMAT, (0, 0), 0),
@@ -206,19 +207,6 @@ pub struct Setting {
     pub name: &'static str,
     /// The value as the instrument's display spells it, such as `yamaha fc-7`.
     pub value: String,
-}
-
-/// The decode of zeroed bytes, except the biased fields, which start at 0 semitones,
-/// 0 cents and 0 dB: program `1:1`, with Live and set list mode off.
-impl Default for Settings {
-    fn default() -> Self {
-        let mut settings =
-            Settings::try_from([0; BODY_LEN]).expect("every settings field decodes totally");
-        settings.global_transpose = GlobalTranspose::default();
-        settings.fine_tune = FineTune::default();
-        settings.piano_string_resonance = ResonanceLevel::default();
-        settings
-    }
 }
 
 /// An on/off setting, as its menu entry names the two states.
@@ -400,7 +388,7 @@ sparse_enum!(
 
 sparse_enum!(
     /// B3 key-click level.
-    KeyClickLevel, 2, {
+    KeyClickLevel, 2, resting = 1, {
         0 => Low, "low";
         1 => Normal, "normal";
         2 => High, "high";
@@ -436,7 +424,7 @@ sparse_enum!(
 
 sparse_enum!(
     /// Rotary bass/horn mix, as the panel spells it.
-    RotaryBalance, 3, {
+    RotaryBalance, 3, resting = 2, {
         0 => Bass70Horn30, "70/30";
         1 => Bass60Horn40, "60/40";
         2 => Bass50Horn50, "50/50";
@@ -447,7 +435,7 @@ sparse_enum!(
 
 sparse_enum!(
     /// A rotary speed or acceleration trim. Shared by all four horn/rotor fields.
-    RotaryRate, 3, {
+    RotaryRate, 3, resting = 1, {
         0 => Low, "low";
         1 => Normal, "normal";
         2 => High, "high";
@@ -479,6 +467,13 @@ pub enum MidiChannel {
     Off,
     /// A stored pattern with no known meaning, bounded by the five bits it came from.
     Unknown(RangedU8<31>),
+}
+
+/// Channel 1, the stored zero.
+impl Default for MidiChannel {
+    fn default() -> Self {
+        MidiChannel::Channel(ChannelNumber(1))
+    }
 }
 
 impl MidiChannel {

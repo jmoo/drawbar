@@ -9,7 +9,6 @@ use drawbar_bits_derive::bitbody;
 
 /// The sample panel: which sample plays, its envelope, and its level.
 #[bitbody(8)]
-#[derive(Default)]
 pub struct SamplePanel {
     #[bits(0..=6)]
     pub attack: Level,

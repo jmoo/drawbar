@@ -39,7 +39,7 @@ pub type Bank = bank::Bank<Cbin<Song>, Location>;
 ///
 /// ⚠️ The echo must be the version that was read, never a constant: the eight factory
 /// demo songs are version 0, and stamping 1 here silently rewrites them.
-#[drawbar_bits_derive::bitbody(18)]
+#[drawbar_bits_derive::bitbody(18, no_default)]
 pub struct Song {
     #[bits(0..=15)]
     pub version: u16,
@@ -119,17 +119,12 @@ pub fn new(
         value: format!("version {version}"),
         bound: "a version the body's 16-bit echo can hold".into(),
     })?;
-    let [a, b, c, d] = programs;
+    let mut body = Song::blank([0; BODY_LEN]);
+    body.version = echo;
+    [body.a, body.b, body.c, body.d] = programs;
     Ok(Cbin {
         header: Header::new(FORMAT, location.inner(), version),
-        body: Song {
-            raw: [0; BODY_LEN],
-            version: echo,
-            a,
-            b,
-            c,
-            d,
-        },
+        body,
     })
 }
 

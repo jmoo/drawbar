@@ -53,7 +53,7 @@ pub type Bank = bank::Bank<Cbin<Program>, Location>;
 /// on [`KNOWN_VERSIONS`] and the aux word, validates the slot, and range-checks
 /// every field. Placements come from instrument-written specimens that each change one
 /// knob; each panel marks its own placements' provenance.
-#[drawbar_bits_derive::bitbody(121)]
+#[drawbar_bits_derive::bitbody(121, no_default)]
 pub struct Program {
     /// Every specimen echoes the header's schema version.
     #[bits(0..=15)]
@@ -77,15 +77,9 @@ pub struct Program {
 
 impl Default for Program {
     fn default() -> Program {
-        Program {
-            raw: [0; BODY_LEN],
-            program_version: DEFAULT_VERSION as u16,
-            center_panel: CenterPanel::default(),
-            piano_panel: PianoPanel::default(),
-            sample_panel: SamplePanel::default(),
-            organ_panel: OrganPanel::default(),
-            effects_panel: EffectsPanel::default(),
-        }
+        let mut program = Program::blank([0; BODY_LEN]);
+        program.program_version = DEFAULT_VERSION as u16;
+        program
     }
 }
 

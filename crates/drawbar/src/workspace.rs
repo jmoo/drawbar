@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 
 use drawbar_format::accept::{self, Slot};
-use drawbar_format::cbin::{Cbin, Generation, Header};
+use drawbar_format::cbin::{Generation, Header};
 use drawbar_format::formats::nsmp::{self, codec::Layout};
 use drawbar_format::formats::{ne5, ne7, ns2, ns3, ns4, nsmpproj};
 use drawbar_format::{Entity, Live, OrganPreset, PianoPreset, Program, Settings, Synth};
@@ -1406,29 +1406,12 @@ pub struct Family {
     pub kinds: &'static [Fresh],
 }
 
-/// An all-zero body is a legal body: each field's type decodes every value of its bits,
-/// so nothing is out of range. Build one under the newest version the decoder is
-/// validated against.
-///
-/// ⚠️ Legal is not default: every control is at zero, which no panel ships with.
-/// [`Fresh::zeroed`] lets the menu warn the user before they make one.
-macro_rules! zeroed {
-    ($body:ty, $len:expr, $format:expr, $versions:expr, $wrap:expr) => {{
-        let body = <$body>::try_from([0u8; $len]).map_err(|e| format!("{e}"))?;
-        let version = *$versions.last().ok_or("the format knows no version")?;
-        $wrap(Cbin {
-            header: Header::new($format, (0, 0), version),
-            body,
-        })
-    }};
-}
-
 /// The objects the New menu offers, across every format this app can build from
 /// nothing.
 ///
 /// ⚠️ Only formats whose bodies decode are here, plus the note. A stub format, such as
 /// the Stage 3's song or any Stage's settings, round-trips its container and nothing
-/// more, so a zeroed one would say nothing true.
+/// more, so a new one would say nothing true.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Fresh {
     /// The Electro 5's four kinds, each built by `drawbar-format`'s constructor.
@@ -1542,29 +1525,6 @@ impl Fresh {
         }
     }
 
-    /// Whether this makes a zeroed body instead of a constructed object. An Electro 5 or
-    /// Electro 7 kind comes from `drawbar-format`'s constructor, and every Stage kind has
-    /// every control at zero.
-    pub fn zeroed(self) -> bool {
-        match self {
-            Fresh::Program
-            | Fresh::Live
-            | Fresh::SetList
-            | Fresh::Settings
-            | Fresh::Electro7Program
-            | Fresh::Electro7Live
-            | Fresh::Electro7Settings
-            | Fresh::Text => false,
-            Fresh::Stage2Program
-            | Fresh::Stage3Program
-            | Fresh::Stage3Synth
-            | Fresh::Stage4Program
-            | Fresh::Stage4Organ
-            | Fresh::Stage4Piano
-            | Fresh::Stage4Synth => true,
-        }
-    }
-
     /// The hover text for the menu entry, where the user would otherwise have to open
     /// the file to find something out.
     pub fn note(self) -> Option<&'static str> {
@@ -1576,9 +1536,7 @@ impl Fresh {
             Fresh::Electro7Settings => {
                 Some("Almost every setting at zero. Not the factory settings.")
             }
-            _ => self
-                .zeroed()
-                .then_some("Every control at zero. Not a factory program."),
+            _ => None,
         }
     }
 
@@ -1606,55 +1564,17 @@ impl Fresh {
                 Entity::Live(Live::Electro7(ne7::fresh::live(at)))
             }
             Fresh::Electro7Settings => Entity::Settings(Settings::Electro7(ne7::fresh::settings())),
-            Fresh::Stage2Program => zeroed!(
-                ns2::Program,
-                ns2::program::BODY_LEN,
-                ns2::program::FORMAT,
-                ns2::program::KNOWN_VERSIONS,
-                |f| Entity::Program(Program::Stage2(f))
-            ),
-            Fresh::Stage3Program => zeroed!(
-                ns3::Program,
-                ns3::program::BODY_LEN,
-                ns3::program::FORMAT,
-                ns3::program::KNOWN_VERSIONS,
-                |f| Entity::Program(Program::Stage3(f))
-            ),
-            Fresh::Stage3Synth => zeroed!(
-                ns3::SynthPreset,
-                ns3::synth::BODY_LEN,
-                ns3::synth::FORMAT,
-                ns3::synth::KNOWN_VERSIONS,
-                |f| Entity::Synth(Synth::Stage3(f))
-            ),
-            Fresh::Stage4Program => zeroed!(
-                ns4::Program,
-                ns4::program::BODY_LEN,
-                ns4::program::FORMAT,
-                ns4::program::KNOWN_VERSIONS,
-                |f| Entity::Program(Program::Stage4(f))
-            ),
-            Fresh::Stage4Organ => zeroed!(
-                ns4::organ_preset::OrganPreset,
-                ns4::organ_preset::BODY_LEN,
-                ns4::organ_preset::FORMAT,
-                ns4::organ_preset::KNOWN_VERSIONS,
-                |f| Entity::OrganPreset(OrganPreset::Stage4(f))
-            ),
-            Fresh::Stage4Piano => zeroed!(
-                ns4::piano_preset::PianoPreset,
-                ns4::piano_preset::BODY_LEN,
-                ns4::piano_preset::FORMAT,
-                ns4::piano_preset::KNOWN_VERSIONS,
-                |f| Entity::PianoPreset(PianoPreset::Stage4(f))
-            ),
-            Fresh::Stage4Synth => zeroed!(
-                ns4::synth::SynthPreset,
-                ns4::synth::BODY_LEN,
-                ns4::synth::FORMAT,
-                ns4::synth::KNOWN_VERSIONS,
-                |f| Entity::Synth(Synth::Stage4(f))
-            ),
+            Fresh::Stage2Program => Entity::Program(Program::Stage2(ns2::program::new())),
+            Fresh::Stage3Program => Entity::Program(Program::Stage3(ns3::program::new())),
+            Fresh::Stage3Synth => Entity::Synth(Synth::Stage3(ns3::synth::new())),
+            Fresh::Stage4Program => Entity::Program(Program::Stage4(ns4::program::new())),
+            Fresh::Stage4Organ => {
+                Entity::OrganPreset(OrganPreset::Stage4(ns4::organ_preset::new()))
+            }
+            Fresh::Stage4Piano => {
+                Entity::PianoPreset(PianoPreset::Stage4(ns4::piano_preset::new()))
+            }
+            Fresh::Stage4Synth => Entity::Synth(Synth::Stage4(ns4::synth::new())),
             // A new note is an empty file, with nothing to encode.
             Fresh::Text => return Ok(Vec::new()),
         };
@@ -6032,7 +5952,6 @@ mod tests {
         assert_eq!(entity.saved.crc32(), Some(hashed));
     }
 
-    /// The New menu claims no more than this about a zeroed body.
     #[test]
     fn every_fresh_default_round_trips_under_its_own_tag() {
         for kind in Fresh::ALL.iter().filter(|kind| **kind != Fresh::Text) {
@@ -6080,12 +5999,26 @@ mod tests {
     }
 
     #[test]
-    fn a_new_file_that_is_mostly_zeros_says_so() {
-        assert!(!Fresh::Program.zeroed() && Fresh::Program.note().is_none());
-        for kind in Fresh::ALL.iter().filter(|kind| kind.zeroed()) {
-            let note = kind.note().unwrap_or_else(|| panic!("{kind:?}"));
-            assert!(note.contains("zero"), "{kind:?}: {note}");
+    fn a_new_file_starts_every_transpose_and_octave_shift_at_zero() {
+        for kind in Fresh::ALL.iter().filter(|kind| **kind != Fresh::Text) {
+            let entity = ingest("untitled", kind.bytes().unwrap());
+            let Some(registry) = entity.entity.as_ref().and_then(|held| held.registry()) else {
+                assert_eq!(*kind, Fresh::SetList, "only a set list has no fields");
+                continue;
+            };
+            for field in registry.fields() {
+                if matches!(
+                    field.spec.control,
+                    drawbar_format::fields::ControlKind::Shift(_)
+                ) {
+                    assert_eq!(field.value, "0", "{kind:?} {}", field.path);
+                }
+            }
         }
+    }
+
+    #[test]
+    fn a_new_electro_7_file_says_it_is_mostly_zeros() {
         let electro7 = Fresh::FAMILIES
             .iter()
             .find(|family| family.label == "Electro 7")

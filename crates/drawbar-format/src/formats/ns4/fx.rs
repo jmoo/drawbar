@@ -10,8 +10,8 @@
 
 use crate::components::{
     AmpEqStage4, CompressorResponse, DelayCharacter, DelayEffectStage4, DelayFilterStage4,
-    EqBandStage4, Frequency, Level, Mod1Stage4, Mod2Stage4, MorphTarget, Rate, ReverbToneStage4,
-    ReverbTypeStage4, Time,
+    DelayTempoMorphStage4, EqBandStage4, Frequency, Level, Mod1Stage4, Mod2Stage4, MorphTarget,
+    Rate, ReverbToneStage4, ReverbTypeStage4, Time,
 };
 use crate::types::RangedU8;
 #[drawbar_bits_derive::bitbody(52)]
@@ -101,11 +101,11 @@ pub struct FxChain {
     #[bits(241..=247)]
     pub delay_tempo_fine: RangedU8<127>,
     #[bits(248..=255)]
-    pub delay_tempo_wheel: MorphTarget,
+    pub delay_tempo_wheel: DelayTempoMorphStage4,
     #[bits(256..=263)]
-    pub delay_tempo_aftertouch: MorphTarget,
+    pub delay_tempo_aftertouch: DelayTempoMorphStage4,
     #[bits(264..=271)]
-    pub delay_tempo_ctrl_pedal: MorphTarget,
+    pub delay_tempo_ctrl_pedal: DelayTempoMorphStage4,
     #[bits(293..=299)]
     pub delay_mix: Level,
     #[bits(300..=307)]

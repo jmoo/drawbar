@@ -62,6 +62,12 @@ pub struct PianoPreset {
     pub piano_b_fx: FxChain,
 }
 
+/// A new piano preset, addressed to bank 0 slot 0. Every control whose resting value is known
+/// starts there, and everything else at its stored zero.
+pub fn new() -> Cbin<PianoPreset> {
+    crate::formats::blank(FORMAT, KNOWN_VERSIONS, 4, PianoPreset::blank)
+}
+
 pub fn read_from(reader: &mut (impl Read + Seek)) -> Result<Cbin<PianoPreset>, Error> {
     crate::formats::read_known(reader, FORMAT, KNOWN_VERSIONS)
 }

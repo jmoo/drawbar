@@ -15,7 +15,7 @@ use super::program::{
 };
 use crate::cbin::Cbin;
 use crate::components::{
-    Frequency, Interval, Level, MorphTarget, Rate, SampleRef3, Selector, Time,
+    Frequency, Interval, Level, MorphTarget, OscModMorph, Rate, SampleRef3, Selector, Time,
 };
 use crate::error::Error;
 use std::io::{Read, Seek};
@@ -99,11 +99,11 @@ pub struct SynthPreset {
     #[bits(204..=210)]
     pub synth_oscillator_mod: Level,
     #[bits(211..=218)]
-    pub synth_oscillator_mod_wheel: MorphTarget,
+    pub synth_oscillator_mod_wheel: OscModMorph,
     #[bits(219..=226)]
-    pub synth_oscillator_mod_aftertouch: MorphTarget,
+    pub synth_oscillator_mod_aftertouch: OscModMorph,
     #[bits(227..=234)]
-    pub synth_oscillator_mod_ctrl_pedal: MorphTarget,
+    pub synth_oscillator_mod_ctrl_pedal: OscModMorph,
     #[bits(235..=237)]
     pub synth_filter_type: SynthFilterType,
     #[bits(238..=244)]
@@ -148,6 +148,12 @@ pub struct SynthPreset {
     pub synth_sample_id: SampleRef3,
     #[bits(397..=397)]
     pub synth_fast_attack: bool,
+}
+
+/// A new synth preset, addressed to bank 0 slot 0. Every control whose resting value is known
+/// starts there, and everything else at its stored zero.
+pub fn new() -> Cbin<SynthPreset> {
+    crate::formats::blank(FORMAT, KNOWN_VERSIONS, 4, SynthPreset::blank)
 }
 
 pub fn read_from(reader: &mut (impl Read + Seek)) -> Result<Cbin<SynthPreset>, Error> {

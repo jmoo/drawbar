@@ -95,6 +95,12 @@ pub struct SynthPreset {
     pub synth_c_fx: FxChain,
 }
 
+/// A new synth preset, addressed to bank 0 slot 0. Every control whose resting value is known
+/// starts there, and everything else at its stored zero.
+pub fn new() -> Cbin<SynthPreset> {
+    crate::formats::blank(FORMAT, KNOWN_VERSIONS, 4, SynthPreset::blank)
+}
+
 pub fn read_from(reader: &mut (impl Read + Seek)) -> Result<Cbin<SynthPreset>, Error> {
     crate::formats::read_known(reader, FORMAT, KNOWN_VERSIONS)
 }

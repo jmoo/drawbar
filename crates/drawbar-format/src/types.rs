@@ -59,6 +59,11 @@ impl<const OFFSET: u8, const MIN: i8, const MAX: i8> Packed for RangedI8<OFFSET,
     /// semitones for a transpose) and the alias does not carry it, so the kind says only
     /// that the control is signed.
     const CONTROL: ControlKind = ControlKind::Shift(Unit::None);
+    const RESTING: Option<u64> = if MIN <= 0 && 0 <= MAX {
+        Some(OFFSET as u64)
+    } else {
+        None
+    };
     type Error = ParseError;
 
     fn from_bits(bits: u64) -> Result<Self, ParseError> {

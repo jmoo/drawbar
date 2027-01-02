@@ -32,7 +32,7 @@ pub(super) const CHUNKS: [u8; 12] = [32, 16, 40, 11, 11, 16, 16, 16, 40, 16, 66,
 /// section the organ's copy, as the instrument does with the organ's effects in focus.
 /// Confirmed on hardware; with another section in focus: not confirmed on hardware.
 /// ⚠️ `Program::set_field` and the Rust fields set one copy alone.
-#[drawbar_bits_derive::bitbody(336)]
+#[drawbar_bits_derive::bitbody(336, no_default)]
 pub struct Program {
     /// The header's schema version again. ⚠️ Keep it equal to the header's: an
     /// instrument reports 107 and the librarian exports 110, in both places.
