@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 
 use drawbar_format::accept::{self, Slot};
-use drawbar_format::cbin::{Cbin, Generation, Header};
+use drawbar_format::cbin::{Cbin, Header};
 use drawbar_format::formats::nsmp::{self, codec::Layout};
 use drawbar_format::formats::{ne5, ne7, ns2, ns3, ns4, nsmpproj};
 use drawbar_format::{Entity, Live, OrganPreset, PianoPreset, Program, Settings, Synth};
@@ -133,25 +133,6 @@ impl VerifyState {
         }
     }
 
-    pub fn color(&self, visuals: &egui::Visuals) -> egui::Color32 {
-        match self {
-            VerifyState::Ok
-            | VerifyState::Checked
-            | VerifyState::Remembered(Verdict::Ok | Verdict::Checked) => crate::app::good(visuals),
-            VerifyState::Differs { .. }
-            | VerifyState::Failed(_)
-            | VerifyState::NotRead(_)
-            | VerifyState::Remembered(Verdict::Differs { .. } | Verdict::Failed) => {
-                crate::app::bad(visuals)
-            }
-            VerifyState::Checking
-            | VerifyState::Unchecked
-            | VerifyState::Reading
-            | VerifyState::NotApplicable(_)
-            | VerifyState::Remembered(Verdict::NotApplicable) => visuals.weak_text_color(),
-        }
-    }
-
     /// What a row says about it, where it says anything.
     pub fn note(&self) -> Option<&'static str> {
         match self {
@@ -182,10 +163,6 @@ pub struct Container {
     /// read. Read the body through this range, never through a declared length.
     pub body: std::ops::Range<usize>,
     pub checksum_ok: bool,
-    /// `crc32:` or `crc16:`. The two generations store different checksums in different
-    /// places.
-    pub checksum_label: &'static str,
-    pub checksum: String,
     /// The checksum a slot holding this body reports. See
     /// [`drawbar_format::cbin::Info::body_crc32`].
     pub body_crc32: u32,
@@ -209,16 +186,10 @@ impl Container {
     }
 
     fn of(info: drawbar_format::cbin::Info, body: std::ops::Range<usize>) -> Container {
-        let (checksum_label, checksum) = match info.header.generation {
-            Generation::V0 => ("crc16:", format!("{:#06x}", info.stored_checksum)),
-            Generation::V1 => ("crc32:", format!("{:#010x}", info.stored_checksum)),
-        };
         Container {
             header: info.header,
             body,
             checksum_ok: info.checksum_ok,
-            checksum_label,
-            checksum,
             body_crc32: info.body_crc32,
         }
     }
@@ -2251,13 +2222,16 @@ impl Workspace {
     }
 
     /// Take a copy of a slot without putting it in the local list. It goes when its tab
-    /// closes.
+    /// closes, or at once where drawbar cannot read it, since no tab opens on it.
     pub fn view(&mut self, name: String, origin: Origin, bytes: Vec<u8>, log: &mut Log) -> u64 {
         let (id, _) = self.add(name, origin, bytes, log);
         let Some(entity) = self.get_mut(id) else {
             return id;
         };
         entity.kept = false;
+        if !crate::document::opens(entity) {
+            return id;
+        }
         let where_ = match entity.origin.slot() {
             Some((class, at)) => crate::strings::place(class, at),
             None => "the instrument".to_string(),
@@ -5522,7 +5496,7 @@ pub(crate) fn hand_over(name: &str, blob: &web_sys::Blob) -> Result<(), wasm_bin
 #[cfg(test)]
 pub(crate) fn as_type_0(bytes: &[u8]) -> Vec<u8> {
     let mut file = drawbar_usb::envelope::unwrap(bytes).expect("a CBIN file with a body");
-    file.header.generation = Generation::V0;
+    file.header.generation = drawbar_format::cbin::Generation::V0;
     let mut out = std::io::Cursor::new(Vec::new());
     file.write_to(&mut out).expect("a type-0 container writes");
     out.into_inner()
@@ -5568,6 +5542,8 @@ pub(crate) fn spawn<F: std::future::Future<Output = ()> + 'static>(future: F) {
 
 #[cfg(test)]
 mod tests {
+    use drawbar_format::cbin::Generation;
+
     use super::*;
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -6024,7 +6000,6 @@ mod tests {
         let container = entity.container.as_ref().expect("still a CBIN file");
         assert_eq!(container.header.generation, Generation::V0);
         assert!(container.checksum_ok);
-        assert_eq!(container.checksum_label, "crc16:");
 
         let body = drawbar_usb::envelope::unwrap(&bytes).expect("a file the wire takes");
         let hashed = drawbar_format::crc::crc32(&body.body.0);

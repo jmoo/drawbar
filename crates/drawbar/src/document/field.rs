@@ -56,7 +56,7 @@ const SLOTS: [(&str, &str, &str); 3] = [
 ];
 
 /// What the field document keeps that is not an edit: the morph lens, the section in
-/// view, the saved decode, and the paths the working copy changes.
+/// view, and the paths the working copy changes.
 ///
 /// ⚠️ An edit is never kept here. Every set lands on the working copy in the frame it is
 /// made, so leaving the tab drops this state and keeps every edit.
@@ -65,7 +65,7 @@ pub struct State {
     /// The morph slot every morphed control is showing, or the panel's own values.
     lens: Option<usize>,
     /// How many parameters store a target under each performance control, while the
-    /// Basic face last drew a body with morph slots. The Morph card reads it.
+    /// document last drew a body with morph slots. The Morph card reads it.
     stored: Option<[usize; SLOTS.len()]>,
     /// The section in view, and the one a nav chip asked to scroll to.
     active: Option<String>,
@@ -74,11 +74,10 @@ pub struct State {
     /// Read a frame later, which lets the active chip follow the scroll.
     tops: Vec<(String, f32)>,
     view_top: f32,
-    /// The decode of the bytes this document was last saved as, and the paths whose
-    /// value the working copy spells differently. See [`crate::fields::changed`].
-    settled: Vec<Field>,
+    /// The paths whose value the working copy spells differently from the saved bytes. See
+    /// [`crate::fields::changed`].
     pending: Vec<String>,
-    /// The bytes `settled` and `pending` were read from.
+    /// The bytes `pending` was read from.
     read: Option<(u64, u64, Option<u32>)>,
 }
 
@@ -93,7 +92,6 @@ impl State {
             return;
         }
         self.read = Some(read);
-        self.settled = crate::fields::decoded(entity.saved.bytes()).unwrap_or_default();
         self.pending = crate::fields::changed(entity.saved.bytes(), &entity.bytes);
     }
 
@@ -102,13 +100,8 @@ impl State {
         &self.pending
     }
 
-    /// The saved bytes' fields, which the Advanced table reads its raw values from.
-    pub fn settled(&self) -> &[Field] {
-        &self.settled
-    }
-
-    /// Record what the Morph card shows: `doc` is the body the Basic face is drawing, or
-    /// `None` while no Basic face draws one. True when that differs from what it showed.
+    /// Record what the Morph card shows: `doc` is the registry body being drawn, or
+    /// `None` while none is. True when that differs from what it showed.
     pub fn publish(&mut self, doc: Option<&Doc<'_>>) -> bool {
         let stored = doc
             .filter(|doc| doc.slots > 0)
@@ -116,7 +109,7 @@ impl State {
         std::mem::replace(&mut self.stored, stored) != stored
     }
 
-    /// Whether the Basic face last drew a body with morph slots.
+    /// Whether the document last drew a body with morph slots.
     pub fn morphed(&self) -> bool {
         self.stored.is_some()
     }
@@ -128,31 +121,14 @@ impl State {
     }
 }
 
-/// Where a body's sections come from.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Shape {
-    /// The library's own layout for this body.
-    Authored { exhaustive: bool },
-    /// The app's menu order, for the settings body, which the library has no layout for.
-    Menus,
-    /// The registry's path prefixes, for a body with no layout.
-    Flat,
-}
-
 /// One registry body, divided the way it will be drawn.
 pub struct Doc<'a> {
     sections: Vec<Sect<'a>>,
-    /// How many registered fields no group places. Only the Advanced table lists them.
-    unplaced: usize,
-    shape: Shape,
-    /// Every field a section draws, so the Advanced table can flag the rest.
-    shown: HashSet<&'a str>,
     /// The selectors that pick between stored alternatives. Each heads the cards it
     /// picks between, so none is also drawn as a cell.
     picks: HashSet<&'a str>,
     /// Each parameter's morph slots, by the parameter's path.
     morphs: HashMap<&'a str, [Option<&'a Field>; SLOTS.len()]>,
-    fields: usize,
     slots: usize,
 }
 
@@ -202,22 +178,15 @@ enum Cell<'a> {
 
 /// The document a decoded body is drawn as.
 pub fn of<'a>(decoded: &drawbar_format::Entity, fields: &'a [Field]) -> Doc<'a> {
-    let (mut sections, unplaced, shape) = match drawbar_format::panel::of(decoded) {
+    let mut sections = match drawbar_format::panel::of(decoded) {
         Some(layout) => authored(layout, fields),
-        None if crate::fields::is_electro5_settings(decoded) => (menus(fields), 0, Shape::Menus),
-        None => (flat(fields), 0, Shape::Flat),
+        None if crate::fields::is_electro5_settings(decoded) => menus(fields),
+        None => flat(fields),
     };
     let morphs = slots_of(fields);
     for section in &mut sections {
         section.count = count(section, &morphs);
     }
-    let mut shown: HashSet<&str> = sections
-        .iter()
-        .flat_map(Sect::every)
-        .map(|field| field.path.as_str())
-        .collect();
-    let lensed = lensed(&morphs, &shown);
-    shown.extend(lensed);
     let picks = sections
         .iter()
         .flat_map(|section| &section.cards)
@@ -225,24 +194,12 @@ pub fn of<'a>(decoded: &drawbar_format::Entity, fields: &'a [Field]) -> Doc<'a> 
         .collect();
     Doc {
         sections,
-        unplaced,
-        shape,
-        shown,
         picks,
         morphs,
-        fields: fields.len(),
         slots: fields
             .iter()
             .filter(|field| matches!(field.spec.control, ControlKind::Morph { .. }))
             .count(),
-    }
-}
-
-impl Doc<'_> {
-    /// Whether the Basic face draws this path, counting the morph slots a lens shows
-    /// under their parameter's control.
-    pub fn shows(&self, path: &str) -> bool {
-        self.shown.contains(path)
     }
 }
 
@@ -280,9 +237,9 @@ fn which_slot(path: &str) -> Option<usize> {
         .position(|(suffix, _, _)| leaf.ends_with(suffix))
 }
 
-/// The sections of a body the library lays out, how many fields no group placed, and
-/// the shape. A group the instrument is not using is folded away.
-fn authored<'a>(layout: &'a Panel, fields: &'a [Field]) -> (Vec<Sect<'a>>, usize, Shape) {
+/// The sections of a body the library lays out. A field no group places is left out, and a
+/// group the instrument is not using is folded away.
+fn authored<'a>(layout: &'a Panel, fields: &'a [Field]) -> Vec<Sect<'a>> {
     let resolved = layout.resolve(fields);
     let mut sections = Vec::new();
     for (nth, placed) in resolved.sections.iter().enumerate() {
@@ -299,13 +256,7 @@ fn authored<'a>(layout: &'a Panel, fields: &'a [Field]) -> (Vec<Sect<'a>>, usize
             count: 0,
         });
     }
-    (
-        sections,
-        resolved.leftovers.len(),
-        Shape::Authored {
-            exhaustive: layout.exhaustive,
-        },
-    )
+    sections
 }
 
 /// The groups under a section, with the third level flattened onto the second.
@@ -338,7 +289,7 @@ fn hoist<'a>(
 }
 
 /// The settings body, in the order of the instrument's menus. A field no menu names is
-/// left to the Advanced table.
+/// left out.
 ///
 /// ⚠️ The library has no layout for the settings body, so the sections come from this
 /// app's table in `strings::FIELDS`.
@@ -449,30 +400,6 @@ fn count(section: &Sect<'_>, morphs: &HashMap<&str, [Option<&Field>; SLOTS.len()
                 .map_or(0, |slots| slots.iter().flatten().count())
         })
         .sum()
-}
-
-/// The morph slots of the drawn parameters.
-///
-/// ⚠️ No section lists a slot as its own field; the library's layout leaves it to the
-/// parameter it moves. The face that draws a parameter therefore draws its slots, under
-/// the lens.
-fn lensed<'a>(
-    morphs: &HashMap<&'a str, [Option<&'a Field>; SLOTS.len()]>,
-    shown: &HashSet<&'a str>,
-) -> Vec<&'a str> {
-    let mut out = Vec::new();
-    for (parent, slots) in morphs {
-        if shown.contains(parent) {
-            out.extend(
-                slots
-                    .iter()
-                    .copied()
-                    .flatten()
-                    .map(|slot| slot.path.as_str()),
-            );
-        }
-    }
-    out
 }
 
 /// The row above the scroll region: one chip per section.
@@ -1743,90 +1670,6 @@ fn transpose(ui: &mut egui::Ui, ctx: &Ctx, state: &State, rows: &[&Field], sets:
     sets.push((TRANSPOSE.to_string(), semitones));
 }
 
-/// The rows of the Advanced face's "About this file": a label, a value, and a note.
-pub fn about(doc: &Doc<'_>, entity: &LocalEntity) -> Vec<(&'static str, String, String)> {
-    let (badge, format) = super::header::badge(entity);
-    let layout = match doc.shape {
-        Shape::Authored { exhaustive: true } => (
-            "authored — exhaustive".to_string(),
-            "every field the body declares is placed".to_string(),
-        ),
-        Shape::Authored { exhaustive: false } => (
-            "authored".to_string(),
-            format!(
-                "{} fields no group places; only Every field lists them",
-                doc.unplaced
-            ),
-        ),
-        Shape::Menus => (
-            "menus".to_string(),
-            "this app's own table, in the order the instrument's menus run".to_string(),
-        ),
-        Shape::Flat => (
-            "flat, registry order".to_string(),
-            "no layout says how this panel is divided".to_string(),
-        ),
-    };
-    vec![
-        ("Format", badge, format),
-        (
-            "Fields",
-            doc.fields.to_string(),
-            match doc.slots {
-                0 => "no morph slots in this body".to_string(),
-                n => format!("{n} of them morph slots"),
-            },
-        ),
-        ("Layout", layout.0, layout.1),
-        ("Stored at", super::header::stored(entity), String::new()),
-        (
-            "Instrument",
-            drawbar_format::accept::Family::of_tag(&entity.tag())
-                .map(|family| family.label().to_string())
-                .unwrap_or_else(|| "unknown".to_string()),
-            String::new(),
-        ),
-    ]
-}
-
-/// The name of a field's kind in the Advanced table's Control column.
-///
-/// ⚠️ Exhaustive over [`ControlKind`], so a kind the library adds fails to compile here
-/// until it is named.
-pub fn kind_word(field: &Field) -> String {
-    match field.spec.control {
-        ControlKind::Toggle => "toggle".to_string(),
-        ControlKind::Selector => "selector".to_string(),
-        ControlKind::Knob(unit) => format!("knob {}", unit_word(unit)),
-        ControlKind::Bipolar(unit) => format!("bipolar {}", unit_word(unit)),
-        ControlKind::Shift(unit) => format!("shift {}", unit_word(unit)),
-        ControlKind::Drawbar { bars: 1, rank, .. } => match rank {
-            Some(rank) => format!("drawbar {rank}"),
-            None => "drawbar".to_string(),
-        },
-        ControlKind::Drawbar { bars, .. } => format!("{bars} drawbars"),
-        ControlKind::Pattern { steps, .. } => format!("{steps} steps"),
-        ControlKind::Reference(library) => format!("{} id", library.label()),
-        ControlKind::Morph { .. } => "morph".to_string(),
-        ControlKind::Number => "number".to_string(),
-    }
-}
-
-fn unit_word(unit: Unit) -> &'static str {
-    match unit {
-        Unit::Panel10 => "0-10",
-        Unit::Decibels => "dB",
-        Unit::Milliseconds => "ms",
-        Unit::Hertz => "Hz",
-        Unit::Bpm => "BPM",
-        Unit::ClockDivision => "division",
-        Unit::Semitones => "st",
-        Unit::Octaves => "oct",
-        Unit::Pan => "pan",
-        Unit::None => "",
-    }
-}
-
 /// The values of a list that have a meaning, without the `unknown (n)` spellings.
 fn named(legal: &[String]) -> Vec<String> {
     legal
@@ -1992,12 +1835,8 @@ mod tests {
         let (fields, _) = apply(&Fresh::Stage4Program.bytes().unwrap(), &[]).unwrap();
         let doc = Doc {
             sections: Vec::new(),
-            unplaced: 0,
-            shape: Shape::Flat,
-            shown: HashSet::new(),
             picks: HashSet::new(),
             morphs: slots_of(&fields),
-            fields: 0,
             slots: 0,
         };
         let rows: Vec<&Field> = fields
@@ -2048,12 +1887,8 @@ mod tests {
         morphs.remove("organ_a_volume");
         let doc = Doc {
             sections: Vec::new(),
-            unplaced: 0,
-            shape: Shape::Flat,
-            shown: HashSet::new(),
             picks: HashSet::new(),
             morphs,
-            fields: 0,
             slots: 0,
         };
         let rows: Vec<&Field> = fields
@@ -2130,7 +1965,6 @@ mod tests {
     fn an_electro7_program_draws_its_panel_with_each_drawbar_set_as_a_register() {
         let (decoded, fields) = electro7(&[]);
         let doc = of(&decoded, &fields);
-        assert_eq!(doc.shape, Shape::Authored { exhaustive: false });
         let titles: Vec<&str> = doc.sections.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(
             titles,
@@ -2272,7 +2106,6 @@ mod tests {
         let decoded =
             drawbar_format::from_stream(&mut std::io::Cursor::new(&bytes)).expect("it decodes");
         let doc = of(&decoded, &fields);
-        assert_eq!(doc.shape, Shape::Authored { exhaustive: false });
         let titles: Vec<&str> = doc
             .sections
             .iter()
@@ -2282,12 +2115,18 @@ mod tests {
         assert!(titles.contains(&"Organ"), "{titles:?}");
         // A fresh program plays organ on both parts, so the Piano group is folded away.
         assert!(!titles.contains(&"Piano"), "{titles:?}");
-        assert!(doc.unplaced > 0);
     }
 
-    /// Basic draws what a panel group places or a settings menu names, and nothing else.
+    /// Whether a section of `doc` draws the field at `path`.
+    fn draws(doc: &Doc<'_>, path: &str) -> bool {
+        (doc.sections.iter())
+            .flat_map(Sect::every)
+            .any(|field| field.path == path)
+    }
+
+    /// The page draws what a panel group places or a settings menu names, and nothing else.
     #[test]
-    fn basic_draws_no_field_the_layout_or_the_menus_leave_out() {
+    fn the_page_draws_no_field_the_layout_or_the_menus_leave_out() {
         let (bytes, fields) = electro5();
         let decoded =
             drawbar_format::from_stream(&mut std::io::Cursor::new(&bytes)).expect("it decodes");
@@ -2300,7 +2139,7 @@ mod tests {
             "the layout places no group around the unnamed bit"
         );
         for field in unplaced {
-            assert!(!doc.shows(&field.path), "{} is drawn", field.path);
+            assert!(!draws(&doc, &field.path), "{} is drawn", field.path);
         }
 
         let bytes = Fresh::Settings.bytes().expect("a fresh settings file");
@@ -2308,10 +2147,9 @@ mod tests {
             drawbar_format::from_stream(&mut std::io::Cursor::new(&bytes)).expect("it decodes");
         let (fields, _) = apply(&bytes, &[]).expect("it reads");
         let doc = of(&decoded, &fields);
-        assert_eq!(doc.shape, Shape::Menus);
         for field in &fields {
             assert_eq!(
-                doc.shows(&field.path),
+                draws(&doc, &field.path),
                 strings::section(&field.path).is_some(),
                 "{}",
                 field.path
@@ -2569,42 +2407,6 @@ mod tests {
                 ..
             }
         ));
-    }
-
-    /// A face that places a parameter draws its slots too, so the Advanced table must not
-    /// flag a slot the lens draws as hidden from Basic.
-    #[test]
-    fn a_slot_is_shown_where_the_parameter_it_moves_is_placed() {
-        // The layout draws only the sections the program uses, so the organ must be
-        // playing for its parameters and their slots to be placed.
-        let playing = [
-            ("organ_section_enabled".to_string(), "true".to_string()),
-            ("organ_a_layer_enabled".to_string(), "true".to_string()),
-        ];
-        let (_, bytes) = apply(&Fresh::Stage4Program.bytes().unwrap(), &playing).unwrap();
-        let (fields, _) = apply(&bytes, &[]).unwrap();
-        let decoded =
-            drawbar_format::from_stream(&mut std::io::Cursor::new(&bytes)).expect("it decodes");
-        let doc = of(&decoded, &fields);
-        assert!(doc.shows("organ_a_volume"), "the organ layer is placed");
-        assert!(doc.shows("organ_a_volume_wheel"));
-
-        let mut ridden = 0;
-        for field in &fields {
-            let Some(parent) = field.spec.morph_parent() else {
-                continue;
-            };
-            if !doc.shows(&parent) {
-                continue;
-            }
-            ridden += 1;
-            assert!(
-                doc.shows(&field.path),
-                "{} belongs to {parent}, which is drawn",
-                field.path,
-            );
-        }
-        assert!(ridden > 20, "{ridden} slots belong to a drawn parameter");
     }
 
     /// Under a lens the cell writes the morph slot, so the edited dot beside the name

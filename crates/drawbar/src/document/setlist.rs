@@ -12,7 +12,6 @@ use drawbar_format::Entity;
 use drawbar_usb::{Location, ObjectClass};
 use eframe::egui;
 
-use super::capability::{facts, Fact};
 use super::controls::{self, Sets};
 use super::table::{self, Width, NAME_TEXT, PAD};
 use crate::app;
@@ -727,33 +726,6 @@ fn footer(ui: &mut egui::Ui, reordered: bool) {
             .wrap(),
         );
     });
-}
-
-/// The Advanced face: the four addresses as the body holds them.
-pub fn stored(ui: &mut egui::Ui, entity: &Entity) {
-    let Some(file) = song(entity) else {
-        return;
-    };
-    controls::heading(
-        ui,
-        "Slots as stored",
-        "the body's four addresses, one-indexed as the panel numbers them",
-        Some((&format!("{SLOTS} slots"), app::caption(ui.visuals()))),
-    );
-    const PATHS: [&str; SLOTS] = ["slot1", "slot2", "slot3", "slot4"];
-    let rows: Vec<Fact> = PATHS
-        .iter()
-        .enumerate()
-        .map(|(index, path)| {
-            let at = file.get(song::Slot::at(index).expect("a set list entry"));
-            Fact {
-                key: path,
-                value: format!("{} · {:#05x}", shown(panel(at)), at.as_u16()),
-                note: "bank:slot, and the word the body holds",
-            }
-        })
-        .collect();
-    facts(ui, &rows);
 }
 
 #[cfg(test)]

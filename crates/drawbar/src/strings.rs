@@ -295,11 +295,6 @@ pub fn section(path: &str) -> Option<Section> {
     entry(path).map(|(section, _)| section)
 }
 
-/// Whether the table maps this path, which tells a real label from a fallback.
-pub fn known(path: &str) -> bool {
-    entry(path).is_some()
-}
-
 /// The last segment of a path as a heading.
 fn prettify(path: &str) -> String {
     title(path.rsplit('.').next().unwrap_or(path))
@@ -709,7 +704,6 @@ mod tests {
         assert_eq!(label("center_panel.brand_new_knob"), "Brand new knob");
         assert_eq!(label("nonesuch"), "Nonesuch");
         assert_eq!(section("center_panel.brand_new_knob"), None);
-        assert!(!known("center_panel.brand_new_knob"));
     }
 
     /// A second entry would silently shadow the first.

@@ -1376,7 +1376,9 @@ impl Browser {
         };
         let item = Item::Local(id);
         let slot = slot_items(entity, workspace, &device.state);
-        offer(ui, "Open", None, Act::Open(item), acts);
+        if crate::document::opens(entity) {
+            offer(ui, "Open", None, Act::Open(item), acts);
+        }
         for (label, act) in slot.sends {
             offer(ui, &label, None, act, acts);
         }
@@ -2346,6 +2348,32 @@ mod tests {
         };
         assert!(offered(ObjectClass::Program), "a program in a found slot");
         assert!(!offered(ObjectClass::Settings), "the settings block");
+    }
+
+    #[test]
+    fn a_files_menu_offers_open_only_where_a_tab_opens_on_it() {
+        let mut bench = Bench::new();
+        let song = crate::fields::blank::stage3_song();
+        let program = crate::workspace::Fresh::Program.bytes().unwrap();
+        for (name, bytes, opens) in [("a.ns3s", song, false), ("b.ne5p", program, true)] {
+            let id = (bench.workspace).ingest(
+                name.into(),
+                crate::workspace::Origin::Fresh,
+                bytes,
+                &mut bench.log,
+            );
+            let input = testing::screen(egui::vec2(800.0, 600.0), Vec::new());
+            let output = testing::run(&bench.ctx, input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let (workspace, device) = (&bench.workspace, &bench.device);
+                    let acts = &mut Vec::new();
+                    bench.browser.local_menu(ui, id, workspace, device, acts);
+                });
+            });
+            let said = words(&output);
+            assert_eq!(said.contains(&"Open".to_string()), opens, "{said:?}");
+            assert!(said.contains(&"Export…".to_string()), "{said:?}");
+        }
     }
 
     #[test]

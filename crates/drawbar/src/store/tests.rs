@@ -1331,6 +1331,41 @@ fn a_file_changed_outside_with_nothing_unsaved_is_shown_as_it_is_now() {
     assert!(!session.bench.workspace.get(id).unwrap().is_unsaved());
 }
 
+/// A tab whose file becomes one drawbar cannot read closes, unless it holds unsaved edits:
+/// those stay open while the user is asked whose to keep.
+#[test]
+fn a_file_that_becomes_unreadable_closes_its_tab_unless_it_is_unsaved() {
+    for unsaved in [false, true] {
+        let root = Temp::new();
+        let mut session = Session::open(&root);
+        let id = session.create();
+        session.sync();
+        session.bench.tabs.open(id);
+        if unsaved {
+            let mine = with_gain(&session.bytes(id), "96");
+            let Bench { workspace, log, .. } = &mut session.bench;
+            workspace.replace_bytes(id, mine, Cause::User, log);
+        }
+        write_later(&root, "untitled.ne5p", &[0x00, 0xff, 0x01, 0xfe]);
+
+        session.refocus();
+        session.read(&[id]);
+        let Bench {
+            workspace,
+            browser,
+            tabs,
+            log,
+            ..
+        } = &mut session.bench;
+        workspace.read_now([id], log);
+        tabs.prune(workspace, &browser.folders, &browser.sessions);
+        assert_eq!(tabs.holds(id), unsaved);
+        let asked = browser.asking().map(|(title, _)| title);
+        let title = "“untitled.ne5p” changed on disk".to_string();
+        assert_eq!(asked, unsaved.then_some(title));
+    }
+}
+
 #[test]
 fn a_send_held_for_a_look_that_cannot_read_a_changed_file_does_not_go() {
     let root = Temp::new();
@@ -3650,7 +3685,7 @@ fn a_large_piano_opens_and_draws_before_its_check_answers() {
 /// resting in its file, and its row says it failed once the check answers. Nothing sends
 /// it, and its index is no longer trusted to make it a piano.
 #[test]
-fn a_corrupted_piano_opens_and_then_shows_it_failed_verification() {
+fn a_corrupted_pianos_tab_closes_once_it_fails_verification() {
     let root = Temp::new();
     let mut bytes = drawbar_format::formats::npno::synthetic::Build::new()
         .bytes()
@@ -3666,13 +3701,26 @@ fn a_corrupted_piano_opens_and_then_shows_it_failed_verification() {
     assert!(entity.rests().is_some());
     assert_eq!(entity.verify().note(), Some("checking…"));
     assert_eq!(Kind::of(entity), Kind::Piano);
+    let open = || crate::browser::Act::Open(crate::browser::Item::Local(id));
+    session.bench.act(vec![open()]);
+    assert!(session.bench.tabs.holds(id), "not known to be unsound yet");
 
-    let Bench { workspace, log, .. } = &mut session.bench;
+    let Bench {
+        workspace,
+        browser,
+        tabs,
+        log,
+        ..
+    } = &mut session.bench;
     workspace.settle_files(log);
     let entity = workspace.get(id).unwrap();
     assert_eq!(entity.verify().note(), Some("failed verification"));
     assert!(entity.sendable().is_err());
     assert_eq!(Kind::of(entity), Kind::Other);
+    tabs.prune(workspace, &browser.folders, &browser.sessions);
+    assert!(!tabs.holds(id));
+    session.bench.act(vec![open()]);
+    assert!(!session.bench.tabs.holds(id), "known now");
 }
 
 impl Session {

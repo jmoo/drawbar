@@ -5,7 +5,9 @@
 //! while the dock follows it. The selection cards describe that document, or else the rows
 //! selected in the browser. Room and Info hold what an attached instrument reports, and are
 //! absent without one.
-//! Nothing here asks for data the rest of the app does not already have.
+//!
+//! Drawing asks the instrument for nothing: whoever shows the dock reads what
+//! [`picked_slot`] needs, with [`Device::read_needs`].
 
 use std::collections::BTreeSet;
 
@@ -225,6 +227,9 @@ fn header(ui: &mut egui::Ui, head: Head) -> bool {
     open.unwrap_or(true)
 }
 
+/// What the Selection card warns of for a file no tab opens on.
+const BAD_CHECKSUM: &str = "The checksum in this file does not match its contents.";
+
 /// A selection of more than this many rows is summed up rather than described row by
 /// row, and only this many of its assets are read for it.
 pub const MANY: usize = 64;
@@ -432,8 +437,8 @@ fn selection(
     if let Some(sounds) = &shown.sounds {
         sounds_card(ui, sounds, acts);
     }
-    let answer = answered(browser, device).filter(|_| shown.sources.front.is_none());
-    if let Some((slot, deps)) = answer {
+    let slot = picked_slot(shown.sources.front, browser);
+    if let Some((slot, deps)) = slot.and_then(|slot| answered(slot, device)) {
         dependencies(ui, slot, deps);
     }
 }
@@ -458,6 +463,8 @@ struct Single {
     about: String,
     /// Why the attached instrument refuses it.
     refused: Option<String>,
+    /// Whether to warn [`BAD_CHECKSUM`].
+    flipped: bool,
 }
 
 /// One line about a single picked asset: its label, its value, and the full text when
@@ -541,6 +548,10 @@ fn about(
             Fit::Refuses(why) => Some(why),
             _ => None,
         },
+        flipped: entity.is_some_and(|entity| {
+            let container = entity.container.as_ref();
+            !crate::document::opens(entity) && container.is_some_and(|held| !held.checksum_ok)
+        }),
     }))
 }
 
@@ -585,6 +596,9 @@ fn one(ui: &mut egui::Ui, picked: &Single, acts: &mut Vec<Act>) {
     if let Some(why) = &picked.refused {
         let (what, said, hint) = ("refused", why.clone(), None);
         fact_line(ui, &Fact { what, said, hint });
+    }
+    if picked.flipped {
+        ui.label(egui::RichText::new(BAD_CHECKSUM).color(warn(ui.visuals())));
     }
 }
 
@@ -827,21 +841,20 @@ fn room_card(
     });
 }
 
-/// The picked slot the instrument last listed dependencies for, and that list when it is
-/// not empty.
-///
-/// ⚠️ `DEPENDENCIES` answers for one slot at a time and the cache holds the last answer,
-/// so it applies only to that class at that address. A slot nobody asked about has no
-/// answer, which is not the same as needing nothing.
-fn answered<'a>(
-    browser: &Browser,
-    device: &'a Device,
-) -> Option<((ObjectClass, Location), &'a [Dependency])> {
-    let (class, at) = device.state.detail.at?;
-    if !browser.picked().holds(Item::Slot { class, at }) {
-        return None;
+/// The one slot the selection's cards describe, with no document in `front`.
+pub fn picked_slot(front: Option<u64>, browser: &Browser) -> Option<(ObjectClass, Location)> {
+    match (front, browser.picked().sole()) {
+        (None, Some(Item::Slot { class, at })) => Some((class, at)),
+        _ => None,
     }
-    let deps = device.state.detail.deps.as_deref()?;
+}
+
+/// A slot and what the instrument listed it needs, when that is anything.
+fn answered(
+    (class, at): (ObjectClass, Location),
+    device: &Device,
+) -> Option<((ObjectClass, Location), &[Dependency])> {
+    let deps = device.state.deps_of(class, at)?;
     (!deps.is_empty()).then_some(((class, at), deps))
 }
 
@@ -1459,7 +1472,8 @@ mod tests {
                             device,
                             &queue,
                         );
-                        if let Some((slot, deps)) = answered(&browser, device) {
+                        let slot = picked_slot(None, &browser);
+                        if let Some((slot, deps)) = slot.and_then(|it| answered(it, device)) {
                             dependencies(panel, slot, deps);
                         }
                         tags(
@@ -1577,7 +1591,7 @@ mod tests {
             egui::SidePanel::right("inspector")
                 .exact_width(crate::shell::INSPECTOR)
                 .show(ctx, |ui| {
-                    let deps = device.state.detail.deps.as_deref().unwrap();
+                    let deps = device.state.deps_of(ObjectClass::Program, at).unwrap();
                     dependencies(ui, (ObjectClass::Program, at), deps);
                 });
         });
@@ -2617,11 +2631,7 @@ mod tests {
     fn a_selection_the_instrument_was_not_asked_about_shows_nothing() {
         let ctx = context();
         let (device, at) = attached(&ctx);
-        let picking = |class, at| {
-            let mut browser = Browser::default();
-            browser.check(Item::Slot { class, at });
-            answered(&browser, &device).map(|(slot, _)| slot)
-        };
+        let picking = |class, at| answered((class, at), &device).map(|(slot, _)| slot);
         assert_eq!(
             picking(ObjectClass::Program, at),
             Some((ObjectClass::Program, at)),

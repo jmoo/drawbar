@@ -15,7 +15,6 @@ use drawbar_format::note;
 use drawbar_format::Entity;
 use eframe::egui;
 
-use super::capability::{Fact, Offset, Stands, State as Cap};
 use super::controls::{self, Sets};
 use super::header::{Click, Loud, Tone};
 use super::keys;
@@ -92,9 +91,6 @@ pub struct Snapshot {
     pub files: Vec<AudioFile>,
     pub strokes: Vec<Stroke>,
     pub velocity: VelocityDefaults,
-    /// The name and version of the program that wrote the file.
-    pub created_by: (String, String),
-    pub version: u32,
 }
 
 pub fn snapshot(entity: &Entity) -> Option<Result<Snapshot, String>> {
@@ -135,8 +131,6 @@ fn read(project: &Project) -> Result<Snapshot, String> {
         name: project.name().map_err(|e| e.to_string())?,
         strokes,
         velocity: project.velocity_defaults().map_err(|e| e.to_string())?,
-        created_by: project.created_by().map_err(|e| e.to_string())?,
-        version: project.file_format_version().map_err(|e| e.to_string())?,
         zones: zones
             .iter()
             .map(|z| Zone {
@@ -564,111 +558,6 @@ fn parameters(ui: &mut egui::Ui, snapshot: &Snapshot, sets: &mut Sets) {
         });
     });
     ui.add_space(8.0);
-}
-
-/// What the file says about itself.
-pub fn metadata(ui: &mut egui::Ui, snapshot: &Snapshot) {
-    let (product, version) = &snapshot.created_by;
-    super::capability::about(
-        ui,
-        &[
-            Fact {
-                key: "Format",
-                value: "project".to_string(),
-                note: "drawbar's own file, and the editor's",
-            },
-            Fact {
-                key: "File format version",
-                value: snapshot.version.to_string(),
-                note: "what decides which blocks this reader expects",
-            },
-            Fact {
-                key: "Project tree",
-                value: format!(
-                    "{} strokes · {} WAVs",
-                    snapshot.strokes.len(),
-                    snapshot.files.len()
-                ),
-                note: "the source, so nothing here is baked",
-            },
-            Fact {
-                key: "Written by",
-                value: format!("{product} {version}"),
-                note: "whatever last saved it",
-            },
-            Fact {
-                key: "Build target",
-                value: "nsmp".to_string(),
-                note: "what a build makes",
-            },
-        ],
-    );
-}
-
-/// The instrument editor's capabilities, as they apply to a project.
-///
-/// A project is the source: what an instrument has baked in, a project states directly.
-pub const CAPABILITIES: Stands = [
-    (Cap::Editable, "the project's own name"),
-    (Cap::Absent, "no category block this reader decodes"),
-    (Cap::Editable, "each map_zone states all three"),
-    (Cap::Editable, "a window per stroke, in its map_stroke"),
-    (Cap::Editable, "m_gain; the detune beside it has no setter"),
-    (Cap::Absent, "a project states zones, not keys"),
-    (Cap::ReadOnly, "m_mapGain, which nothing here writes"),
-    (
-        Cap::Editable,
-        "the loop, its length and its crossfade, in frames",
-    ),
-    (
-        Cap::ReadOnly,
-        "m_loopDecay, which no control on this face writes — drawbar-cli does",
-    ),
-    (Cap::Absent, "a piano library's bank 2"),
-    (Cap::Absent, "a piano library's bank 1"),
-    (Cap::Editable, "the samplib_attrs velocity defaults"),
-    (Cap::ReadOnly, "the WAV's own, which is not read here"),
-    (Cap::Editable, "the source path; the project is the source"),
-    (
-        Cap::ReadOnly,
-        "the zones are read; nothing here removes one",
-    ),
-    (Cap::Absent, "not a thing a project has"),
-    (Cap::Absent, "build into an nsmp first"),
-    (Cap::Verified, "the text is rewritten as it was read"),
-];
-
-/// Where each field the Basic face writes lands in the file.
-///
-/// A project is text, so these are the keys `drawbar_format` writes, not byte offsets.
-pub fn offsets(snapshot: &Snapshot) -> Vec<Offset> {
-    vec![
-        Offset {
-            at: "m_name".to_string(),
-            holds: snapshot.name.clone(),
-            note: "the instrument's name, in the root block",
-        },
-        Offset {
-            at: "map_zone".to_string(),
-            holds: format!("{} blocks", snapshot.zones.len()),
-            note: "root key, key range, and one map_stroke per stroke",
-        },
-        Offset {
-            at: "common_stroke".to_string(),
-            holds: format!("{} blocks", snapshot.strokes.len()),
-            note: "the trim and the loop, in file frames",
-        },
-        Offset {
-            at: "audio_file".to_string(),
-            holds: format!("{} blocks", snapshot.files.len()),
-            note: "m_fullName and m_sampleRate per WAV",
-        },
-        Offset {
-            at: "samplib_attrs".to_string(),
-            holds: "3 velocity fields".to_string(),
-            note: "m_atkVelocityAmount, m_velAmpl, m_velTimbre",
-        },
-    ]
 }
 
 /// Where an open project's WAVs are in the library, looked for again only when the
@@ -1529,34 +1418,20 @@ mod tests {
             format!("zone{second}.top_note")
         );
     }
-
-    /// ⚠️ The capability table is a claim about this editor. Every row it calls
-    /// editable must name a path [`set`] accepts.
     #[test]
-    fn every_editable_capability_names_a_path_the_editor_accepts() {
+    fn a_project_takes_an_edit_of_each_kind_its_page_makes() {
         let bytes = project_bytes();
-        let paths = [
-            ("name", "name", "Vibes"),
-            ("key zones: root / top / low", "zone129.root_key", "C2"),
-            ("velocity layers", "stroke1.velocity_max", "90"),
-            ("per-zone gain / detune", "stroke1.gain", "0.25"),
-            ("loop points / crossfade", "stroke1.loop_crossfade", "240"),
-            ("sound parameters", "velocity.amplitude", "64"),
-            ("replace / add a stroke", "file1.path", "other.wav"),
-        ];
-        for row in super::super::capability::rows(&CAPABILITIES) {
-            if row.state != Cap::Editable {
-                continue;
-            }
-            let (_, path, value) = paths
-                .iter()
-                .find(|(name, _, _)| *name == row.name)
-                .unwrap_or_else(|| panic!("{} is editable but has no path here", row.name));
-            assert!(
-                apply(&bytes, &[((*path).into(), (*value).into())]).is_ok(),
-                "{}: {path} is not a path the editor accepts",
-                row.name
-            );
+        for (path, value) in [
+            ("name", "Vibes"),
+            ("zone129.root_key", "C2"),
+            ("stroke1.velocity_max", "90"),
+            ("stroke1.gain", "0.25"),
+            ("stroke1.loop_crossfade", "240"),
+            ("velocity.amplitude", "64"),
+            ("file1.path", "other.wav"),
+        ] {
+            let edited = apply(&bytes, &[(path.into(), value.into())]);
+            assert!(edited.is_ok(), "{path}: {edited:?}");
         }
     }
 }

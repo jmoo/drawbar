@@ -1358,7 +1358,7 @@ impl DrawbarApp {
     /// drawn at all while hidden.
     pub(crate) fn inspector_cards(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
         if !self.shell.inspector_open {
-            return;
+            return self.device.read_needs(None);
         }
         let described = self.described();
         let most = (ctx.available_rect().width() - CENTER_WIDE).max(SIDE_LEAST);
@@ -1387,6 +1387,8 @@ impl DrawbarApp {
                     &self.queue,
                 ));
             });
+        let shown = crate::inspector::picked_slot(described, &self.browser);
+        self.device.read_needs(shown);
         if let Some(rect) = laid_out(ctx, "inspector") {
             self.shell.inspector_width = rect.width();
         }
@@ -3057,7 +3059,7 @@ mod tests {
     }
 
     #[test]
-    fn the_morph_card_shows_for_a_program_with_morphs_on_its_basic_face_alone() {
+    fn the_morph_card_shows_for_a_program_with_morphs_alone() {
         use crate::workspace::Fresh;
         let ctx = egui::Context::default();
         let mut app = app(&ctx, None);
@@ -3065,17 +3067,13 @@ mod tests {
         assert!(morph(&mut app).is_none(), "with no document");
 
         front(&ctx, &mut app, Fresh::Stage4Program);
-        let basic = settled(&ctx, &mut app, LARGE);
+        let program = settled(&ctx, &mut app, LARGE);
         for chip in ["Morph", "Panel", "Wheel", "Aftertouch", "Control pedal"] {
             assert!(
-                in_inspector(&basic, chip).is_some(),
+                in_inspector(&program, chip).is_some(),
                 "{chip} is not in the card"
             );
         }
-
-        let advanced = basic.at("Advanced").expect("the face switch says Advanced");
-        let _ = frame_of(&ctx, &mut app, LARGE, testing::click(advanced.center()));
-        assert!(morph(&mut app).is_none(), "on the Advanced face");
 
         front(&ctx, &mut app, Fresh::Settings);
         assert!(morph(&mut app).is_none(), "for a body with no morph slots");
@@ -3107,6 +3105,57 @@ mod tests {
         let first = top(inspector);
         assert_eq!(first.top(), top(browser).top());
         assert_eq!(first.right(), inspector.right() - GUTTER);
+    }
+
+    /// A double click on a file drawbar cannot read, in the browser's tree with a document
+    /// in front or in the library's table, shows it in the Selection card, where Export is.
+    #[test]
+    fn a_double_click_on_an_unreadable_file_shows_it_in_the_selection_card() {
+        let warning = "The checksum in this file does not match its contents.";
+        let song = crate::fields::blank::stage3_song();
+        let mut flipped = song.clone();
+        *flipped.last_mut().unwrap() ^= 0xff;
+        for (bytes, warned) in [(song, false), (flipped, true)] {
+            for region in ["browser", "center"] {
+                let ctx = egui::Context::default();
+                let mut app = app(&ctx, None);
+                let origin = crate::workspace::Origin::Fresh;
+                let id =
+                    (app.workspace).ingest("Tune.ns3s".into(), origin, bytes.clone(), &mut app.log);
+                if region == "browser" {
+                    front(&ctx, &mut app, crate::workspace::Fresh::Stage4Program);
+                }
+                let before = app.tabs.showing();
+                let painted = settled(&ctx, &mut app, LARGE);
+                let browser = painted.region("browser").expect("the browser is open");
+                let row = painted
+                    .words
+                    .iter()
+                    .find(|said| {
+                        let inside = browser.contains_rect(said.rect);
+                        said.text == "Tune" && inside == (region == "browser")
+                    })
+                    .unwrap_or_else(|| panic!("no row in the {region}"));
+                let at = row.rect.center();
+                for _ in 0..2 {
+                    let _ = frame_of(&ctx, &mut app, LARGE, testing::click(at));
+                }
+                let painted = settled(&ctx, &mut app, LARGE);
+
+                assert!(!app.tabs.holds(id), "{region}");
+                assert_eq!(app.tabs.showing(), before, "{region}");
+                assert!(in_inspector(&painted, "Tune").is_some(), "{region}");
+                assert!(in_inspector(&painted, "Send to…").is_some(), "{region}");
+                let said = painted.words.iter().find(|said| said.text == warning);
+                let ink = said.map(|said| said.ink);
+                let warn = crate::app::warn(&ctx.style().visuals);
+                assert_eq!(ink, warned.then_some(warn), "{region}");
+
+                let more = in_inspector(&painted, "…").expect("the more menu");
+                let _ = frame_of(&ctx, &mut app, LARGE, testing::click(more.center()));
+                assert!(settled(&ctx, &mut app, LARGE).wrote("Export…"), "{region}");
+            }
+        }
     }
 
     #[test]

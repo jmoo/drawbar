@@ -249,8 +249,8 @@ fn member(
     // The instrument's own list of what the slot an object came from needs counts over
     // the file's while the slot still holds these bytes: it can name a piano or sample
     // the file leaves at zero. Confirmed on hardware.
-    // A write to the slot drops its list, so a bank unread since a write elsewhere in it
-    // still holds what the list was read for.
+    // A write drops every list, so a slot in a bank not read since still holds what its
+    // list was read for.
     let holds = |&(class, at): &(ObjectClass, Location)| {
         let saved = entity.saved.crc32();
         let held = device
@@ -261,7 +261,7 @@ fn member(
     let listed = crate::device::slot_of(device, entity).filter(holds);
     let mut unnamed = None;
     if let Some(needs) = listed.and_then(|(class, at)| device.needs_of(class, at)) {
-        item.needs = needs.to_vec();
+        item.needs = needs;
     } else if let Some((category, model)) = dialed(decoded) {
         match device.piano_at(category, model) {
             Some(piano) => item.needs.insert(0, Key::Piano(library_id(piano))),

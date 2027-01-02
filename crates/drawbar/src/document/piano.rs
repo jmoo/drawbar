@@ -18,7 +18,6 @@ use drawbar_usb::ObjectClass;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 
-use super::capability::{self, Fact, Offset, Stands, State as Cap};
 use super::controls::{self, Sets};
 use super::keys::{self, Scale, SizeCell, Span};
 use super::{sample, table};
@@ -573,12 +572,10 @@ fn decay_rate(ladder: &[u32; npno::DECAYS]) -> Option<f32> {
 struct Facts {
     name: String,
     variant: String,
-    stream: u16,
     version: npno::Version,
     channels: u16,
     /// The file's own size, which is the scale the trim section measures against.
     total: u64,
-    strokes: usize,
     roots: Vec<Root>,
     /// Where each root note sits in `roots`.
     of_note: BTreeMap<u8, usize>,
@@ -680,11 +677,9 @@ impl Facts {
         Ok(Facts {
             name,
             variant,
-            stream: library.stream_version(),
             version: library.version(),
             channels: library.channels(),
             total,
-            strokes: library.strokes().len(),
             roots,
             of_note,
             layers: layers.into_iter().collect(),
@@ -3330,7 +3325,7 @@ fn per_key(ui: &mut egui::Ui, facts: &Facts, plan: &mut Plan, view: &mut View) {
 }
 
 impl State {
-    /// The Basic face under the key map: what is kept, which layers, which roots, and
+    /// The page under the key map: what is kept, which layers, which roots, and
     /// the per-key tune.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         self.summarize();
@@ -3472,163 +3467,6 @@ impl State {
         });
         ui.add_space(12.0);
     }
-
-    /// What the file says about itself, above the container record every document has.
-    pub fn meta(&mut self, ui: &mut egui::Ui) {
-        let Some(facts) = self.facts() else {
-            return;
-        };
-        let fact = |key, value, note| Fact { key, value, note };
-        capability::about(
-            ui,
-            &[
-                fact(
-                    "Format",
-                    format!("npno {}", facts.version),
-                    "a piano library, in piano format 5.x or 6.x",
-                ),
-                fact(
-                    "Stream version",
-                    format!("{:#05x}", facts.stream),
-                    "which decides the capability struct",
-                ),
-                fact("Size", room::measure(facts.total), "before any trim"),
-                fact(
-                    "Name",
-                    format!("{}#{}", facts.name, facts.variant),
-                    "Name#Variant at 0x1c",
-                ),
-                fact("Channels", facts.channel_word().to_string(), "per file"),
-                fact(
-                    "Strokes",
-                    format!("{} in {} roots", facts.strokes, facts.roots.len()),
-                    "one recorded note each",
-                ),
-                fact(
-                    "Keys answered",
-                    format!("{} of 128", facts.covered.len()),
-                    "the key map at 0x8c",
-                ),
-                fact("Kind", kind_name(facts.kind), "0x18"),
-                fact(
-                    "Gain",
-                    format!("{:+.1} dB", f32::from(facts.gain) / 10.0),
-                    "0x40c, tenths of a decibel",
-                ),
-            ],
-        );
-        ui.add_space(10.0);
-        ui.horizontal_top(|ui| {
-            ui.add_space(PAD);
-            ui.spacing_mut().item_spacing.x = 7.0;
-            icon(ui, Glyph::CircleCheck, 12.0, app::good(ui.visuals()));
-            ui.label(
-                egui::RichText::new(
-                    "Byte-exact: the stroke directory and audio are written back \
-                     unchanged. A trim re-lays the directory and every audio offset, and \
-                     the container recomputes its checksum.",
-                )
-                .size(11.0)
-                .color(ui.visuals().weak_text_color()),
-            );
-        });
-        ui.add_space(10.0);
-    }
-
-    /// The Advanced face: what this format holds, and where the edited fields land.
-    pub fn advanced(&mut self, ui: &mut egui::Ui) {
-        if self.facts().is_none() {
-            return;
-        }
-        capability::table(ui, &CAPABILITIES);
-        capability::offsets(ui, &offsets());
-    }
-}
-
-/// What a piano library holds, and how far this editor can change each part.
-const CAPABILITIES: Stands = [
-    (Cap::Editable, "Name#Variant at 0x1c"),
-    (Cap::Absent, "no category in a piano library"),
-    (
-        Cap::Editable,
-        "a root per key at 0x8c; the boundaries are dragged on the key map",
-    ),
-    (Cap::Editable, "per root; the index is the file's"),
-    (
-        Cap::Editable,
-        "signed trim per stroke at +0x34; fine tune per key at 0x18c",
-    ),
-    (Cap::Editable, "128 × fine tune at 0x18c"),
-    (Cap::Editable, "0x40c, signed tenths of a dB"),
-    (
-        Cap::ReadOnly,
-        "start and length at +0x1c, carried unchanged; a WAV's loop sets them in a build",
-    ),
-    (
-        Cap::ReadOnly,
-        "the fade at +0x2e and the ladder at +0x36, carried as read",
-    ),
-    (Cap::Editable, "bank 2: drop or keep"),
-    (Cap::Editable, "bank 1: what the Small library leaves out"),
-    (Cap::Absent, "panel-side: acoustics, touch"),
-    (Cap::ReadOnly, "per file"),
-    (
-        Cap::Editable,
-        "File › New › Piano from recordings… builds one from WAVs",
-    ),
-    (Cap::Editable, "strokes are self-contained"),
-    (Cap::Editable, "banks, layers, range"),
-    (Cap::Editable, "into the instrument's piano library"),
-    (
-        Cap::Verified,
-        "directory and audio re-laid, checksum recomputed",
-    ),
-];
-
-/// Where the fields this editor writes land in the body.
-fn offsets() -> Vec<Offset> {
-    vec![
-        Offset {
-            at: "body 0x04".to_string(),
-            holds: "u16".to_string(),
-            note: "stream version — the offsets below are pinned to it",
-        },
-        Offset {
-            at: "body 0x1c".to_string(),
-            holds: "Name#Variant".to_string(),
-            note: "32 bytes, NUL-padded; patched on rename",
-        },
-        Offset {
-            at: "body 0x8c".to_string(),
-            holds: "128 entries".to_string(),
-            note: "the root that plays each key; 0xFF where the library covers nothing",
-        },
-        Offset {
-            at: "body 0x18c".to_string(),
-            holds: "128 × i8".to_string(),
-            note: "fine tune, 0.7 cents a unit",
-        },
-        Offset {
-            at: "body 0x18".to_string(),
-            holds: "u8".to_string(),
-            note: "the kind of instrument the library is filed under",
-        },
-        Offset {
-            at: "body 0x40c".to_string(),
-            holds: "i8".to_string(),
-            note: "a gain over the whole library, in tenths of a decibel",
-        },
-        Offset {
-            at: "body 0x40d".to_string(),
-            holds: "u8".to_string(),
-            note: "the highest key damped at note-off; keys above it ring on",
-        },
-        Offset {
-            at: "record +0x34".to_string(),
-            holds: "i16".to_string(),
-            note: "trim per stroke in the directory at 0x732, 118 bytes a record",
-        },
-    ]
 }
 
 #[cfg(test)]
@@ -3717,7 +3555,7 @@ mod tests {
         let made = rebuild(&saved, &plan).unwrap();
         let entity = drawbar_format::from_stream(&mut Cursor::new(&made)).unwrap();
         let library = piano(&entity).unwrap().library().unwrap();
-        assert_eq!(library.strokes().len(), facts.strokes - 1);
+        assert_eq!(library.strokes().len(), facts.strikes.len() - 1);
         assert!(
             library
                 .strokes()
@@ -3915,7 +3753,7 @@ mod tests {
         assert!(refused.is_err(), "a set list is not a piano library");
     }
 
-    // Where the piano document writes, as the Advanced face states the offsets.
+    // Where the piano document writes, as offsets into the body.
     const KIND_AT: usize = 0x18;
     const KEY_MAP_AT: usize = 0x8c;
     const GAIN_AT: usize = 0x40c;
@@ -4595,64 +4433,51 @@ mod tests {
         assert!(runs(&[]).is_empty());
     }
 
-    /// Every capability the Advanced face calls editable is something this editor
-    /// does: a plan change that lands in the rebuilt bytes, a stroke it decodes
-    /// when asked, or the send its header offers.
     #[test]
-    fn every_editable_capability_is_something_the_editor_does() {
-        let saved = bytes();
-        let facts = facts();
-        for row in capability::rows(&CAPABILITIES).filter(|row| row.state == Cap::Editable) {
-            let Some(edit) = plan_for(row.name) else {
-                match row.name {
-                    "replace / add a stroke" => {
-                        assert_eq!(crate::newpiano::MENU_ITEM, "Piano from recordings…")
-                    }
-                    "write to the instrument" => {
-                        assert!(!crate::device::read_only(ObjectClass::Piano))
-                    }
-                    other => panic!("{other} claims editable with no plan behind it"),
-                }
-                continue;
-            };
-            let mut plan = plan();
-            edit(&mut plan, &facts);
-            assert_ne!(
-                rebuild(&saved, &plan).unwrap(),
-                saved,
-                "{} changed nothing",
-                row.name
-            );
-        }
-    }
-
-    /// The plan change one capability names, where it names one.
-    fn plan_for(name: &str) -> Option<fn(&mut Plan, &Facts)> {
-        match name {
-            "name" => Some(|plan, _| plan.name = Some("Wurly 200A".to_string())),
-            "key zones: root / top / low" => Some(|plan, facts| {
+    fn every_change_a_plan_holds_lands_in_the_rebuilt_file() {
+        type Change = fn(&mut Plan, &Facts);
+        let changes: [(&str, Change); 10] = [
+            ("the name", |plan, _| {
+                plan.name = Some("Wurly 200A".to_string())
+            }),
+            ("a key's root", |plan, facts| {
                 let top = *facts.roots[0].keys.last().expect("the root answers a key");
                 plan.route(facts, top, Some(1));
             }),
-            "per-zone gain / detune" => Some(|plan, facts| {
+            ("a stroke's trim", |plan, facts| {
                 plan.trims.insert(
                     (facts.roots[0].note, Bank::Attack.code(), facts.layers[0]),
                     6,
                 );
             }),
-            "instrument gain" => Some(|plan, facts| plan.gain = Some(facts.gain - 20)),
-            "velocity layers" => Some(|plan, facts| plan.switch_layer(facts.layers[2], false)),
-            "per-key table" => Some(|plan, _| {
+            ("the library's gain", |plan, facts| {
+                plan.gain = Some(facts.gain - 20)
+            }),
+            ("a layer", |plan, facts| {
+                plan.switch_layer(facts.layers[2], false)
+            }),
+            ("a key's fine tune", |plan, _| {
                 plan.fine_tune.insert(60, -4);
             }),
-            "release samples" => Some(|plan, _| plan.switch_bank(Bank::Release, false)),
-            "pedal resonance samples" => Some(|plan, _| plan.switch_bank(Bank::Resonance, false)),
-            "cut / move / drop strokes" => Some(|plan, facts| {
+            ("the release bank", |plan, _| {
+                plan.switch_bank(Bank::Release, false)
+            }),
+            ("the resonance bank", |plan, _| {
+                plan.switch_bank(Bank::Resonance, false)
+            }),
+            ("one root's layer", |plan, facts| {
                 plan.roots
                     .insert((facts.roots[0].note, facts.layers[0]), false);
             }),
-            "size trim" => Some(|plan, facts| plan.range = Some(default_range(facts))),
-            _ => None,
+            ("the range", |plan, facts| {
+                plan.range = Some(default_range(facts))
+            }),
+        ];
+        let (saved, facts) = (bytes(), facts());
+        for (what, change) in changes {
+            let mut plan = plan();
+            change(&mut plan, &facts);
+            assert_ne!(rebuild(&saved, &plan).unwrap(), saved, "{what}");
         }
     }
 
