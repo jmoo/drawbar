@@ -9,7 +9,6 @@ use drawbar_bits_derive::bitbody;
 /// The piano panel: category and model slot, plus the clav and acoustic
 /// playing options.
 #[bitbody(8)]
-#[derive(Default)]
 pub struct PianoPanel {
     #[bits(0..=2)]
     pub category: PianoCategory,

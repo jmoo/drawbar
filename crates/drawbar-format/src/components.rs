@@ -237,30 +237,44 @@ impl PartialEq<u8> for Interval {
     }
 }
 
-/// A 0..=127 slot whose musical zero is its center, reading `±LIMIT` either side in the
-/// unit whose code is `UNIT`.
+/// A 0..=127 slot whose musical zero is the stored `CENTER`, reading `±LIMIT` either side
+/// in the unit whose code is `UNIT`.
 ///
 /// The Stage equalizer bands are the clearest case: the manuals give "the boost/cut range
 /// is +/- 15 dB" for all three models, and rendering those on [`Level`]'s `0..10` reads a
 /// cut as a small boost.
 ///
 /// ⚠️ The unit comes from the declaration, not the shape: a `±10` modulation amount is
-/// not in decibels just because an equalizer band is. Name the type through [`EqBand`]
-/// or [`Bipolar`] instead of writing the code out.
+/// not in decibels just because an equalizer band is. Name the type through [`EqBand`],
+/// [`EqBand3`] or [`Bipolar`] instead of writing the code out.
 ///
-/// ⚠️ The center is taken as 64, the midpoint of the slot. Inferred from specimens; not
-/// confirmed on hardware. The corpus does not distinguish 63 from 64, and no manual
-/// states it. A reading is therefore accurate at the endpoints and approximate in
-/// between.
-#[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct BipolarOf<const LIMIT: i16, const UNIT: u8> {
+/// ⚠️ The center is inferred from specimens; not confirmed on hardware. A reading is
+/// accurate at the endpoints and approximate in between.
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BipolarOf<const LIMIT: i16, const UNIT: u8, const CENTER: u8 = 64> {
     inner: u8,
 }
 
-impl<const LIMIT: i16, const UNIT: u8> BipolarOf<LIMIT, UNIT> {
+/// The center.
+impl<const LIMIT: i16, const UNIT: u8, const CENTER: u8> Default
+    for BipolarOf<LIMIT, UNIT, CENTER>
+{
+    fn default() -> Self {
+        BipolarOf { inner: CENTER }
+    }
+}
+
+impl<const LIMIT: i16, const UNIT: u8, const CENTER: u8> BipolarOf<LIMIT, UNIT, CENTER> {
     pub const MAX: u8 = 127;
     /// The stored value that reads as zero.
-    pub const CENTER: u8 = 64;
+    pub const CENTER: u8 = CENTER;
+    /// The stored value that reads as `+LIMIT`: as far above the center as 0 is below it,
+    /// or the slot's end. ⚠️ A stored value past it reads past `LIMIT`.
+    pub const TOP: u8 = if CENTER > Self::MAX / 2 {
+        Self::MAX
+    } else {
+        CENTER * 2
+    };
     /// What the reading is in.
     pub const UNIT: Unit = Unit::expect_code(UNIT);
 
@@ -279,13 +293,15 @@ impl<const LIMIT: i16, const UNIT: u8> BipolarOf<LIMIT, UNIT> {
         let span = if from_center < 0.0 {
             f32::from(Self::CENTER)
         } else {
-            f32::from(Self::MAX - Self::CENTER)
+            f32::from(Self::TOP - Self::CENTER)
         };
         from_center / span * f32::from(LIMIT)
     }
 }
 
-impl<const LIMIT: i16, const UNIT: u8> TryFrom<u8> for BipolarOf<LIMIT, UNIT> {
+impl<const LIMIT: i16, const UNIT: u8, const CENTER: u8> TryFrom<u8>
+    for BipolarOf<LIMIT, UNIT, CENTER>
+{
     type Error = ParseError;
 
     fn try_from(value: u8) -> Result<Self, ParseError> {
@@ -299,10 +315,11 @@ impl<const LIMIT: i16, const UNIT: u8> TryFrom<u8> for BipolarOf<LIMIT, UNIT> {
     }
 }
 
-impl<const LIMIT: i16, const UNIT: u8> Packed for BipolarOf<LIMIT, UNIT> {
+impl<const LIMIT: i16, const UNIT: u8, const CENTER: u8> Packed for BipolarOf<LIMIT, UNIT, CENTER> {
     const MAX_BITS: u32 = 7;
     const DECODE_BITS: u32 = u8::BITS;
     const CONTROL: ControlKind = ControlKind::Bipolar(Unit::expect_code(UNIT));
+    const RESTING: Option<u64> = Some(CENTER as u64);
     type Error = ParseError;
 
     fn from_bits(bits: u64) -> Result<Self, ParseError> {
@@ -315,20 +332,24 @@ impl<const LIMIT: i16, const UNIT: u8> Packed for BipolarOf<LIMIT, UNIT> {
 }
 
 /// The stored byte, so retyping a field from a plain integer leaves field dumps alone.
-impl<const LIMIT: i16, const UNIT: u8> Debug for BipolarOf<LIMIT, UNIT> {
+impl<const LIMIT: i16, const UNIT: u8, const CENTER: u8> Debug for BipolarOf<LIMIT, UNIT, CENTER> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.inner)
     }
 }
 
-impl<const LIMIT: i16, const UNIT: u8> Display for BipolarOf<LIMIT, UNIT> {
+impl<const LIMIT: i16, const UNIT: u8, const CENTER: u8> Display
+    for BipolarOf<LIMIT, UNIT, CENTER>
+{
     /// Stored byte and signed reading: `96 (+7.5)`.
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "{} ({:+.1})", self.inner, self.reading())
     }
 }
 
-impl<const LIMIT: i16, const UNIT: u8> PartialEq<u8> for BipolarOf<LIMIT, UNIT> {
+impl<const LIMIT: i16, const UNIT: u8, const CENTER: u8> PartialEq<u8>
+    for BipolarOf<LIMIT, UNIT, CENTER>
+{
     fn eq(&self, other: &u8) -> bool {
         self.inner == *other
     }
@@ -336,6 +357,11 @@ impl<const LIMIT: i16, const UNIT: u8> PartialEq<u8> for BipolarOf<LIMIT, UNIT> 
 
 /// An equalizer band, `±15 dB`, the range all three Stage manuals give.
 pub type EqBand = BipolarOf<15, { Unit::Decibels.code() }>;
+
+/// A Stage 3 equalizer band: `±15 dB` over stored 0 to 120, flat at 60.
+///
+/// Reported by public documentation; not confirmed on hardware.
+pub type EqBand3 = BipolarOf<15, { Unit::Decibels.code() }, 60>;
 
 /// A bipolar amount with no unit: a modulation depth the panel reads as a bare
 /// `±LIMIT`, such as the Stage 2's filter modulation.
@@ -349,40 +375,29 @@ pub type Bipolar<const LIMIT: i16> = BipolarOf<LIMIT, { Unit::None.code() }>;
 /// the parent's knob, as a second handle.
 ///
 /// `BITS` is the slot's width, which tracks the parent's: eight beside a `0..=127` knob,
-/// five beside a drawbar, three beside a switch.
+/// five beside a drawbar, three beside a switch. `REST` is the value the slot holds when it
+/// does not morph its parent. ⚠️ It does not follow from the width: a Stage 2 slot of any
+/// width rests at 0. Name the type through its aliases.
 ///
-/// ⚠️ The encoding is not established. Stage 4 specimens use the whole byte, with 127
-/// predominant. It may be a signed delta biased by 127 or a destination at twice the
-/// parent's resolution. Inferred from specimens; not confirmed on hardware.
-/// [`Self::is_neutral`] is the only interpretation exposed.
+/// ⚠️ What a slot away from `REST` stands for is not established, so
+/// [`Self::is_neutral`] is the only interpretation exposed. `REST` is inferred from
+/// specimens; not confirmed on hardware.
 ///
 /// To settle it, assign one morph at a known depth, store, and diff the slot against its
 /// parent's value.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct MorphOf<const BITS: u32> {
+pub struct MorphOf<const BITS: u32, const REST: u8> {
     inner: u8,
 }
 
-/// The value a morph slot `bits` wide holds when it does not morph its parameter: the
-/// slot's midpoint. `None` for a width outside `1..=8`, which no morph slot has.
-///
-/// Inferred from specimens; not confirmed on hardware. Only the eight-bit value is
-/// confirmed by specimens.
-pub const fn morph_neutral(bits: u32) -> Option<u8> {
-    if bits == 0 || bits > u8::BITS {
-        return None;
-    }
-    Some(((1u16 << bits) / 2 - 1) as u8)
-}
-
-impl<const BITS: u32> MorphOf<BITS> {
-    const VALID: () = assert!(BITS > 0 && BITS <= 8, "a morph must fit in a byte");
-
-    /// The slot's midpoint; see [`morph_neutral`].
-    pub const NEUTRAL: u8 = match morph_neutral(BITS) {
-        Some(neutral) => neutral,
-        None => panic!("a morph must fit in a byte"),
+impl<const BITS: u32, const REST: u8> MorphOf<BITS, REST> {
+    const VALID: () = {
+        assert!(BITS > 0 && BITS <= 8, "a morph must fit in a byte");
+        assert!((REST as u32) < 1 << BITS, "the slot must hold its rest");
     };
+
+    /// The value a slot that morphs nothing holds.
+    pub const NEUTRAL: u8 = REST;
 
     pub fn as_u8(&self) -> u8 {
         let () = Self::VALID;
@@ -395,14 +410,14 @@ impl<const BITS: u32> MorphOf<BITS> {
     }
 }
 
-impl<const BITS: u32> Default for MorphOf<BITS> {
+impl<const BITS: u32, const REST: u8> Default for MorphOf<BITS, REST> {
     fn default() -> Self {
         let () = Self::VALID;
-        Self { inner: 0 }
+        Self { inner: REST }
     }
 }
 
-impl<const BITS: u32> Packed for MorphOf<BITS> {
+impl<const BITS: u32, const REST: u8> Packed for MorphOf<BITS, REST> {
     const MAX_BITS: u32 = {
         let () = Self::VALID;
         BITS
@@ -411,6 +426,7 @@ impl<const BITS: u32> Packed for MorphOf<BITS> {
     /// Every morph slot shares this type, so `#[bitbody]` fills in the parent from the
     /// field's name.
     const CONTROL: ControlKind = ControlKind::Morph { of: None };
+    const RESTING: Option<u64> = Some(REST as u64);
     type Error = ::core::convert::Infallible;
 
     fn from_bits(bits: u64) -> Result<Self, Self::Error> {
@@ -424,13 +440,13 @@ impl<const BITS: u32> Packed for MorphOf<BITS> {
 }
 
 /// The stored value, since the encoding is unconfirmed.
-impl<const BITS: u32> Debug for MorphOf<BITS> {
+impl<const BITS: u32, const REST: u8> Debug for MorphOf<BITS, REST> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.inner)
     }
 }
 
-impl<const BITS: u32> Display for MorphOf<BITS> {
+impl<const BITS: u32, const REST: u8> Display for MorphOf<BITS, REST> {
     /// A neutral slot as `—`, anything else as the stored value.
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         if self.is_neutral() {
@@ -441,20 +457,29 @@ impl<const BITS: u32> Display for MorphOf<BITS> {
     }
 }
 
-impl<const BITS: u32> PartialEq<u8> for MorphOf<BITS> {
+impl<const BITS: u32, const REST: u8> PartialEq<u8> for MorphOf<BITS, REST> {
     fn eq(&self, other: &u8) -> bool {
         self.inner == *other
     }
 }
 
-/// The morph slot beside a `0..=127` knob.
-pub type MorphTarget = MorphOf<8>;
+/// The Stage 3 and 4 morph slot beside a `0..=127` knob.
+pub type MorphTarget = MorphOf<8, 127>;
 
-/// The morph slot beside a drawbar.
-pub type DrawbarMorph = MorphOf<5>;
+/// The Stage 3 and 4 morph slot beside an oscillator's modulation amount.
+pub type OscModMorph = MorphOf<8, 120>;
+
+/// The low seven bits of a Stage 3 or 4 delay tempo's morph, below a [`MorphTarget`].
+pub type FineMorph = MorphOf<7, 127>;
+
+/// The Stage 3 and 4 morph slot beside a drawbar.
+pub type DrawbarMorph = MorphOf<5, 8>;
 
 /// The morph slot beside a three-position switch, such as the Stage 3's rotary speed.
-pub type SwitchMorph = MorphOf<3>;
+pub type SwitchMorph = MorphOf<3, 3>;
+
+/// A Stage 2 morph slot of any width.
+pub type MorphStage2<const BITS: u32> = MorphOf<BITS, 0>;
 
 /// One drawbar, in the four-bit slot the Stage models give it.
 ///
@@ -564,6 +589,7 @@ impl Packed for OctaveShiftNibble {
     const MAX_BITS: u32 = 4;
     const DECODE_BITS: u32 = 4;
     const CONTROL: ControlKind = ControlKind::Shift(Unit::Octaves);
+    const RESTING: Option<u64> = Some(0);
     type Error = ::core::convert::Infallible;
 
     fn from_bits(bits: u64) -> Result<Self, Self::Error> {
@@ -681,12 +707,25 @@ pub type ClockDivision = Selector<4>;
 ///
 /// ⚠️ Each side is clamped at 50, so the pair does not sum to 100: a stored 16 reads
 /// as `50.0/12.6`.
-#[derive(Copy, Default, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub struct PartMix {
     inner: u8,
 }
 
+/// The balance: both parts at 50, as near as the slot comes.
+impl Default for PartMix {
+    fn default() -> Self {
+        PartMix {
+            inner: Self::CENTER,
+        }
+    }
+}
+
 impl PartMix {
+    /// The stored value that favors neither part. Inferred from specimens; not confirmed
+    /// on hardware.
+    pub const CENTER: u8 = 64;
+
     pub fn inner(&self) -> u8 {
         self.inner
     }
@@ -729,6 +768,7 @@ impl Packed for PartMix {
     const MAX_BITS: u32 = 7;
     const DECODE_BITS: u32 = u8::BITS;
     const CONTROL: ControlKind = ControlKind::Bipolar(Unit::None);
+    const RESTING: Option<u64> = Some(Self::CENTER as u64);
     type Error = ParseError;
 
     fn from_bits(bits: u64) -> Result<Self, ParseError> {
@@ -816,6 +856,7 @@ impl Packed for StageTranspose {
     const MAX_BITS: u32 = 4;
     const DECODE_BITS: u32 = u8::BITS;
     const CONTROL: ControlKind = ControlKind::Shift(Unit::Semitones);
+    const RESTING: Option<u64> = Some(Self::BIAS as u64);
     type Error = ::core::convert::Infallible;
 
     fn from_bits(bits: u64) -> Result<Self, Self::Error> {
@@ -886,12 +927,18 @@ impl Debug for MasterTempo {
 ///
 /// `Debug` is how a field is listed and set: the variant's name, or the label for a type
 /// declared `@labeled`. ⚠️ Labels then have to differ in more than case.
+///
+/// `resting = N` after the width names the value that leaves the setting alone, which is
+/// what a new file holds. Without it a new file holds 0.
 macro_rules! sparse_enum {
+    (@resting) => { None };
+    (@resting $resting:expr) => { Some($resting) };
     (
         $(#[$meta:meta])*
-        $name:ident, $bits:expr, { $($value:expr => $variant:ident, $label:expr;)+ }
+        $name:ident, $bits:expr $(, resting = $resting:expr)?,
+        { $($value:expr => $variant:ident, $label:expr;)+ }
     ) => {
-        sparse_enum!(@table $(#[$meta])* $name, $bits, {
+        sparse_enum!(@table $(#[$meta])* $name, $bits $(, resting = $resting)?, {
             $($value => $variant, $label;)+
         });
 
@@ -909,9 +956,10 @@ macro_rules! sparse_enum {
     };
     (@labeled
         $(#[$meta:meta])*
-        $name:ident, $bits:expr, { $($value:expr => $variant:ident, $label:expr;)+ }
+        $name:ident, $bits:expr $(, resting = $resting:expr)?,
+        { $($value:expr => $variant:ident, $label:expr;)+ }
     ) => {
-        sparse_enum!(@table $(#[$meta])* $name, $bits, {
+        sparse_enum!(@table $(#[$meta])* $name, $bits $(, resting = $resting)?, {
             $($value => $variant, $label;)+
         });
 
@@ -924,7 +972,8 @@ macro_rules! sparse_enum {
     };
     (@table
         $(#[$meta:meta])*
-        $name:ident, $bits:expr, { $($value:expr => $variant:ident, $label:expr;)+ }
+        $name:ident, $bits:expr $(, resting = $resting:expr)?,
+        { $($value:expr => $variant:ident, $label:expr;)+ }
     ) => {
         $(#[$meta])*
         #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -956,7 +1005,8 @@ macro_rules! sparse_enum {
 
         impl Default for $name {
             fn default() -> Self {
-                match <Self as $crate::bits::Packed>::from_bits(0) {
+                let resting = <Self as $crate::bits::Packed>::RESTING.unwrap_or(0);
+                match <Self as $crate::bits::Packed>::from_bits(resting) {
                     Ok(v) => v,
                     Err(never) => match never {},
                 }
@@ -967,6 +1017,7 @@ macro_rules! sparse_enum {
             const MAX_BITS: u32 = $bits;
             const DECODE_BITS: u32 = u8::BITS;
             const CONTROL: $crate::fields::ControlKind = $crate::fields::ControlKind::Selector;
+            const RESTING: Option<u64> = sparse_enum!(@resting $($resting)?);
             type Error = ::core::convert::Infallible;
 
             fn from_bits(bits: u64) -> Result<Self, Self::Error> {
@@ -1256,6 +1307,7 @@ impl<const LIBRARY: u8, const OFFSET: u32> Packed for LibraryRefOf<LIBRARY, OFFS
     const MAX_BITS: u32 = 32;
     const DECODE_BITS: u32 = u32::BITS;
     const CONTROL: ControlKind = ControlKind::Reference(Library::expect_code(LIBRARY));
+    const RESTING: Option<u64> = Some(OFFSET as u64);
     type Error = ::core::convert::Infallible;
 
     fn from_bits(bits: u64) -> Result<Self, Self::Error> {
@@ -2014,7 +2066,7 @@ sparse_enum!(@labeled
     ///
     /// ⚠️ `Normal` is named by elimination: it is the value a new program holds, and only
     /// Soft and Hard were read off the panel.
-    ExternVelocityStage4, 2, {
+    ExternVelocityStage4, 2, resting = 1, {
         0 => Soft, "Soft";
         1 => Normal, "Normal";
         2 => Hard, "Hard";
@@ -2171,6 +2223,7 @@ impl<const BITS: u32, const LIMIT: i8, const UNIT: u8> Packed for SignedStage4<B
         Unit::Semitones => ControlKind::Shift(Unit::Semitones),
         unit => ControlKind::Bipolar(unit),
     };
+    const RESTING: Option<u64> = Some(0);
     type Error = ::core::convert::Infallible;
 
     fn from_bits(bits: u64) -> Result<Self, Self::Error> {
@@ -2322,16 +2375,42 @@ mod tests {
         }
     }
 
-    /// A slot's neutral is its midpoint at every width a morph slot has, and a width
-    /// outside a byte has none.
+    /// The stored value each codec calls resting is its default and reads as nothing
+    /// done, in the codec's own words.
     #[test]
-    fn a_morph_slot_of_each_width_rests_at_its_midpoint() {
-        assert_eq!(morph_neutral(8), Some(MorphTarget::NEUTRAL));
-        assert_eq!(morph_neutral(5), Some(DrawbarMorph::NEUTRAL));
-        assert_eq!(morph_neutral(3), Some(3));
-        assert_eq!(morph_neutral(1), Some(0));
-        assert_eq!(morph_neutral(0), None);
-        assert_eq!(morph_neutral(9), None);
+    fn a_resting_value_is_the_default_and_reads_as_nothing_done() {
+        fn rests<T: Packed + Default + Display>(reading: &str) {
+            let resting = T::RESTING.expect("a resting value");
+            let read = T::from_bits(resting).unwrap_or_else(|_| panic!("{resting} decodes"));
+            assert_eq!(read.to_string(), reading);
+            assert_eq!(
+                T::default().to_bits(),
+                resting,
+                "the default reading {reading}"
+            );
+        }
+        rests::<EqBand>("64 (+0.0)");
+        rests::<EqBand3>("60 (+0.0)");
+        rests::<Bipolar<10>>("64 (+0.0)");
+        rests::<PartMix>("49.6/50.0");
+        rests::<EqBandStage4>("+0");
+        rests::<PanStage4>("+0");
+        rests::<PitchCoarseStage4>("+0");
+        rests::<OctaveShiftNibble>("+0");
+        rests::<PianoRef>("none");
+        rests::<SampleRef>("none");
+        rests::<PianoRef3>("none");
+        rests::<SampleRef3>("none");
+        rests::<MorphTarget>("—");
+        rests::<OscModMorph>("—");
+        rests::<FineMorph>("—");
+        rests::<DrawbarMorph>("—");
+        rests::<SwitchMorph>("—");
+        rests::<MorphStage2<8>>("—");
+        rests::<MorphStage2<5>>("—");
+        rests::<ExternVelocityStage4>("Normal");
+        assert_eq!(StageTranspose::default().semitones(), Some(0));
+        assert_eq!(StageTranspose::RESTING, Some(6));
     }
 
     /// Every pattern survives; the specimen mode at 127 is displayed as neutral.
@@ -2378,6 +2457,9 @@ mod tests {
         assert_eq!(EqBand::new(0).unwrap().to_string(), "0 (-15.0)");
         assert_eq!(EqBand::new(127).unwrap().to_string(), "127 (+15.0)");
         assert_eq!(format!("{:?}", EqBand::new(96).unwrap()), "96");
+
+        assert_eq!(EqBand3::new(0).unwrap().to_string(), "0 (-15.0)");
+        assert_eq!(EqBand3::new(120).unwrap().to_string(), "120 (+15.0)");
     }
 
     /// The unit comes from the declaration, so a bipolar slot that is not a decibel

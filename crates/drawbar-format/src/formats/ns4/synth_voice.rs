@@ -2,7 +2,7 @@
 
 use crate::components::{
     EnvVelocityStage4, FilterTrackStage4, FilterTypeStage4, Frequency, Level, Level6,
-    LfoShapeStage4, LfoTargetStage4, MorphTarget, OscTypeStage4, PitchCoarseStage4,
+    LfoShapeStage4, LfoTargetStage4, MorphTarget, OscModMorph, OscTypeStage4, PitchCoarseStage4,
     PitchFineStage4, Rate, Selector, Time,
 };
 #[drawbar_bits_derive::bitbody(44)]
@@ -34,11 +34,11 @@ pub struct SynthVoice {
     #[bits(84..=90)]
     pub osc_env_amount: Level,
     #[bits(91..=98)]
-    pub osc_env_amount_wheel: MorphTarget,
+    pub osc_env_amount_wheel: OscModMorph,
     #[bits(99..=106)]
-    pub osc_env_amount_aftertouch: MorphTarget,
+    pub osc_env_amount_aftertouch: OscModMorph,
     #[bits(107..=114)]
-    pub osc_env_amount_ctrl_pedal: MorphTarget,
+    pub osc_env_amount_ctrl_pedal: OscModMorph,
     #[bits(115..=115)]
     pub osc_env_to_pitch_enabled: bool,
     #[bits(116..=116)]

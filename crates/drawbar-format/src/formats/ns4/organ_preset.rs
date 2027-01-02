@@ -60,16 +60,10 @@ pub struct OrganPreset {
     pub organ_fx: FxChain,
 }
 
-/// The decode of zeroed bytes.
-impl Default for OrganPreset {
-    fn default() -> Self {
-        OrganPreset::try_from([0; BODY_LEN]).expect("every organ preset field decodes zero")
-    }
-}
-
-/// A new organ preset: the default body, addressed to bank 0 slot 0.
+/// A new organ preset, addressed to bank 0 slot 0. Every control whose resting value is known
+/// starts there, and everything else at its stored zero.
 pub fn new() -> Cbin<OrganPreset> {
-    crate::formats::blank(FORMAT, KNOWN_VERSIONS)
+    crate::formats::blank(FORMAT, KNOWN_VERSIONS, 4, OrganPreset::blank)
 }
 
 pub fn read_from(reader: &mut (impl Read + Seek)) -> Result<Cbin<OrganPreset>, Error> {

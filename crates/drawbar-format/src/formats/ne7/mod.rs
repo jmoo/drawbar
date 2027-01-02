@@ -141,6 +141,7 @@ impl<const BITS: u32, const UNIT: u8, const MIN: i8, const MAX: i8> Packed
         BITS
     };
     const CONTROL: ControlKind = ControlKind::Shift(Unit::expect_code(UNIT));
+    const RESTING: Option<u64> = Some(0);
     type Error = ParseError;
 
     fn from_bits(bits: u64) -> Result<Self, ParseError> {
@@ -181,10 +182,16 @@ impl<const BITS: u32, const UNIT: u8, const MIN: i8, const MAX: i8> PartialEq<i8
 ///
 /// For a slot that holds more than its control reaches: only a `T` can be built, and no
 /// stored value stops the body from decoding.
-#[derive(Copy, Clone, Default, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, PartialEq, Eq, Hash)]
 pub struct OrUnknown<T> {
     stored: u8,
     value: PhantomData<T>,
+}
+
+impl<T: Packed + Default> Default for OrUnknown<T> {
+    fn default() -> Self {
+        T::default().into()
+    }
 }
 
 impl<T: Packed> OrUnknown<T> {
@@ -216,6 +223,7 @@ impl<T: Packed> Packed for OrUnknown<T> {
         T::MAX_BITS
     };
     const CONTROL: ControlKind = T::CONTROL;
+    const RESTING: Option<u64> = T::RESTING;
     type Error = Infallible;
 
     fn from_bits(bits: u64) -> Result<Self, Infallible> {

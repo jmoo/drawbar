@@ -143,16 +143,22 @@ pub(crate) fn known_version(
     }
 }
 
-/// A new `format` file holding the default body, addressed to bank 0 slot 0 under the
-/// newest version in `supported`.
-pub(crate) fn blank<B: Default>(
+/// A new `format` file, addressed to bank 0 slot 0 under the newest version in
+/// `supported`. `body` builds its body over bytes that are zero but for the first `echo`,
+/// which repeat the version, big-endian.
+pub(crate) fn blank<B, const LEN: usize>(
     format: &'static str,
     supported: &'static [u32],
+    echo: usize,
+    body: fn([u8; LEN]) -> B,
 ) -> crate::cbin::Cbin<B> {
     let version = *(supported.last()).expect("a decoded format knows a version");
+    let stated = version.to_be_bytes();
+    let mut raw = [0; LEN];
+    raw[..echo].copy_from_slice(&stated[stated.len() - echo..]);
     crate::cbin::Cbin {
         header: crate::cbin::Header::new(format, (0, 0), version),
-        body: B::default(),
+        body: body(raw),
     }
 }
 

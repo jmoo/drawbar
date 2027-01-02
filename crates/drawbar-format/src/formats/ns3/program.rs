@@ -141,22 +141,10 @@ pub struct Program {
     pub panel_b: Panel,
 }
 
-/// The decode of zeroed bytes, except the transpose and the octave shifts, which start
-/// at 0 semitones and 0 octaves.
-impl Default for Program {
-    fn default() -> Self {
-        let mut program =
-            Program::try_from([0; BODY_LEN]).expect("every program field decodes zero");
-        program.transpose = StageTranspose::default();
-        program.panel_a = Panel::default();
-        program.panel_b = Panel::default();
-        program
-    }
-}
-
-/// A new program: the default body, addressed to bank 0 slot 0.
+/// A new program, addressed to bank 0 slot 0. Every control whose resting value is known
+/// starts there, and everything else at its stored zero.
 pub fn new() -> Cbin<Program> {
-    crate::formats::blank(FORMAT, KNOWN_VERSIONS)
+    crate::formats::blank(FORMAT, KNOWN_VERSIONS, 4, Program::blank)
 }
 
 pub fn read_from(reader: &mut (impl Read + Seek)) -> Result<Cbin<Program>, Error> {

@@ -430,14 +430,7 @@ fn slots_that_are_not_panel_knobs_are_not_typed_as_knobs() {
     }
 
     let panel = ns3::Panel::field_specs();
-    for half in [
-        "delay_tempo_lsw",
-        "delay_tempo_wheel_lsw",
-        "delay_tempo_aftertouch_lsw",
-        "delay_tempo_ctrl_pedal_lsw",
-    ] {
-        assert_eq!(spec(&panel, half).control, ControlKind::Number, "{half}");
-    }
+    assert_eq!(spec(&panel, "delay_tempo_lsw").control, ControlKind::Number);
 
     let voice = ns4::SynthVoice::field_specs();
     assert_eq!(
@@ -888,62 +881,6 @@ fn a_stage4_program_older_than_3_13_does_not_name_its_oscillator_type() {
         registry.set_field(&path, "FM Harmonic").unwrap();
         let newer = drawbar_format::to_bytes(&named).unwrap();
         assert_eq!(bytes[44..], newer[44..], "{path}: both store 1");
-    }
-}
-
-/// What a new file's fields hold, those at a stored zero left out.
-fn set_in(entity: &Entity) -> Vec<(String, u64)> {
-    let values = entity.registry().expect("a decoded body").field_values();
-    (values.into_iter())
-        .filter(|value| value.bits != 0)
-        .map(|value| (value.name, value.bits))
-        .collect()
-}
-
-/// The stored value that reads as no shift differs by model: 6 for both transposes, 7 for
-/// a Stage 2 octave shift and 6 for a Stage 3's.
-#[test]
-fn a_new_stage_2_or_3_program_holds_only_its_transpose_and_octave_shifts_at_no_shift() {
-    let stage2 = Entity::Program(Program::Stage2(ns2::program::new()));
-    let stage3 = Entity::Program(Program::Stage3(ns3::program::new()));
-    for (entity, blocks, sections, octave) in [
-        (
-            stage2,
-            ["slot_a", "slot_b"],
-            &["organ", "piano", "synth", "extern"][..],
-            7,
-        ),
-        (
-            stage3,
-            ["panel_a", "panel_b"],
-            &["piano", "synth", "organ"][..],
-            6,
-        ),
-    ] {
-        let mut expected = vec![("transpose".to_string(), 6)];
-        for block in blocks {
-            for section in sections {
-                expected.push((format!("{block}.{section}_octave_shift"), octave));
-            }
-        }
-        assert_eq!(set_in(&entity), expected);
-        let registry = entity.registry().unwrap();
-        for (path, _) in &expected {
-            assert_eq!(field_at(registry, path).value, "0", "{path}");
-        }
-    }
-}
-
-#[test]
-fn a_new_stage_3_synth_or_stage_4_file_holds_zero_in_every_field() {
-    for entity in [
-        Entity::Synth(Synth::Stage3(ns3::synth::new())),
-        Entity::Program(Program::Stage4(ns4::program::new())),
-        Entity::OrganPreset(OrganPreset::Stage4(ns4::organ_preset::new())),
-        Entity::PianoPreset(PianoPreset::Stage4(ns4::piano_preset::new())),
-        Entity::Synth(Synth::Stage4(ns4::synth::new())),
-    ] {
-        assert_eq!(set_in(&entity), [], "{}", entity.identity().format);
     }
 }
 

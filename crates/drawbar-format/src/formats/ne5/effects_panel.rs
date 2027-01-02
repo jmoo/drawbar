@@ -14,7 +14,6 @@ use std::fmt::{self, Display, Formatter};
 /// The effects panel: the four effect slots, the reverb, the rotary and the
 /// EQ.
 #[bitbody(18)]
-#[derive(Default)]
 pub struct EffectsPanel {
     #[bits(0..=1)]
     pub fx1: Routing,

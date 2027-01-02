@@ -11,8 +11,8 @@
 use super::program::*;
 use super::synth::SynthPreset;
 use crate::components::{
-    CompressorResponse, DelayCharacter, Drawbar, DrawbarMorph, Effect1Type, Effect2Type, EqBand,
-    Frequency, KbZone4, Level, MorphTarget, PianoRef3, Rate, ReverbType, Selector, Time,
+    CompressorResponse, DelayCharacter, Drawbar, DrawbarMorph, Effect1Type, Effect2Type, EqBand3,
+    FineMorph, Frequency, KbZone4, Level, MorphTarget, PianoRef3, Rate, ReverbType, Selector, Time,
 };
 use crate::types::{RangedU16, RangedU8};
 
@@ -224,15 +224,15 @@ pub struct Panel {
     #[bits(1742..=1749)]
     pub delay_tempo_wheel: MorphTarget,
     #[bits(1750..=1756)]
-    pub delay_tempo_wheel_lsw: RangedU8<127>,
+    pub delay_tempo_lsw_wheel: FineMorph,
     #[bits(1757..=1764)]
     pub delay_tempo_aftertouch: MorphTarget,
     #[bits(1765..=1771)]
-    pub delay_tempo_aftertouch_lsw: RangedU8<127>,
+    pub delay_tempo_lsw_aftertouch: FineMorph,
     #[bits(1772..=1779)]
     pub delay_tempo_ctrl_pedal: MorphTarget,
     #[bits(1780..=1786)]
-    pub delay_tempo_ctrl_pedal_lsw: RangedU8<127>,
+    pub delay_tempo_lsw_ctrl_pedal: FineMorph,
     #[bits(1787..=1793)]
     pub delay_mix: Level,
     #[bits(1794..=1801)]
@@ -262,11 +262,11 @@ pub struct Panel {
     #[bits(1856..=1858)]
     pub amp_sim_eq_amp_type: AmpSimEqAmpType,
     #[bits(1859..=1865)]
-    pub amp_sim_eq_treble: EqBand,
+    pub amp_sim_eq_treble: EqBand3,
     #[bits(1866..=1872)]
-    pub amp_sim_eq_mid_res: EqBand,
+    pub amp_sim_eq_mid_res: EqBand3,
     #[bits(1873..=1879)]
-    pub amp_sim_eq_bass_dry_wet: EqBand,
+    pub amp_sim_eq_bass_dry_wet: EqBand3,
     #[bits(1880..=1886)]
     pub amp_sim_eq_mid_flt_freq: Frequency,
     #[bits(1887..=1894)]
@@ -309,20 +309,6 @@ pub struct Panel {
     pub program_output_sub_source: Selector<2>,
     #[bits(2069..=2070)]
     pub program_output_sub_destination: Selector<2>,
-}
-
-/// The decode of zeroed bytes, except the octave shifts, which start at 0 octaves.
-///
-/// ⚠️ `extern_octave_shift` starts at its stored zero: which stored value reads as 0
-/// octaves is not known.
-impl Default for Panel {
-    fn default() -> Self {
-        let mut panel = Panel::try_from([0; 263]).expect("every panel field decodes zero");
-        panel.piano_octave_shift = OctaveShift::default();
-        panel.synth_octave_shift = OctaveShift::default();
-        panel.organ_octave_shift = OctaveShift::default();
-        panel
-    }
 }
 
 /// One organ preset: nine drawbars with their morph slots, then the vibrato and

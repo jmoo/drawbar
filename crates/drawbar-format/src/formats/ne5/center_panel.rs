@@ -10,7 +10,6 @@ use drawbar_bits_derive::bitbody;
 /// The center panel: part selection, split, transpose, gain, and the organ
 /// selector.
 #[bitbody(7)]
-#[derive(Default)]
 pub struct CenterPanel {
     #[bits(0..=2)]
     pub lower_part: Instrument,

@@ -20,7 +20,7 @@
 use super::slot::Slot;
 use crate::cbin::Cbin;
 use crate::components::{
-    Level, MasterTempo, MorphOf, ReverbType, RotorSpeed, Selector, SplitNote, StageTranspose,
+    Level, MasterTempo, MorphStage2, ReverbType, RotorSpeed, Selector, SplitNote, StageTranspose,
 };
 use crate::error::Error;
 use std::io::{Read, Seek};
@@ -106,11 +106,11 @@ pub struct Program {
     #[bits(166..=166)]
     pub rotary_speaker_speed: RotorSpeed,
     #[bits(167..=167)]
-    pub rotary_speaker_speed_wheel: MorphOf<1>,
+    pub rotary_speaker_speed_wheel: MorphStage2<1>,
     #[bits(168..=168)]
-    pub rotary_speaker_speed_aftertouch: MorphOf<1>,
+    pub rotary_speaker_speed_aftertouch: MorphStage2<1>,
     #[bits(169..=169)]
-    pub rotary_speaker_speed_ctrl_pedal: MorphOf<1>,
+    pub rotary_speaker_speed_ctrl_pedal: MorphStage2<1>,
 
     /// Slot A, the first of the program's two complete setups.
     #[at(23..272)]
@@ -129,22 +129,10 @@ impl Program {
     }
 }
 
-/// The decode of zeroed bytes, except the transpose and the octave shifts, which start
-/// at 0 semitones and 0 octaves.
-impl Default for Program {
-    fn default() -> Self {
-        let mut program =
-            Program::try_from([0; BODY_LEN]).expect("every program field decodes zero");
-        program.transpose = StageTranspose::default();
-        program.slot_a = Slot::default();
-        program.slot_b = Slot::default();
-        program
-    }
-}
-
-/// A new program: the default body, addressed to bank 0 slot 0.
+/// A new program, addressed to bank 0 slot 0. Every control whose resting value is known
+/// starts there, and everything else at its stored zero.
 pub fn new() -> Cbin<Program> {
-    crate::formats::blank(FORMAT, KNOWN_VERSIONS)
+    crate::formats::blank(FORMAT, KNOWN_VERSIONS, 2, Program::blank)
 }
 
 pub fn read_from(reader: &mut (impl Read + Seek)) -> Result<Cbin<Program>, Error> {

@@ -15,7 +15,6 @@
 //! }
 //!
 //! #[bitbody(7)]
-//! #[derive(Default)]
 //! pub struct CenterPanel {
 //!     #[bits(0..=2)]
 //!     pub lower_part: Instrument,
@@ -65,13 +64,17 @@
 //! refuses it, for a value that means something only beside another one. The reason
 //! follows "is read only: " in the refusal. The Rust field itself stays assignable.
 //!
+//! **New bodies.** `blank(raw)` holds every leaf's [`Default`] over the bytes given, so a
+//! type's default is what the leaf starts at wherever it is placed, and `raw` decides only
+//! the bits no field claims, in nested bodies too. The generated [`Default`] is `blank` over zeros. A body that
+//! starts at anything else says `#[bitbody(121, no_default)]` and implements its own.
+//!
 //! Only usable inside `drawbar-format`: generated code names `crate::bits`,
 //! `crate::cbin`, `crate::error`, `crate::layout` and `crate::fields`.
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
-use syn::spanned::Spanned;
 use syn::{Expr, ExprRange, Ident, ItemStruct, Lit, LitInt, LitStr, RangeLimits};
 
 /// A leaf's `LO..=HI` bit placement.
@@ -328,7 +331,8 @@ fn unclaimed(claimed: &[(u32, u32)], bits: u32) -> Vec<(u32, u32)> {
     gaps
 }
 
-/// Declares a bit-mapped structure of `LEN` bytes: `#[bitbody(LEN)]`. The
+/// Declares a bit-mapped structure of `LEN` bytes: `#[bitbody(LEN)]`, or
+/// `#[bitbody(LEN, no_default)]` for one that implements its own [`Default`]. The
 /// crate-level docs describe the two placement attributes and everything the
 /// expansion generates.
 #[proc_macro_attribute]
@@ -344,6 +348,37 @@ struct Placement {
     lo: u32,
     hi: u32,
     nested: bool,
+}
+
+/// The attribute's argument: the body's length in bytes, then `no_default` where the body
+/// implements its own [`Default`].
+struct Args {
+    len: LitInt,
+    no_default: bool,
+}
+
+impl syn::parse::Parse for Args {
+    fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
+        let len = input.parse().map_err(|e: syn::Error| {
+            syn::Error::new(
+                e.span(),
+                "expected the body's length in bytes, e.g. `#[bitbody(121)]`",
+            )
+        })?;
+        let mut no_default = false;
+        if !input.is_empty() {
+            input.parse::<syn::Token![,]>()?;
+            let option: Ident = input.parse()?;
+            if option != "no_default" || !input.is_empty() {
+                return Err(syn::Error::new_spanned(
+                    option,
+                    "the only option is `no_default`",
+                ));
+            }
+            no_default = true;
+        }
+        Ok(Args { len, no_default })
+    }
 }
 
 const ONE_PLACEMENT: &str =
@@ -435,6 +470,7 @@ struct GeneratedFields {
     rows: Vec<MapRow>,
     fields: Vec<TokenStream2>,
     decode: Vec<TokenStream2>,
+    blank: Vec<TokenStream2>,
     encode: Vec<TokenStream2>,
     debug: Vec<TokenStream2>,
     registry: Vec<TokenStream2>,
@@ -491,6 +527,13 @@ fn nested_field(
         ((placement.hi + 1) / 8) as usize,
     );
     let n = end - start;
+    generated.blank.push(quote! {
+        #ident: <#ty>::blank({
+            let mut b = [0u8; #n];
+            b.copy_from_slice(&raw[#start..#end]);
+            b
+        })
+    });
     generated.decode.push(quote! {
         #ident: <#ty as ::core::convert::TryFrom<[u8; #n]>>::try_from({
             let mut b = [0u8; #n];
@@ -545,6 +588,9 @@ fn leaf_field(
     generated
         .encode
         .push(quote! { #accessor::set(&mut raw, p.#ident); });
+    generated
+        .blank
+        .push(quote! { #ident: <#ty as ::core::default::Default>::default() });
 
     let path = ident.to_string();
     generated.layout.push(quote! {
@@ -586,6 +632,7 @@ fn leaf_field(
             lo: #lo,
             hi: #hi,
             control: #control,
+            resting: <#ty as crate::bits::Packed>::RESTING,
             read_only: #read_only,
             legal: crate::fields::legal_of::<#ty, #width>,
             value: |body| crate::fields::value_of(&body.#ident),
@@ -654,12 +701,7 @@ fn generate_fields(
 }
 
 fn expand(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStream2> {
-    let len: LitInt = syn::parse2(attr.clone()).map_err(|_| {
-        syn::Error::new(
-            attr.span(),
-            "expected the body's length in bytes, e.g. `#[bitbody(121)]`",
-        )
-    })?;
+    let Args { len, no_default } = syn::parse2(attr)?;
     let bytes: usize = len.base10_parse()?;
     if bytes == 0 {
         return Err(syn::Error::new_spanned(&len, "a body needs a byte"));
@@ -686,6 +728,7 @@ fn expand(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStream2> {
         mut rows,
         fields,
         decode,
+        blank,
         encode,
         debug,
         registry,
@@ -722,6 +765,17 @@ fn expand(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStream2> {
     }));
     let map = map_table(rows);
 
+    let default = (!no_default).then(|| {
+        quote! {
+            /// Every leaf's own default, over zeros.
+            impl ::core::default::Default for #name {
+                fn default() -> Self {
+                    Self::blank([0; #bytes])
+                }
+            }
+        }
+    });
+
     Ok(quote! {
         #(#attrs)*
         #[doc = ""]
@@ -744,6 +798,8 @@ fn expand(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStream2> {
                 Ok(#name { raw, #(#decode,)* })
             }
         }
+
+        #default
 
         impl ::core::convert::From<&#name> for [u8; #bytes] {
             fn from(p: &#name) -> Self {
@@ -783,6 +839,12 @@ fn expand(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStream2> {
         }
 
         impl #name {
+            /// A new body: every leaf's own default, and `raw` in the bits no field claims,
+            /// in nested bodies too.
+            pub(crate) fn blank(raw: [u8; #bytes]) -> Self {
+                Self { raw, #(#blank,)* }
+            }
+
             const REGISTRY: &'static [crate::fields::Registered<Self>] = &[#(#registry,)*];
 
             /// Every registered field's current value, under its full path, in
@@ -953,6 +1015,24 @@ mod tests {
         expand(len, body)
             .expect_err("the body should not expand")
             .to_string()
+    }
+
+    #[test]
+    fn a_body_takes_a_length_and_may_keep_its_own_default() {
+        let body = quote! {
+            struct Body {
+                #[bits(0..=7)]
+                level: u8,
+            }
+        };
+        let expanded = |args| expand(args, body.clone()).unwrap().to_string();
+        let default = "default :: Default for Body";
+        assert!(expanded(quote!(1)).contains(default));
+        assert!(!expanded(quote!(1, no_default)).contains(default));
+
+        assert!(refused(quote!(), body.clone()).contains("length in bytes"));
+        assert!(refused(quote!(1, default), body.clone()).contains("only option"));
+        assert!(refused(quote!(1, no_default, 2), body).contains("only option"));
     }
 
     #[test]

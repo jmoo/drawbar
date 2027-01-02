@@ -60,7 +60,6 @@ mod tests {
 
     /// A nested body: one flag, the rest of its two bytes unclaimed.
     #[bitbody(2)]
-    #[derive(Default)]
     struct Inner {
         #[bits(0..=0)]
         pub flag: bool,

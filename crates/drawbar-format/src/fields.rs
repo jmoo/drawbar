@@ -53,6 +53,10 @@ pub struct FieldSpec {
     /// Which panel control this field is, from its type's
     /// [`CONTROL`](crate::bits::Packed::CONTROL).
     pub control: ControlKind,
+    /// The stored value at which this field does nothing, from its type's
+    /// [`RESTING`](crate::bits::Packed::RESTING). `None` where there is none, or where it
+    /// is not known.
+    pub resting: Option<u64>,
     /// Why `set_field` refuses this field, or `None` where it takes a value.
     pub read_only: Option<&'static str>,
 }
@@ -553,6 +557,7 @@ pub(crate) enum Registered<B: 'static> {
         lo: u32,
         hi: u32,
         control: ControlKind,
+        resting: Option<u64>,
         read_only: Option<&'static str>,
         legal: fn() -> Vec<String>,
         value: fn(&B) -> (u64, String),
@@ -628,6 +633,7 @@ pub(crate) fn field_specs<B>(table: &[Registered<B>]) -> Vec<FieldSpec> {
                 lo,
                 hi,
                 control,
+                resting,
                 read_only,
                 legal,
                 ..
@@ -637,6 +643,7 @@ pub(crate) fn field_specs<B>(table: &[Registered<B>]) -> Vec<FieldSpec> {
                 width: hi - lo + 1,
                 legal: *legal,
                 control: *control,
+                resting: *resting,
                 read_only: *read_only,
             }),
             Registered::Nested { name, specs, .. } => {
@@ -753,6 +760,7 @@ mod tests {
             width: 8,
             legal: || Vec::new(),
             control: <MorphTarget as Packed>::CONTROL.morphing("drawbar_1"),
+            resting: <MorphTarget as Packed>::RESTING,
             read_only: None,
         };
         assert_eq!(

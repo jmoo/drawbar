@@ -34,6 +34,12 @@ pub trait Packed: Sized {
     /// annotation where the field is placed.
     const CONTROL: ControlKind = ControlKind::Number;
 
+    /// The stored value at which the control does nothing: no shift, a flat band, no morph,
+    /// nothing referenced. `None` where no such value exists or none is known.
+    ///
+    /// A type's `Default` is this value wherever there is one.
+    const RESTING: Option<u64> = None;
+
     /// Why a bit pattern is not a valid value. [`Infallible`] when every pattern is.
     type Error;
 

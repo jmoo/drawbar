@@ -95,16 +95,10 @@ pub struct SynthPreset {
     pub synth_c_fx: FxChain,
 }
 
-/// The decode of zeroed bytes.
-impl Default for SynthPreset {
-    fn default() -> Self {
-        SynthPreset::try_from([0; BODY_LEN]).expect("every synth preset field decodes zero")
-    }
-}
-
-/// A new synth preset: the default body, addressed to bank 0 slot 0.
+/// A new synth preset, addressed to bank 0 slot 0. Every control whose resting value is known
+/// starts there, and everything else at its stored zero.
 pub fn new() -> Cbin<SynthPreset> {
-    crate::formats::blank(FORMAT, KNOWN_VERSIONS)
+    crate::formats::blank(FORMAT, KNOWN_VERSIONS, 4, SynthPreset::blank)
 }
 
 pub fn read_from(reader: &mut (impl Read + Seek)) -> Result<Cbin<SynthPreset>, Error> {

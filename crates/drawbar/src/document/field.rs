@@ -1079,13 +1079,9 @@ fn dots(ui: &mut egui::Ui, morphs: &[Option<&Field>; SLOTS.len()]) {
     });
 }
 
-/// The value a morph slot of this width holds when it does not morph its parameter.
-fn neutral(width: u32) -> Option<u64> {
-    drawbar_format::components::morph_neutral(width).map(u64::from)
-}
-
+/// Whether a morph slot leaves its parameter alone.
 fn is_neutral(slot: &Field) -> bool {
-    crate::fields::number(&slot.value) == neutral(slot.spec.width)
+    crate::fields::number(&slot.value) == slot.spec.resting
 }
 
 /// The width of a cell, set by the control it holds.
@@ -1867,7 +1863,8 @@ mod tests {
     use crate::fields::apply;
     use crate::testing;
     use crate::workspace::Fresh;
-    use drawbar_format::formats::ne5;
+    use drawbar_format::fields::Registry;
+    use drawbar_format::formats::{ne5, ns2, ns3};
     use drawbar_format::{Entity, Program};
 
     fn electro5() -> (Vec<u8>, Vec<Field>) {
@@ -1952,14 +1949,31 @@ mod tests {
         assert_ne!(note(band(&electro5, "effects_panel.equalizer_bass")), "");
     }
 
-    /// A morph slot's neutral value comes from the library's constant for its width, so
-    /// slots of different widths have different neutral values.
+    /// The stored value that leaves a parameter alone differs by model, so a slot is lit
+    /// against its own field's resting value.
     #[test]
-    fn a_morph_slots_neutral_follows_the_width_the_library_declares() {
-        assert_eq!(neutral(8), Some(127));
-        assert_eq!(neutral(5), Some(15));
-        assert_eq!(neutral(3), Some(3));
-        assert_eq!(neutral(9), None);
+    fn a_morph_slot_is_lit_once_it_leaves_its_own_models_resting_value() {
+        for (mut body, path, resting) in [
+            (
+                Box::new(ns2::program::new()) as Box<dyn Registry>,
+                "slot_a.organ_volume_wheel",
+                "0",
+            ),
+            (
+                Box::new(ns3::program::new()),
+                "panel_a.organ_volume_wheel",
+                "127",
+            ),
+        ] {
+            let slot = |body: &dyn Registry| {
+                let mut fields = body.fields().into_iter();
+                fields.find(|field| field.path == path).expect(path)
+            };
+            assert_eq!(slot(&*body).value, resting);
+            assert!(is_neutral(&slot(&*body)), "{path} is lit at rest");
+            body.set_field(path, "5").unwrap();
+            assert!(!is_neutral(&slot(&*body)), "{path} is unlit at 5");
+        }
     }
 
     /// The Electro 5 packs a whole registration into one field, and the Stage 4 gives
