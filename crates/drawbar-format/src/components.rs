@@ -417,23 +417,20 @@ pub type Bipolar<const LIMIT: i16> = BipolarOf<LIMIT, { Unit::None.code() }>;
 /// does not morph its parent. ⚠️ It does not follow from the width: a Stage 2 slot of any
 /// width rests at 0. Name the type through its aliases, which say what supports each value.
 ///
-/// `START` is what a new file holds: `REST`, unless the alias says otherwise.
-///
 /// ⚠️ What a slot away from `REST` stands for is not established, so
 /// [`Self::is_neutral`] is the only interpretation exposed.
 ///
 /// To settle it, assign one morph at a known depth, store, and diff the slot against its
 /// parent's value.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct MorphOf<const BITS: u32, const REST: u8, const START: u8 = REST> {
+pub struct MorphOf<const BITS: u32, const REST: u8> {
     inner: u8,
 }
 
-impl<const BITS: u32, const REST: u8, const START: u8> MorphOf<BITS, REST, START> {
+impl<const BITS: u32, const REST: u8> MorphOf<BITS, REST> {
     const VALID: () = {
         assert!(BITS > 0 && BITS <= 8, "a morph must fit in a byte");
         assert!((REST as u32) < 1 << BITS, "the slot must hold its rest");
-        assert!((START as u32) < 1 << BITS, "the slot must hold its start");
     };
 
     /// The value a slot that morphs nothing holds.
@@ -450,14 +447,14 @@ impl<const BITS: u32, const REST: u8, const START: u8> MorphOf<BITS, REST, START
     }
 }
 
-impl<const BITS: u32, const REST: u8, const START: u8> Default for MorphOf<BITS, REST, START> {
+impl<const BITS: u32, const REST: u8> Default for MorphOf<BITS, REST> {
     fn default() -> Self {
         let () = Self::VALID;
-        Self { inner: START }
+        Self { inner: REST }
     }
 }
 
-impl<const BITS: u32, const REST: u8, const START: u8> Packed for MorphOf<BITS, REST, START> {
+impl<const BITS: u32, const REST: u8> Packed for MorphOf<BITS, REST> {
     const MAX_BITS: u32 = {
         let () = Self::VALID;
         BITS
@@ -480,13 +477,13 @@ impl<const BITS: u32, const REST: u8, const START: u8> Packed for MorphOf<BITS, 
 }
 
 /// The stored value, since the encoding is unconfirmed.
-impl<const BITS: u32, const REST: u8, const START: u8> Debug for MorphOf<BITS, REST, START> {
+impl<const BITS: u32, const REST: u8> Debug for MorphOf<BITS, REST> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.inner)
     }
 }
 
-impl<const BITS: u32, const REST: u8, const START: u8> Display for MorphOf<BITS, REST, START> {
+impl<const BITS: u32, const REST: u8> Display for MorphOf<BITS, REST> {
     /// A neutral slot as `—`, anything else as the stored value.
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         if self.is_neutral() {
@@ -497,9 +494,7 @@ impl<const BITS: u32, const REST: u8, const START: u8> Display for MorphOf<BITS,
     }
 }
 
-impl<const BITS: u32, const REST: u8, const START: u8> PartialEq<u8>
-    for MorphOf<BITS, REST, START>
-{
+impl<const BITS: u32, const REST: u8> PartialEq<u8> for MorphOf<BITS, REST> {
     fn eq(&self, other: &u8) -> bool {
         self.inner == *other
     }
@@ -515,9 +510,9 @@ pub type MorphTarget = MorphOf<8, 127>;
 /// not a [`MorphTarget`]'s 127. Inferred from specimens; not confirmed on hardware.
 pub type OscModMorph = MorphOf<8, 120>;
 
-/// A Stage 4 delay tempo's morph slot. ⚠️ Where it starts and ends is not established, so a
-/// new file holds 0 in it, not a [`MorphTarget`]'s 127.
-pub type DelayTempoMorphStage4 = MorphOf<8, 127, 0>;
+/// The low seven bits of a Stage 3 or 4 delay tempo's morph, below a [`MorphTarget`]. 127 is
+/// no morph. Inferred from specimens; not confirmed on hardware.
+pub type FineMorph = MorphOf<7, 127>;
 
 /// The Stage 3 and 4 morph slot beside a drawbar. 8 is no morph.
 ///
@@ -2459,6 +2454,7 @@ mod tests {
         rests::<SampleRef3>(0x7fff_ffff, "none");
         rests::<MorphTarget>(127, "—");
         rests::<OscModMorph>(120, "—");
+        rests::<FineMorph>(127, "—");
         rests::<DrawbarMorph>(8, "—");
         rests::<SwitchMorph>(3, "—");
         rests::<MorphStage2<8>>(0, "—");
