@@ -49,6 +49,27 @@ impl Loop {
             plays: 0,
         }
     }
+
+    /// `frames` frames of `samples`, `channels` interleaved, as a held note plays them:
+    /// past the loop's end, the loop again from its start. Unchanged, whatever `frames`
+    /// is, where the loop is not within them.
+    pub(crate) fn playing_on<T: Copy>(
+        &self,
+        samples: &[T],
+        channels: usize,
+        frames: usize,
+    ) -> Vec<T> {
+        let (from, to) = (
+            self.start as usize * channels,
+            (self.end as usize + 1) * channels,
+        );
+        if from >= to || to > samples.len() {
+            return samples.to_vec();
+        }
+        let again = samples[from..to].iter().cycle();
+        let played = samples[..to].iter().chain(again);
+        played.take(frames * channels).copied().collect()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -525,6 +546,18 @@ pub fn with_marks(bytes: &[u8], marks: &Marks) -> Result<Vec<u8>, Error> {
 mod tests {
     use super::*;
     use crate::wav::{read, write, Audio, Encoding};
+
+    #[test]
+    fn a_loop_plays_on_for_as_long_as_it_is_held() {
+        let samples = [0, 10, 1, 11, 2, 12, 3, 13];
+        let held = Loop::forward(1, 2);
+        let on = [0, 10, 1, 11, 2, 12, 1, 11, 2, 12, 1, 11];
+        assert_eq!(held.playing_on(&samples, 2, 6), on);
+        assert_eq!(held.playing_on(&samples, 2, 4), on[..8]);
+        for outside in [Loop::forward(1, 4), Loop::forward(2, 0)] {
+            assert_eq!(outside.playing_on(&samples, 2, 6), samples, "{outside:?}");
+        }
+    }
 
     fn take(frames: usize) -> Vec<u8> {
         let samples = (0..frames * 2)

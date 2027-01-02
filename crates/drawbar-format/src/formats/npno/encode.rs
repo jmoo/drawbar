@@ -424,16 +424,21 @@ pub struct Recording {
 /// its start, and must not overlap them or the first frames the seeds copy.
 const SHORTEST_LOOP: usize = 2 * SEEDS;
 
-/// The loop a WAV's `smpl` chunk states, moved from its `rate` onto the stroke lattice
-/// the way [`resample`] moves the frames.
+/// How far, as a fraction, [`resample`] may retune a stroke to fit its loop to whole
+/// frames: one part in this, which is under half a cent.
+const FINEST_TUNING: u128 = 4_000;
+
+/// The lattice a WAV at `rate` looping over `found` is resampled onto, as source frames
+/// per lattice frames, and the loop on it. The ratio is the one nearest the rates' that
+/// spans the loop with a whole number of lattice frames. The loop is stated as the fewest
+/// passes of it that have such a ratio within [`FINEST_TUNING`] and hold
+/// [`SHORTEST_LOOP`] frames.
 ///
-/// A loop is exact only in a source already at [`codec::RATE`]. Elsewhere its ends land
-/// on the nearest lattice frame at or before them, and its length may lose a fraction of
-/// a frame.
-pub fn sustain(found: wav::Loop, rate: u32) -> Result<Loop, Error> {
-    if rate == 0 {
-        return Err(refuse("a loop at 0 Hz has no place on the lattice"));
-    }
+/// The loop starts later than `found` does, by the [`SEEDS`] before a loop and the audio
+/// the kernel, where it runs, reads behind a frame: from there on every frame, and the
+/// history the loop is entered with, comes from the loop's own audio. Only one pass at
+/// [`codec::RATE`] keeps its start, and so needs `found` to be seamless.
+fn looped_lattice(found: wav::Loop, rate: u32) -> Result<(u32, u32, Loop), Error> {
     if found.play != Play::Forward {
         return Err(refuse(format!(
             "the loop from frame {} to {} does not play forward, and a stroke loops only \
@@ -441,25 +446,50 @@ pub fn sustain(found: wav::Loop, rate: u32) -> Result<Loop, Error> {
             found.start, found.end
         )));
     }
-    let lattice = |frame: u64| frame * u64::from(codec::RATE) / u64::from(rate);
-    let start = lattice(u64::from(found.start));
-    let end = lattice(u64::from(found.end) + 1);
-    u32::try_from(start)
-        .ok()
-        .zip(
-            end.checked_sub(start)
-                .and_then(|length| u32::try_from(length).ok()),
-        )
-        .and_then(|(start, length)| Loop::new(start, length))
-        .ok_or_else(|| {
-            refuse(format!(
-                "the loop from frame {} to {} at {rate} Hz is empty or out of reach on the \
-                 {} Hz lattice",
-                found.start,
-                found.end,
-                codec::RATE
-            ))
-        })
+    let unplaced = || {
+        refuse(format!(
+            "the loop from frame {} to {} at {rate} Hz is empty or out of reach on the {} \
+             Hz lattice",
+            found.start,
+            found.end,
+            codec::RATE
+        ))
+    };
+    let (from, to) = (u128::from(rate), u128::from(codec::RATE));
+    let once = (u128::from(found.end) + 1).saturating_sub(u128::from(found.start));
+    if once == 0 {
+        return Err(unplaced());
+    }
+    let fit = |passes: u128| {
+        let source = once * passes;
+        let (under, over) = (source * to / from, source * to / from + 1);
+        // How far `source / length` is from `from / to`, over `from · to · length`.
+        let off = |length: u128| (source * to).abs_diff(length * from);
+        let length = match off(under) * over <= off(over) * under {
+            true => under,
+            false => over,
+        };
+        (length >= SHORTEST_LOOP as u128 && off(length) * FINEST_TUNING <= length * from)
+            .then_some((source, length))
+    };
+    // Fewer passes than this hold too few frames.
+    let least = ((SHORTEST_LOOP as u128 - 1) * from / (once * to)).max(1);
+    let (source, length) = (least..).find_map(fit).ok_or_else(unplaced)?;
+    let found_start = u128::from(found.start);
+    let start = match (rate == codec::RATE, source == once) {
+        (true, true) => found_start,
+        (true, false) => found_start + SEEDS as u128,
+        (false, _) => {
+            let within = found_start + kernel::REACH_BACK as u128;
+            (within * length).div_ceil(source) + SEEDS as u128
+        }
+    };
+    let whole = |frames: u128| u32::try_from(frames).ok();
+    whole(source)
+        .zip(whole(length))
+        .zip(whole(start))
+        .and_then(|((source, length), start)| Some((source, length, Loop::new(start, length)?)))
+        .ok_or_else(unplaced)
 }
 
 /// The value the `index`-th loudest of a root's `layers` takes in a `version` library
@@ -1305,11 +1335,14 @@ fn thresholds(order: &[&CodedStroke], version: Version) -> Vec<u8> {
 pub struct Resampled {
     /// One vector per channel at [`codec::RATE`].
     pub channels: Vec<Vec<i16>>,
+    /// The loop, in frames of `channels`.
+    pub sustain: Option<Loop>,
     /// Samples the filter put outside `i16`, saturated to fit.
     pub clipped: usize,
 }
 
-/// Resample 16-bit PCM at `rate`, interleaved by channel, onto the stroke lattice.
+/// Resample 16-bit PCM at `rate`, interleaved by channel, onto the stroke lattice, with
+/// the loop `held` its WAV states.
 ///
 /// The tap bank is [`nsmp`](crate::formats::nsmp::kernel)'s and the lattice is
 /// `t(f) = rate·f / RATE`. Audio already at [`codec::RATE`] passes through untouched,
@@ -1320,10 +1353,21 @@ pub struct Resampled {
 /// band-limited to the lattice's Nyquist frequency, and a slower one keeps its whole
 /// band.
 ///
+/// A held note plays what the source's loop, written out pass after pass, resamples to.
+/// For that the whole stroke is retuned by under half a cent, a very short loop comes back
+/// as several passes of itself, and the loop starts a few frames into the source's. Audio
+/// after the loop's end is never read: the loop plays on there. A loop that runs past the
+/// audio is refused.
+///
 /// The lattice length follows the rate the source declares. A source that would
 /// stretch past the frame count a stroke can state is refused before anything is
 /// allocated.
-pub fn resample(samples: &[i16], channels: usize, rate: u32) -> Result<Resampled, Error> {
+pub fn resample(
+    samples: &[i16],
+    channels: usize,
+    rate: u32,
+    held: Option<wav::Loop>,
+) -> Result<Resampled, Error> {
     if channels == 0 || rate == 0 || !samples.len().is_multiple_of(channels) {
         return Err(ParseError::OutOfBounds {
             value: format!(
@@ -1334,19 +1378,21 @@ pub fn resample(samples: &[i16], channels: usize, rate: u32) -> Result<Resampled
         }
         .into());
     }
-    if rate == codec::RATE {
-        let mut lanes = vec![Vec::new(); channels];
-        for (i, &sample) in samples.iter().enumerate() {
-            lanes[i % channels].push(sample);
-        }
-        return Ok(Resampled {
-            channels: lanes,
-            clipped: 0,
-        });
-    }
-
     let frames = samples.len() / channels;
-    let stretched = frames as u128 * u128::from(codec::RATE) / u128::from(rate);
+    let (num, den, sustain) = match held {
+        Some(held) => {
+            if held.end as usize >= frames {
+                return Err(refuse(format!(
+                    "the loop from frame {} to {} runs past the audio's {frames} frame(s)",
+                    held.start, held.end
+                )));
+            }
+            let (num, den, sustain) = looped_lattice(held, rate)?;
+            (num, den, Some(sustain))
+        }
+        None => (rate, codec::RATE, None),
+    };
+    let stretched = frames as u128 * u128::from(den) / u128::from(num);
     let fields = usize::try_from(stretched)
         .ok()
         .filter(|&fields| u32::try_from(fields).is_ok())
@@ -1354,7 +1400,28 @@ pub fn resample(samples: &[i16], channels: usize, rate: u32) -> Result<Resampled
             value: format!("{frames} frame(s) at {rate} Hz, which is {stretched} on the lattice"),
             bound: "the u32 frame count a stroke record holds".into(),
         })?;
-    let kernel = kernel::Kernel::new(rate, codec::RATE);
+    let (samples, fields) = match (held, sustain) {
+        (Some(held), Some(sustain)) => {
+            let fields = fields.max(sustain.end() as usize);
+            let read = fields as u128 * u128::from(num) / u128::from(den);
+            let read = read as usize + kernel::REACH + 1;
+            (Cow::Owned(held.playing_on(samples, channels, read)), fields)
+        }
+        _ => (Cow::Borrowed(samples), fields),
+    };
+    if rate == codec::RATE {
+        let mut lanes = vec![Vec::new(); channels];
+        for (i, &sample) in samples[..fields * channels].iter().enumerate() {
+            lanes[i % channels].push(sample);
+        }
+        return Ok(Resampled {
+            channels: lanes,
+            sustain,
+            clipped: 0,
+        });
+    }
+
+    let kernel = kernel::Kernel::new(num, den);
     let mut clipped = 0;
     let mut lanes = Vec::with_capacity(channels);
     for channel in 0..channels {
@@ -1372,6 +1439,7 @@ pub fn resample(samples: &[i16], channels: usize, rate: u32) -> Result<Resampled
     }
     Ok(Resampled {
         channels: lanes,
+        sustain,
         clipped,
     })
 }
@@ -2247,40 +2315,67 @@ mod tests {
         }
     }
 
-    /// A WAV's loop counts the last frame as part of the loop. On the lattice it keeps
-    /// its frames exactly, and from another rate both ends land at or before where they
-    /// fall.
+    /// The loop `found` comes back as from 10,000 silent frames at `rate`.
+    fn moved(found: wav::Loop, rate: u32) -> Result<Loop, Error> {
+        let made = resample(&[0i16; 10_000], 1, rate, Some(found))?;
+        assert!(made.sustain.unwrap().end() as usize <= made.channels[0].len());
+        Ok(made.sustain.unwrap())
+    }
+
+    /// A WAV's loop counts the last frame as part of the loop. At the lattice's rate it
+    /// keeps its frames exactly. From another it starts after the 14 frames the kernel
+    /// reads back and four more, and lasts the whole number of lattice frames whose ratio
+    /// to its own is nearest the rates'.
     #[test]
     fn a_wav_loop_moves_onto_the_lattice_with_its_frames() {
         let at = |start, end| wav::Loop::forward(start, end);
-        assert_eq!(
-            sustain(at(100, 199), codec::RATE).unwrap(),
-            Loop::new(100, 100).unwrap()
-        );
-        // 44,100 frames are 35,002 on the lattice; 1,000 → 793.69 and 2,000 → 1,587.39.
-        assert_eq!(
-            sustain(at(1_000, 1_999), 44_100).unwrap(),
-            Loop::new(793, 794).unwrap()
-        );
+        let on = |start, length| Loop::new(start, length).unwrap();
+        assert_eq!(moved(at(100, 199), codec::RATE).unwrap(), on(100, 100));
+        // 3,000 frames are 2,381.09 on the lattice, and frame 1,014 is 804.78.
+        assert_eq!(moved(at(1_000, 3_999), 44_100).unwrap(), on(809, 2_381));
+        // 3,499 frames are 2,551.5 to a hair under: 2,552 is the nearer ratio.
+        assert_eq!(moved(at(0, 3_498), 48_000).unwrap().length(), 2_552);
+    }
 
-        let error = sustain(at(0, 99), 0).unwrap_err().to_string();
-        assert!(error.contains("0 Hz"), "{error}");
-        let refused = [
-            (
-                wav::Loop {
-                    play: Play::Alternating,
-                    ..at(0, 99)
-                },
-                "does not play forward",
-            ),
-            // Frames 4 and 5 both fall inside lattice frame 3, so a one-frame loop vanishes.
-            (at(4, 4), "empty"),
-            (at(100, 0), "empty"),
-        ];
-        for (found, reason) in refused {
-            let error = sustain(found, 44_100).unwrap_err().to_string();
-            assert!(error.contains(reason), "want {reason:?}, got {error}");
+    /// A loop too short for a whole number of lattice frames near its own pitch, or for
+    /// the encoder, comes back as the fewest passes that are neither.
+    #[test]
+    fn a_short_loop_comes_back_as_several_passes_of_itself() {
+        for (frames, rate, passes, length) in [
+            (44, 44_100, 12, 419),
+            (1, 96_000, 96, 35),
+            (1, codec::RATE / 2, 4, 8),
+            (3, codec::RATE, 3, 9),
+        ] {
+            let found = moved(wav::Loop::forward(5_000, 5_000 + frames - 1), rate).unwrap();
+            assert_eq!(found.length(), length, "{frames} frame(s) at {rate} Hz");
+            let played = f64::from(passes * frames) * f64::from(codec::RATE) / f64::from(rate);
+            let cents = 1200.0 * (played / f64::from(length)).log2();
+            assert!(cents.abs() < 0.5, "{frames} at {rate} Hz: {cents} cents");
         }
+        assert!(moved(wav::Loop::forward(0, 0), 384_000).is_ok());
+    }
+
+    #[test]
+    fn a_wav_loop_that_cannot_be_played_is_refused() {
+        let at = |start, end| wav::Loop::forward(start, end);
+        let alternating = wav::Loop {
+            play: Play::Alternating,
+            ..at(0, 99)
+        };
+        for rate in [codec::RATE, 48_000] {
+            for (found, reason) in [
+                (alternating, "does not play forward"),
+                (at(100, 0), "empty"),
+                (at(100, 99), "empty"),
+                (at(1, 10_000), "past the audio's 10000 frame(s)"),
+                (at(0, u32::MAX), "past the audio's 10000 frame(s)"),
+            ] {
+                let error = moved(found, rate).unwrap_err().to_string();
+                assert!(error.contains(reason), "want {reason:?}, got {error}");
+            }
+        }
+        assert!(moved(at(0, 99), 0).is_err(), "0 Hz");
     }
 
     /// The kind byte is what the instrument files a library under, so every kind must
@@ -3156,13 +3251,13 @@ mod tests {
     #[test]
     fn the_resampler_leaves_audio_already_on_the_lattice_alone() {
         let interleaved: Vec<i16> = (0..64).map(|n| (n * 100 - 3000) as i16).collect();
-        let out = resample(&interleaved, 2, codec::RATE).unwrap();
+        let out = resample(&interleaved, 2, codec::RATE, None).unwrap();
         assert_eq!(out.clipped, 0);
         assert_eq!(out.channels[0][..3], [-3000, -2800, -2600]);
         assert_eq!(out.channels[1][..3], [-2900, -2700, -2500]);
 
-        assert!(resample(&[1, 2, 3], 2, codec::RATE).is_err());
-        assert!(resample(&[1, 2], 1, 0).is_err());
+        assert!(resample(&[1, 2, 3], 2, codec::RATE, None).is_err());
+        assert!(resample(&[1, 2], 1, 0, None).is_err());
     }
 
     /// The lattice length is the source's length scaled by the rate the source
@@ -3171,7 +3266,7 @@ mod tests {
     #[test]
     fn a_rate_that_stretches_a_source_past_a_strokes_frame_count_is_refused() {
         let frames = u32::MAX as usize / codec::RATE as usize + 1;
-        let error = match resample(&vec![0i16; frames], 1, 1) {
+        let error = match resample(&vec![0i16; frames], 1, 1, None) {
             Err(error) => error.to_string(),
             Ok(_) => panic!("expected a refusal"),
         };
@@ -3202,12 +3297,12 @@ mod tests {
                 .unwrap_or(0)
         };
 
-        let above = resample(&tone_at(24_000.0), 1, rate).unwrap();
+        let above = resample(&tone_at(24_000.0), 1, rate, None).unwrap();
         assert_eq!(above.clipped, 0);
         let level = peak(&above.channels[0]);
         assert!(level < 400, "a 24 kHz tone came through at {level} of 8000");
 
-        let inside = resample(&tone_at(1_000.0), 1, rate).unwrap();
+        let inside = resample(&tone_at(1_000.0), 1, rate, None).unwrap();
         let level = peak(&inside.channels[0]);
         assert!(
             level > 7_900,
@@ -3225,7 +3320,7 @@ mod tests {
                 (8000.0 * (std::f64::consts::TAU * 100.0 * t).sin()) as i16
             })
             .collect();
-        let out = resample(&source, 1, rate).unwrap();
+        let out = resample(&source, 1, rate, None).unwrap();
         assert_eq!(
             out.channels[0].len(),
             frames * codec::RATE as usize / rate as usize
