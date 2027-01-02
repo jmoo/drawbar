@@ -464,8 +464,9 @@ fn left(
     let (held, stored) = named(entity, facts.shape, facts.view, facts.renaming.clone());
     name(ui, entity, &held, &stored, boxes, sets, act);
     (&stored, &facts.renaming).hash(&mut shows);
-    // ⚠️ Load discards what was edited on the panel, so it goes where no other control is
-    // ever drawn. A narrow strip has no such place, and leaves Load to the Selection card.
+    // ⚠️ Load discards what was edited on the panel, so its place is its own whatever the
+    // asset's standing. A narrow strip has no such place, and leaves Load to the Selection
+    // card.
     if stage != Stage::Narrow {
         load(ui, slot, stage, act);
     }
@@ -2152,18 +2153,22 @@ mod tests {
     }
 
     /// A program in each way its header can stand, and whether it offers Load on instrument.
-    fn standings() -> Vec<(&'static str, Bench, u64, bool)> {
-        let (class, at) = (ObjectClass::Program, Location { bank: 6, slot: 0 });
+    fn standings(kind: Fresh, called: &str) -> Vec<(&'static str, Bench, u64, bool)> {
+        let (class, tag) = match kind {
+            Fresh::SetList => (ObjectClass::SetList, "ne5t"),
+            _ => (ObjectClass::Program, "ne5p"),
+        };
+        let at = Location { bank: 6, slot: 0 };
         let made = |linked: bool, edited: bool, holds: Option<bool>| {
             let mut bench = Bench::new();
-            let bytes = Fresh::Program.bytes().unwrap();
-            let name = "Africa Split.ne5p".to_string();
+            let bytes = kind.bytes().unwrap();
+            let name = format!("{called}.{tag}");
             let id = (bench.workspace).ingest(name, Origin::Fresh, bytes.clone(), &mut bench.log);
             let print = bench.workspace.get(id).unwrap().saved_print().unwrap();
             bench.device.pretend_attached();
             if let Some(same) = holds {
                 let crc = if same { print.crc } else { !print.crc };
-                let held = [Some(("Africa Split", crc))];
+                let held = [Some((called, crc))];
                 bench.device.pretend_bodies(class, 7, &held);
             }
             if linked {
@@ -2203,7 +2208,10 @@ mod tests {
     ) -> (Clicked, Vec<testing::Word>) {
         let entity = bench.workspace.get(id).unwrap();
         let mut facts = facts(&bench.device.state, &bench.queue);
-        facts.faces = &[Face::Basic, Face::Advanced];
+        facts.shape = crate::document::shape(entity);
+        if facts.shape == Shape::Fields {
+            facts.faces = &[Face::Basic, Face::Advanced];
+        }
         let mut act = Clicked::default();
         let input = testing::screen(egui::vec2(width, 300.0), events);
         let output = testing::run(ctx, input, |ctx| {
@@ -2217,31 +2225,40 @@ mod tests {
     }
 
     #[test]
-    fn the_headers_load_is_never_where_another_control_was_at_any_width() {
-        let standings = standings();
-        for width in (300..=1300).step_by(20).map(|width| width as f32) {
-            for (was, before, id, _) in &standings {
-                for (is, after, next, offers) in &standings {
-                    let ctx = testing::context();
-                    for _ in 0..2 {
-                        strip_frame(&ctx, before, *id, width, Vec::new());
-                    }
-                    let held = testing::controls(&ctx);
-                    for _ in 0..2 {
-                        let (_, said) = strip_frame(&ctx, after, *next, width, Vec::new());
-                        let label = [LOAD_ON_INSTRUMENT, "Load"]
-                            .into_iter()
-                            .find(|label| said.iter().any(|word| word.text == *label));
-                        // A narrow strip offers none, and how wide that is depends on the name.
-                        if width >= 1000.0 || !offers {
-                            assert_eq!(label.is_some(), *offers, "{is} at {width}");
+    fn a_change_of_standing_puts_the_headers_load_over_no_control() {
+        const LONG: &str = "Royal Grand 3D Bright Large With Strings Under It For Sunday";
+        for (kind, called) in [
+            (Fresh::Program, "Africa Split"),
+            (Fresh::Program, LONG),
+            (Fresh::SetList, "Second Set"),
+            (Fresh::SetList, LONG),
+        ] {
+            let standings = standings(kind, called);
+            let ctx = testing::context();
+            for width in (300..=1300).step_by(20).map(|width| width as f32) {
+                for (was, before, id, _) in &standings {
+                    for (is, after, next, offers) in &standings {
+                        ctx.data_mut(|data| data.clear());
+                        for _ in 0..2 {
+                            strip_frame(&ctx, before, *id, width, Vec::new());
                         }
-                        let Some(label) = label else { continue };
-                        let (load, at) = testing::button_of(&ctx, &said, label);
-                        let under = held
-                            .iter()
-                            .find(|(id, rect)| *id != load && rect.shrink(0.5).intersects(at));
-                        assert_eq!(under, None, "{was} to {is} at {width}: Load at {at:?}");
+                        let held = testing::controls(&ctx);
+                        for _ in 0..2 {
+                            let (_, said) = strip_frame(&ctx, after, *next, width, Vec::new());
+                            let label = [LOAD_ON_INSTRUMENT, "Load"]
+                                .into_iter()
+                                .find(|label| said.iter().any(|word| word.text == *label));
+                            // A narrow strip offers none, and how wide that is depends on the name.
+                            if width >= 1000.0 || !offers {
+                                assert_eq!(label.is_some(), *offers, "{called}, {is} at {width}");
+                            }
+                            let Some(label) = label else { continue };
+                            let (load, at) = testing::button_of(&ctx, &said, label);
+                            let under = held
+                                .iter()
+                                .find(|(id, rect)| *id != load && rect.shrink(0.5).intersects(at));
+                            assert_eq!(under, None, "{called}, {was} to {is} at {width}: {at:?}");
+                        }
                     }
                 }
             }
@@ -2250,7 +2267,7 @@ mod tests {
 
     #[test]
     fn a_press_on_export_that_load_appears_during_exports() {
-        let standings = standings();
+        let standings = standings(Fresh::Program, "Africa Split");
         let of = |label: &str| standings.iter().find(|held| held.0 == label).unwrap();
         let (_, before, id, _) = of("edited, unread");
         let (_, after, next, _) = of("edited");

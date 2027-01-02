@@ -297,7 +297,7 @@ pub(crate) fn controls(ctx: &egui::Context) -> Vec<(egui::Id, egui::Rect)> {
             .layer_ids()
             .flat_map(|layer| widgets.get_layer(layer))
             .filter(|held| held.enabled && held.sense.senses_click())
-            .map(|held| (held.id, held.rect))
+            .map(|held| (held.id, held.interact_rect))
             .collect()
     })
 }

@@ -567,36 +567,49 @@ fn one(ui: &mut egui::Ui, picked: &Single, acts: &mut Vec<Act>) {
     ui.label(egui::RichText::new(name).font(egui::FontId::new(14.0, bold())))
         .on_hover_text(format!("{} · {}", picked.name, picked.about));
     let quiet = ui.visuals().weak_text_color();
-    // ⚠️ Load discards what was edited on the panel, so it goes where no other control is
-    // ever drawn: beside the place, above everything that comes and goes.
+    // ⚠️ Load discards what was edited on the panel, so its place is its own whatever the
+    // asset's standing: beside where it is, above everything that comes and goes.
     let line = |ui: &egui::Ui| egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
     let right = egui::Layout::right_to_left(egui::Align::TOP);
     ui.allocate_ui_with_layout(line(ui), right, |ui| {
-        if let Some((class, at)) = picked.loads {
-            let load = ui.push_id(("load", class, at.bank, at.slot), |ui| {
-                ui.small_button(LOAD_ON_INSTRUMENT)
-            });
-            let hint = crate::document::load_hint(class, at);
-            if load.inner.on_hover_text(hint).clicked() {
-                acts.push(Act::LoadOnInstrument { class, at });
+        match picked.loads {
+            Some((class, at)) => {
+                let load = ui.push_id(("load", class, at.bank, at.slot), |ui| {
+                    ui.small_button(LOAD_ON_INSTRUMENT)
+                });
+                let hint = crate::document::load_hint(class, at);
+                if load.inner.on_hover_text(hint).clicked() {
+                    acts.push(Act::LoadOnInstrument { class, at });
+                }
+            }
+            // Its room stays empty: text that can be selected takes clicks too.
+            None => {
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let words = LOAD_ON_INSTRUMENT.to_owned();
+                let text = ui.painter().layout_no_wrap(words, font, quiet).size().x;
+                let room = text + 2.0 * ui.spacing().button_padding.x;
+                ui.allocate_space(egui::vec2(room, 0.0));
             }
         }
-        let left = egui::Layout::left_to_right(egui::Align::TOP).with_main_wrap(true);
+        let left = egui::Layout::left_to_right(egui::Align::TOP);
         ui.allocate_ui_with_layout(line(ui), left, |ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            // Text that can be selected takes clicks, and Load can appear over this.
-            ui.style_mut().interaction.selectable_labels = false;
-            let place = picked.at.as_deref().unwrap_or("This computer");
+            // The least card leaves less room than the "…" of a cut text takes.
+            ui.shrink_clip_rect(ui.max_rect());
+            let font = ui_text().resolve(ui.style());
+            let mut words = egui::text::LayoutJob::default();
+            let mut say = |text: &str, ink| {
+                words.append(text, 0.0, egui::TextFormat::simple(font.clone(), ink));
+            };
             let ink = match picked.faint {
                 true => quiet,
                 false => ui.visuals().text_color(),
             };
-            ui.label(egui::RichText::new(place).text_style(ui_text()).color(ink));
+            say(picked.at.as_deref().unwrap_or("This computer"), ink);
             if let Some(mark) = picked.mark {
                 let said = format!(" · {}", picked.said);
-                let ink = mark_ink(mark, ui.visuals());
-                ui.label(egui::RichText::new(said).text_style(ui_text()).color(ink));
+                say(&said, mark_ink(mark, ui.visuals()));
             }
+            ui.add(egui::Label::new(words).truncate());
         });
     });
     if let (Some(id), false) = (picked.id, picked.also.is_empty()) {
@@ -2437,16 +2450,20 @@ mod tests {
 
     /// One program and the slot that holds it, in each way the Selection card can show
     /// them, and whether it offers Load on instrument.
-    fn standings() -> Vec<(&'static str, Bench, bool)> {
-        let (class, at) = (ObjectClass::Program, Location { bank: 6, slot: 0 });
+    fn standings(kind: Fresh, called: &str) -> Vec<(&'static str, Bench, bool)> {
+        let (class, tag) = match kind {
+            Fresh::SetList => (ObjectClass::SetList, "ne5t"),
+            _ => (ObjectClass::Program, "ne5p"),
+        };
+        let at = Location { bank: 6, slot: 0 };
         ["slot", "unlinked", "same", "theirs", "edited"]
             .map(|label| {
                 let mut bench = Bench::new();
-                let bytes = Fresh::Program.bytes().unwrap();
-                let name = "Africa Split.ne5p".to_string();
+                let bytes = kind.bytes().unwrap();
+                let name = format!("{called}.{tag}");
                 let print = crate::workspace::print_of(&bytes).unwrap();
                 let holds = |bench: &mut Bench, crc| {
-                    let held = [Some(("Africa Split", crc))];
+                    let held = [Some((called, crc))];
                     bench.device.pretend_bodies(class, 7, &held);
                 };
                 holds(&mut bench, print.crc);
@@ -2478,35 +2495,69 @@ mod tests {
     }
 
     #[test]
-    fn the_cards_load_is_never_where_another_control_was_at_any_width() {
+    fn a_change_of_standing_puts_the_cards_load_over_no_control() {
+        const LONG: &str = "Royal Grand 3D Bright Large With Strings Under It For Sunday";
         let least = crate::shell::SIDE_LEAST as usize;
-        for width in (least..=400).step_by(10).map(|width| width as f32) {
-            for was in 0..5 {
-                for is in 0..5 {
-                    let mut pair = standings();
-                    let ctx = context();
-                    pair.iter_mut().for_each(|held| held.1.ctx = ctx.clone());
-                    for _ in 0..3 {
-                        inspect_at(&mut pair[was].1, width, Vec::new());
-                    }
-                    let held = testing::controls(&ctx);
-                    let was = pair[was].0;
-                    let (is, after, offers) = &mut pair[is];
-                    for _ in 0..3 {
-                        let said = testing::painted(&inspect_at(after, width, Vec::new()));
-                        let shown = said.iter().any(|word| word.text == LOAD_ON_INSTRUMENT);
-                        assert_eq!(shown, *offers, "{is} at {width}");
-                        if !shown {
-                            continue;
+        for (kind, called) in [
+            (Fresh::Program, "Africa Split"),
+            (Fresh::Program, LONG),
+            (Fresh::SetList, "Second Set"),
+            (Fresh::SetList, LONG),
+        ] {
+            let mut pair = standings(kind, called);
+            let ctx = context();
+            pair.iter_mut().for_each(|held| held.1.ctx = ctx.clone());
+            for width in (least..=400).step_by(10).map(|width| width as f32) {
+                for was in 0..5 {
+                    for is in 0..5 {
+                        ctx.data_mut(|data| data.clear());
+
+                        for _ in 0..3 {
+                            inspect_at(&mut pair[was].1, width, Vec::new());
                         }
-                        let (load, at) = testing::button_of(&ctx, &said, LOAD_ON_INSTRUMENT);
-                        let under = held
-                            .iter()
-                            .find(|(id, rect)| *id != load && rect.shrink(0.5).intersects(at));
-                        assert_eq!(under, None, "{was} to {is} at {width}: Load at {at:?}");
+                        let held = testing::controls(&ctx);
+                        let was = pair[was].0;
+                        let (is, after, offers) = &mut pair[is];
+                        for _ in 0..3 {
+                            let said = testing::painted(&inspect_at(after, width, Vec::new()));
+                            let shown = said.iter().any(|word| word.text == LOAD_ON_INSTRUMENT);
+                            assert_eq!(shown, *offers, "{called}, {is} at {width}");
+                            if !shown {
+                                continue;
+                            }
+                            let (load, at) = testing::button_of(&ctx, &said, LOAD_ON_INSTRUMENT);
+                            let under = held
+                                .iter()
+                                .find(|(id, rect)| *id != load && rect.shrink(0.5).intersects(at));
+                            assert_eq!(under, None, "{called}, {was} to {is} at {width}: {at:?}");
+                        }
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn where_an_asset_is_can_be_selected_beside_load_or_without_it() {
+        for (is, mut bench, offers) in standings(Fresh::Program, "Africa Split") {
+            inspect(&mut bench, Vec::new());
+            let said = testing::painted(&inspect(&mut bench, Vec::new()));
+            let place = |word: &&testing::Word| {
+                ["Programs 7:1", "This computer"]
+                    .iter()
+                    .any(|at| word.text.starts_with(at))
+            };
+            let at = said
+                .iter()
+                .find(place)
+                .expect("its place")
+                .rect
+                .left_center();
+            let over = testing::controls(&bench.ctx);
+            let text = over
+                .iter()
+                .any(|(_, rect)| rect.contains(at + egui::vec2(2.0, 0.0)));
+            assert!(text, "{is}, with Load: {offers}");
         }
     }
 
@@ -2646,7 +2697,7 @@ mod tests {
             .device
             .pretend_bodies(class, 5, &[Some(("Jazzy", !crc))]);
         let said = inspected(&mut bench);
-        for word in ["Programs 5:1", " · newer here", "Sync…"] {
+        for word in ["Programs 5:1 · newer here", "Sync…"] {
             assert!(said.iter().any(|said| said == word), "{word}: {said:?}");
         }
         assert!(
