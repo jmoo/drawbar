@@ -798,6 +798,8 @@ fn release_balance(strokes: &[Measured], values: &[u8], leveled: bool) -> Vec<Op
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::formats::npno;
+    use crate::formats::predictor::DIFFERENCE;
     use std::f64::consts::TAU;
 
     /// A root's attack region, `frames` frames of a tone, with a loop ending on its last
@@ -1063,9 +1065,71 @@ mod tests {
         assert_eq!(clicked(None).peak(), 1.0, "unlooped, it plays to its end");
     }
 
+    /// The loop of `recording`, and each channel a held note plays of it: its stroke as
+    /// coded in a library, decoded up to the loop's end and then the loop `passes` times,
+    /// each frame predicted from the ones played before it, as the codec documents.
+    fn held(recording: &Recording, passes: usize) -> (npno::Loop, Vec<Vec<i64>>) {
+        let library = encode::build(
+            &encode::Rules::new(Version::V6, encode::Kind::Grand),
+            &encode::Options::new("Held"),
+            std::slice::from_ref(recording),
+        )
+        .unwrap();
+        let stroke = &library.strokes()[0];
+        let channels = usize::from(library.channels());
+        let block_bytes = library.block_bytes();
+        // Each frame's difference order, and its residual in each channel.
+        let mut coded: Vec<(usize, Vec<i64>)> = Vec::new();
+        for block in stroke.audio().chunks_exact(block_bytes) {
+            let (width, order) = (block[1] & 0x1f, usize::from(block[1] >> 5));
+            let bit = |at: usize| {
+                let word = &block[2 + at / 16 * 2..][..2];
+                i64::from(u16::from_be_bytes([word[0], word[1]]) >> (at % 16) & 1)
+            };
+            let wide = usize::from(width);
+            let residual = |at: usize| {
+                let bits: i64 = (0..wide).map(|b| bit(at * wide + b) << b).sum();
+                bits - (bit(at * wide + wide - 1) << wide)
+            };
+            let owned =
+                npno::codec::block_frames(width, block_bytes, channels) - npno::codec::OVERLAP;
+            coded.extend((0..owned).map(|frame| {
+                let each = (0..channels).map(|c| residual(frame * channels + c));
+                (order, each.collect())
+            }));
+        }
+        let found = stroke.sustain().unwrap();
+        let (start, end) = (found.start() as usize, found.end() as usize);
+        let lanes = (0..channels)
+            .map(|c| {
+                // The record's four frames before the first, oldest first.
+                let mut lane: Vec<i64> = (stroke.record()[0x0c + c * 8..][..8].chunks_exact(2))
+                    .map(|v| i64::from(i16::from_be_bytes([v[0], v[1]])))
+                    .collect();
+                let again = (0..passes).flat_map(|_| start..end);
+                for (order, residuals) in (0..end).chain(again).map(|frame| &coded[frame]) {
+                    let before: i64 = (DIFFERENCE[*order][1..].iter())
+                        .zip(lane.iter().rev())
+                        .map(|(by, x)| by * x)
+                        .sum();
+                    lane.push(residuals[c] - before);
+                }
+                lane.split_off(4)
+            })
+            .collect();
+        (found, lanes)
+    }
+
+    fn made(pcm: &Pcm16) -> Recording {
+        recording(pcm, 84, Bank::Attack, 0, None, 0).unwrap().0
+    }
+
+    /// The amplitude of the C6 sines [`looped_tone`] makes.
+    const LOUD: f64 = 16_000.0;
+
     /// A C6 sine at `rate` with a seamless loop of `length` frames from frame 10,000,
     /// whole cycles of it, and `after` more frames once the loop ends. Also its cycles
-    /// per frame.
+    /// per second.
     fn looped_tone(rate: u32, length: u32, after: u32) -> (Pcm16, f64) {
         let cycles = (1046.5 * f64::from(length) / f64::from(rate))
             .round()
@@ -1076,49 +1140,70 @@ mod tests {
             rate,
             channels: 1,
             samples: (0..start + length + after)
-                .map(|i| (16_000.0 * (TAU * pitch * f64::from(i)).sin()).round() as i16)
+                .map(|i| (LOUD * (TAU * pitch * f64::from(i)).sin()).round() as i16)
                 .collect(),
             sample_loop: Some(Loop::forward(start, start + length - 1)),
         };
-        (pcm, pitch)
+        (pcm, pitch * f64::from(rate))
     }
 
-    /// How far the loop of a sine of amplitude 16,000 misses the sine where it comes
-    /// round, in decibels under the sine, and its pitch against the source's, in cents.
-    /// The miss is the larger of two: the loop's first frame against the one its last two
-    /// lead to, and its last four frames against the four before its start, which the
-    /// encoder puts in their place.
-    fn seam(pcm: &Pcm16, pitch: f64) -> (f64, f64) {
-        let (made, _) = recording(pcm, 84, Bank::Attack, 0, None, 0).unwrap();
-        let (held, lane) = (made.sustain.unwrap(), &made.channels[0]);
-        let (start, end) = (held.start() as usize, held.end() as usize);
-        let at = |i: usize| f64::from(lane[i]);
-        let nominal = pitch * f64::from(pcm.rate) / f64::from(crate::formats::npno::codec::RATE);
-        let length = f64::from(held.length());
-        let played = (nominal * length).round() / length;
-        let next = 2.0 * (TAU * played).cos() * at(end - 1) - at(end - 2);
-        let miss = (1..=4)
-            .map(|k| (at(end - k) - at(start - k)).abs())
-            .fold((next - at(start)).abs(), f64::max);
-        (
-            20.0 * (16_000.0 / miss.max(1.0)).log10(),
-            1200.0 * (played / nominal).log2(),
-        )
+    /// What a held sine of `hertz` does wrong over ten passes of its loop or more, as
+    /// played from a library.
+    ///
+    /// Its amplitude is read against a sine of `hertz` over the first 1,000 frames of the
+    /// loop, and its pitch off how far its phase drifts from that sine in 4,000 frames. The
+    /// seam is the most any frame within 20 of one misses the one the two before it lead
+    /// to, in decibels under the sine. A sine rounded to 16 bits alone misses by up to 2
+    /// counts of 16,000: 78 dB.
+    fn seam(pcm: &Pcm16, hertz: f64) -> std::result::Result<String, String> {
+        let (found, lanes) = held(&made(pcm), 10 + 20_000 / pcm_loop(pcm));
+        let lane: Vec<f64> = lanes[0].iter().map(|&v| v as f64).collect();
+        let turn = TAU * hertz / f64::from(npno::codec::RATE);
+        let (start, length) = (found.start() as usize, found.length() as usize);
+        let against = |from: usize| {
+            let (re, im) = (from..from + 1_000).fold((0.0, 0.0), |(re, im), i| {
+                let window = 1.0 - (TAU * (i - from) as f64 / 1_000.0).cos();
+                let (sin, cos) = (turn * i as f64).sin_cos();
+                (re + window * lane[i] * cos, im + window * lane[i] * sin)
+            });
+            (re.hypot(im) * 2.0 / 1_000.0, (-im).atan2(re))
+        };
+        let (loud, first) = against(start);
+        // The turn nearest `near` that the phase has drifted by, `after` frames on.
+        let drifted = |after: usize, near: f64| {
+            let drift = against(start + after).1 - first;
+            drift + ((near - drift) / TAU).round() * TAU
+        };
+        let drift = drifted(4_000, drifted(200, 0.0) * 20.0);
+        let played = turn + drift / 4_000.0;
+        let cents = 1200.0 * (played / turn).log2();
+        let miss = (start + length..lane.len())
+            .step_by(length)
+            .flat_map(|seam| seam.saturating_sub(20)..(seam + 20).min(lane.len()))
+            .map(|i| (lane[i] - 2.0 * played.cos() * lane[i - 1] + lane[i - 2]).abs())
+            .fold(0.0, f64::max);
+        let under = 20.0 * (LOUD / miss).log10();
+        let said = format!("{under:.1} dB under, {cents:.2} cents off, {loud:.0} loud");
+        match under >= 60.0 && cents.abs() < 0.5 && (loud / LOUD - 1.0).abs() < 0.01 {
+            true => Ok(said),
+            false => Err(said),
+        }
+    }
+
+    fn pcm_loop(pcm: &Pcm16) -> usize {
+        let held = pcm.sample_loop.unwrap();
+        (held.end - held.start + 1) as usize
     }
 
     #[test]
-    fn a_seamless_loop_stays_seamless_from_any_rate() {
+    fn a_seamless_loop_stays_seamless_and_in_tune_from_any_rate() {
         let mut wrong = Vec::new();
         for rate in [22_050, 35_002, 44_100, 48_000, 96_000] {
             for length in [12_007, 24_001, 30_011] {
                 for after in [0, 5_000] {
-                    let (pcm, pitch) = looped_tone(rate, length, after);
-                    let (under, cents) = seam(&pcm, pitch);
-                    if under < 60.0 || cents.abs() > 0.5 {
-                        wrong.push(format!(
-                            "{rate} Hz, {length} frames looped, {after} after: {under:.1} dB \
-                             under, {cents:.2} cents off"
-                        ));
+                    let (pcm, hertz) = looped_tone(rate, length, after);
+                    if let Err(how) = seam(&pcm, hertz) {
+                        wrong.push(format!("{rate} Hz, {length} looped, {after} after: {how}"));
                     }
                 }
             }
@@ -1133,13 +1218,79 @@ mod tests {
         let mut wrong = Vec::new();
         for (rate, length) in [(44_100, 42), (48_000, 46), (48_000, 367), (96_000, 92)] {
             for after in [0, 5_000] {
-                let (pcm, pitch) = looped_tone(rate, length, after);
-                let (under, cents) = seam(&pcm, pitch);
-                if under < 60.0 || cents.abs() > 0.5 {
-                    wrong.push(format!(
-                        "{rate} Hz, {length} frames looped, {after} after: {under:.1} dB \
-                         under, {cents:.2} cents off"
-                    ));
+                let (pcm, hertz) = looped_tone(rate, length, after);
+                if let Err(how) = seam(&pcm, hertz) {
+                    wrong.push(format!("{rate} Hz, {length} looped, {after} after: {how}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Whatever audio a loop holds and whatever comes before it, a held note plays the
+    /// loop's passes as if the WAV had them written out. The WAV that does loops over
+    /// three of them, at the same ratio, so its first comes after those compared.
+    #[test]
+    fn a_held_loop_plays_as_its_passes_written_out() {
+        let noise = |frames: u32, channels: u16| -> Vec<i16> {
+            let mut state = 1u32;
+            let next = || {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                ((state >> 16) as i16) / 4
+            };
+            std::iter::repeat_with(next)
+                .take(frames as usize * usize::from(channels))
+                .collect()
+        };
+        let impulse = |frames: u32, channels: u16| -> Vec<i16> {
+            let mut samples = vec![0; frames as usize * usize::from(channels)];
+            let at = samples.len() - 10 * usize::from(channels);
+            samples[at] = 16_000;
+            // A library refuses a stroke silent over its first half second.
+            samples[100 * usize::from(channels)] = 16_000;
+            samples
+        };
+        let mut wrong = Vec::new();
+        // Each loop is within a tenth of a frame of a whole number of the instrument's, or
+        // three passes of it would not resample at one pass's ratio.
+        for (rate, length) in [
+            (44_100, 3_000),
+            (44_100, 22_050),
+            (48_000, 24_000),
+            (96_000, 48_000),
+            (22_050, 11_025),
+        ] {
+            for start in [0, 1_000] {
+                for channels in [1u16, 2] {
+                    for (what, samples) in [
+                        ("impulse", impulse(start + length, channels)),
+                        ("noise", noise(start + length, channels)),
+                    ] {
+                        let wide = usize::from(channels);
+                        let mut written = samples.clone();
+                        for _ in 1..3 {
+                            written.extend_from_slice(&samples[start as usize * wide..]);
+                        }
+                        let looping = |samples, length| Pcm16 {
+                            rate,
+                            channels,
+                            samples,
+                            sample_loop: Some(Loop::forward(start, start + length - 1)),
+                        };
+                        let (one, played) = held(&made(&looping(samples, length)), 2);
+                        let (three, straight) = held(&made(&looping(written, 3 * length)), 0);
+                        assert_eq!(three.length(), 3 * one.length(), "{rate} Hz, {length}");
+                        let miss = (played.iter().flatten())
+                            .zip(straight.iter().flatten())
+                            .map(|(a, b)| (a - b).abs())
+                            .max();
+                        if miss != Some(0) || straight[0].iter().all(|&v| v == 0) {
+                            wrong.push(format!(
+                                "{rate} Hz, {length} looped from {start}, {channels} \
+                                 channel(s) of {what}: {miss:?} counts"
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -1149,8 +1300,11 @@ mod tests {
     #[test]
     fn a_pitched_root_s_loop_stays_seamless_from_any_rate() {
         let mut wrong = Vec::new();
-        for rate in [35_002, 44_100, 48_000, 96_000] {
-            let (pcm, pitch) = looped_tone(rate, 30_011, 5_000);
+        for (rate, after) in [35_002, 44_100, 48_000, 96_000]
+            .into_iter()
+            .flat_map(|rate| [(rate, 0), (rate, 5_000)])
+        {
+            let (pcm, hertz) = looped_tone(rate, 30_011, after);
             let take = Audio {
                 rate,
                 channels: 1,
@@ -1169,10 +1323,9 @@ mod tests {
                 ..region_stroke(&take, &region, 84)
             };
             for made in pitched(&[stroke], &[(84, 72), (84, 91), (84, 96)]).unwrap() {
-                let pitch = pitch * 2f64.powf(f64::from(made.shift) / 12.0);
-                let (under, _) = seam(&made.pcm(1.0), pitch);
-                if under < 60.0 {
-                    wrong.push(format!("{rate} Hz, {:+}: {under:.1} dB under", made.shift));
+                let hertz = hertz * 2f64.powf(f64::from(made.shift) / 12.0);
+                if let Err(how) = seam(&made.pcm(1.0), hertz) {
+                    wrong.push(format!("{rate} Hz, {:+}, {after} after: {how}", made.shift));
                 }
             }
         }

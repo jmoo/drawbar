@@ -158,9 +158,9 @@ When a soft layer needs more boost than the instrument gives, the whole library 
 down to fit. A release that needs more just plays quieter.
 
 Audio after a loop's end is not used. The loop's last four samples are replaced by the four
-just before its start, which a seamless loop already has. A looped stroke at
-any rate but 35,002 Hz is retuned by under half a cent, so that its loop is a whole number
-of frames once resampled.
+just before its start, which a seamless loop already has. A looped stroke at any
+rate but 35,002 Hz is retuned by under half a cent, so that its loop is a whole number of
+frames once resampled. Each layer is retuned on its own.
 
 ### Which layer a key plays
 
