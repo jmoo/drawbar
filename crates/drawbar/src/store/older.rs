@@ -106,14 +106,12 @@ impl List {
 }
 
 /// What the user is told where a key holds a version this build does not read.
-pub const UNKNOWN: &str = "An earlier drawbar kept sounds on this computer in a form this \
-     version does not read, so it leaves them as they are.";
+pub const UNKNOWN: &str = "Sounds from an older drawbar could not be imported.";
 
 /// What the user is told of `n` lines of the list that do not read.
 pub fn unreadable(n: usize) -> String {
     format!(
-        "{} of what an earlier drawbar kept on this computer did not read, so drawbar \
-         leaves {} out.",
+        "{} from an older drawbar could not be read, so drawbar leaves {} out.",
         crate::strings::counted(n, "line", "lines"),
         if n == 1 { "it" } else { "them" }
     )

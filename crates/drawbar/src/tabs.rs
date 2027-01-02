@@ -506,7 +506,7 @@ fn face(spot: Spot, workspace: &Workspace, folders: &Folders) -> Option<Face> {
                 name: entity.name.clone(),
                 unsaved: entity.is_unsaved(),
                 hint: Some(match workspace.is_view(id) {
-                    true => format!("{}: the instrument's copy, viewed in place", entity.name),
+                    true => format!("{} · on the instrument", entity.name),
                     false => entity.name.clone(),
                 }),
                 shut: true,

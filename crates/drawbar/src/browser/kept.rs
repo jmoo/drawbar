@@ -74,12 +74,8 @@ impl Browser {
     pub(crate) fn ask_dismiss_kept(&mut self, run: toshokan::log::Run) {
         self.raise(Ask::new(
             "Dismiss these changes?".to_string(),
-            Some(
-                "drawbar will not show or merge them again, on this computer or any \
-                 other. This cannot be undone."
-                    .to_string(),
-            ),
-            Verb::Discard,
+            Some("This cannot be undone, on any computer.".to_string()),
+            Verb::Dismiss,
             vec![Act::DismissKept(Box::new(run))],
         ));
     }
@@ -111,11 +107,7 @@ fn card(
         }
         for row in kept.rows.iter().take(ROWS) {
             ui.horizontal(|ui| {
-                let mut said = row.said.clone();
-                if row.forgotten {
-                    said.push_str(" (only taking it settles this)");
-                }
-                ui.add(egui::Label::new(said).wrap());
+                ui.add(egui::Label::new(&row.said).wrap());
                 ui.with_layout(
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| match (each && row.takes, row.id) {
@@ -152,9 +144,14 @@ fn card(
                         changes: Vec::new(),
                     });
                 }
-                if whole && sheet::secondary(ui, None, "Dismiss…").clicked() {
-                    *dismiss = Some(kept.run);
-                }
+                // Only a take settles a forgotten row, so a dismissal of nothing else does
+                // nothing.
+                let settles = kept.rows.is_empty() || kept.rows.iter().any(|row| !row.forgotten);
+                ui.add_enabled_ui(settles, |ui| {
+                    if whole && sheet::secondary(ui, None, "Dismiss…").clicked() {
+                        *dismiss = Some(kept.run);
+                    }
+                });
             });
         }
     });

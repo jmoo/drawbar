@@ -191,7 +191,7 @@ pub async fn read_whole<F: Fs>(fs: &F, root: Root, path: &RelPath) -> io::Result
         if read.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
-                format!("{path} ended before the {} bytes stated for it", meta.len),
+                format!("{path} ended early"),
             ));
         }
         bytes.extend_from_slice(&read);

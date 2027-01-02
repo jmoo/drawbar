@@ -313,13 +313,7 @@ pub fn moved(
         .room(cut, total)
         .ok_or_else(|| format!("{}: {} has no {}", cuts.label, cuts.name, cut.name()))?;
     if !room.contains(&frame) {
-        return Err(format!(
-            "{} {} at frame {frame}: it sits from {} to {}",
-            cuts.name,
-            cut.name(),
-            room.start(),
-            room.end()
-        ));
+        return Err(format!("{} {} cannot go there", cuts.name, cut.name()));
     }
     // The first region of each part, as [`Cuts::of`] takes it; the regions are read in
     // the order the file holds them.
@@ -595,11 +589,8 @@ pub enum Wanted {
     Rename(Hit),
 }
 
-/// What the note box says, on hover.
-pub const NOTE_HINT: &str = "The hit's note, such as C4";
-
 /// What the layer box says, on hover.
-pub const LAYER_HINT: &str = "The hit's layer: 00 is the loudest";
+pub const LAYER_HINT: &str = "00 is loudest";
 
 /// `hit`, where a stroke label can name it.
 fn nameable(hit: Hit) -> Option<Hit> {
@@ -677,11 +668,10 @@ pub const KEYOFF_MARKED: &str = "Pick a hit to add its release";
 
 /// What Add ▸ Release says, on hover, where none is picked and the WAV's name states no
 /// note.
-pub const KEYOFF_UNNAMED: &str =
-    "Name the WAV for its note, such as 077-b2-v00.wav, to add it as a key-off";
+pub const KEYOFF_UNNAMED: &str = "Name the WAV for its note first";
 
 /// What Add ▸ Note says, on hover, while a sample is picked.
-const HIT_WHERE: &str = "Click where the take marks no hit to add one there";
+const HIT_WHERE: &str = "Click an unmarked stretch first";
 
 /// What Add ▸ Loop says, on hover, on a hit with a fade: a hit loops or fades, not both.
 pub const LOOP_NOT_FADE: &str = "Remove fade to add loop";
@@ -727,10 +717,7 @@ fn menus(
             let item = match (piece, picked, made(piece)) {
                 (Piece::Hit, true, Wanted::Add(_)) => item.on_disabled_hover_text(HIT_WHERE),
                 (Piece::Release, false, Wanted::Add(_)) => match keyoff {
-                    Ok(hit) => item.on_hover_text(format!(
-                        "The whole WAV, as {}'s key-off",
-                        drawbar_format::note::name(hit.0)
-                    )),
+                    Ok(_) => item,
                     Err(why) => item.on_disabled_hover_text(why),
                 },
                 (Piece::Loop, _, Wanted::Add(_)) if attack && faded => {
@@ -919,14 +906,7 @@ pub fn ui(
             Some(place) => placed(ui, audio, summary, drawn, place, close, keyoff, &mut wanted),
             None if marks.regions.is_empty() => {}
             None => {
-                ui.horizontal(|ui| {
-                    ui.label(crate::panel::caps("Hit"));
-                    ui.label(
-                        egui::RichText::new("(select from the WAV, above)")
-                            .size(take::LEGEND_TEXT)
-                            .color(app::caption(ui.visuals())),
-                    );
-                });
+                ui.label(crate::panel::caps("Hit"));
             }
         }
         return (None, wanted);
@@ -961,13 +941,13 @@ pub fn ui(
         // Whether either box is being typed in, though drawbar's window is behind another.
         let mut in_use = false;
         let mut why_refused = None;
-        let boxes: [(&str, String, f32, &str); 2] = [
-            ("Note", drawbar_format::note::name(hit.0), 40.0, NOTE_HINT),
+        let boxes: [(&str, String, f32, Option<&str>); 2] = [
+            ("Note", drawbar_format::note::name(hit.0), 40.0, None),
             (
                 "Layer",
                 format!("{:02}", take::layer_number(hit.1)),
                 28.0,
-                LAYER_HINT,
+                Some(LAYER_HINT),
             ),
         ];
         for (at, (caption, shown, width, hint)) in boxes.into_iter().enumerate() {
@@ -990,9 +970,9 @@ pub fn ui(
             // ⚠️ Read after the box takes this frame's keys: Enter typed with the last
             // character commits that character too.
             let read = spelled(&text);
-            let response = match &read {
-                Ok(_) => response.on_hover_text(hint),
-                Err(why) => response.on_hover_text(why),
+            let response = match read.as_ref().err().map(String::as_str).or(hint) {
+                Some(hint) => response.on_hover_text(hint),
+                None => response,
             };
             in_use |= ui.memory(|memory| memory.has_focus(response.id)) || response.lost_focus();
             if response.has_focus() || response.lost_focus() {

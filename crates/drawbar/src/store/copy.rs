@@ -154,7 +154,7 @@ pub fn restorable(mut entries: Vec<Stored>, directory: u64) -> Result<Vec<Restor
             return Err(unlike(format!("it holds {text} twice")));
         }
         if folder && entry.len > 0 {
-            return Err(unlike(format!("the folder {text} holds bytes")));
+            return Err(unlike(format!("the folder {text} is damaged")));
         }
         let least = zip::LOCAL + entry.name.len() as u64;
         let fits = entry
@@ -178,8 +178,7 @@ pub fn restorable(mut entries: Vec<Stored>, directory: u64) -> Result<Vec<Restor
 fn refused(unread: Unread) -> String {
     match unread {
         Unread::Compressed => format!(
-            "its files are compressed, and a library drawbar exports never is. Unzip it, and \
-             open the folder with File ▸ {} in Chrome or Edge",
+            "unzip it, then use File ▸ {} in Chrome or Edge",
             crate::menu::OPEN_FOLDER
         ),
         Unread::Malformed(why) => unlike(why.to_string()),
@@ -272,13 +271,7 @@ async fn ready_to_open<F: Fs>(
     let failed = |e: std::io::Error| storage::said(&e);
     match other_window(fs, ours).await {
         Ok(false) => {}
-        Ok(true) => {
-            return Err(
-                "drawbar has the library open in another tab or window of this browser: \
-                 close it there, then open the copy"
-                    .to_string(),
-            )
-        }
+        Ok(true) => return Err("close drawbar's other tabs, then import again".to_string()),
         Err(e) => return Err(format!("looking for other windows: {}", storage::failed(e))),
     }
     if let Some(path) = first_file(fs).await.map_err(failed)?.filter(|_| !resumed) {
@@ -709,7 +702,7 @@ mod tests {
     #[test]
     fn a_folder_holding_bytes_is_refused() {
         let refused = restorable(vec![stored("Set/", 0, 4)], 100).unwrap_err();
-        assert!(refused.contains("holds bytes"), "{refused}");
+        assert!(refused.contains("is damaged"), "{refused}");
     }
 
     #[test]
@@ -724,7 +717,7 @@ mod tests {
     #[test]
     fn a_compressed_copy_says_how_to_open_it_instead() {
         let refused = refused(Unread::Compressed);
-        assert!(refused.contains("compressed"), "{refused}");
+        assert!(refused.contains("unzip it"), "{refused}");
         assert!(refused.contains(crate::menu::OPEN_FOLDER), "{refused}");
     }
 

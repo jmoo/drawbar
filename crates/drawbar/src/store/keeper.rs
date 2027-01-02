@@ -409,10 +409,7 @@ impl<F: Fs> Keeper<F> {
             Err(e) => return self.unemptied(told(&e)),
         };
         if let Some(record) = emptied.held.first() {
-            return self.unemptied(format!(
-                "“{record}” in the library folder is no record drawbar reads, and while it \
-                 is there, drawbar keeps everything in its trash: move it out"
-            ));
+            return self.unemptied(format!("move “{record}” out of the library folder"));
         }
         let gone = held
             .iter()
@@ -1587,7 +1584,7 @@ impl Answering {
                 result: Err(failure),
             },
             Answering::BuiltFrom { .. } => return None,
-            Answering::Quiet(doing) => Event::Failed(format!("{doing}: {failure}")),
+            Answering::Quiet(doing) => Event::Failed(format!("{doing} failed: {failure}")),
         })
     }
 
@@ -1979,7 +1976,7 @@ async fn checked<F: Fs>(part: &Intent, fs: &F) -> Result<(), Box<Event>> {
         id: *id,
         path: path.clone(),
     };
-    let changed = Failure::Io("the file it copies changed on disk".into());
+    let changed = Failure::Io("the file it copies has changed".into());
     Err(Box::new(
         answering.refused(changed).expect("a copy answers"),
     ))
@@ -2170,9 +2167,9 @@ impl<'l, F: Fs + 'l> Parting<'l, '_, F> {
             }
             Intent::Delete { files } => {
                 for (path, expect) in files {
-                    let doing = Answering::Quiet(format!("deleting {path}"));
+                    let doing = Answering::Quiet(format!("Deleting “{path}”"));
                     let at = at(&path).map_err(|why| {
-                        Box::new(Event::Failed(format!("deleting {path}: {why}")))
+                        Box::new(Event::Failed(format!("Deleting “{path}” failed: {why}")))
                     })?;
                     let built = self.take();
                     self.built = Some(match self.view.at(&at).map(|entity| entity.id()) {
@@ -2184,18 +2181,20 @@ impl<'l, F: Fs + 'l> Parting<'l, '_, F> {
                 Ok(())
             }
             Intent::MakeDir { path } => {
-                let at = at(&path)
-                    .map_err(|why| Box::new(Event::Failed(format!("making {path}: {why}"))))?;
+                let at = at(&path).map_err(|why| {
+                    Box::new(Event::Failed(format!("Making “{path}” failed: {why}")))
+                })?;
                 self.built = Some(self.take().make_dir(&at));
-                let doing = Answering::Quiet(format!("making {path}"));
+                let doing = Answering::Quiet(format!("Making “{path}”"));
                 self.owe(None, doing);
                 Ok(())
             }
             Intent::RemoveDir { path } => {
-                let at = at(&path)
-                    .map_err(|why| Box::new(Event::Failed(format!("removing {path}: {why}"))))?;
+                let at = at(&path).map_err(|why| {
+                    Box::new(Event::Failed(format!("Removing “{path}” failed: {why}")))
+                })?;
                 self.built = Some(self.take().remove_dir(&at));
-                let doing = Answering::Quiet(format!("removing {path}"));
+                let doing = Answering::Quiet(format!("Removing “{path}”"));
                 self.owe(None, doing);
                 Ok(())
             }
@@ -2213,7 +2212,7 @@ impl<'l, F: Fs + 'l> Parting<'l, '_, F> {
                 };
                 if let Some(Key::File(path)) = rest.iter().find(|key| !taggable(key)) {
                     return Err(Box::new(Event::Failed(format!(
-                        "tagging {path}: it is not listed"
+                        "Tagging “{path}” failed: it is not in the library"
                     ))));
                 }
                 let built = tag(self.take(), self.view, &rest, &name)
@@ -2222,7 +2221,7 @@ impl<'l, F: Fs + 'l> Parting<'l, '_, F> {
                     true => list_tag(built, self.view, name.clone()),
                     false => built,
                 });
-                let doing = Answering::Quiet(format!("tagging with “{name}”"));
+                let doing = Answering::Quiet(format!("Tagging with “{name}”"));
                 self.owe(None, doing);
                 Ok(())
             }
@@ -2253,7 +2252,7 @@ impl<'l, F: Fs + 'l> Parting<'l, '_, F> {
                 let names = tags.into_iter().map(|name| (TAG_NAMES, name));
                 let values = names.chain([(TAKEN_IN, hash)]).collect();
                 self.built = Some(on_list(self.take(), self.view, values));
-                self.owe(None, Answering::Quiet(super::TAKE_IN.to_lowercase()));
+                self.owe(None, Answering::Quiet(super::TAKE_IN.to_string()));
                 Ok(())
             }
             other => Err(Box::new(Event::Failed(format!(
@@ -2520,9 +2519,7 @@ impl Fill {
                 let stat = staging.stat(&from).await.map_err(storage::failed)?;
                 match holds(&from, &known, storage::file(stat), read).await? {
                     true => Ok(()),
-                    false => Err(rewrite::changed(
-                        "the file it copies changed on disk".into(),
-                    )),
+                    false => Err(rewrite::changed("the file it copies has changed".into())),
                 }
             }
             Fill::Edited(from, pieces) => {
@@ -2539,7 +2536,7 @@ impl Fill {
                     let stat = staging.stat(&from).await.map_err(storage::failed)?;
                     match holds(&from, &known, storage::file(stat), read).await? {
                         true => Ok(()),
-                        false => Err(rewrite::changed("it changed on disk".into())),
+                        false => Err(rewrite::changed("it has changed".into())),
                     }
                 };
                 still().await?;
@@ -2579,9 +2576,7 @@ async fn whole(
         })
         .await?;
         if bytes.len() as u64 != chunk {
-            return Err(rewrite::changed(
-                "the file it copies changed on disk".into(),
-            ));
+            return Err(rewrite::changed("the file it copies has changed".into()));
         }
         put(at, bytes).await?;
         at += chunk;
@@ -2834,6 +2829,10 @@ fn taking(listed: &[Listed], named: &[KeptKey]) -> Vec<(FactChange, bool)> {
 /// in the library, never an id, a record of drawbar's own, or a name of toshokan's.
 fn told(e: &Error) -> String {
     match e {
+        Error::Io {
+            error: IoError::NoSpace,
+            ..
+        } => "storage is full".to_string(),
         Error::Io { root, path, error } => format!("{}: {error}", place(*root, path)),
         Error::InvalidPath { path, reason } => {
             format!("“{path}” cannot be a name in the library: {reason}")
@@ -2841,10 +2840,8 @@ fn told(e: &Error) -> String {
         // Why is said once, when the library opens or turns read-only.
         Error::ReadOnly(_) => "the library is read-only".to_string(),
         Error::Refused(refusal) => refused(refusal),
-        Error::Rekey { .. } => "this drawbar's history of the library went on elsewhere too, \
-                                so it starts one of its own; try again"
-            .to_string(),
-        Error::InvalidId { .. } => "drawbar found a record of its own it cannot read".to_string(),
+        Error::Rekey { .. } => "try again".to_string(),
+        Error::InvalidId { .. } => "drawbar cannot read a file of its own".to_string(),
         Error::DuplicateKey { .. } | Error::InvalidKey { .. } => FAULT.to_string(),
         _ => UNNAMED.to_string(),
     }
@@ -2860,7 +2857,7 @@ const UNNAMED: &str = "the library could not make the change";
 fn place(root: Root, path: &RelPath) -> String {
     match root {
         Root::Folder if !keys::layout().owns(path) => format!("“{path}”"),
-        Root::Folder => "drawbar's records in the library folder".to_string(),
+        Root::Folder => "drawbar's files in the library folder".to_string(),
         Root::Local => "drawbar's own data on this computer".to_string(),
     }
 }
@@ -2876,12 +2873,8 @@ fn read_only(why: &Why) -> String {
             "a newer drawbar keeps it in a newer way; update drawbar to change it".to_string()
         }
         Why::FolderNotWritable => "the library folder cannot be written".to_string(),
-        Why::ClockExhausted => {
-            "this computer's clock reads a time drawbar cannot record".to_string()
-        }
-        Why::NotDurable => "the library folder cannot make sure a change is kept; move the \
-                            library to a folder on a local disk to change it"
-            .to_string(),
+        Why::ClockExhausted => "this computer's clock reads a time drawbar cannot use".to_string(),
+        Why::NotDurable => "move the library to a local disk".to_string(),
         Why::Unfinished { label, path, error } => unfinished(label, path, error),
         _ => "drawbar cannot change it".to_string(),
     }
@@ -2898,7 +2891,7 @@ fn unfinished(label: &str, path: &RelPath, error: &IoError) -> String {
         | IoError::NotEmpty => {
             format!("something is in the way at {path}, so {unfinished}: move it, {again}")
         }
-        IoError::NoSpace => format!("the disk is full, so {unfinished}: make room, {again}"),
+        IoError::NoSpace => format!("storage is full, so {unfinished}: make room, {again}"),
         IoError::Denied => format!("{path} may not be written, so {unfinished}: allow it, {again}"),
         error => format!("{unfinished} at {path} ({error}): {again}"),
     }
@@ -2924,22 +2917,20 @@ fn refused(refusal: &Refusal) -> String {
             .to_string()
         }
         Refusal::Gone(path) => format!("what was to go at “{path}” is gone"),
-        Refusal::SnapshotTooLong => {
-            "the library's history is too long to fold into one record".to_string()
-        }
+        Refusal::SnapshotTooLong => "the library's history is too long".to_string(),
         Refusal::Invalid(Invalid::Unbindable { path, why, .. }) => {
             let why = match why {
                 Unbindable::Absent => "no file is there",
                 Unbindable::Changed => "the file there holds something else now",
                 Unbindable::Unscanned => "drawbar has not looked at it yet",
-                Unbindable::Bound(_) => "it is another asset's file",
+                Unbindable::Bound(_) => "it is already in the library",
                 _ => "it cannot be used",
             };
             format!("the file at {path} cannot be taken: {why}")
         }
         Refusal::Invalid(Invalid::NoEntity(_)) => GONE.to_string(),
         Refusal::Invalid(Invalid::NoFile(_)) => "it has no file".to_string(),
-        Refusal::Invalid(Invalid::Bound(path)) => format!("“{path}” is another asset's file"),
+        Refusal::Invalid(Invalid::Bound(path)) => format!("“{path}” is already in the library"),
         Refusal::Invalid(Invalid::ReservedPath(path)) => format!("“{path}” is drawbar's own"),
         Refusal::Invalid(Invalid::NotEmpty(path)) => format!("“{path}” holds files"),
         Refusal::Invalid(Invalid::TooLong) => TOO_LARGE.to_string(),
@@ -3138,7 +3129,7 @@ mod tests {
             },
         ])));
         fs::set_permissions(root.at("Locked"), mode(0o755)).unwrap();
-        let failed = |event: &Event| matches!(event, Event::Failed(why) if why.starts_with("deleting Locked/b.ne5p"));
+        let failed = |event: &Event| matches!(event, Event::Failed(why) if why.starts_with("Deleting “Locked/b.ne5p” failed: "));
         assert!(answers.iter().any(failed), "{answers:?}");
         assert!(root.at("Locked/b.ne5p").exists());
     }
@@ -5020,7 +5011,7 @@ mod tests {
         let [Event::Restored(Err(why))] = &answers[..] else {
             panic!("{answers:?}")
         };
-        assert!(why.contains("another tab or window"), "{why}");
+        assert!(why.contains("close drawbar's other tabs"), "{why}");
         other.run_one(Cmd::Intent(Intent::Save {
             id: 1,
             path: path("theirs.ne5p"),
@@ -5084,7 +5075,7 @@ mod tests {
         assert_eq!(restored, Ok(1));
         let raced = racing.raced.take().expect("the second copy was tried");
         let why = raced.expect_err("the second copy is refused");
-        assert!(why.contains("another tab or window"), "{why}");
+        assert!(why.contains("close drawbar's other tabs"), "{why}");
         assert!(!to.at("b.ne5p").exists(), "the second copy wrote nothing");
     }
 
@@ -5391,7 +5382,7 @@ mod tests {
         match flushes {
             true => {
                 assert_eq!(told.len(), 1, "{answers:?}");
-                assert!(told[0].contains("move the library to a folder on a local disk"));
+                assert!(told[0].contains("move the library to a local disk"));
             }
             // A folder that flushes nothing, as a browser's, has no flush to fail.
             false => assert!(told.is_empty(), "{answers:?}"),

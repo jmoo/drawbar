@@ -224,8 +224,7 @@ pub fn moved(answers: &[Event]) -> Vec<(LibPath, LibPath)> {
 /// Why a read [`Failure::Room`] refused did not run.
 pub fn too_much() -> String {
     format!(
-        "drawbar holds at most {} GiB of one library's files in memory, and this file, with \
-         what it holds or is reading already, comes to more",
+        "Too large to open: drawbar holds at most {} GiB at once",
         MOST_BYTES >> 30
     )
 }

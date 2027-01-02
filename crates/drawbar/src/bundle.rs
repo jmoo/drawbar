@@ -194,7 +194,7 @@ pub fn lay_out(ids: &[u64], workspace: &Workspace, device: &DeviceState) -> Resu
         .rev()
         .find(|m| matches!(m.class, Class::SetList | Class::Program))
         .or(plan.members.first())
-        .ok_or("nothing checked is a file a bundle carries")?;
+        .ok_or("Nothing selected goes in a bundle")?;
     let extension = match root.class {
         Class::SetList => "ne5tbundle",
         _ => "ne5pbundle",
@@ -295,11 +295,11 @@ pub fn needed(need: Key, workspace: &Workspace, device: &DeviceState) -> String 
     match need {
         Key::Piano(id) => match named(ObjectClass::Piano, id) {
             Some(name) => format!("“{name}”"),
-            None => format!("the piano {id:#010x}"),
+            None => "an unknown piano".to_string(),
         },
         Key::Sample(id) => match named(ObjectClass::Sample, id) {
             Some(name) => format!("“{name}”"),
-            None => format!("the sample {id:#010x}"),
+            None => "an unknown sample".to_string(),
         },
         Key::Program(bank, slot) => format!(
             "the program at {}",
@@ -478,10 +478,10 @@ pub async fn write(export: Export) -> io::Result<String> {
         .save_file()
         .await
     else {
-        return Ok(format!("{}: save canceled", export.name));
+        return Ok(crate::workspace::EXPORT_CANCELED.to_string());
     };
     write_to(&export, handle.path()).await?;
-    Ok(format!("wrote {}", handle.file_name()))
+    Ok(crate::workspace::exported(&handle.file_name()))
 }
 
 /// Write `export` to `path`, each member streamed from where it is, through a sibling
@@ -549,7 +549,7 @@ pub async fn write(export: Export) -> io::Result<String> {
         .map_err(|e| io::Error::other(format!("{e:?}")))?;
     crate::workspace::hand_over(&export.name, &blob)
         .map_err(|e| io::Error::other(format!("{e:?}")))?;
-    Ok(format!("downloaded {}", export.name))
+    Ok(crate::workspace::exported(&export.name))
 }
 
 #[cfg(test)]

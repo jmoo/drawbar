@@ -50,27 +50,21 @@ impl Where {
         match self {
             Where::Both(_) => "both",
             Where::Computer | Where::Foreign => "computer",
-            Where::Keyboard => "keyboard",
+            Where::Keyboard => "instrument",
         }
     }
 
-    /// The full sentence, for the tooltip.
-    pub fn sentence(self) -> &'static str {
+    /// The state the pill does not show, for its hover.
+    pub fn state(self) -> &'static str {
         match self {
-            Where::Both(Standing::Same) => "On this computer and in its slot, the same.",
-            Where::Both(Standing::Ahead) => {
-                "On this computer and in its slot, which holds an earlier version."
-            }
-            Where::Both(Standing::Theirs) => {
-                "On this computer and in its slot, which the keyboard changed."
-            }
-            Where::Both(Standing::Both) => {
-                "On this computer and in its slot, and both have changed."
-            }
-            Where::Both(Standing::Unread) => "On this computer and in a slot not read yet.",
-            Where::Both(Standing::Gone) | Where::Computer => "On this computer only.",
-            Where::Foreign => "On this computer only. Not for this keyboard.",
-            Where::Keyboard => "On the keyboard only.",
+            Where::Both(Standing::Same) => "In sync",
+            Where::Both(Standing::Ahead) => "Newer here",
+            Where::Both(Standing::Theirs) => "Changed on the instrument",
+            Where::Both(Standing::Both) => "Both changed",
+            Where::Both(Standing::Unread) => "Slot not read yet",
+            Where::Both(Standing::Gone) | Where::Computer => "On this computer only",
+            Where::Foreign => "Not for this instrument",
+            Where::Keyboard => "On the instrument only",
         }
     }
 
@@ -124,26 +118,8 @@ impl Needs {
         match self {
             Needs::Nothing => String::new(),
             Needs::Named { name, .. } => name.clone(),
-            Needs::Wanted { class, id } => {
-                format!("{} {id:#010x}", Kind::from_class(*class).chip())
-            }
-            Needs::Wavs(1) => "1 WAV".to_string(),
-            Needs::Wavs(count) => format!("{count} WAVs"),
-        }
-    }
-
-    /// The full sentence, for the tooltip.
-    pub fn sentence(&self) -> String {
-        match self {
-            Needs::Nothing => "Nothing here says what it plays.".to_string(),
-            Needs::Named { class, name } => {
-                format!("It plays the {} “{name}”.", Kind::from_class(*class).chip())
-            }
-            Needs::Wanted { class, id } => format!(
-                "It plays a {} that is not here ({id:#010x}).",
-                Kind::from_class(*class).chip()
-            ),
-            Needs::Wavs(_) => format!("The session's recordings: {}.", self.text()),
+            Needs::Wanted { class, .. } => format!("unknown {}", Kind::from_class(*class).chip()),
+            Needs::Wavs(count) => counted(*count, "WAV", "WAVs"),
         }
     }
 
@@ -453,7 +429,7 @@ pub fn mark_ink(mark: Mark, visuals: &egui::Visuals) -> egui::Color32 {
 }
 
 /// What the unsaved mark means, in words.
-pub const UNSAVED: &str = "Edited since it was last saved";
+pub const UNSAVED: &str = "Unsaved";
 
 /// The character a mark is drawn as in front of a name or an address.
 pub fn mark_sign(mark: Mark) -> &'static str {
@@ -1322,10 +1298,7 @@ fn header(
                 State::Sync => warn(ui.visuals()),
                 State::Attention => crate::app::bad(ui.visuals()),
             };
-            if filter_chip(ui, glyph, Some(signal), &text, on)
-                .on_hover_text(state.sentence())
-                .clicked()
-            {
+            if filter_chip(ui, glyph, Some(signal), &text, on).clicked() {
                 acts.push(Act::Narrow(Narrow::State(state)));
             }
         }
@@ -1335,10 +1308,7 @@ fn header(
             .filter_map(|id| Some((*id, tags.name_of(*id)?)))
             .collect();
         for (id, name) in worn.into_iter().rev() {
-            if filter_chip(ui, Glyph::Tag, None, name, true)
-                .on_hover_text(format!("only what is tagged {name}"))
-                .clicked()
-            {
+            if filter_chip(ui, Glyph::Tag, None, name, true).clicked() {
                 acts.push(Act::Narrow(Narrow::Tag(id)));
             }
         }
@@ -1634,22 +1604,19 @@ fn tooltip(
         Column::Glyph | Column::Kind => word(row),
         Column::Mark => crate::bring::said_as_hover(&row.said),
         Column::Name => row.name.clone(),
-        Column::Tags => match worn(row, tags) {
-            names if names.is_empty() => "no tags".to_string(),
-            names => names.join(", "),
-        },
-        Column::Where => row.where_.sentence().to_string(),
+        Column::Tags => worn(row, tags).join(", "),
+        Column::Where => row.where_.state().to_string(),
         Column::At => match (row.at, also_at(row, workspace, device)) {
             (Some((class, at)), _) => place(class, at),
-            (None, also) if also.is_empty() => "in no slot".to_string(),
+            (None, also) if also.is_empty() => String::new(),
             (None, also) => format!("Also at {}", also.join(", ")),
         },
-        Column::Size => format!("{} bytes", row.size),
-        Column::Modified => match row.modified {
-            Some(modified) => dated(modified),
-            None => "no file on this computer".to_string(),
+        Column::Size => String::new(),
+        Column::Modified => row.modified.map(dated).unwrap_or_default(),
+        Column::Needs => match row.needs {
+            Needs::Wanted { class, .. } => crate::plays::missing(class, &device.state),
+            _ => String::new(),
         },
-        Column::Needs => row.needs.sentence(),
     }
 }
 
@@ -1686,12 +1653,10 @@ fn nothing(ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.add_space(CELL_PAD);
         ui.label(
-            egui::RichText::new(
-                "Nothing to show. Import Nord files, connect an instrument, or clear the search and filters.",
-            )
-            .text_style(ui_text())
-            .weak()
-            .italics(),
+            egui::RichText::new("Nothing to show")
+                .text_style(ui_text())
+                .weak()
+                .italics(),
         );
     });
 }
@@ -2313,12 +2278,12 @@ mod tests {
         assert_eq!(marked(Change::Ahead), ("↑", "newer here".into()));
         assert_eq!(
             marked(Change::Theirs),
-            ("↓", "newer on the keyboard".into())
+            ("↓", "newer on the instrument".into())
         );
         assert_eq!(marked(Change::Both), ("!", "both changed".into()));
         assert_eq!(
             marked(Change::Removed),
-            ("!", "removed on the keyboard".into())
+            ("!", "removed on the instrument".into())
         );
         let by = "Clav".to_string();
         assert_eq!(
@@ -3231,7 +3196,7 @@ mod tests {
         assert_eq!(
             looks(&bench),
             (Where::Computer, Some(Mark::Attention)),
-            "emptied on the keyboard"
+            "emptied on the instrument"
         );
     }
 

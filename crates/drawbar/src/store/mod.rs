@@ -55,7 +55,7 @@ pub struct Outdated;
 
 impl std::fmt::Display for Outdated {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("drawbar.app was updated since this page was loaded")
+        f.write_str("drawbar was updated. Reload the page")
     }
 }
 
@@ -439,8 +439,8 @@ impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Failure::Io(why) => f.write_str(why),
-            Failure::Moved => f.write_str("the file changed on disk"),
-            Failure::Room(len) => write!(f, "{len} bytes do not fit"),
+            Failure::Moved => f.write_str("the file has changed"),
+            Failure::Room(_) => f.write_str(&too_much()),
             Failure::Unheard => f.write_str("its answer was lost"),
         }
     }
@@ -870,7 +870,7 @@ impl Intent {
             Intent::RemoveTag { .. } => verb("Remove tag", "Removing tag"),
             Intent::Forget { .. } => verb("Forget", "Forgetting"),
             Intent::Link { .. } => verb("Link", "Linking"),
-            Intent::BuiltFrom { .. } => verb("Built from", "Noting what it was built from"),
+            Intent::BuiltFrom { .. } => verb("Build", "Noting its recordings"),
             Intent::Take { .. } => verb("Take kept-apart changes", "Taking kept-apart changes"),
             Intent::Dismiss { .. } => verb(
                 "Dismiss kept-apart changes",
@@ -883,7 +883,7 @@ impl Intent {
             Intent::Save { .. } | Intent::Rewrite { .. } | Intent::Retake { .. } => {
                 verb("Save", "Saving")
             }
-            Intent::Import { .. } => verb("Copy in", "Copying in"),
+            Intent::Import { .. } => verb("Import", "Importing"),
             Intent::Move { moves } => {
                 let renames = |moving: &Moving| moving.from.parent() == moving.to.parent();
                 match moves.iter().all(renames) {

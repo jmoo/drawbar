@@ -104,13 +104,9 @@ pub(super) fn layer_number(tag: LayerTag) -> u8 {
     }
 }
 
-/// A hit's note and layer in words: `Note A3 · layer 22 (00 is the loudest)`.
+/// A hit's note and layer in words: `Note A3 · layer 22`.
 fn hit_told((root, tag): Hit) -> String {
-    format!(
-        "Note {} · layer {:02} (00 is the loudest)",
-        note::name(root),
-        layer_number(tag)
-    )
+    format!("Note {} · layer {:02}", note::name(root), layer_number(tag))
 }
 
 /// `C4 v22 release`: a release whose attack is in another WAV, as the lane names it.
@@ -670,7 +666,7 @@ pub(super) fn ui_faded(
     });
     if let Err(why) = marked {
         ui.label(
-            egui::RichText::new(format!("Its regions do not read: {why}"))
+            egui::RichText::new(format!("Could not read its regions: {why}"))
                 .color(app::warn(ui.visuals())),
         );
     }
@@ -813,11 +809,10 @@ pub(super) fn ui_faded(
 const CURVES: [f32; 6] = [0.0, 1e1, 1e2, 1e3, 1e4, 1e5];
 
 /// What + says, on hover.
-pub const DEEPER: &str =
-    "Draw the scale more log, so quiet sound stands taller: the scale, not the gain";
+pub const DEEPER: &str = "Magnify quiet sound";
 
 /// What − says, on hover.
-pub const SHALLOWER: &str = "Draw the scale more linear: the scale, not the gain";
+pub const SHALLOWER: &str = "Magnify less";
 
 /// The curve a lane drawn `depth` steps from linear bends levels by.
 fn curve(depth: i8) -> f32 {
@@ -1189,7 +1184,7 @@ mod tests {
             text: "A3 v22".into(),
             release: false,
         };
-        assert_eq!(told(&boxed), "Note A3 · layer 22 (00 is the loudest)");
+        assert_eq!(told(&boxed), "Note A3 · layer 22");
         let other = Boxed {
             frames: 0..10,
             hit: None,
@@ -1202,16 +1197,13 @@ mod tests {
             text: "C#4 l01 b1".into(),
             ..other
         };
-        assert_eq!(told(&indexed), "Note C#4 · layer 01 (00 is the loudest)");
+        assert_eq!(told(&indexed), "Note C#4 · layer 01");
         let release = Boxed {
             text: "C#4 l01 release".into(),
             release: true,
             ..indexed
         };
-        assert_eq!(
-            told(&release),
-            "Note C#4 · layer 01 (00 is the loudest) · release"
-        );
+        assert_eq!(told(&release), "Note C#4 · layer 01 · release");
     }
 
     #[test]

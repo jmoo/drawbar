@@ -1008,10 +1008,7 @@ impl Store {
                 Key::Entity(_) => self.ids.id(&key),
             };
             let Some(id) = id.filter(|id| workspace.get(*id).is_some()) else {
-                log.trouble(
-                    "An unsaved edit drawbar kept is of a file no longer in the library \
-                     folder. It is kept for when the file is back.",
-                );
+                log.trouble("An unsaved edit is waiting for its missing file.");
                 continue;
             };
             match Draft::decode(&bytes) {
@@ -1033,8 +1030,8 @@ impl Store {
                         self.superseded.entry(id).or_default().push(older);
                         let name = workspace.get(id).map(|entity| entity.name.clone());
                         log.say(format!(
-                            "Two drawbar windows kept unsaved edits of “{}”: the newer is \
-                             shown, and the older was let go.",
+                            "“{}” shows the newer of two unsaved edits. The older was \
+                             discarded.",
                             name.unwrap_or_default()
                         ));
                     }
@@ -1889,8 +1886,7 @@ impl Store {
                         None if refused => {}
                         None if told => log.error(format!("{label}: {why}")),
                         None => {
-                            log.error(format!("{label}: {why}"));
-                            log.trouble(format!("The library did not change as asked: {why}."));
+                            log.trouble(format!("{label} failed: {why}."));
                         }
                     },
                 }
@@ -1941,17 +1937,17 @@ impl Store {
                 // Whether the library took a step is not known, so the Edit menu offers
                 // none it holds until the next one it hears of.
                 timeline.forget_library();
-                log.say(format!(
-                    "drawbar lost the library's answer to “{label}”, so it looks at the \
-                     folder to see what changed."
-                ));
+                log.info(format!("the library did not answer: {label}"));
                 self.rescan();
             }
             Event::Skimmed(answers) => {
                 self.skimming = false;
                 for (id, answer) in &answers {
                     if let (Err(why), Some(entity)) = (answer, workspace.get(*id)) {
-                        log.warn(format!("{}: its settings did not read: {why}", entity.name));
+                        log.warn(format!(
+                            "{}: its settings could not be read: {why}",
+                            entity.name
+                        ));
                     }
                 }
                 browser.sessions.skimmed(answers);
@@ -1970,11 +1966,11 @@ impl Store {
                 // The look the change's answer asks for finds where the files are.
                 Err(Failure::Unheard) => {}
                 Err(why) => {
-                    let why = format!("moving {from} to {to}: {why}");
-                    log.error(why.clone());
-                    log.trouble(format!(
-                        "The library folder did not change as asked: {why}."
-                    ));
+                    let doing = match from.parent() == to.parent() {
+                        true => "Renaming",
+                        false => "Moving",
+                    };
+                    log.trouble(format!("{doing} “{}” failed: {why}.", from.leaf()));
                     self.unmoved(&from, &to, workspace, browser);
                     self.rescan();
                 }
@@ -1990,10 +1986,7 @@ impl Store {
             }
             Event::Trimmed(entries) => {
                 if let Some(change) = timeline.trim(&entries) {
-                    log.say(format!(
-                        "Undo no longer reaches “{change}” or what came before it: \
-                         drawbar keeps at most 1 GiB of what your changes replaced."
-                    ));
+                    log.say(format!("Undo no longer reaches “{change}” or earlier."));
                 }
             }
             Event::SlotKept { slot, kept } => {
@@ -2033,29 +2026,20 @@ impl Store {
                 for id in std::mem::take(&mut self.awaiting) {
                     self.unheard(id, workspace);
                 }
-                log.say(
-                    "Undo no longer reaches the changes made before: drawbar could not go on \
-                     with its record of this library, so it began a new one.",
-                );
+                log.say("Undo history was reset.");
                 // What the record it gave up left unfinished is the user's to settle.
                 self.refresh();
             }
-            Event::Restored(Ok(files)) => log.say(match files {
-                1 => "drawbar opened the copy of the library, which holds 1 file.".to_string(),
-                n => format!("drawbar opened the copy of the library, which holds {n} files."),
-            }),
+            Event::Restored(Ok(files)) => log.say(format!(
+                "Imported a library of {}.",
+                crate::strings::counted(files, "file", "files")
+            )),
             Event::Restored(Err(why)) => {
                 log.error(format!("opening a copy of the library: {why}"));
                 log.trouble(format!("The copy was not opened: {why}."));
             }
-            Event::Copied(Ok((name, files))) => log.say(format!(
-                "The browser is saving a copy of the library as {name}, with {}. Change \
-                 nothing in the library until its download finishes, or the copy may not \
-                 be whole.",
-                match files {
-                    1 => "1 file".to_string(),
-                    n => format!("{n} files"),
-                }
+            Event::Copied(Ok((name, _))) => log.say(format!(
+                "Saving {name}. Change nothing until the download finishes."
             )),
             Event::Copied(Err(why)) => {
                 log.error(format!("saving a copy of the library: {why}"));
@@ -2078,11 +2062,7 @@ impl Store {
             }
             Event::Unjoined(why) => {
                 log.error(format!("joining the tags of one file: {why}"));
-                log.trouble(format!(
-                    "Two drawbars each tagged a file before either saw the other's tags, \
-                     and drawbar could not bring their tags together in the library: {why}. \
-                     It shows them together all the same."
-                ));
+                log.trouble(format!("Some tags could not be merged: {why}."));
             }
             Event::ReadOnly(why) if self.open() => {
                 log.trouble(format!(
@@ -2095,10 +2075,7 @@ impl Store {
             Event::ReadOnly(_) => {}
             Event::BuiltFrom { id, result } => self.built(id, result, workspace, log),
             Event::Failed(why) => {
-                log.error(why.as_str());
-                log.trouble(format!(
-                    "The library folder did not change as asked: {why}."
-                ));
+                log.trouble(format!("{why}."));
                 self.rescan();
             }
         }
@@ -2371,8 +2348,7 @@ impl Store {
             return true;
         }
         log.trouble(format!(
-            "{} changed on disk since it was queued, so nothing was sent. Check it and send \
-             again.",
+            "{} changed since it was added to Sync, so nothing was sent.",
             changed
                 .iter()
                 .map(|name| format!("“{name}”"))
@@ -2406,10 +2382,8 @@ impl Store {
             log.error(format!("opening the library: {why}"));
         }
         if ignored > 0 {
-            log.say(format!(
-                "drawbar left alone {ignored} unfinished change{} of other drawbars whose \
-                 record does not read.",
-                if ignored == 1 { "" } else { "s" }
+            log.info(format!(
+                "left alone unfinished changes of other drawbars that do not read: {ignored}"
             ));
         }
         self.phase = match writable {
@@ -2689,11 +2663,7 @@ impl Store {
         if retired {
             timeline.forget_library();
             self.awaiting.clear();
-            log.say(
-                "drawbar's own data for this library was copied and used elsewhere too, so \
-                 their histories split. This drawbar goes on with a history of its own; \
-                 what either side changed since is under Kept apart.",
-            );
+            log.say("This library was changed elsewhere. See Kept apart.");
         }
         if !left.is_empty() {
             let left: Vec<String> = left.iter().map(|dir| format!("“{dir}”")).collect();
@@ -2710,15 +2680,11 @@ impl Store {
                 },
             ));
         }
-        for (was, candidates) in &ambiguous {
+        for (_, candidates) in &ambiguous {
             log.trouble(match candidates.as_slice() {
-                [one] => format!(
-                    "drawbar cannot tell whether “{one}” is the file that was at “{was}”, so \
-                     it does not give “{one}” that file's tags."
-                ),
+                [one] => format!("“{one}” may have lost its tags."),
                 several => format!(
-                    "drawbar cannot tell which of {} is the file that was at “{was}”, so it \
-                     gives none of them that file's tags.",
+                    "{} may have lost their tags.",
                     crate::strings::quoted_some(several, 3)
                 ),
             });
@@ -2844,9 +2810,7 @@ impl Store {
                 let before = workspace.get(id).map(|entity| entity.name.clone());
                 workspace.follow(id, browser.folders.ahead(path));
                 if let Some(before) = before.filter(|_| !self.quiet) {
-                    log.say(format!(
-                        "“{before}” was moved to {path} outside drawbar; its tags went with it."
-                    ));
+                    log.say(format!("“{before}” was moved to {path}."));
                 }
             }
             let Some(record) = self.records.get_mut(&id) else {
@@ -3573,8 +3537,7 @@ impl Store {
                 self.save(copy, workspace, &[]);
                 ids.insert(copy);
                 log.say(format!(
-                    "drawbar could not note where the unsaved edit of “{}” goes, so the edit \
-                     is a file of its own, “{name}”.",
+                    "The unsaved edit of “{}” was saved as “{name}”.",
                     asset.name
                 ));
             }
@@ -3763,11 +3726,7 @@ impl Store {
             .or(taking.why)
             .unwrap_or_else(|| "it made nothing".to_string());
         self.let_taking_go(taking.ids, workspace, browser);
-        log.error(format!("{TAKE_IN}: {why}"));
-        log.trouble(format!(
-            "drawbar could not bring the sounds an earlier version kept into the library: \
-             {why}. They stay where they were, and drawbar tries again next time."
-        ));
+        log.trouble(format!("Older sounds were not imported: {why}."));
     }
 
     /// A write to the instrument has left a slot's former occupant on this computer:
@@ -3990,9 +3949,7 @@ impl Store {
         match unfiled && !own && workspace.get(id).is_some_and(LocalEntity::is_unsaved) {
             true => conflict(id, workspace, browser, log),
             false if quietly => {}
-            false => log.say(format!(
-                "“{name}” changed on disk, and drawbar now shows it as it is there."
-            )),
+            false => log.say(format!("“{name}” was changed elsewhere and read again.")),
         }
         browser.folders.missing.remove(&id);
         let saved = workspace.filed(id).map(Baseline::stamp);
@@ -4088,7 +4045,7 @@ impl Store {
         self.records.remove(&id);
         workspace.forget(id);
         if !self.quiet {
-            log.say(format!("“{name}” was deleted outside drawbar."));
+            log.say(format!("“{name}” was deleted."));
         }
         // The draft stays in this install's own state, and an open that finds the file
         // again puts it back.
@@ -4164,7 +4121,7 @@ impl Store {
             }
             Err(Failure::Moved) => {
                 self.rescan();
-                Some("it changed on disk since drawbar read it".to_string())
+                Some("its file has changed".to_string())
             }
             Err(Failure::Room(_)) => Some(too_much()),
             Err(Failure::Io(why)) => Some(why),
@@ -4231,7 +4188,7 @@ impl Store {
             }
             Err(Failure::Moved) => {
                 self.rescan();
-                "it changed on disk since drawbar read it".to_string()
+                "its file has changed".to_string()
             }
             Err(Failure::Room(_)) => too_much(),
             Err(Failure::Io(why)) => why,
@@ -4392,7 +4349,7 @@ impl Store {
         };
         let why = match result {
             Ok(_) | Err(Failure::Unheard) => return true,
-            Err(Failure::Moved) => "it changed on disk since drawbar read it".to_string(),
+            Err(Failure::Moved) => "its file has changed".to_string(),
             Err(Failure::Room(_)) => too_much(),
             Err(Failure::Io(why)) if why == super::WITH_ANOTHER => return true,
             Err(Failure::Io(why)) => why.clone(),
@@ -4595,7 +4552,7 @@ impl Store {
                         self.let_go.push(source);
                         log.say(format!("Your edits are kept as “{name}”."));
                     }
-                    None => log.say(format!("“{name}” is on this computer.")),
+                    None => log.arrived(&name),
                 };
             }
             Err(Failure::Moved) if record.fingerprint.is_none() => {
@@ -4607,7 +4564,7 @@ impl Store {
                 }
                 return self.rescan();
             }
-            Err(Failure::Moved) => "it changed on disk since drawbar read it".to_string(),
+            Err(Failure::Moved) => "its file has changed".to_string(),
             Err(Failure::Room(_)) => too_much(),
             Err(Failure::Io(why)) => why,
             // A copy that landed is found by the look as a file of the library's.
@@ -4619,7 +4576,7 @@ impl Store {
         match record.fingerprint {
             Some(print) => {
                 workspace.relist(id, print.len);
-                log.trouble(format!("“{name}” was not overwritten, because {why}."));
+                log.trouble(format!("“{name}” was not overwritten: {why}."));
                 self.rescan();
             }
             None => {
@@ -4634,12 +4591,12 @@ impl Store {
                     // never read whole.
                     Some(CopyOf::Outside(from)) if !fetched => {
                         log.trouble(format!(
-                            "“{name}” was not copied into the library, because {why}. It is \
+                            "“{name}” was not imported: {why}. It is \
                              kept in memory instead."
                         ));
                         workspace.read_outside(name, from);
                     }
-                    _ => log.trouble(format!("“{name}” was not made, because {why}.")),
+                    _ => log.trouble(format!("“{name}” was not made: {why}.")),
                 }
             }
         }
@@ -5444,9 +5401,9 @@ fn retaken_id(part: &Intent) -> Option<u64> {
 fn not_saved(log: &mut Log, name: &str, why: &str, kept: bool) {
     log.trouble(match kept {
         true => {
-            format!("“{name}” was not saved, because {why}. The edit is kept and still unsaved.")
+            format!("“{name}” was not saved: {why}. The edit is kept and still unsaved.")
         }
-        false => format!("“{name}” was not saved, because {why}."),
+        false => format!("“{name}” was not saved: {why}."),
     });
 }
 
@@ -5579,11 +5536,8 @@ fn changed_outside(appeared: usize, deleted: usize, moved: usize) -> Option<Stri
         })
         .collect();
     let said = crate::strings::listed(&said);
-    match (appeared, deleted + moved) {
-        (0, 0 | 1) => None,
-        (_, 0) => Some(format!("{said} in the library folder.")),
-        _ => Some(format!("Outside drawbar, {said}.")),
-    }
+    let told = appeared == 0 && deleted + moved < 2;
+    (!told).then(|| format!("{said} in the library folder."))
 }
 
 /// A file drawbar did not know, recorded under `id`, and the asset it becomes.
@@ -5605,7 +5559,7 @@ fn conflict(id: u64, workspace: &Workspace, browser: &mut Browser, log: &mut Log
         return;
     };
     log.warn(format!(
-        "{}: changed on disk while drawbar held an unsaved edit",
+        "{}: changed while drawbar held an unsaved edit",
         entity.name
     ));
     if let Some(why) = workspace.unapplied(id) {
@@ -5679,7 +5633,7 @@ fn kept_title(kept: &super::KeptApart, rows: usize) -> String {
     let what = match kept.kind {
         super::KeptKind::Run => "on a branch of its own",
         super::KeptKind::Gap => "after ones that have not synced yet",
-        super::KeptKind::Unplaced => "in a version a sync dropped",
+        super::KeptKind::Unplaced => "that a sync left out",
     };
     format!("{who} made {made} {what} {when}")
 }
@@ -5809,25 +5763,22 @@ fn unread_said<'a>(
 /// window holds it.
 fn kept_said(name: Option<&str>, what: &What, does: &Option<super::KeptDo>) -> String {
     use super::KeptDo;
-    let asset = name.map_or("An asset the library does not show".to_string(), |name| {
+    let asset = name.map_or("A file the library does not show".to_string(), |name| {
         format!("“{name}”")
     });
-    let field = match what {
-        What::Field(key) if key == TAGS.name() => "tag",
-        What::Field(key) => key.as_str(),
-        What::Created | What::Deleted | What::File => "",
-    };
     match (what, does) {
         (What::Created, _) | (_, Some(KeptDo::Revive)) => format!("{asset} is made"),
         (What::Deleted, _) | (_, Some(KeptDo::Delete)) => format!("{asset} is removed"),
         (What::File, _) | (_, Some(KeptDo::File(_))) => {
             format!("{asset} is left without a file")
         }
-        (_, Some(KeptDo::Gain(value))) => format!("{asset} gains the {field} “{value}”"),
-        (_, Some(KeptDo::Lose(value))) => format!("{asset} loses the {field} “{value}”"),
-        (_, Some(KeptDo::Set(value))) => format!("{asset}: its {field} becomes “{value}”"),
-        (_, Some(KeptDo::Clear)) => format!("{asset}: its {field} is cleared"),
-        (What::Field(_), None) => format!("{asset}: its {field} changes"),
+        (What::Field(key), Some(KeptDo::Gain(tag))) if key == TAGS.name() => {
+            format!("{asset} gains the tag “{tag}”")
+        }
+        (What::Field(key), Some(KeptDo::Lose(tag))) if key == TAGS.name() => {
+            format!("{asset} loses the tag “{tag}”")
+        }
+        (What::Field(key), _) => format!("{asset}: its {key} changes"),
     }
 }
 
@@ -5927,7 +5878,7 @@ mod tests {
             ),
             (
                 change(6, "tags", Some(Gain("Live".into()))),
-                Some("An asset the library does not show gains the tag “Live”"),
+                Some("A file the library does not show gains the tag “Live”"),
             ),
         ];
         let changes: Vec<_> = cases.iter().map(|(change, _)| change.clone()).collect();

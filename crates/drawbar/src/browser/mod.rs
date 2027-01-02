@@ -19,6 +19,7 @@ use crate::icon::Glyph;
 use crate::queue::Queue;
 use crate::sheet;
 use crate::store::{LibPath, Rescue};
+use crate::strings::counted;
 use crate::tags::Tags;
 use crate::workspace::{LocalEntity, Workspace};
 
@@ -121,8 +122,10 @@ enum Verb {
     Delete,
     Overwrite,
     KeepBoth,
-    TakeTheirs,
+    /// Put the other version in place of the unsaved edits. Its button says which that is.
+    TakeTheirs(&'static str),
     Discard,
+    Dismiss,
     Finish,
     RollBack,
     Reopen,
@@ -137,8 +140,9 @@ impl Verb {
             Verb::Delete => "Delete",
             Verb::Overwrite => "Overwrite",
             Verb::KeepBoth => "Keep both",
-            Verb::TakeTheirs => "Take theirs",
+            Verb::TakeTheirs(label) => label,
             Verb::Discard => "Discard",
+            Verb::Dismiss => "Dismiss",
             Verb::Finish => "Finish",
             Verb::RollBack => "Roll back",
             Verb::Reopen => "Close and reopen",
@@ -156,8 +160,9 @@ impl Verb {
             Verb::Replace
             | Verb::Delete
             | Verb::Overwrite
-            | Verb::TakeTheirs
+            | Verb::TakeTheirs(_)
             | Verb::Discard
+            | Verb::Dismiss
             | Verb::Reopen => sheet::destructive(ui, glyph, label),
         }
     }
@@ -166,10 +171,10 @@ impl Verb {
         match self {
             Verb::Save => Glyph::Save,
             Verb::Replace => Glyph::Replace,
-            Verb::Delete | Verb::Discard => Glyph::Trash2,
+            Verb::Delete | Verb::Discard | Verb::Dismiss => Glyph::Trash2,
             Verb::Overwrite => Glyph::Replace,
             Verb::KeepBoth => Glyph::Copy,
-            Verb::TakeTheirs => Glyph::RotateCcw,
+            Verb::TakeTheirs(_) => Glyph::RotateCcw,
             Verb::Finish | Verb::MoveUp => Glyph::Check,
             Verb::RollBack => Glyph::RotateCcw,
             Verb::Reopen => Glyph::RefreshCw,
@@ -210,7 +215,7 @@ impl Offer {
         };
         let dead = match fits.and_then(|fits| fits.why) {
             Some(why) => why,
-            None if wanted && !carried => "nothing checked is a file a bundle carries".into(),
+            None if wanted && !carried => "Nothing selected goes in a bundle".into(),
             None => action.nothing().to_string(),
         };
         Offer { label, live, dead }
@@ -827,15 +832,13 @@ impl Browser {
         let hidden = matches!(act, Act::DeleteHidden(_));
         let note = match (self.folders.read_only(), hidden) {
             (false, false) => {
-                "It is deleted from this computer, with its file in the library folder."
+                let library = self.folders.spoken();
+                format!("It is deleted from {library}.")
             }
-            (false, true) => "It goes to drawbar's trash, and Undo brings it back.",
-            (true, _) => {
-                "The library is read-only, so its file stays in the library folder, and the \
-                 deletion is held in memory only."
-            }
+            (false, true) => "Undo brings it back.".to_string(),
+            (true, _) => "The library is read-only, so its file stays.".to_string(),
         };
-        let mut note = vec![note.to_string()];
+        let mut note = vec![note];
         note.extend(lost);
         self.raise(Ask::new(
             format!("Delete “{name}”?"),
@@ -902,21 +905,11 @@ impl Browser {
             Some(hidden) => format!("A hidden file is already named “{hidden}” in {place}"),
             None => format!("“{name}” is already in {place}"),
         };
-        let both_note = format!("Keep both names the new one “{free}”.");
-        let unwritable = match hidden {
-            Some(_) => "drawbar does not overwrite a hidden file.",
-            None => {
-                "What is there holds changes of its own, or is not a file, so it cannot be \
-                 overwritten."
-            }
-        };
+        let note = format!("Keep both uses the name “{free}”.");
         self.raise(match over {
             Some(over) => Ask {
                 title,
-                note: Some(format!(
-                    "Overwrite puts the new contents in the file that is there, which keeps \
-                     its tags. {both_note}"
-                )),
+                note: Some(format!("Overwrite keeps the existing file's tags. {note}")),
                 verb: Verb::Overwrite,
                 acts: over,
                 others: vec![("Keep both", both)],
@@ -925,7 +918,7 @@ impl Browser {
             },
             None => Ask::new(
                 title,
-                Some(format!("{unwritable} {both_note}")),
+                Some(format!("It cannot be overwritten. {note}")),
                 Verb::KeepBoth,
                 both,
             ),
@@ -936,17 +929,15 @@ impl Browser {
     /// it.
     pub(crate) fn ask_conflict(&mut self, id: u64, name: &str) {
         self.raise(Ask {
-            title: format!("“{name}” changed on disk"),
-            note: Some(
-                "Something outside drawbar saved over it while you had unsaved edits. Keep \
-                 mine saves your edits over it at the next save. Take theirs discards your \
-                 edits. Keep both keeps yours as a new file beside it."
-                    .into(),
-            ),
-            verb: Verb::TakeTheirs,
+            title: format!("“{name}” has changed"),
+            note: None,
+            verb: Verb::TakeTheirs(match self.folders.in_browser() {
+                true => "Use the saved file",
+                false => "Use the file on disk",
+            }),
             acts: vec![Act::Revert(id)],
             others: vec![("Keep both", vec![Act::KeepBoth(id)])],
-            cancel: "Keep mine",
+            cancel: "Keep my edits",
             strong: Answer::Cancel,
         });
     }
@@ -956,11 +947,11 @@ impl Browser {
     pub(crate) fn ask_slot_conflict(&mut self, id: u64, name: &str) {
         self.raise(Ask {
             title: format!("“{name}” changed on the instrument"),
-            note: Some("The slot changed since drawbar kept your unsaved edits of it.".into()),
-            verb: Verb::TakeTheirs,
+            note: None,
+            verb: Verb::TakeTheirs("Use what the slot holds"),
             acts: vec![Act::Revert(id)],
             others: vec![("Keep both", vec![Act::KeepBoth(id)])],
-            cancel: "Keep mine",
+            cancel: "Keep my edits",
             strong: Answer::Cancel,
         });
     }
@@ -970,12 +961,8 @@ impl Browser {
     pub(crate) fn ask_kept_slot_edit(&mut self, id: u64, entity: &LocalEntity, kept: Vec<u8>) {
         self.raise(Ask {
             title: format!("“{}” has unsaved edits from before", entity.name),
-            note: Some(
-                "drawbar kept unsaved edits of this slot when it last let it go, and you \
-                 have edited it since."
-                    .into(),
-            ),
-            verb: Verb::TakeTheirs,
+            note: None,
+            verb: Verb::TakeTheirs("Use the earlier edits"),
             acts: vec![Act::Restore {
                 id,
                 bytes: kept.clone(),
@@ -987,7 +974,7 @@ impl Browser {
                     bytes: kept,
                 }],
             )],
-            cancel: "Keep mine",
+            cancel: "Keep these",
             strong: Answer::Cancel,
         });
     }
@@ -995,23 +982,21 @@ impl Browser {
     /// Ask before another library opens in place of one that cannot keep the assets
     /// named in `unkept`: their unsaved edits, or what nothing may be written for.
     pub(crate) fn ask_leave(&mut self, unkept: &[String], root: crate::store::Root) {
-        let said = "Opening another library discards what is unsaved in the one open now";
-        self.ask_unkept(unkept, said, Act::OpenLibraryDiscarding(root));
+        self.ask_unkept(unkept, Act::OpenLibraryDiscarding(root));
     }
 
     /// Ask before the library open now opens again, where it cannot keep the assets named
     /// in `unkept`.
     pub(crate) fn ask_reopen(&mut self, unkept: &[String]) {
-        let said = "Opening the library again discards what is unsaved in it";
-        self.ask_unkept(unkept, said, Act::ReopenLibraryDiscarding);
+        self.ask_unkept(unkept, Act::ReopenLibraryDiscarding);
     }
 
-    fn ask_unkept(&mut self, unkept: &[String], said: &str, act: Act) {
+    fn ask_unkept(&mut self, unkept: &[String], act: Act) {
         const SHOWN: usize = 5;
         let names = crate::strings::quoted_some(unkept, SHOWN);
         self.raise(Ask::new(
             "Discard what this library cannot keep?".to_string(),
-            Some(format!("{said}: {names}.")),
+            Some(format!("Unsaved edits in this library are lost: {names}.")),
             Verb::Discard,
             vec![act],
         ));
@@ -1022,11 +1007,7 @@ impl Browser {
     pub(crate) fn ask_stalled(&mut self) {
         let mut ask = Ask::new(
             "The library is not answering".to_string(),
-            Some(
-                "It has not answered for a minute. Reopening it loses the edits made since \
-                 drawbar last kept them."
-                    .to_string(),
-            ),
+            Some("Reopening it loses your latest edits.".to_string()),
             Verb::Reopen,
             vec![Act::ReopenLibraryDiscarding],
         );
@@ -1081,11 +1062,7 @@ impl Browser {
         let ask = match &rescue.broken {
             None => Ask {
                 title: format!("A write to the instrument left “{}”", rescue.name),
-                note: Some(
-                    "It may be the only copy of what that slot held. It stays on this \
-                     computer until a library drawbar can write opens."
-                        .into(),
-                ),
+                note: Some("It may be the only copy of that slot.".into()),
                 verb: Verb::Discard,
                 acts: act(Rescuing::Confirm),
                 others,
@@ -1094,14 +1071,10 @@ impl Browser {
             },
             Some(_) => Ask {
                 title: format!(
-                    "A write to the instrument left “{}”, which does not read",
+                    "A write to the instrument left “{}”, which cannot be read",
                     rescue.name
                 ),
-                note: Some(
-                    "It is not a whole Nord file, so it is no copy of what that slot held, \
-                     and cannot be sent back."
-                        .into(),
-                ),
+                note: Some("It is incomplete and cannot be sent back.".into()),
                 verb: Verb::Discard,
                 acts: act(Rescuing::Discard),
                 others,
@@ -1116,7 +1089,7 @@ impl Browser {
     pub(crate) fn ask_discard_rescue(&mut self, rescue: Rescue) {
         self.raise(Ask::new(
             format!("Discard “{}”?", rescue.name),
-            Some("It may be the only copy of what that slot held.".into()),
+            Some("It may be the only copy of that slot.".into()),
             Verb::Discard,
             vec![Act::Rescue(rescue, Rescuing::Discard)],
         ));
@@ -1141,14 +1114,9 @@ impl Browser {
         warning: Option<String>,
         act: Act,
     ) {
-        let note =
-            format!("“{occupant}” is read back first and put where it was if anything goes wrong.");
         self.ask = Some(Ask::new(
             format!("Replace “{occupant}” in {at} with “{incoming}”?"),
-            Some(match warning {
-                Some(warning) => format!("{warning}\n\n{note}"),
-                None => note,
-            }),
+            warning,
             Verb::Replace,
             vec![act],
         ));
@@ -1185,13 +1153,9 @@ impl Browser {
         state: &DeviceState,
         acts: &mut Vec<Act>,
     ) {
-        let mut button = ui
+        let button = ui
             .add_enabled(offer.live, egui::Button::new(&offer.label))
             .on_disabled_hover_text(&offer.dead);
-        if action == Bulk::Queue {
-            button = button
-                .on_hover_text("to the slot it is linked to, or the first free one in its folder");
-        }
         if !button.clicked() {
             return;
         }
@@ -1213,31 +1177,24 @@ impl Browser {
         let ids: Vec<u64> = checked.iter().filter_map(|item| item.local()).collect();
         let locals = ids.len();
         let mut note = Vec::new();
-        match slots {
-            0 => {}
-            1 => note.push("1 item is removed from the instrument. There is no undo.".to_string()),
-            n => note.push(format!(
-                "{n} items are removed from the instrument. There is no undo."
-            )),
+        if slots > 0 {
+            note.push(format!(
+                "{} removed from the instrument. There is no undo.",
+                counted(slots, "item is", "items are")
+            ));
         }
         match (locals, self.folders.read_only()) {
             (0, _) => {}
-            (1, false) => note.push(
-                "1 item is deleted from this computer, with its file in the library folder."
-                    .to_string(),
-            ),
             (n, false) => note.push(format!(
-                "{n} items are deleted from this computer, with their files in the library \
-                 folder."
+                "{} deleted from {}.",
+                counted(n, "item is", "items are"),
+                self.folders.spoken()
             )),
             (1, true) => note.push(
-                "1 item leaves the list. The library is read-only, so its file stays in the \
-                 library folder, and the deletion is held in memory only."
-                    .to_string(),
+                "1 item leaves the list. The library is read-only, so its file stays.".to_string(),
             ),
             (n, true) => note.push(format!(
-                "{n} items leave the list. The library is read-only, so their files stay in \
-                 the library folder, and the deletions are held in memory only."
+                "{n} items leave the list. The library is read-only, so their files stay."
             )),
         }
         let edited = ids
@@ -1385,7 +1342,7 @@ mod tests {
                 Bulk::Queue,
                 "“zero.ne5p” belongs in no folder the instrument has.",
             ),
-            (Bulk::Bundle, "nothing checked is a file a bundle carries"),
+            (Bulk::Bundle, "Nothing selected goes in a bundle"),
         ] {
             let refused = offer(action, &[empty]);
             assert!(
@@ -1395,7 +1352,10 @@ mod tests {
             assert_eq!(refused.dead, why, "{action:?}");
             assert!(offer(action, &[program]).live, "{action:?} for a program");
         }
-        assert_eq!(offer(Bulk::Queue, &[empty, program]).label, "Queue 1 of 2");
+        assert_eq!(
+            offer(Bulk::Queue, &[empty, program]).label,
+            "Add 1 of 2 to Sync"
+        );
     }
 
     /// A drag from an unselected row carries only that row.
@@ -1901,7 +1861,7 @@ mod tests {
         assert_eq!(ask.title, "Delete 1 selected item?");
         assert_eq!(
             ask.note.as_deref(),
-            Some("1 item is deleted from this computer, with its file in the library folder.")
+            Some("1 item is deleted from the library on this computer.")
         );
 
         let slot = |slot| Item::Slot {
@@ -1947,16 +1907,16 @@ mod tests {
 
         assert_eq!(
             one(&mut bench, edited),
-            "It is deleted from this computer, with its file in the library folder.\n\n\
+            "It is deleted from the library on this computer.\n\n\
              Its unsaved edits are lost. Undo brings back the file, but not those edits."
         );
         assert_eq!(
             one(&mut bench, saved),
-            "It is deleted from this computer, with its file in the library folder."
+            "It is deleted from the library on this computer."
         );
         assert_eq!(
             set(&mut bench, &[edited, saved]),
-            "2 items are deleted from this computer, with their files in the library folder.\n\n\
+            "2 items are deleted from the library on this computer.\n\n\
              Unsaved edits to 1 item are lost. Undo brings back the files, but not those edits."
         );
         let note = set(&mut bench, &[edited, also, saved]);
@@ -2142,7 +2102,7 @@ mod tests {
         let warnings = send_warnings(writes, &device.state);
         let foreign = warnings
             .iter()
-            .filter(|warning| warning.contains("This file is ns4p"))
+            .filter(|warning| warning.contains("This Stage 4 file"))
             .count();
         assert_eq!(
             foreign, 1,

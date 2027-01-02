@@ -500,7 +500,7 @@ pub fn tally(picked: usize, rows: &[Row]) -> String {
         .iter()
         .filter(|row| matches!(row.where_, Where::Both(_) | Where::Keyboard))
         .count();
-    format!("{picked} selected, {unsaved} unsaved, {keyboard} on the keyboard")
+    format!("{picked} selected, {unsaved} unsaved, {keyboard} on the instrument")
 }
 
 /// The facts about one picked row, or a summary of several.
@@ -620,7 +620,7 @@ fn also_at(ui: &mut egui::Ui, id: u64, offers: &[(ObjectClass, Location)], acts:
             .add(egui::Link::new(
                 egui::RichText::new("Link").text_style(ui_text()),
             ))
-            .on_hover_text(format!("link it to {}", place(class, at)));
+            .on_hover_text(place(class, at));
         if link.clicked() {
             acts.push(Act::Link { id, class, at });
         }
@@ -758,7 +758,7 @@ fn actions(
         if rest.is_empty() {
             return;
         }
-        let more = ui.button("…").on_hover_text("more actions");
+        let more = ui.button("…").on_hover_text("More");
         egui::Popup::menu(&more).show(|ui| {
             for (action, offer) in rest {
                 let items = acted_on(*action, &shown.picked, &shown.checked);
@@ -816,7 +816,7 @@ fn room_card(
     };
     card(ui, head, |ui| {
         if meters.is_empty() {
-            return faint(ui, "The instrument's contents have not been counted.");
+            return faint(ui, "Not read yet");
         }
         for (class, held) in meters {
             ui.horizontal(|ui| {
@@ -870,14 +870,13 @@ fn dependencies(ui: &mut egui::Ui, (class, at): (ObjectClass, Location), deps: &
     card(ui, head, |ui| {
         for dep in deps {
             let named = Some(dep.name.trim()).filter(|name| !name.is_empty());
-            needed(ui, dep.class, named, dep.id);
+            needed(ui, dep.class, named);
         }
     });
 }
 
-/// One library a slot needs: the name the instrument gave it, or its bare id when that
-/// is all there is.
-fn needed(ui: &mut egui::Ui, class: ObjectClass, named: Option<&str>, id: u32) {
+/// One library a slot needs, by the name the instrument gave it, if it gave one.
+fn needed(ui: &mut egui::Ui, class: ObjectClass, named: Option<&str>) {
     ui.horizontal(|ui| {
         ui.set_min_height(LINE);
         let quiet = ui.visuals().weak_text_color();
@@ -892,15 +891,11 @@ fn needed(ui: &mut egui::Ui, class: ObjectClass, named: Option<&str>, id: u32) {
             }
             None => {
                 ui.label(
-                    egui::RichText::new(format!("{id:#010x}"))
-                        .monospace()
-                        .size(MONO)
+                    egui::RichText::new(format!("unknown {}", Kind::from_class(class).chip()))
+                        .text_style(ui_text())
                         .color(quiet),
                 )
-                .on_hover_text(format!(
-                    "the instrument holds no {} by this id",
-                    Kind::from_class(class).chip()
-                ));
+                .on_hover_text("Missing on the instrument");
             }
         }
     });
@@ -1026,7 +1021,7 @@ fn sounds_card(ui: &mut egui::Ui, sounds: &Sounds, acts: &mut Vec<Act>) {
             };
             card(ui, head, |ui| {
                 if programs.is_empty() {
-                    return faint(ui, "No program here plays it.");
+                    return faint(ui, "None");
                 }
                 for (id, name) in programs {
                     opens(ui, *id, name, acts);
@@ -1226,7 +1221,7 @@ fn sound_line(ui: &mut egui::Ui, sound: &Sound, acts: &mut Vec<Act>) {
     });
     let note = match sound.lies {
         Lies::Here => return,
-        Lies::KeyboardOnly(_) => "on the keyboard only",
+        Lies::KeyboardOnly(_) => "on the instrument only",
         Lies::Nowhere => "not here",
     };
     ui.horizontal(|ui| {
@@ -1244,10 +1239,6 @@ fn kept_apart(ui: &mut egui::Ui, picked: &[u64], browser: &Browser, acts: &mut V
         return;
     }
     card(ui, Head::fixed(Glyph::FolderGit2, "Kept apart"), |ui| {
-        ui.add(
-            egui::Label::new("A change to what is selected is kept apart from the library.").wrap(),
-        );
-        ui.add_space(GAP);
         if tonal_button(ui, None, "Show kept apart").clicked() {
             acts.push(Act::ShowKept);
         }
@@ -1288,12 +1279,7 @@ fn tags(
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::splat(5.0);
             for &(id, ref name, on_all) in wearing {
-                let clicked = tag_chip(ui, id, name, on_all)
-                    .on_hover_text(match on_all {
-                        true => "on everything selected; click to remove it from all",
-                        false => "on some of what is selected; click to add it to all",
-                    })
-                    .clicked();
+                let clicked = tag_chip(ui, id, name, on_all).clicked();
                 if clicked {
                     let ids = picked.to_vec();
                     acts.push(match on_all {
@@ -1606,8 +1592,8 @@ mod tests {
         assert_eq!(pill.fill, tint(lit, 0.15));
         assert!(said.iter().any(|word| word.text == "Royal Grand 3D"));
         assert!(
-            said.iter().any(|word| word.text == "0x09990999"),
-            "a library listed without a name shows its id: {said:?}"
+            said.iter().any(|word| word.text == "unknown sample"),
+            "a library listed without a name: {said:?}"
         );
         assert!(
             said.iter()
@@ -1820,7 +1806,7 @@ mod tests {
         for word in [
             "Plays",
             "Tine",
-            "on the keyboard only",
+            "on the instrument only",
             "Copy",
             "!",
             "not here",
@@ -2188,7 +2174,7 @@ mod tests {
         };
         frame();
         let said = frame();
-        let note = testing::where_(&said, "on the keyboard only");
+        let note = testing::where_(&said, "on the instrument only");
         let copy = testing::where_(&said, "Copy");
         let name = said
             .iter()
@@ -2351,7 +2337,10 @@ mod tests {
             row("edited", true, Where::Both(Standing::Ahead)),
             row("read off a slot", false, Where::Keyboard),
         ];
-        assert_eq!(tally(3, &rows), "3 selected, 1 unsaved, 2 on the keyboard");
+        assert_eq!(
+            tally(3, &rows),
+            "3 selected, 1 unsaved, 2 on the instrument"
+        );
 
         // Folders and tags are not assets, so they count only as picked.
         assert_eq!(tally(2, &[]), "2 selected");
@@ -2445,7 +2434,7 @@ mod tests {
 
         let said = inspected(&mut bench);
         assert!(said.iter().any(|word| word == "Programs 7:1"), "{said:?}");
-        assert!(copy(&bench), "a slot on the keyboard only can be copied");
+        assert!(copy(&bench), "a slot on the instrument only can be copied");
 
         let name = "Africa Split.ne5p".to_string();
         let print = crate::workspace::print_of(&bytes).unwrap();
@@ -2520,7 +2509,7 @@ mod tests {
         let (note, acts) = deleted(&mut bench, Item::Local(id));
         assert_eq!(
             note,
-            "1 item is deleted from this computer, with its file in the library folder.\n\n\
+            "1 item is deleted from the library on this computer.\n\n\
              Unsaved edits to 1 item are lost. Undo brings back the file, but not those edits."
         );
         assert!(
@@ -2580,7 +2569,7 @@ mod tests {
     }
 
     #[test]
-    fn hovering_save_or_sync_shows_no_tooltip() {
+    fn hovering_load_save_or_sync_shows_no_tooltip() {
         let mut bench = Bench::new();
         let class = ObjectClass::Program;
         let bytes = Fresh::Program.bytes().unwrap();
@@ -2600,9 +2589,7 @@ mod tests {
         bench.browser.check(Item::Local(id));
 
         let (said, tooltip) = hovered(&mut bench, LOAD_ON_INSTRUMENT);
-        let hint = "plays Programs 5:1 on the keyboard";
-        assert!(said.iter().any(|word| word == hint), "{said:?}");
-        assert!(tooltip, "an action with a hint shows it");
+        assert!(!tooltip, "{said:?}");
 
         let earlier = crate::link::Print {
             crc: !print.crc,

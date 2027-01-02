@@ -72,6 +72,16 @@ pub fn name_of(key: Key, workspace: &Workspace, device: &DeviceState) -> Option<
     }
 }
 
+/// Where the piano or sample of a program is missing from, for one [`name_of`] finds
+/// nowhere.
+pub fn missing(class: ObjectClass, device: &DeviceState) -> String {
+    let kind = Kind::from_class(class).chip();
+    match device.read_whole(class) {
+        true => format!("Its {kind} is missing on the instrument"),
+        false => format!("Its {kind} is not in this library"),
+    }
+}
+
 /// One piano or sample, wherever a program finds it.
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Found {

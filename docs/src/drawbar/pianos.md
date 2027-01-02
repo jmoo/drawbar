@@ -50,7 +50,7 @@ The velocity ranges shown assume the program's **KBD Touch** is at 0.
 | Section | What it changes |
 |---|---|
 | **Key map** | Drag the boundary between two roots to give keys to the neighbor. Drag the outer edges to change the range. |
-| **Playback** | **Instrument gain** sets the overall level. **Keys ring on above** sets the highest key that is damped when you let go. **Kind** changes where the keyboard files the piano. |
+| **Playback** | **Instrument gain** sets the overall level. **Keys ring on above** sets the highest key that is damped when you let go. **Category** changes where the keyboard files the piano. |
 | **Roots** | Open a row to adjust a recording's level or drop that root. |
 | **Per key** | Fine-tune one key, or draw a tuning change across several. |
 
@@ -68,9 +68,9 @@ To build from **one WAV per stroke**, named like `060-b0-l00.wav` for middle C,
 attack, loudest layer:
 
 1. Choose **New ▸ Piano from recordings…** and drop your WAVs on the window, or
-   choose **Choose WAVs…**. drawbar reads them as **Finished strokes**.
+   choose **Choose WAVs…**. drawbar reads them as **Already cut (060-b0-l00.wav)**.
 2. Enter a **Name** and **Category**. For a sustained organ or pad, select
-   **Don't decay long notes**; for a piano, leave it clear so the sound fades
+   **Sustained sound (organ, pad)**; for a piano, leave it clear so the sound fades
    as you hold the key. Then choose **Create**. drawbar copies the WAVs into a
    new folder, the session, each marked as the stroke its name says, and opens
    it.
@@ -86,7 +86,7 @@ For one long recording, or one WAV per note struck, start with
 <summary>Loops and releases</summary>
 
 A loop marked in an attack WAV repeats while you hold the key. Audio after the
-loop end is left out. With **Don't decay long notes**, the note keeps its
+loop end is left out. With **Sustained sound (organ, pad)**, the note keeps its
 recorded decay and the loop holds steady.
 
 A release WAV plays when you lift the key, at the level the note has reached

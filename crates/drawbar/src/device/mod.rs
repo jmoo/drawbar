@@ -314,9 +314,9 @@ impl Payload {
             }
             (Some(file), Some(container)) => Ok(Payload::File {
                 file: file.clone(),
-                print: container.print().ok_or("its body is too long for a slot")?,
+                print: container.print().ok_or("it is too large for a slot")?,
             }),
-            (Some(_), None) => Err("its checksum has not been checked".into()),
+            (Some(_), None) => Err("it has not been checked".into()),
         }
     }
 
@@ -475,8 +475,12 @@ impl DeviceCmd {
             DeviceCmd::Gather { roots, also, .. } => words(
                 COPYING,
                 format!(
-                    "{} and what they play to this computer",
-                    counted(roots.len() + also.len(), "sound", "sounds")
+                    "{} to this computer",
+                    counted(
+                        roots.len() + also.len(),
+                        "sound and what it plays",
+                        "sounds and what they play"
+                    )
                 ),
             ),
             DeviceCmd::CopyAll { class, slots } => words(
@@ -702,7 +706,7 @@ pub enum DeviceEvent {
 /// The attached instrument, from its USB descriptors, which answer before any transaction
 /// opens.
 ///
-/// `firmware`, `build`, `kind` and `max_transfer` come from
+/// `firmware` and `kind` come from
 /// [`Identity`](drawbar_usb::transport::usb::Identity), which only the desktop transport
 /// reads, so the browser build leaves them `None`.
 #[derive(Clone)]
@@ -716,16 +720,12 @@ pub struct DeviceCard {
     pub interface: Option<u8>,
     /// Firmware version in hundredths: `204` is 2.04.
     pub firmware: Option<u16>,
-    /// Reported at vendor request `0x05`. Plausibly a build number, unconfirmed.
-    pub build: Option<u16>,
-    /// Reported at vendor request `0x00`, and shown raw. An Electro 7 61 on OS 1.14 reports
+    /// Reported at vendor request `0x00`. An Electro 7 61 on OS 1.14 reports
     /// 0 and an Electro 7 HP on OS 1.40 reports 2. Reported by their owner; not confirmed
     /// on hardware.
     ///
     /// ⚠️ Whether it follows the model or the OS version is not known.
     pub kind: Option<u16>,
-    /// Largest transfer the device will accept or produce, in bytes, framing included.
-    pub max_transfer: Option<u32>,
 }
 
 #[derive(Default)]
@@ -769,16 +769,8 @@ pub struct DeviceState {
 /// What the log says while Sync is off because the attached keyboard is
 /// [`DeviceState::unsure`].
 pub const UNSURE: &str = match cfg!(target_arch = "wasm32") {
-    true => {
-        "Sync is off: this library has more than one set of links for keyboards with this \
-         name, and the browser can't tell which set is this one's. Use the desktop app to \
-         sync it."
-    }
-    false => {
-        "Sync is off: this library has more than one set of links for keyboards with this \
-         name, and drawbar couldn't tell which set is this one's. Disconnect it and \
-         connect it again."
-    }
+    true => "Sync is off: two instruments share this name. Use the desktop app.",
+    false => "Sync is off: two instruments share this name. Disconnect and connect it again.",
 };
 
 impl DeviceCard {
@@ -1172,6 +1164,14 @@ impl Fit {
     }
 }
 
+/// `name` after "a" or "an".
+fn an(name: &str) -> String {
+    match name.starts_with(['A', 'E', 'I', 'O', 'U']) {
+        true => format!("an {name}"),
+        false => format!("a {name}"),
+    }
+}
+
 /// Whether the attached instrument takes this asset, from the acceptance table in
 /// `drawbar-format` and, where that table says nothing, from what the folder is holding.
 /// A sample instrument of a generation the instrument does not play is refused first.
@@ -1208,22 +1208,23 @@ pub fn fit(state: &DeviceState, entity: &LocalEntity) -> Fit {
     match family.accepts(slot, &tag) {
         Acceptance::Confirmed => Fit::Takes,
         Acceptance::Inferred => Fit::Warn(format!(
-            "This is a {} file and the instrument is a {product}, but no file of this \
-             kind has ever been written to one. Sending it is untried.",
-            family.label()
+            "Sending {} file to {} is untested.",
+            an(family.label()),
+            an(product)
         )),
         Acceptance::Refused => Fit::Refuses(match Family::of_tag(&tag) {
             Some(owner) => format!(
-                "This is a {} file and the instrument is a {product}.",
-                owner.label()
+                "This is {} file and the instrument is {}.",
+                an(owner.label()),
+                an(product)
             ),
             // ⚠️ Unreachable while `accepts` refuses only tags another family carries;
             // handled so a widened table cannot panic here.
-            None => format!("A {tag} file is not one a {product} takes."),
+            None => format!("A {tag} file does not go on {}.", an(product)),
         }),
-        Acceptance::Unknown if !family.written(slot) => Fit::Warn(format!(
-            "Nothing of this kind has ever been written to a {product}. Sending it is untried."
-        )),
+        Acceptance::Unknown if !family.written(slot) => {
+            Fit::Warn(format!("Sending this to {} is untested.", an(product)))
+        }
         Acceptance::Unknown => unknown(),
     }
 }
@@ -2186,8 +2187,7 @@ impl Device {
             };
             if given != *name {
                 log.say(format!(
-                    "{place} takes the name “{given}”: the keyboard keeps up to \
-                     16 letters, numbers, spaces and hyphens."
+                    "{place} will be named “{given}” (16 letters, numbers, spaces, hyphens)."
                 ));
                 *name = given;
             }
@@ -2384,12 +2384,10 @@ impl Device {
     #[cfg(test)]
     pub fn pretend_attached_as(&mut self, product: &str) {
         self.state.attach(DeviceCard {
-            build: Some(7),
             firmware: Some(204),
             interface: Some(3),
             kind: Some(1),
             manufacturer: Some("Clavia DMI AB".into()),
-            max_transfer: Some(4096),
             product: product.to_string(),
             product_id: 0,
             serial: None,
@@ -2648,7 +2646,7 @@ impl Device {
                     crate::telemetry::attached(None);
                     self.failed = true;
                     match lost {
-                        true => log.trouble("The instrument went away. Reconnect when it's back."),
+                        true => log.trouble("Instrument disconnected."),
                         false => log.say("The instrument was released."),
                     }
                     self.state.connection = Connection::Disconnected;
@@ -2773,13 +2771,12 @@ impl Device {
                     Purpose::Pull => self.asks.unpull(class, at),
                     Purpose::Copy | Purpose::View => {
                         self.failed = true;
-                        log.error(format!("{} holds nothing to read", shown(at)));
                         log.trouble(format!("{} is empty.", place(class, at)));
                     }
                 },
                 DeviceEvent::Kept { at, place } => {
                     log.error(format!(
-                        "{} may have lost what it held; its bytes are kept at {place}",
+                        "{} may have lost what it held; a copy is kept at {place}",
                         shown(at)
                     ));
                     self.kept.push(at);
@@ -2823,7 +2820,7 @@ impl Device {
                     crate::queue::changed_under(queue, (id, class, at), holds.as_ref());
                     let name = workspace.get(id).map_or("", |entity| entity.name.as_str());
                     log.trouble(format!(
-                        "“{name}” was not synced: {} changed on the keyboard.",
+                        "“{name}” was not synced: {} changed on the instrument.",
                         place(class, at)
                     ));
                     if synced && self.asks.sheet.is_none() {
@@ -2846,7 +2843,7 @@ impl Device {
                     };
                     let why = match found {
                         Expect::Vacant => "is empty now",
-                        Expect::Holds { .. } => "changed on the keyboard",
+                        Expect::Holds { .. } => "changed on the instrument",
                     };
                     let place = place(class, at);
                     log.trouble(format!("“{name}” was not renamed: {place} {why}."));
@@ -2887,14 +2884,14 @@ impl Device {
                     match &self.state.in_flight {
                         Some(words) => {
                             let failed = words.failed.clone();
-                            log.trouble(format!("{failed}. The details are below."));
+                            log.trouble(format!("{failed}."));
                         }
-                        None => log.trouble("Something went wrong. The details are below."),
+                        None => log.trouble("Something went wrong."),
                     }
                 }
                 // External changes invalidate every cached name used by later dialogs.
                 DeviceEvent::InstrumentChanged => {
-                    log.warn("the instrument changed; every cached name is dropped");
+                    log.info("the instrument changed; every cached name is dropped");
                     self.state.needs.clear();
                     log.say("Something changed on the instrument. Reading it again…");
                     self.resync();
@@ -2984,12 +2981,12 @@ mod tests {
         };
         let (sent, said) = renamed("Warm Pad");
         assert_eq!(sent.as_deref(), Some("Warm Pad"));
-        assert!(!said.contains("takes the name"), "{said}");
+        assert!(!said.contains("will be named"), "{said}");
 
         let (sent, said) = renamed("J.Bach");
         assert_eq!(sent.as_deref(), Some("J-Bach"));
         assert!(
-            said.contains("Programs 8:1 takes the name “J-Bach”"),
+            said.contains("Programs 8:1 will be named “J-Bach”"),
             "{said}"
         );
 
@@ -3599,11 +3596,11 @@ mod tests {
 
         device.pretend_attached_as("Nord Stage 4 88");
         match held(&device, other) {
-            Fit::Warn(why) => assert!(why.contains("untried"), "{why}"),
+            Fit::Warn(why) => assert!(why.contains("untested"), "{why}"),
             answer => panic!("a Stage 4 program on a Stage 4: {answer:?}"),
         }
         match held(&device, wide) {
-            Fit::Warn(why) => assert!(why.contains("untried"), "{why}"),
+            Fit::Warn(why) => assert!(why.contains("untested"), "{why}"),
             answer => panic!("a sample on a Stage 4, which nothing was written to: {answer:?}"),
         }
 
@@ -3613,7 +3610,7 @@ mod tests {
         device.pretend_scanned(ObjectClass::Program, 7, &["Africa Split"]);
         device.pretend_attached_as("unnamed device");
         match held(&device, other) {
-            Fit::Warn(why) => assert!(why.contains("ns4p"), "{why}"),
+            Fit::Warn(why) => assert!(why.contains("Stage 4"), "{why}"),
             answer => panic!("an unnameable instrument holding ne5p: {answer:?}"),
         }
     }
@@ -3650,7 +3647,7 @@ mod tests {
             let Fit::Warn(why) = answer(id) else {
                 panic!("{:?}", answer(id));
             };
-            assert!(why.contains("untried"), "{why}");
+            assert!(why.contains("untested"), "{why}");
         }
     }
 
@@ -4441,7 +4438,7 @@ mod tests {
 
         let (saved, said) = saved_once_renamed("Someone Else", row);
         assert!(!saved, "another sound was renamed");
-        assert!(said.contains("changed on the keyboard"), "{said}");
+        assert!(said.contains("changed on the instrument"), "{said}");
     }
 
     /// What each rename waiting expects its slot to hold.
@@ -4543,7 +4540,7 @@ mod tests {
         };
         for (found, why) in [
             (Expect::Vacant, "is empty now"),
-            (other, "changed on the keyboard"),
+            (other, "changed on the instrument"),
         ] {
             let mut bench = crate::testing::Bench::new();
             let crc = print(&body()).crc;
@@ -5227,7 +5224,7 @@ mod tests {
             &mut bench.log,
         );
         let why = bench.queue.entry(id).and_then(|held| held.failure.clone());
-        assert_eq!(why.as_deref(), Some("It was placed for another keyboard."));
+        assert_eq!(why.as_deref(), Some("Placed for another instrument."));
         bench.sync();
         assert!(
             !bench
@@ -5508,7 +5505,7 @@ mod tests {
         bench.workspace.link(linked, &of_kind(Some(2)), held);
         assert_eq!(
             failure(&mut bench).as_deref(),
-            Some("drawbar can't tell whether this is the keyboard it was placed for.")
+            Some("May be placed for another instrument.")
         );
     }
 

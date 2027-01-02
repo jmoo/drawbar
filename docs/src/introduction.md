@@ -16,8 +16,7 @@ drawbar runs in your browser or as a desktop app.
 <a class="button" href="getting-started/install.md#linux">Linux</a>
 </p>
 
-> **Alpha software.** drawbar is developed against one instrument.
-> [What is supported](getting-started/support.md) lists what has been tested on
+> **Alpha software.** [What is supported](getting-started/support.md) lists what has been tested on
 > hardware. Keep copies of your files, and make a full instrument backup in Nord
 > Sound Manager before changing sounds on the keyboard.
 

@@ -36,18 +36,18 @@ const CONCURRENT: [&str; 6] = [
     "changed it since",
     "not as drawbar last saw it",
     "no longer in the library",
-    "another asset's file",
+    "already in the library",
     "is a folder",
     "holds files",
 ];
 
 /// What a log says of an undo or redo the library refused and kept, as one that may go
 /// once what the folder holds in its way moves: its reason follows.
-const KEPT: [&str; 3] = ["Undo: ", "Redo: ", "The library did not change as asked: "];
+const KEPT: &str = " failed: ";
 
 /// The reason `text` gives for an undo or redo the library refused and kept.
 fn kept_for(text: &str) -> Option<&str> {
-    let why = KEPT.iter().find_map(|said| text.strip_prefix(said))?;
+    let (_, why) = text.split_once(KEPT)?;
     Some(why.trim_end_matches('.'))
 }
 
@@ -56,7 +56,7 @@ fn kept_for(text: &str) -> Option<&str> {
 const IN_THE_WAY: [&str; 4] = [
     "is a folder",
     "holds files",
-    "is another asset's file",
+    "is already in the library",
     "is taken",
 ];
 
@@ -71,11 +71,13 @@ const NO_FILE: &str = "it has no file";
 /// changed in the library: the log marks no such line, so the walk knows them by their
 /// words.
 fn theirs(text: &str) -> bool {
-    const SAID: [&str; 5] = [
-        "outside drawbar",
-        "Outside drawbar",
+    const SAID: [&str; 7] = [
         "in the library folder.",
-        "changed on disk",
+        "” was deleted.",
+        "” was moved to ",
+        ": its file has changed",
+        ": changed while drawbar held an unsaved edit",
+        "was changed elsewhere and read again",
         "Another drawbar",
     ];
     SAID.iter().any(|said| text.contains(said))
@@ -93,13 +95,23 @@ fn let_go_for_another(text: &str) -> bool {
 
 /// What a log may say of a file two drawbars changed before either saw the other's
 /// change: a true conflict.
-const CONTESTED: [&str; 5] = [
-    "changed on disk while drawbar held an unsaved edit",
-    "changed on disk, and drawbar now shows it as it is there",
-    "did not change as asked",
-    "Undo: ",
-    "Redo: ",
+const CONTESTED: [&str; 3] = [
+    "changed while drawbar held an unsaved edit",
+    "was changed elsewhere and read again",
+    KEPT,
 ];
+
+/// What a log says of a file found holding other contents than drawbar last read.
+const REWRITTEN: [&str; 3] = [
+    "changed while drawbar held an unsaved edit",
+    "was changed elsewhere and read again",
+    "its file has changed",
+];
+
+/// Whether `text` says a file holds other contents than drawbar last read.
+fn rewritten(text: &str) -> bool {
+    REWRITTEN.iter().any(|said| text.contains(said))
+}
 
 /// How many times sync delivers everything and every drawbar rescans before the walk
 /// says sync does not settle.
@@ -1411,9 +1423,7 @@ impl Walk {
         // A change refused over what sync changed unseen shows nothing of itself.
         let refused = !hurried && {
             let mut since = self.drawbars[who].bench.log.iter().skip(log);
-            since.any(|entry| {
-                entry.text.contains("did not change as asked") && self.accounted(who, entry)
-            })
+            since.any(|entry| entry.text.contains(KEPT) && self.accounted(who, entry))
         };
         if !hurried {
             self.refusable[who] = None;
@@ -1665,7 +1675,7 @@ impl Walk {
         shown: Vec<(String, Vec<u8>, Option<Vec<u8>>)>,
         said: usize,
     ) {
-        const REFUSED: &str = "was not saved, because it changed on disk";
+        const REFUSED: &str = "was not saved: its file has changed";
         for (path, bytes, before) in shown {
             let about = |text: &str| text.contains(REFUSED) && names(text).contains(&leaf(&path));
             let mut since = self.drawbars[who].bench.log.iter().skip(said);
@@ -1952,9 +1962,9 @@ impl Walk {
             let known = names.iter().flat_map(|name| self.known_as(who, name));
             known.into_iter().any(|name| set.contains(&name))
         };
-        let saved = text.contains("changed on disk")
-            && (named(&self.rewritten[who]) || self.holds_theirs(who, &names));
-        let unseen = text.contains("changed on disk")
+        let saved =
+            rewritten(text) && (named(&self.rewritten[who]) || self.holds_theirs(who, &names));
+        let unseen = rewritten(text)
             && (self.unseen[who].iter().chain(self.late[who].keys()))
                 .any(|path| text.contains(path.as_str()));
         let deleted = text.starts_with("Another drawbar deleted") && named(&self.trashed[who]);
@@ -3023,7 +3033,7 @@ impl Walk {
                     self.current[other] = false;
                 }
             }
-            let sibling = match title.ends_with("” changed on disk") {
+            let sibling = match title.ends_with("” has changed") {
                 true => self.answered(who, &title, answer, &edits, &before),
                 false => None,
             };
@@ -3083,7 +3093,7 @@ impl Walk {
         let took = |(id, edit, path): &(u64, Vec<u8>, Option<String>)| -> Option<Option<String>> {
             let theirs = theirs(path).filter(|theirs| theirs != edit)?;
             match answer {
-                "Take theirs" => {
+                "Use the file on disk" => {
                     let entity = workspace.get(*id).filter(|e| !e.is_unsaved())?;
                     (entity.saved.bytes() == theirs.as_slice()).then_some(None)
                 }
@@ -3094,7 +3104,7 @@ impl Walk {
                 }
             }
         };
-        if answer != "Take theirs" && answer != "Keep both" {
+        if answer != "Use the file on disk" && answer != "Keep both" {
             return None;
         }
         self.reach(Check::AnswersTakeEffect);
@@ -3103,7 +3113,7 @@ impl Walk {
             let left = [
                 "no new file holding the edit beside the file as it was",
                 "no asset saved as the file held it",
-            ][usize::from(answer == "Take theirs")];
+            ][usize::from(answer == "Use the file on disk")];
             self.fail(
                 Check::AnswersTakeEffect,
                 &what,
@@ -3526,7 +3536,7 @@ impl Walk {
     /// Whether drawbar `who` logged, since its log was `log` entries long, that the library
     /// refused a change, which leaves no step to undo.
     fn refused_since(&self, who: usize, log: usize) -> bool {
-        const REFUSED: [&str; 2] = ["did not change as asked", "was not saved, because"];
+        const REFUSED: [&str; 2] = [KEPT, "was not saved: "];
         let mut since = self.drawbars[who].bench.log.iter().skip(log);
         since.any(|entry| REFUSED.iter().any(|said| entry.text.contains(said)))
     }
@@ -3539,7 +3549,7 @@ impl Walk {
                 .menu
                 .get(&made_at)
                 .and_then(|name| name.split(" “").next());
-            let Some(said) = verb.map(|verb| format!("{verb}: ")) else {
+            let Some(said) = verb.map(|verb| format!("{verb}{KEPT}")) else {
                 continue;
             };
             let mut since = self.drawbars[who].bench.log.iter().skip(log);

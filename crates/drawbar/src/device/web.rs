@@ -160,12 +160,10 @@ impl Link {
             // request `0x04` answers, not BCD.
             // Confirmed on hardware: an Electro 5 on 2.04 reports `bcdDevice` 0x00cc.
             let card = DeviceCard {
-                build: None,
                 firmware: Some(bcd_device(&chosen)),
                 interface: None,
                 kind: None,
                 manufacturer: chosen.manufacturer_name(),
-                max_transfer: None,
                 product: chosen
                     .product_name()
                     .unwrap_or_else(|| "unnamed device".into()),

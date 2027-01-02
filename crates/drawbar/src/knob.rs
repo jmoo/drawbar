@@ -146,7 +146,7 @@ pub fn ui(ui: &mut egui::Ui, id_salt: &str, value: i64, min: i64, max: i64) -> O
 
         paint(ui, rect, &response, moved.unwrap_or(value), min, max);
         let typing = response.double_clicked();
-        response.on_hover_text(format!("{min} … {max}: drag, or double-click to type"));
+        response.on_hover_text(format!("{min} … {max}"));
 
         typed = readout(ui, id, value, typing);
     });

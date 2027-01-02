@@ -207,8 +207,8 @@ it does not know with the session's. A build refuses a WAV that states a cleanin
 decay, floor or shape it does not know, and names the WAV and the value. **New ▸ Piano from recordings…**, **Add** and
 `drawbar-cli piano prep` write the shape, with the category and, for one note
 per WAV, the one-note floor. **New** also writes whether held notes decay
-(`decays=`). The session's tab and the Build sheet start **Don't decay long
-notes** selected where a WAV states `decays=off` and none states `on`. The tab
+(`decays=`). The session's tab and the Build sheet start **Sustained sound
+(organ, pad)** selected where a WAV states `decays=off` and none states `on`. The tab
 never writes it back. As a library opens, drawbar reads each WAV's headers and
 settings, not its audio, to find the sessions.
 

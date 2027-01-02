@@ -517,11 +517,11 @@ impl Walk {
                 "{}: a file changed outside under an unsaved edit asks whose to keep",
                 self.whence()
             );
-            let answer = ["Keep mine", "Take theirs"][self.roll(2)];
+            let answer = ["Keep my edits", "Use the file on disk"][self.roll(2)];
             let acts = self.session.bench.browser.answer(answer);
             self.session.bench.act(acts);
             self.pump();
-            if answer == "Take theirs" {
+            if answer == "Use the file on disk" {
                 self.model.new_step(Step::Edit {
                     label: format!("Revert “{}”", self.name(doc)),
                     doc,
@@ -804,9 +804,9 @@ impl Walk {
     fn explained(&self, text: &str) -> bool {
         match self.action {
             Action::RefusedSave(_) => {
-                text.contains("was not saved, because") || text.ends_with(": refused by the test")
+                text.contains("was not saved: ") || text.contains(": refused by the test")
             }
-            Action::Outside(_) => text.contains("changed on disk") || self.refusal,
+            Action::Outside(_) => text.contains("changed while drawbar held") || self.refusal,
             Action::Undo | Action::Redo => self.refusal && text.contains(" cannot be "),
             _ => false,
         }

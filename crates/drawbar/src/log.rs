@@ -24,15 +24,22 @@ pub const KEPT: usize = 1 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
+    /// Protocol detail, kept for the copied log and not listed in the popover.
+    Detail,
     Info,
     Warn,
     Error,
 }
 
 impl Level {
+    /// Whether it says something went wrong.
+    pub(crate) fn wrong(self) -> bool {
+        matches!(self, Level::Warn | Level::Error)
+    }
+
     pub fn color(self, visuals: &egui::Visuals) -> egui::Color32 {
         match self {
-            Level::Info => visuals.weak_text_color(),
+            Level::Detail | Level::Info => visuals.weak_text_color(),
             Level::Warn => crate::app::warn(visuals),
             Level::Error => crate::app::bad(visuals),
         }
@@ -292,6 +299,8 @@ pub struct Log {
     clock: f64,
     /// The sentence the status strip shows when nothing is running.
     status: (Level, String),
+    /// When a file last came in, and how many came in with it.
+    arriving: (f64, usize),
     /// The serial the next entry takes.
     next: u64,
     /// An Undo pressed in the popover, until taken.
@@ -307,6 +316,7 @@ impl Default for Log {
             entries: VecDeque::new(),
             clock: 0.0,
             status: (Level::Info, READY.to_string()),
+            arriving: (f64::NEG_INFINITY, 0),
             next: 0,
             pressed: None,
         }
@@ -319,8 +329,9 @@ impl Log {
         self.clock = ctx.input(|i| i.time);
     }
 
+    /// Keep protocol detail for the copied log.
     pub fn info(&mut self, text: impl Into<String>) {
-        self.push(Level::Info, text);
+        self.push(Level::Detail, text);
     }
 
     pub fn warn(&mut self, text: impl Into<String>) {
@@ -336,6 +347,19 @@ impl Log {
         let text = text.into();
         self.status = (Level::Info, text.clone());
         self.push(Level::Info, text);
+    }
+
+    /// Say that the file `name` came in. The status strip counts files that come in
+    /// together.
+    pub fn arrived(&mut self, name: &str) {
+        let (at, files) = self.arriving;
+        let together = self.clock - at < 2.0 && self.status.0 == Level::Info;
+        let files = if together { files + 1 } else { 1 };
+        self.arriving = (self.clock, files);
+        self.say(format!("“{name}” is on this computer."));
+        if files > 1 {
+            self.show(format!("{files} files are on this computer."));
+        }
     }
 
     /// Like [`Log::say`], for something that went wrong.
@@ -456,7 +480,7 @@ impl Log {
     pub fn problems(&self) -> usize {
         self.entries
             .iter()
-            .filter(|entry| entry.level != Level::Info)
+            .filter(|entry| entry.level.wrong())
             .count()
     }
 
@@ -536,19 +560,18 @@ impl Log {
                     .corner_radius(7.0)
                     .min_size(egui::Vec2::splat(28.0))
             };
-            if bar.add(button(Glyph::X)).on_hover_text("close").clicked() {
+            if bar.add(button(Glyph::X)).on_hover_text("Close").clicked() {
                 open = false;
             }
             if bar
                 .add(button(Glyph::Copy))
-                .on_hover_text("Copy the whole log")
+                .on_hover_text("Copy log")
                 .clicked()
             {
                 bar.ctx().copy_text(self.transcript());
             }
             if bar
                 .add(egui::Button::new(egui::RichText::new("Clear").size(11.5)).corner_radius(7.0))
-                .on_hover_text("empty the log")
                 .clicked()
             {
                 self.clear();
@@ -576,7 +599,10 @@ impl Log {
                     .entries
                     .iter_mut()
                     .rev()
-                    .filter(|entry| !problems_only || entry.level != Level::Info);
+                    .filter(|entry| match problems_only {
+                        true => entry.level.wrong(),
+                        false => entry.level != Level::Detail,
+                    });
                 let mut any = false;
                 for entry in shown {
                     any = true;
@@ -640,12 +666,12 @@ fn row(ui: &mut egui::Ui, entry: &Entry) -> bool {
     ui.painter().text(
         egui::pos2(rect.left() + 6.0, top),
         egui::Align2::LEFT_CENTER,
-        format!("{:>7.1}s", entry.at),
+        format!("{:>8}", elapsed(entry.at)),
         egui::FontId::monospace(11.0),
         visuals.weak_text_color(),
     );
     let (glyph, ink) = match entry.level {
-        Level::Info => (Glyph::Info, caption(&visuals)),
+        Level::Detail | Level::Info => (Glyph::Info, caption(&visuals)),
         Level::Warn => (Glyph::CircleAlert, warn(&visuals)),
         Level::Error => (Glyph::CircleX, bad(&visuals)),
     };
@@ -718,9 +744,19 @@ fn segments<const N: usize>(ui: &mut egui::Ui, value: &mut bool, choices: [(&str
     }
 }
 
+/// `seconds` as hours, minutes and seconds: "5:07", or "1:05:07" past an hour.
+fn elapsed(seconds: f64) -> String {
+    let whole = seconds.max(0.0) as u64;
+    let (hours, minutes, seconds) = (whole / 3600, whole / 60 % 60, whole % 60);
+    match hours {
+        0 => format!("{minutes}:{seconds:02}"),
+        _ => format!("{hours}:{minutes:02}:{seconds:02}"),
+    }
+}
+
 fn written<'a>(entries: impl Iterator<Item = &'a Entry>) -> String {
     entries
-        .map(|entry| format!("{:>8.1}s  {}\n", entry.at, entry.text))
+        .map(|entry| format!("{:>8}  {}\n", elapsed(entry.at), entry.text))
         .collect()
 }
 
@@ -746,6 +782,28 @@ mod tests {
             (Level::Error, "Could not read the instrument.")
         );
         assert_eq!(log.len(), 2);
+    }
+
+    /// Files that come in together are one count on the strip and a line each in the log.
+    #[test]
+    fn files_that_arrive_together_are_counted_on_the_strip() {
+        let mut log = Log::default();
+        log.arrived("Grand.ne5p");
+        assert_eq!(log.status().1, "“Grand.ne5p” is on this computer.");
+        log.arrived("Bass.ne5p");
+        assert_eq!(log.status().1, "2 files are on this computer.");
+        assert_eq!(log.len(), 2);
+
+        log.clock += 60.0;
+        log.arrived("Pad.ne5p");
+        assert_eq!(log.status().1, "“Pad.ne5p” is on this computer.");
+    }
+
+    #[test]
+    fn a_time_reads_as_minutes_and_past_an_hour_as_hours() {
+        assert_eq!(elapsed(7.9), "0:07");
+        assert_eq!(elapsed(307.0), "5:07");
+        assert_eq!(elapsed(3907.0), "1:05:07");
     }
 
     /// Detail written straight to the log never displaces the sentence on the strip.

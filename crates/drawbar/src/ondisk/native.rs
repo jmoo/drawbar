@@ -95,7 +95,7 @@ impl Source {
         let meta = file.metadata()?;
         if meta.len() != self.len || meta.modified().ok() != self.modified {
             return Err(crate::rewrite::changed(
-                "the file changed on disk since it was read".into(),
+                "the file has changed since it was read".into(),
             ));
         }
         Ok(file)

@@ -983,8 +983,7 @@ impl Document {
         if let Some((name, why)) = unapplied {
             log.error(format!("{name}: {why}"));
             log.trouble(format!(
-                "“{name}” holds an edit that does not apply to its file as it is now, so \
-                 it was not saved. Revert it, or edit it again."
+                "“{name}” was not saved: its file has changed. Revert it, or edit it again."
             ));
             return None;
         }
@@ -1068,7 +1067,7 @@ impl Document {
             }
             Some(Err(why)) => {
                 log.error(why.clone());
-                log.trouble("That library could not be laid out, so nothing was written.");
+                log.trouble("That library could not be written.");
                 self.refused(Some(why));
             }
             None => {}
@@ -1530,7 +1529,7 @@ fn extras(
             edited: (pending > 0).then(|| StateLine {
                 words: format!("{pending} pending"),
                 ink: Ink::Warn,
-                hint: format!("raw ≠ bits on {pending} fields"),
+                hint: String::new(),
             }),
             ..header::Extras::default()
         },
@@ -1560,7 +1559,7 @@ fn refused(played: Result<(), String>, log: &mut Log, what: &str) {
     if let Err(why) = played {
         crate::telemetry::fault("audio", "refused");
         log.error(why);
-        log.trouble(format!("This computer would not play that {what}."));
+        log.trouble(format!("Could not play that {what}."));
     }
 }
 
@@ -1583,14 +1582,11 @@ fn viewing_banner(ui: &mut egui::Ui, entity: &LocalEntity, edits: bool) -> bool 
                     .small(),
             );
             let said = match edits {
-                true => "Edits and Send back work from here; it is not on this computer.",
-                false => "drawbar cannot edit it, and it is not on this computer.",
+                true => "Not on this computer.",
+                false => "Read-only. Not on this computer.",
             };
             ui.label(egui::RichText::new(said).small().weak());
-            keep = ui
-                .small_button("Keep on this computer")
-                .on_hover_text("put it in the list, where it stays after this tab closes")
-                .clicked();
+            keep = ui.small_button("Keep on this computer").clicked();
         });
     });
     keep
@@ -2861,7 +2857,7 @@ mod tests {
         assert!(
             wheel
                 .iter()
-                .any(|word| word.contains("writes the morph slot")),
+                .any(|word| word.contains("Editing wheel morph targets")),
             "the banner says where an edit lands: {wheel:?}"
         );
     }
@@ -3433,9 +3429,7 @@ mod tests {
         );
         assert!(open.entity().is_unsaved(), "the edit marks it unsaved");
         assert!(
-            open.log
-                .iter()
-                .all(|entry| entry.level == crate::log::Level::Info),
+            open.log.iter().all(|entry| !entry.level.wrong()),
             "a note has nothing to verify, and typing in one is not a warning: {}",
             open.log.transcript()
         );
@@ -3480,7 +3474,7 @@ mod tests {
         let header = |open: &mut Open| -> Vec<String> {
             open.frame(Vec::new());
             let said = open.painted(Vec::new());
-            let body = testing::where_(&said, "The four programs this set list plays").top();
+            let body = testing::where_(&said, "Programs").top();
             said.into_iter()
                 .filter(|word| word.rect.top() < body)
                 .map(|word| word.text)
@@ -3522,8 +3516,8 @@ mod tests {
         (shape(open.entity()), open.twice())
     }
 
-    const EDITS: &str = "Edits and Send back work from here; it is not on this computer.";
-    const NO_EDITS: &str = "drawbar cannot edit it, and it is not on this computer.";
+    const EDITS: &str = "Not on this computer.";
+    const NO_EDITS: &str = "Read-only. Not on this computer.";
 
     /// A view of a slot whose editor cannot read the body offers no edits on its banner.
     #[test]
@@ -3876,11 +3870,6 @@ mod tests {
             assert!(said.iter().any(|word| word == shown), "{shown}: {said:?}");
         }
 
-        assert!(
-            said.iter()
-                .any(|word| word == "(select from the WAV, above)"),
-            "{said:?}"
-        );
         let said = open.painted(Vec::new());
         open.frame(testing::click(testing::where_(&said, "G4 v00").center()));
         let said = open.twice();
@@ -5006,7 +4995,7 @@ mod tests {
                 assert!(self.next(open), "the rescan answers");
             }
             let (title, _) = self.browser.asking().expect("a question");
-            assert_eq!(title, "“Test Piano.npno” changed on disk");
+            assert_eq!(title, "“Test Piano.npno” has changed");
         }
 
         /// Answer the question, and run what the answer asks as the app runs a frame's
@@ -5078,7 +5067,7 @@ mod tests {
         let (renamed, _) = open.document.piano.renaming(open.entity());
         assert_eq!(renamed.as_deref(), Some("XTest Piano"));
 
-        library.answer(&mut open, "Keep mine");
+        library.answer(&mut open, "Keep my edits");
         let id = open.id;
         library.act(&mut open, vec![crate::browser::Act::SaveDoc(id)]);
         library.sync(&mut open);

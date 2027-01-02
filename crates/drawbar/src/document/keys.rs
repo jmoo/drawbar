@@ -582,11 +582,7 @@ pub fn bands(
             egui::StrokeKind::Inside,
         );
         if response.hover_pos().is_some_and(|at| gap.contains(at)) {
-            hint = Some(format!(
-                "No zone covers the keys {}–{}",
-                note::name(from),
-                note::name(to)
-            ));
+            hint = Some(format!("No zone: {}–{}", note::name(from), note::name(to)));
         }
     }
 
@@ -637,13 +633,6 @@ pub fn bands(
         span,
         &bounds,
         edges,
-        |index, edge| {
-            let follows = match (edges, edge, index) {
-                (Edges::TopOnly, Edge::Top, 1..) => ", and the low of the band above it",
-                _ => "",
-            };
-            edge_hint(&zones[index].name, "note", bounds[index], edge, follows)
-        },
         |index, edge, note| clamped(&bounds, span, index, edge, note, edges),
     );
     answered(&response, hint, act, &grabs, |at| {
@@ -720,7 +709,6 @@ fn drag_edges(
     span: Span,
     bounds: &[(u8, u8)],
     edges: Edges,
-    hint: impl Fn(usize, Edge) -> String,
     moved: impl Fn(usize, Edge, u8) -> Vec<(u8, u8)>,
 ) -> (Option<BandAct>, Vec<egui::Rect>) {
     let visuals = ui.visuals().clone();
@@ -740,7 +728,7 @@ fn drag_edges(
                 painter,
                 grab,
                 (index, edge),
-                &hint(index, edge),
+                &edge_hint(*ends, edge),
                 &visuals,
             );
             let Some(at) = at else { continue };
@@ -782,16 +770,12 @@ fn handle_rect(
     )
 }
 
-/// A handle's tooltip: which end of `subject` it moves, and what else moves with it.
-fn edge_hint(subject: &str, noun: &str, (low, top): (u8, u8), edge: Edge, follows: &str) -> String {
-    let (what, note) = match edge {
-        Edge::Top => ("top", top),
-        Edge::Low => ("low", low),
-    };
-    format!(
-        "Drag to move {subject}'s {what} {noun}{follows} (now {})",
-        note::name(note)
-    )
+/// A handle's tooltip: which end it moves, and the note it is at.
+fn edge_hint((low, top): (u8, u8), edge: Edge) -> String {
+    match edge {
+        Edge::Top => format!("Top: {}", note::name(top)),
+        Edge::Low => format!("Low: {}", note::name(low)),
+    }
 }
 
 /// One end of a band, as a pill to grab. Returns the pointer position while it is
@@ -818,7 +802,9 @@ fn handle(
         false => app::caption(visuals),
     };
     painter.rect_filled(egui::Rect::from_center_size(grab.center(), PILL), 1.0, ink);
-    response.clone().on_hover_text(hint);
+    let response = response
+        .on_hover_text(hint)
+        .on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal);
     match dragging {
         true => response.interact_pointer_pos(),
         false => None,
@@ -983,10 +969,6 @@ pub fn size_cells(
         span,
         &bounds,
         Edges::Both,
-        |index, edge| {
-            let subject = format!("root {}", cells[index].name);
-            edge_hint(&subject, "key", bounds[index], edge, "")
-        },
         |index, edge, note| boundary(&bounds, span, index, edge, note, &takes),
     );
     answered(&response, hint, act, &grabs, |at| {
@@ -1343,18 +1325,13 @@ fn vel_handle(
     painter.rect_filled(pill.expand(1.0), RADIUS, visuals.extreme_bg_color);
     painter.rect_filled(pill, RADIUS, ink);
     let (low, high) = ordered(block.window);
-    response.clone().on_hover_text(format!(
-        "Drag to move {}'s velocity {} (now {})",
-        block.name,
-        match edge {
-            VelEdge::Max => "max",
-            VelEdge::Min => "min",
-        },
-        match edge {
-            VelEdge::Max => high,
-            VelEdge::Min => low,
-        }
-    ));
+    let hint = match edge {
+        VelEdge::Max => format!("Max: {high}"),
+        VelEdge::Min => format!("Min: {low}"),
+    };
+    let response = response
+        .on_hover_text(hint)
+        .on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical);
     match dragging {
         true => response.interact_pointer_pos(),
         false => None,

@@ -606,7 +606,6 @@ pub fn controls(
         ui.ctx().request_repaint();
     }
     let rect = play.rect;
-    play.on_hover_text(PLAY_HIT_HINT);
     let mut toggle = |label: &str, glyph: Glyph, zone: usize, there: bool| {
         let (label, glyph) = match played(zone).is_some() {
             true => ("Stop", Glyph::X),
@@ -652,7 +651,7 @@ pub fn controls(
         asked = Some(Ask::Clean(cleaned));
     }
     let caption = match finding {
-        true => Some("finding the take's hum and hiss…".to_string()),
+        true => Some(NOISE_WAIT.to_string()),
         false => said,
     };
     (asked, caption)
@@ -678,10 +677,7 @@ pub fn cleaned(noise: &Noise) -> &'static str {
 }
 
 /// What a control pressed while the take's noise is being found says.
-pub const NOISE_WAIT: &str = "Generating the noise profile, please wait…";
-
-/// What Play hit does, on hover.
-pub const PLAY_HIT_HINT: &str = "As the instrument plays it";
+pub const NOISE_WAIT: &str = "Finding noise…";
 
 /// The clock `sounding` plays at on the player, against the codec's rate.
 fn clock(sounding: &Sounding) -> f32 {
@@ -870,7 +866,7 @@ mod tests {
         assert!((fell - expected).abs() < 0.2, "{fell} vs {expected}");
     }
 
-    /// ⚠️ With "Don't decay long notes", a held note keeps its recording's own decay and
+    /// ⚠️ With "Sustained sound", a held note keeps its recording's own decay and
     /// its loop holds its level, as the library built so plays it.
     #[test]
     fn a_note_that_does_not_decay_holds_its_level_along_its_loop() {
@@ -977,7 +973,7 @@ mod tests {
         }
     }
 
-    /// Don't decay long notes changes how Play hit holds a note, and not what Loop wrap
+    /// Sustained sound changes how Play hit holds a note, and not what Loop wrap
     /// plays.
     #[test]
     fn decay_is_heard_in_the_held_note_and_not_in_the_wrap() {

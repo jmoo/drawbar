@@ -113,7 +113,7 @@ takes it back. These buttons change only the view.
    recorded sound. A long take can take a few seconds to analyze.
 3. Choose **Build piano library…** in the inspector's **Build** card. It uses
    the current marks, unsaved edits included. Check the name, **Category**,
-   **Clean audio**, **Don't decay long notes**, **Gain** and **Format**, then
+   **Clean audio**, **Sustained sound (organ, pad)**, **Gain** and **Format**, then
    choose **Build**. These choices hold for this build only.
 4. The piano is saved beside the WAV and opens in a new tab. To fix a cut or
    loop after you have played it on the keyboard, adjust the mark in the WAV
@@ -121,7 +121,7 @@ takes it back. These buttons change only the view.
    Rebuild builds the piano again from the WAVs it was built from and replaces
    it. It keeps the piano's name, format, **Category** and **Gain**, as set in
    the piano editor too; other edits saved there are replaced. **Clean audio**
-   and **Don't decay long notes** start from the WAVs again.
+   and **Sustained sound (organ, pad)** start from the WAVs again.
    If the session in the piano's folder still has at least one of the WAVs the
    piano was built from, Rebuild uses the session as it is now, so a WAV that
    has gained hits or joined since is built too. If you have replaced all of
@@ -159,8 +159,8 @@ finished strokes.
    as `Ivy-060-b2-l00.wav`, is that key-off over the whole file. Change a wrong
    note there, a WAV too quiet to mark included. **pitch reads …** marks a row
    whose pitch sounds like another note. Lower **Skip hits** to mark quieter WAVs.
-3. Name the session, choose its **Category**, select **Don't decay long
-   notes** for an organ or other steady sound, and choose **Create**. drawbar
+3. Name the session, choose its **Category**, select **Sustained sound
+   (organ, pad)** for an organ or other steady sound, and choose **Create**. drawbar
    copies the WAVs into a new folder, which is the session, and writes both
    choices into the copies. The originals are never changed.
 4. The session opens in its own tab: every WAV side by side in note order, and
@@ -182,12 +182,12 @@ finished strokes.
    work on the selected WAV's hits, loops, fades and releases. Click where no
    hit is to add one there. The left and right arrows step through the hits and
    on to the next WAV.
-7. **Don't decay long notes** at the top starts as the WAVs say. Change it to
+7. **Sustained sound (organ, pad)** at the top starts as the WAVs say. Change it to
    hear the hits the other way with **Play hit**; **Loop wrap** plays the loop
    at one level either way. It holds while the tab is open and is never
    written into the WAVs.
 8. Choose **Save all** to keep your fixes, then **Build piano library…** in
-   the **Build** card. **Don't decay long notes** starts as the session's tab
+   the **Build** card. **Sustained sound (organ, pad)** starts as the session's tab
    has it, and the other choices from what the WAVs say. They work as for a
    [single take](#build-and-try-the-piano). The piano is saved in the
    session's folder; the sheet names any WAV left out for having no hits.

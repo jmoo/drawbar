@@ -34,8 +34,8 @@ which version to use:
 
 | Choice | What happens |
 |---|---|
-| **Keep mine** | Keeps your edits. Your next save can replace the changed copy. |
-| **Take theirs** | Uses the other version and drops your edits. |
+| **Keep my edits** or **Keep these** | Keeps your edits. Your next save can replace the changed copy. |
+| **Use the file on disk**, **Use the saved file** or **Use what the slot holds** | Uses the other version and drops your edits. |
 | **Keep both** | Keeps your edits as a separate file on this computer, so you can compare before deciding. If that file cannot be written, your edits stay where they were. |
 
 ![drawbar's question over the library after a file changed during an edit: “Glass Pad” changed on disk. Its answers are Keep mine, Keep both and Take theirs.](../assets/changed-on-disk-light.png#gh-light-mode-only)
@@ -45,7 +45,7 @@ which version to use:
 <summary>An older draft found as a library opens</summary>
 
 Read the names in the question. If drawbar finds an older draft as it opens a
-library, **Take theirs** restores that draft and **Keep both** puts the older
+library, **Use the earlier edits** restores that draft and **Keep both** puts the older
 draft in a separate file.
 
 Windows or tabs using the same library on this computer can see one another's

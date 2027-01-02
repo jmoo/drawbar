@@ -326,8 +326,7 @@ fn waiting(class: ObjectClass, other: Location) -> String {
 /// Why the instrument refuses a second object of the name `holder` already has.
 pub(crate) fn taken(class: ObjectClass, holder: Location) -> String {
     format!(
-        "{} already has its name, and the instrument keeps one of each name. Place it \
-         there to replace that one, or rename it.",
+        "{} has this name. Replace it, or rename this.",
         place(class, holder)
     )
 }
@@ -397,14 +396,14 @@ fn elsewhere(
     attached: &Keyboard,
 ) -> Option<&'static str> {
     if !attached.may_be(placed) {
-        return Some("It was placed for another keyboard.");
+        return Some("Placed for another instrument.");
     }
     let kind = placed.kind.filter(|_| attached.kind.is_none())?;
     let others = workspace.kinds_of(attached).into_iter();
     let mut others = others.filter(|other| *other != kind);
     others
         .next()
-        .map(|_| "drawbar can't tell whether this is the keyboard it was placed for.")
+        .map(|_| "May be placed for another instrument.")
 }
 
 /// Discard what the previous instrument reported about the slots being waited for.
@@ -750,7 +749,7 @@ fn head(ui: &mut egui::Ui, device: &DeviceState) -> bool {
     bar.painter()
         .rect_filled(tile, 9.0, crate::app::tint(lit, 0.16));
     painted(&bar, Glyph::RefreshCw, tile.shrink(8.0), lit);
-    let to = device.product().unwrap_or("the keyboard");
+    let to = device.product().unwrap_or("the instrument");
     bar.label(
         egui::RichText::new(format!("Sync with {to}"))
             .font(egui::FontId::new(15.0, crate::app::bold())),
@@ -761,7 +760,7 @@ fn head(ui: &mut egui::Ui, device: &DeviceState) -> bool {
             .image_tint_follows_text_color(false)
             .corner_radius(7.0)
             .min_size(egui::Vec2::splat(28.0));
-        if bar.add(close).on_hover_text("close").clicked() {
+        if bar.add(close).on_hover_text("Close").clicked() {
             open = false;
         }
     });
@@ -970,7 +969,7 @@ fn summary(
     match diff {
         Diff::Pending => (quiet, format!("reading what is in {}…", place(class, at))),
         Diff::Empty => (good(visuals), "the slot is free".into()),
-        Diff::Identical => (quiet, "the keyboard holds the same".into()),
+        Diff::Identical => (quiet, "in sync".into()),
         Diff::Fields(_) | Diff::Bytes { .. } => (warn(visuals), DIFFERS.into()),
     }
 }
@@ -1024,7 +1023,7 @@ fn item(
             box_(rect.right() - PAD, SMALL).shrink(2.0),
             cell_ink(selected, leaving, &visuals),
         );
-        if leave.on_hover_text("leave out of Sync").clicked() {
+        if leave.on_hover_text("Leave out of Sync").clicked() {
             acts.push(Act::Unqueue(row.id));
         }
     }
@@ -1137,10 +1136,10 @@ fn way_sign(way: Way, change: &Change) -> &'static str {
 /// What a way's arrow does, on hover.
 fn way_hint(way: Way, change: &Change) -> Option<&'static str> {
     match (way, change) {
-        (Way::Up, _) => Some("to the keyboard"),
-        (Way::Down, Change::Moved { .. }) => Some("the link follows"),
+        (Way::Up, _) => Some("To the instrument"),
+        (Way::Down, Change::Moved { .. }) => Some("The link follows"),
         (Way::Down, Change::Removed | Change::Replaced { .. }) => None,
-        (Way::Down, _) => Some("to this computer"),
+        (Way::Down, _) => Some("To this computer"),
     }
 }
 
@@ -1306,7 +1305,7 @@ fn destination(
         size,
     );
     let id = ui.id().with(("destination", held.id));
-    let chip = flat_chip(ui, box_, id, galley, false).on_hover_text("change where this goes");
+    let chip = flat_chip(ui, box_, id, galley, false).on_hover_text("Change slot");
     let screen = ui.ctx().screen_rect();
     let room = (screen.bottom() - box_.bottom()).max(box_.top() - screen.top()) - MENU_FOOT;
     // ⚠️ A menu closes on any click, and switching banks is a click. The picker stays
@@ -1361,7 +1360,7 @@ fn picker(
     let banks = device.banks_of(held.class);
     if banks.is_empty() {
         ui.label(
-            egui::RichText::new("Nothing in this folder has been read.")
+            egui::RichText::new("Not read yet")
                 .text_style(ui_text())
                 .weak()
                 .italics(),
@@ -1481,7 +1480,7 @@ const DIFF_TRACKS: [Track; 3] = [Track::Share(1.4), Track::Share(1.0), Track::Sh
 fn diff_head(ui: &mut egui::Ui, width: f32, tracks: &[Range<f32>]) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, HEAD), egui::Sense::hover());
     let ink = crate::app::caption(ui.visuals());
-    for (head, track) in ["Field", "This computer", "Keyboard"].iter().zip(tracks) {
+    for (head, track) in ["Field", "This computer", "Instrument"].iter().zip(tracks) {
         cut(
             ui.painter(),
             rect.left() + track.start,
@@ -1512,7 +1511,7 @@ fn field_row(ui: &mut egui::Ui, width: f32, tracks: &[Range<f32>], said: [&str; 
         );
     }
     let [name, here, there] = said;
-    let _ = response.on_hover_text(format!("{name}: {here} here, {there} on the keyboard"));
+    let _ = response.on_hover_text(format!("{name}: {here} → {there}"));
 }
 
 /// The single row for a diff that is not a field list.
@@ -2593,7 +2592,7 @@ mod tests {
             if renamed {
                 let was = testing::where_(&said, "Incense");
                 let given = testing::where_(&said, "qa-c");
-                assert_eq!(was.left(), testing::where_(&said, "Keyboard").left());
+                assert_eq!(was.left(), testing::where_(&said, "Instrument").left());
                 assert_eq!(given.left(), testing::where_(&said, "This computer").left());
             }
         }
@@ -2634,7 +2633,7 @@ mod tests {
 
         let said = table_words(held, "Africa Split.ne5p", &diff);
         let here = testing::where_(&said, "This computer");
-        let keyboard = testing::where_(&said, "Keyboard");
+        let keyboard = testing::where_(&said, "Instrument");
         assert!(here.left() < keyboard.left(), "{here:?} {keyboard:?}");
         assert_eq!(testing::where_(&said, &field.here).left(), here.left());
         assert_eq!(testing::where_(&said, &field.there).left(), keyboard.left());

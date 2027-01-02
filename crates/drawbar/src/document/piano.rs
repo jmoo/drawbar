@@ -461,7 +461,7 @@ fn replanned<'a>(mut library: npno::Library<'a>, plan: &Plan) -> Result<npno::Li
         library.retain_strokes(|stroke| plan.keeps_layer(stroke.root, stroke.layer()));
     }
     if library.strokes().is_empty() {
-        return Err("that would leave the library with no strokes at all".to_string());
+        return Err("A piano needs at least one layer".to_string());
     }
     // After the drops: a trim names the stroke it belongs to, and the index that stroke
     // sits at moves as strokes before it go. A trim on a stroke that has gone has no
@@ -761,17 +761,20 @@ fn cell_bytes(facts: &Facts, plan: Option<&Plan>, pick: impl Fn(&Cell) -> bool) 
 }
 
 /// One switch of the trim section, and what it selects.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum What {
     Layer(u8),
     Bank(Bank),
 }
 
-/// A cut the constraint sentence could name: what it would shed, and the switches it
-/// would throw.
-struct Cut {
-    shed: u64,
-    picked: Vec<String>,
+/// Throw each switch of `cut`.
+fn apply_cut(cut: &[What], plan: &mut Plan) {
+    for what in cut {
+        match *what {
+            What::Layer(layer) => plan.switch_layer(layer, false),
+            What::Bank(bank) => plan.switch_bank(bank, false),
+        }
+    }
 }
 
 /// How many switches the search walks. Every subset is tried, so a library with more
@@ -784,19 +787,19 @@ const CUT_ITEMS: usize = 12;
 /// should cost the least audio and, of two that cost the same, keep more of the velocity
 /// range. Nothing already off is offered, and nothing that would leave the library with
 /// no strokes at all.
-fn cheapest_cut(facts: &Facts, plan: &Plan, over: u64) -> Option<Cut> {
+fn cheapest_cut(facts: &Facts, plan: &Plan, over: u64) -> Option<Vec<What>> {
     let items = droppable(facts, plan);
     let live = cell_bytes(facts, Some(plan), |_| true);
-    let mut best: Option<(u64, usize, usize, Vec<String>)> = None;
+    let mut best: Option<(u64, usize, usize, Vec<What>)> = None;
     for mask in 1..(1u32 << items.len()) {
-        let pick: Vec<&(String, What)> = items
+        let pick: Vec<What> = items
             .iter()
             .enumerate()
             .filter(|(index, _)| mask & (1 << index) != 0)
-            .map(|(_, item)| item)
+            .map(|(_, item)| *item)
             .collect();
         let selects = |cell: &Cell| {
-            pick.iter().any(|(_, what)| match what {
+            pick.iter().any(|what| match what {
                 What::Layer(layer) => cell.layer == *layer,
                 What::Bank(bank) => cell.bank == Some(*bank),
             })
@@ -808,38 +811,30 @@ fn cheapest_cut(facts: &Facts, plan: &Plan, over: u64) -> Option<Cut> {
         }
         let layers = pick
             .iter()
-            .filter(|(_, what)| matches!(what, What::Layer(_)))
+            .filter(|what| matches!(what, What::Layer(_)))
             .count();
         let rank = (shed, layers, pick.len());
         if best
             .as_ref()
             .is_none_or(|held| rank < (held.0, held.1, held.2))
         {
-            best = Some((
-                shed,
-                layers,
-                pick.len(),
-                pick.iter().map(|(name, _)| name.to_lowercase()).collect(),
-            ));
+            best = Some((shed, layers, pick.len(), pick));
         }
     }
-    best.map(|(shed, _, _, picked)| Cut { shed, picked })
+    best.map(|(.., pick)| pick)
 }
 
 /// The switches still on, as the search offers them.
-fn droppable(facts: &Facts, plan: &Plan) -> Vec<(String, What)> {
-    let mut items: Vec<(String, What)> = Vec::new();
+fn droppable(facts: &Facts, plan: &Plan) -> Vec<What> {
+    let mut items: Vec<What> = Vec::new();
     for bank in &facts.banks {
         if *bank != Bank::Attack && plan.keeps_bank(Some(*bank)) {
-            items.push((bank_name(*bank).to_string(), What::Bank(*bank)));
+            items.push(What::Bank(*bank));
         }
     }
-    for (rank, layer) in facts.shown_layers() {
+    for (_, layer) in facts.shown_layers() {
         if cell_bytes(facts, Some(plan), |cell| cell.layer == layer) > 0 {
-            items.push((
-                format!("{} layer", layer_name(rank, facts.layers.len())),
-                What::Layer(layer),
-            ));
+            items.push(What::Layer(layer));
         }
     }
     items.truncate(CUT_ITEMS);
@@ -953,14 +948,6 @@ pub(crate) fn kind_name(code: u8) -> String {
         None => return format!("kind {code}"),
     };
     word.to_string()
-}
-
-fn bank_note(bank: Bank) -> &'static str {
-    match bank {
-        Bank::Attack => "every library has these",
-        Bank::Resonance => "what the Small library leaves out",
-        Bank::Release => "the key-up tail",
-    }
 }
 
 /// The range the Keys switch cuts to when it goes off: the middle of the keyboard, as
@@ -1747,7 +1734,7 @@ fn extras(facts: &Facts, kept: u64, free: Option<u64>, standing: Standing) -> Ex
             warn: over.is_some(),
             hint: match free {
                 Some(free) => format!("{} free on the instrument", room::measure(free)),
-                None => "the instrument has not reported its free piano memory".to_string(),
+                None => "Free memory unknown".to_string(),
             },
         }),
         edited: claim,
@@ -1757,7 +1744,7 @@ fn extras(facts: &Facts, kept: u64, free: Option<u64>, standing: Standing) -> Ex
                 short: "Applying".to_string(),
                 glyph: Glyph::Clock,
                 tone: Tone::Blocked,
-                hint: "wait for the apply".to_string(),
+                hint: String::new(),
                 click: Click::Nothing,
             }),
             Standing::Laid | Standing::Pending => over.map(|over| Loud {
@@ -1765,7 +1752,7 @@ fn extras(facts: &Facts, kept: u64, free: Option<u64>, standing: Standing) -> Ex
                 short: format!("{} over", room::measure(over)),
                 glyph: Glyph::CircleAlert,
                 tone: Tone::Blocked,
-                hint: format!("trim {} before this can be queued", room::measure(over)),
+                hint: String::new(),
                 click: Click::Nothing,
             }),
         },
@@ -1784,17 +1771,17 @@ fn claim(trimmed: bool, standing: Standing) -> Option<StateLine> {
         Standing::Applying => Some(StateLine {
             words: "applying…".to_string(),
             ink: Ink::Quiet,
-            hint: "laying the plan out over the library".to_string(),
+            hint: String::new(),
         }),
         Standing::Pending => Some(StateLine {
             words: words.to_string(),
             ink: Ink::Warn,
-            hint: "applied when this is saved, sent or exported".to_string(),
+            hint: String::new(),
         }),
         Standing::Laid => trimmed.then(|| StateLine {
             words: words.to_string(),
             ink: Ink::Warn,
-            hint: "the plan drops strokes the saved file holds".to_string(),
+            hint: String::new(),
         }),
     }
 }
@@ -1876,25 +1863,20 @@ fn lamp(ui: &mut egui::Ui, box_: egui::Rect, on: bool, salt: impl std::hash::Has
 }
 
 /// A read-only fact of an open row: the caps label, and the value under an eye.
-fn read_only(ui: &mut egui::Ui, label: &str, value: &str, hint: &str) {
-    let response = ui
-        .vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            ui.label(crate::panel::caps(label).color(app::caption(ui.visuals())));
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                icon(ui, Glyph::Eye, 11.0, app::caption(ui.visuals()));
-                ui.label(
-                    egui::RichText::new(value)
-                        .font(egui::FontId::monospace(NAME))
-                        .color(ui.visuals().weak_text_color()),
-                );
-            });
-        })
-        .response;
-    if !hint.is_empty() {
-        response.on_hover_text(hint);
-    }
+fn read_only(ui: &mut egui::Ui, label: &str, value: &str) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.label(crate::panel::caps(label).color(app::caption(ui.visuals())));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            icon(ui, Glyph::Eye, 11.0, app::caption(ui.visuals()));
+            ui.label(
+                egui::RichText::new(value)
+                    .font(egui::FontId::monospace(NAME))
+                    .color(ui.visuals().weak_text_color()),
+            );
+        });
+    });
 }
 
 /// The keys the plan leaves answering something, given what each root keeps.
@@ -1933,7 +1915,7 @@ struct Summary {
     covered: Vec<u8>,
     silent: Vec<(u8, u8)>,
     /// The cheapest cut left, where what is kept does not fit.
-    cut: Option<Cut>,
+    cut: Option<Vec<What>>,
     roots: Vec<RootLine>,
     /// One cell per stretch of keys a root answers, and the root each belongs to.
     cells: Vec<SizeCell>,
@@ -1984,7 +1966,7 @@ impl Summary {
                     original: mb(line.held),
                     in_range: line.in_range,
                     hint: format!(
-                        "root {} answers {}–{} · {} of {}",
+                        "{} · {}–{} · {} of {}",
                         note::name(line.note),
                         note::name(*low),
                         note::name(*top),
@@ -2123,18 +2105,8 @@ impl State {
             true => app::good(ui.visuals()),
             false => app::warn(ui.visuals()),
         };
-        let reading = format!(
-            "{}  {}–{}",
-            keys::coverage(summary.silent.len()),
-            note::name(SPAN.low),
-            note::name(SPAN.high)
-        );
-        controls::heading(
-            ui,
-            "Key map",
-            "drag a boundary to move keys to another root",
-            Some((&reading, ink)),
-        );
+        let reading = keys::coverage(summary.silent.len());
+        controls::heading(ui, "Key map", Some((&reading, ink)));
 
         let of_root = &summary.of_root;
         let marks: Vec<keys::Mark> = facts
@@ -2211,14 +2183,12 @@ struct Switch {
     size: String,
     /// What the size was, where the plan has changed it.
     was: Option<String>,
-    hint: String,
     throws: Throw,
 }
 
 /// The switch rows of the trim section: what the plan keeps, against what it holds.
 fn switches(ui: &mut egui::Ui, facts: &Facts, plan: &mut Plan, summary: &Summary) {
     let layers = facts.layers.len();
-    let whole = spans(&every_layer(facts.version, &facts.layers));
     let mut rows: Vec<Switch> = Vec::new();
     for (rank, layer) in facts.shown_layers() {
         let holding: Vec<(usize, &Root)> = facts
@@ -2245,22 +2215,13 @@ fn switches(ui: &mut egui::Ui, facts: &Facts, plan: &mut Plan, summary: &Summary
         rows.push(Switch {
             on: on_roots > 0,
             name: format!("{} layer", layer_name(rank, layers)),
-            note: match (partial, rank) {
-                (true, _) => format!("on {on_roots} of {holds} roots"),
-                (false, 0) => "the loudest strokes".to_string(),
-                (false, rank) if rank + 1 == layers => {
-                    "the quietest layer, the first thing a trim loses".to_string()
-                }
-                (false, _) => String::new(),
+            note: match partial {
+                true => format!("on {on_roots} of {holds} roots"),
+                false => String::new(),
             },
             loud: partial,
             size: room::measure(kept),
             was: (kept != held).then(|| room::measure(held)),
-            hint: format!(
-                "layer index {layer} in the file, where 0 is the loudest; a root \
-                 holding every layer sounds it at {} on an Electro 5 at KBD Touch {KBD_TOUCH}",
-                span_text(&whole[rank].1)
-            ),
             throws: Throw::Layer(layer),
         });
     }
@@ -2273,11 +2234,10 @@ fn switches(ui: &mut egui::Ui, facts: &Facts, plan: &mut Plan, summary: &Summary
         rows.push(Switch {
             on: plan.keeps_bank(Some(*bank)),
             name: bank_name(*bank).to_string(),
-            note: bank_note(*bank).to_string(),
+            note: String::new(),
             loud: false,
             size: room::measure(kept),
             was: (kept != held).then(|| room::measure(held)),
-            hint: format!("bank {} in the file", bank.code()),
             throws: Throw::Bank(*bank),
         });
     }
@@ -2309,22 +2269,22 @@ fn range_switch(facts: &Facts, plan: &Plan, kept: usize) -> Switch {
         on: plan.range.is_none(),
         name: format!("Keys {} – {}", note::name(low), note::name(high)),
         note: match &plan.range {
-            None => "the library's whole range".to_string(),
+            None => String::new(),
             Some(range) => {
                 let dropped = (0..facts.roots.len())
                     .filter(|index| !plan.in_range(facts, *index))
                     .count();
                 format!(
-                    "trimmed to {} – {} · {dropped} roots dropped",
+                    "trimmed to {} – {} · {} dropped",
                     note::name(*range.start()),
-                    note::name(*range.end())
+                    note::name(*range.end()),
+                    strings::counted(dropped, "root", "roots")
                 )
             }
         },
         loud: plan.range.is_some(),
         size: format!("{kept} keys"),
         was: (kept != held).then(|| format!("{held} keys")),
-        hint: "switch it off to keep the middle of the keyboard".to_string(),
         throws: Throw::Range,
     }
 }
@@ -2335,14 +2295,6 @@ fn switch_row(ui: &mut egui::Ui, index: usize, row: &Switch) -> Option<bool> {
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::hover());
     hairline(ui, rect);
-    // ⚠️ Before the lamp: egui gives a click to the last widget registered over it, and
-    // a row-wide target added afterward would swallow every click on the switch.
-    ui.interact(
-        rect,
-        ui.id().with(("trim_row", index)),
-        egui::Sense::hover(),
-    )
-    .on_hover_text(&row.hint);
     let visuals = ui.visuals().clone();
     let ink = match row.on {
         true => visuals.weak_text_color(),
@@ -2405,8 +2357,8 @@ fn switch_row(ui: &mut egui::Ui, index: usize, row: &Switch) -> Option<bool> {
 }
 
 /// The meter: what the file holds, what the plan keeps, what the instrument has free,
-/// and the sentence that names the cheapest cut left.
-fn meter(ui: &mut egui::Ui, facts: &Facts, plan: &Plan, summary: &Summary) {
+/// and where that is less, a button that applies the cheapest cut left.
+fn meter(ui: &mut egui::Ui, facts: &Facts, plan: &mut Plan, summary: &Summary) {
     const TROUGH: f32 = 8.0;
     const LABEL: f32 = 14.0;
 
@@ -2479,72 +2431,45 @@ fn meter(ui: &mut egui::Ui, facts: &Facts, plan: &Plan, summary: &Summary) {
         );
     }
 
+    if fits {
+        return;
+    }
     ui.add_space(10.0);
-    let (said, loud) = constraint(plan, summary);
-    ui.label(egui::RichText::new(said).size(11.0).color(match loud {
-        true => app::warn(&visuals),
-        false => app::caption(&visuals),
-    }));
-}
-
-/// The sentence under the meter: whether it fits, and what to switch off if it does
-/// not.
-fn constraint(plan: &Plan, summary: &Summary) -> (String, bool) {
-    let kept = summary.kept;
-    let Some(free) = summary.free else {
-        return (
-            "The instrument has not reported its free piano memory, so there is no way \
-             to tell whether this fits."
-                .to_string(),
-            false,
-        );
-    };
-    let Some(over) = kept.checked_sub(free).filter(|over| *over > 0) else {
-        return (
-            format!(
-                "At {} it fits with {} to spare.",
-                room::measure(kept),
-                room::measure(free - kept)
-            ),
-            false,
-        );
-    };
-    let head = format!(
-        "At {} it is {} over.",
-        room::measure(kept),
-        room::measure(over)
-    );
-    let rest = match &summary.cut {
-        Some(cut) => format!(
-            "Dropping {} sheds {}, the cheapest cut left that fits.",
-            strings::listed(&cut.picked),
-            room::measure(cut.shed)
-        ),
-        None if plan.range.is_some() => {
-            "Everything droppable is off and it still does not fit; this library cannot go \
-             on this instrument."
-                .to_string()
+    match &summary.cut {
+        Some(cut) => {
+            if ui.button("Fit").clicked() {
+                apply_cut(cut, plan);
+            }
         }
         None => {
-            "Everything droppable is off; narrowing the key range is the only cut left.".to_string()
+            ui.label(
+                egui::RichText::new(stuck(plan))
+                    .size(11.0)
+                    .color(app::warn(&visuals)),
+            );
         }
-    };
-    (format!("{head} {rest}"), true)
+    }
+}
+
+/// What to do about a library that does not fit with everything droppable off.
+fn stuck(plan: &Plan) -> &'static str {
+    match plan.range.is_some() {
+        true => "Too large for this instrument",
+        false => "Narrow the key range to fit",
+    }
 }
 
 /// A control of the playback section: the caps label, and the control under it.
-fn field(ui: &mut egui::Ui, label: &str, hint: &str, body: impl FnOnce(&mut egui::Ui)) {
-    let response = ui
-        .vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            ui.label(crate::panel::caps(label).color(app::caption(ui.visuals())));
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                body(ui);
-            });
-        })
-        .response;
-    response.on_hover_text(hint);
+fn field(ui: &mut egui::Ui, label: &str, body: impl FnOnce(&mut egui::Ui)) -> egui::Response {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.label(crate::panel::caps(label).color(app::caption(ui.visuals())));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            body(ui);
+        });
+    })
+    .response
 }
 
 /// What the instrument applies over every stroke: a gain over the whole library, the
@@ -2552,7 +2477,7 @@ fn field(ui: &mut egui::Ui, label: &str, hint: &str, body: impl FnOnce(&mut egui
 fn playback(ui: &mut egui::Ui, facts: &Facts, plan: &mut Plan) {
     ui.spacing_mut().item_spacing = egui::vec2(24.0, 10.0);
     ui.horizontal_wrapped(|ui| {
-        field(ui, "Instrument gain", "0x40c, tenths of a decibel", |ui| {
+        field(ui, "Instrument gain", |ui| {
             let mut decibels = f64::from(plan.gain.unwrap_or(facts.gain)) / 10.0;
             ui.spacing_mut().interact_size.y = SLIDER_H;
             let moved = ui.add(
@@ -2566,43 +2491,31 @@ fn playback(ui: &mut egui::Ui, facts: &Facts, plan: &mut Plan) {
             }
         });
         let held = plan.damper_top.unwrap_or(facts.damper_top);
-        let from_kind = plan
-            .kind
-            .is_some_and(|kind| plan.damper_top == Some(kind.damper_top()));
-        let hint = match from_kind {
-            true => "0x40d, set by the kind just picked: the highest key the damper reaches",
-            false => "0x40d: the highest key the damper reaches; `none` damps every key",
-        };
-        field(ui, "Keys ring on above", hint, |ui| {
+        field(ui, "Keys ring on above", |ui| {
             if let Some(key) = damper_picker(ui, held) {
                 plan.damper_top = (key != facts.damper_top).then_some(key);
             }
         });
-        field(
-            ui,
-            "Kind",
-            "0x18: the instrument files the library under it. It does not change the \
-             sound; picking one only sets the default damper limit",
-            |ui| {
-                let held = plan.kind.map_or(facts.kind, |kind| kind.code());
-                let mut picked = Kind::from_code(held);
-                egui::ComboBox::from_id_salt("piano_kind")
-                    .selected_text(kind_name(held))
-                    .show_ui(ui, |ui| {
-                        for kind in Kind::ALL {
-                            ui.selectable_value(&mut picked, Some(kind), kind_name(kind.code()));
-                        }
-                    });
-                let Some(kind) = picked.filter(|kind| kind.code() != held) else {
-                    return;
-                };
-                if plan.damper_top.is_none() {
-                    let top = kind.damper_top();
-                    plan.damper_top = (top != facts.damper_top).then_some(top);
-                }
-                plan.kind = (kind.code() != facts.kind).then_some(kind);
-            },
-        );
+        field(ui, "Category", |ui| {
+            let held = plan.kind.map_or(facts.kind, |kind| kind.code());
+            let mut picked = Kind::from_code(held);
+            egui::ComboBox::from_id_salt("piano_kind")
+                .selected_text(kind_name(held))
+                .show_ui(ui, |ui| {
+                    for kind in Kind::ALL {
+                        ui.selectable_value(&mut picked, Some(kind), kind_name(kind.code()));
+                    }
+                });
+            let Some(kind) = picked.filter(|kind| kind.code() != held) else {
+                return;
+            };
+            if plan.damper_top.is_none() {
+                let top = kind.damper_top();
+                plan.damper_top = (top != facts.damper_top).then_some(top);
+            }
+            plan.kind = (kind.code() != facts.kind).then_some(kind);
+        })
+        .on_hover_text("Also resets Keys ring on above");
     });
 }
 
@@ -2758,8 +2671,8 @@ fn lanes(ui: &mut egui::Ui, facts: &Facts, plan: &mut Plan, picked: Option<usize
                 layer_name(rank, layers),
                 note::name(root.note),
                 match kept {
-                    true => "kept · click to drop",
-                    false => "dropped · click to keep",
+                    true => "kept",
+                    false => "dropped",
                 },
                 room::measure(cell_bytes(facts, None, |cell| cell.root == index
                     && cell.layer == layer)),
@@ -2933,20 +2846,6 @@ fn trim_text(version: npno::Version, units: i16) -> String {
     }
 }
 
-/// What a trim unit is worth in a `version` library.
-fn trim_unit(version: npno::Version) -> String {
-    match version {
-        npno::Version::V5 => "+0x34 in the stroke record: 1 dB a unit, and a negative trim \
-                              silences the stroke"
-            .to_string(),
-        npno::Version::V6 => format!(
-            "+0x34 in the stroke record: 0.1 dB a unit, and a negative trim boosts the \
-             stroke until it and the library gain together reach {}",
-            trim_text(version, npno::V6_MOST_BOOST)
-        ),
-    }
-}
-
 /// One row per root: what it answers, which of its layers it keeps, what it costs, and
 /// the facts and actions under it when it is open.
 fn roots(ui: &mut egui::Ui, facts: &Facts, plan: &mut Plan, summary: &Summary, view: &mut View) {
@@ -2969,13 +2868,11 @@ fn roots(ui: &mut egui::Ui, facts: &Facts, plan: &mut Plan, summary: &Summary, v
         let (rect, _) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::hover());
         // ⚠️ Before the lamps drawn over it, for the reason [`switch_row`] states.
-        let response = ui
-            .interact(
-                rect,
-                ui.id().with(("root_row", root.note)),
-                egui::Sense::click(),
-            )
-            .on_hover_text("one root, its own strokes; the layer index is the file's");
+        let response = ui.interact(
+            rect,
+            ui.id().with(("root_row", root.note)),
+            egui::Sense::click(),
+        );
         let visuals = ui.visuals().clone();
         let ink = row_ink(&visuals, picked, in_range);
         let painter = ui.painter().clone();
@@ -3146,22 +3043,11 @@ fn open_row(
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = egui::vec2(20.0, 10.0);
             ui.horizontal_wrapped(|ui| {
-                read_only(ui, "Root key", &note::name(root.note), "the recorded note");
-                let dragged = "drag the root's boundary on the key map to move it";
-                read_only(ui, "Answers from", &note::name(low), dragged);
-                read_only(ui, "up to", &note::name(top), dragged);
-                read_only(
-                    ui,
-                    "Channels",
-                    facts.channel_word(),
-                    "per file, not per stroke",
-                );
-                read_only(
-                    ui,
-                    "Fine tune",
-                    &format!("{cents:+.1} c"),
-                    "edit it with the per-key lane below",
-                );
+                read_only(ui, "Root key", &note::name(root.note));
+                read_only(ui, "Answers from", &note::name(low));
+                read_only(ui, "up to", &note::name(top));
+                read_only(ui, "Channels", facts.channel_word());
+                read_only(ui, "Fine tune", &format!("{cents:+.1} c"));
             });
             ui.spacing_mut().item_spacing = egui::vec2(10.0, 6.0);
             let mut strikes: Vec<&Strike> = facts
@@ -3205,14 +3091,9 @@ fn open_row(
                             .fixed_decimals(usize::from(step < 1.0))
                             .suffix(" dB"),
                     );
-                    let unit = trim_unit(facts.version);
                     let set = match reach.contains(&decibels) {
-                        true => set.on_hover_text(unit),
-                        false => set.on_hover_text(format!(
-                            "{unit}. It holds {held}, outside the {} to {TRIM_REACH} dB this \
-                             control sets",
-                            reach.start()
-                        )),
+                        true => set,
+                        false => set.on_hover_text("Out of range"),
                     };
                     if set.changed() {
                         let key = (root.note, strike.bank, strike.layer);
@@ -3229,8 +3110,7 @@ fn open_row(
                         })
                         .font(egui::FontId::monospace(MONO))
                         .color(app::caption(ui.visuals())),
-                    )
-                    .on_hover_text("the fourteen coefficients at +0x36, carried as read");
+                    );
                 });
             }
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
@@ -3283,7 +3163,7 @@ fn per_key(ui: &mut egui::Ui, facts: &Facts, plan: &mut Plan, view: &mut View) {
     }
 
     ui.add_space(8.0);
-    if !sample::fold(ui, &mut view.key_table, "Show the 128-key fine tune table") {
+    if !sample::fold(ui, &mut view.key_table, "Fine tune table") {
         return;
     }
     egui::Frame::new()
@@ -3375,16 +3255,11 @@ impl State {
                 app::good(ui.visuals()),
             ),
             (None, None) => (
-                "no free piano memory reported".to_string(),
+                "free memory unknown".to_string(),
                 app::caption(ui.visuals()),
             ),
         };
-        controls::heading(
-            ui,
-            "Trim to fit",
-            "what is kept, against what the instrument has free",
-            Some((&badge, ink)),
-        );
+        controls::heading(ui, "Trim to fit", Some((&badge, ink)));
         let width = ui.available_width();
         let wide = width >= 640.0;
         let wide_column = match wide {
@@ -3413,28 +3288,14 @@ impl State {
         }
         ui.add_space(12.0);
 
-        controls::heading(
-            ui,
-            "Playback",
-            "what the instrument applies over every stroke",
-            None,
-        );
+        controls::heading(ui, "Playback", None);
         ui.horizontal_top(|ui| {
             ui.add_space(PAD);
             column(ui, width - PAD * 2.0, |ui| playback(ui, facts, draft));
         });
         ui.add_space(12.0);
 
-        controls::heading(
-            ui,
-            "Velocity layers",
-            &format!(
-                "the switch applies to every root; a segment is one root, and clicking it \
-                 drops that layer for that root only. Velocities are an Electro 5's at KBD \
-                 Touch {KBD_TOUCH}; a program set higher reaches each layer with a softer note"
-            ),
-            None,
-        );
+        controls::heading(ui, "Velocity layers", None);
         ui.horizontal_top(|ui| {
             ui.add_space(PAD);
             column(ui, width - PAD * 2.0, |ui| {
@@ -3446,21 +3307,15 @@ impl State {
         controls::heading(
             ui,
             "Roots",
-            "each root keeps or drops its own layers",
             Some((
-                &format!("{} roots", facts.roots.len()),
+                &strings::counted(facts.roots.len(), "root", "roots"),
                 app::caption(ui.visuals()),
             )),
         );
         roots(ui, facts, draft, summary, view);
         ui.add_space(12.0);
 
-        controls::heading(
-            ui,
-            "Per key",
-            "drag across a lane to draw values; the table below edits one key at a time",
-            None,
-        );
+        controls::heading(ui, "Per key", None);
         ui.horizontal_top(|ui| {
             ui.add_space(PAD);
             column(ui, width - PAD * 2.0, |ui| per_key(ui, facts, draft, view));
@@ -3742,7 +3597,7 @@ mod tests {
             plan.switch_layer(layer, false);
         }
         let refused = rebuild(&saved, &plan).unwrap_err();
-        assert!(refused.contains("no strokes at all"), "{refused}");
+        assert!(refused.contains("at least one layer"), "{refused}");
     }
 
     #[test]
@@ -4172,14 +4027,15 @@ mod tests {
 
         // An overage the release bank alone covers is the release bank alone.
         let cut = cheapest_cut(&facts, &plan, release - 1).expect("something fits");
-        assert_eq!(cut.picked, ["release samples"]);
-        assert_eq!(cut.shed, release);
+        assert_eq!(cut, [What::Bank(Bank::Release)]);
 
         // One it does not: the next cheapest single switch, not the release plus a
         // layer.
         let cut = cheapest_cut(&facts, &plan, release + 1).expect("something fits");
-        assert_eq!(cut.picked.len(), 1, "{:?}", cut.picked);
-        assert!(cut.shed > release);
+        assert_eq!(cut.len(), 1, "{cut:?}");
+        let mut after = plan.clone();
+        apply_cut(&cut, &mut after);
+        assert!(kept_bytes(&facts, &plan) - kept_bytes(&facts, &after) > release);
 
         // Nothing left to throw once every switch is off.
         let mut spent = plan.clone();
@@ -4335,11 +4191,7 @@ mod tests {
             Standing::Laid,
         );
         assert!(quiet.loud.is_none(), "nothing has reported its free memory");
-        assert!(quiet
-            .size
-            .expect("it is still trimmed")
-            .hint
-            .contains("not reported"));
+        assert!(!quiet.size.expect("it is still trimmed").warn);
     }
 
     /// A plan that has not reached the bytes yet is still an edit, and the header marks
@@ -4382,30 +4234,24 @@ mod tests {
         assert_eq!(applying.edited.map(|line| line.ink), Some(Ink::Quiet));
         let loud = applying.loud.expect("the write waits for the apply");
         assert_eq!(loud.tone, Tone::Blocked);
-        assert_eq!(loud.hint, "wait for the apply");
         assert_eq!(loud.click, Click::Nothing);
     }
 
-    /// The sentence under the meter says whether it fits, what to switch off when it
-    /// does not, and nothing it cannot know.
+    /// Where it does not fit, the meter offers a cut that makes it fit. It offers none
+    /// where it fits, or where the free room is not known.
     #[test]
-    fn the_constraint_sentence_names_the_cut_or_says_it_cannot_tell() {
+    fn a_library_that_does_not_fit_is_offered_a_cut_that_fits_it() {
         let facts = facts();
         let plan = plan();
-        let (said, loud) = constraint(&plan, &Summary::of(&facts, &plan, Some(facts.total * 2)));
-        assert!(
-            said.starts_with("At ") && said.contains("to spare"),
-            "{said}"
-        );
-        assert!(!loud);
+        let cut = |free| Summary::of(&facts, &plan, free).cut;
+        assert!(cut(Some(facts.total * 2)).is_none());
+        assert!(cut(None).is_none());
 
-        let (said, loud) = constraint(&plan, &Summary::of(&facts, &plan, Some(facts.total / 2)));
-        assert!(said.contains("over."), "{said}");
-        assert!(said.contains("the cheapest cut left that fits"), "{said}");
-        assert!(loud);
-
-        let (said, _) = constraint(&plan, &Summary::of(&facts, &plan, None));
-        assert!(said.contains("has not reported"), "{said}");
+        let free = facts.total / 2;
+        let offered = cut(Some(free)).expect("a cut that fits");
+        let mut after = plan.clone();
+        apply_cut(&offered, &mut after);
+        assert!(kept_bytes(&facts, &after) <= free);
     }
 
     #[test]
@@ -4776,7 +4622,6 @@ mod tests {
             .edited
             .expect("the header claims the plan");
         assert_eq!(said.words, "trimmed");
-        assert_eq!(said.hint, "applied when this is saved, sent or exported");
 
         // And throwing it back is no edit at all.
         editor.driven(Vec::new(), |plan| plan.switch_bank(Bank::Release, true));

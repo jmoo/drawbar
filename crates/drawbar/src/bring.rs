@@ -156,7 +156,7 @@ impl Row {
         };
         let refused = match (&self.change, self.fits) {
             (Change::Placed { .. }, _) | (_, true) => "",
-            (_, false) => " · not for this keyboard",
+            (_, false) => " · not for this instrument",
         };
         let said = match &self.change {
             Change::Placed {
@@ -171,7 +171,7 @@ impl Row {
                 let to = self.at.map(shown).unwrap_or_default();
                 format!("to {to} · {}", crate::queue::placed_words(self.id, queue))
             }
-            Change::Plays { .. } if self.at.is_none() => "no room on the keyboard".into(),
+            Change::Plays { .. } if self.at.is_none() => "no room on the instrument".into(),
             Change::Plays { by } => match by[..] {
                 [program] => {
                     let name = workspace.get(program).map_or("", |it| it.name.as_str());
@@ -180,11 +180,11 @@ impl Row {
                 _ => format!("new · {} programs play it", by.len()),
             },
             Change::Ahead => "newer here".into(),
-            Change::Theirs => "newer on the keyboard".into(),
+            Change::Theirs => "newer on the instrument".into(),
             Change::Both => "both changed".into(),
             Change::Moved { to, .. } => format!("moved to {}", shown(*to)),
             Change::Replaced { by } => format!("replaced by “{by}”"),
-            Change::Removed => "removed on the keyboard".into(),
+            Change::Removed => "removed on the instrument".into(),
         };
         format!("{said}{blocked}{refused}")
     }
@@ -1120,7 +1120,7 @@ fn pull(device: &mut Device, log: &mut Log, pull: Pull) {
     device.send(DeviceCmd::Get { class, at, why }, log);
 }
 
-/// Unlink each file whose sound was replaced or removed on the keyboard, in one log line
+/// Unlink each file whose sound was replaced or removed on the instrument, in one log line
 /// whose Undo links them back.
 fn unlink(workspace: &mut Workspace, log: &mut Log, keyboard: &Keyboard, ids: &[u64]) {
     let links: Vec<(u64, Held)> = ids
@@ -1135,8 +1135,8 @@ fn unlink(workspace: &mut Workspace, log: &mut Log, keyboard: &Keyboard, ids: &[
     };
     let name = workspace.get(*id).map_or("", |it| it.name.as_str());
     log.say(match links.len() {
-        1 => format!("“{}” unlinked from the keyboard.", display_name(name)),
-        n => format!("{n} files unlinked from the keyboard."),
+        1 => format!("“{}” unlinked from the instrument.", display_name(name)),
+        n => format!("{n} files unlinked from the instrument."),
     });
     let keyboard = keyboard.clone();
     let links = links.into_iter().map(|(id, before)| Relinked {
@@ -1317,7 +1317,7 @@ fn brought(asks: &mut Asks, workspace: &Workspace, log: &mut Log, restored: Rest
         if let Some(Undo::Restore(kept)) = &mut entry.undo {
             kept.push(restored);
             entry.text = format!(
-                "Brought in {} from the keyboard.",
+                "Brought in {} from the instrument.",
                 counted(kept.len(), "sound", "sounds")
             );
             if entry
@@ -1332,7 +1332,7 @@ fn brought(asks: &mut Asks, workspace: &Workspace, log: &mut Log, restored: Rest
     }
     let name = workspace.get(restored.id).map_or("", |it| it.name.as_str());
     log.say(format!(
-        "Brought in “{}” from the keyboard.",
+        "Brought in “{}” from the instrument.",
         display_name(name)
     ));
     asks.brought = log.offer(Undo::Restore(vec![restored]));
@@ -1721,7 +1721,7 @@ mod tests {
         };
         assert_eq!(
             said(&bench).as_deref(),
-            Some("newer on the keyboard · save first")
+            Some("newer on the instrument · save first")
         );
 
         bench.workspace.rebase(id, gained("60"), &mut bench.log);
@@ -1899,7 +1899,7 @@ mod tests {
         assert_eq!((ways.taken, ways.allowed), (None, vec![Way::Down]));
         assert_eq!(
             row.said(&bench.workspace, &bench.queue),
-            "newer here · not for this keyboard"
+            "newer here · not for this instrument"
         );
 
         open_read(&mut bench);
@@ -1978,7 +1978,7 @@ mod tests {
         undo(&mut bench, "files moved with their sounds");
         assert_eq!(slot_of(&bench, first), Some(Spot::at(at(1))));
         assert_eq!(slot_of(&bench, second), Some(Spot::at(at(2))));
-        undo(&mut bench, "unlinked from the keyboard");
+        undo(&mut bench, "unlinked from the instrument");
         assert_eq!(slot_of(&bench, replaced), Some(Spot::at(at(3))));
     }
 

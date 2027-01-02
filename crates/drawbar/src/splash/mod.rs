@@ -71,7 +71,7 @@ pub enum Wanted {
 
 /// The risk box: a bold lead, then the rest.
 const RISK_LEAD: &str = "Keep your own backups.";
-const RISK_REST: &str = " drawbar is alpha software. Treat what it holds as a working copy.";
+const RISK_REST: &str = " drawbar is alpha software.";
 
 /// The start cards, in the order the sheet shows them.
 const STARTS: [Start; 3] = [Start::Connect, Start::Open, Start::Demo];
@@ -108,7 +108,6 @@ struct Card<'a> {
     glyph: Glyph,
     label: &'a str,
     sub: &'a str,
-    hint: &'a str,
     /// Drawn in the accent color, for the tested path.
     lead: bool,
 }
@@ -119,30 +118,25 @@ impl Start {
             (Start::Connect, Usb::Attached(product)) => Card {
                 glyph: Glyph::Usb,
                 label: product,
-                sub: "Attached. Every slot is in the Keyboard tab.",
-                hint: "",
+                sub: "Attached",
                 lead: true,
             },
             (Start::Connect, _) => Card {
                 glyph: Glyph::Usb,
                 label: "Connect an instrument…",
-                sub: "See every slot, pull sounds off to keep or edit, and put them back \
-                      where you want them.",
-                hint: "USB has been tested only with the Electro 5",
+                sub: "",
                 lead: true,
             },
             (Start::Open, _) => Card {
                 glyph: Glyph::FolderOpen,
                 label: "Import files…",
-                sub: "Programs, samples, pianos and set lists already on this computer.",
-                hint: "",
+                sub: "",
                 lead: false,
             },
             (Start::Demo, _) => Card {
                 glyph: Glyph::AudioWaveform,
                 label: "Start with a demo",
-                sub: "A tine piano and a pad, in a Demo sounds folder on this computer.",
-                hint: "From drawbar.app; anything already here is not added again",
+                sub: "A tine piano and a pad",
                 lead: false,
             },
         }
@@ -171,9 +165,7 @@ fn welcome_body(ui: &mut egui::Ui, usb: Usb) -> Option<Wanted> {
         ui,
         |ui| sheet::disclaimer(ui, DISMISS),
         |ui| {
-            let done = sheet::primary(ui, None, "Continue")
-                .on_hover_text("Help ▸ Welcome shows this again")
-                .clicked();
+            let done = sheet::primary(ui, None, "Continue").clicked();
             if done && wanted.is_none() {
                 wanted = Some(Wanted::Done);
             }
@@ -360,10 +352,6 @@ fn card(ui: &mut egui::Ui, card: Card, width: f32, height: f32) -> (egui::Respon
             egui::StrokeKind::Inside,
         );
     }
-    let response = match card.hint.is_empty() {
-        true => response,
-        false => response.on_hover_text(card.hint),
-    };
     (response, needs)
 }
 
@@ -502,18 +490,7 @@ fn news_body(ui: &mut egui::Ui, notes: &Notes) -> bool {
     let mut done = false;
     sheet::foot(
         ui,
-        |ui| {
-            let quiet = ui.visuals().weak_text_color();
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.add(sized(Glyph::HardDriveDownload, 12.0, quiet));
-                ui.label(
-                    egui::RichText::new("drawbar is alpha software. Keep your own backups.")
-                        .size(10.5)
-                        .weak(),
-                );
-            });
-        },
+        |_| {},
         |ui| {
             done = sheet::primary(ui, None, "Continue").clicked();
             if let Notes::Read { body, page } = notes {

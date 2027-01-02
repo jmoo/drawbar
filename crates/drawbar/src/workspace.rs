@@ -118,17 +118,15 @@ impl VerifyState {
 
     pub fn detail(&self) -> String {
         match self {
-            VerifyState::Ok => "re-encoded byte-for-byte".into(),
-            VerifyState::Checked => "its stored checksum matches its body".into(),
-            VerifyState::Checking => "its checksum is being checked".into(),
-            VerifyState::Unchecked => "its checksum is checked once it is opened or sent".into(),
+            VerifyState::Ok | VerifyState::Checked => "intact".into(),
+            VerifyState::Checking => "still being checked".into(),
+            VerifyState::Unchecked => "not checked yet".into(),
             VerifyState::Reading => "it is still being read".into(),
-            VerifyState::Differs { at } => format!("first difference at byte {at:#06x}"),
+            VerifyState::Differs { .. } | VerifyState::Remembered(Verdict::Differs { .. }) => {
+                "May change when saved".into()
+            }
             VerifyState::Failed(why) | VerifyState::NotRead(why) => why.clone(),
             VerifyState::NotApplicable(why) => (*why).to_string(),
-            VerifyState::Remembered(Verdict::Differs { at }) => {
-                format!("first difference at byte {at:#06x} when it was last read")
-            }
             VerifyState::Remembered(_) => "as it was when it was last read".into(),
         }
     }
@@ -1004,20 +1002,16 @@ impl LocalEntity {
         if self.unread() {
             return Err(UNREAD.to_string());
         }
-        let Some(file) = self.rests() else {
+        if self.rests().is_none() {
             return drawbar_usb::envelope::unwrap(&self.bytes)
                 .map(|_| ())
                 .map_err(|e| e.to_string());
-        };
+        }
         match (self.verify(), &self.container) {
             (VerifyState::Checked, Some(container)) if container.body_len() > 0 => Ok(()),
-            (VerifyState::Checked, _) => {
-                Err("the file is a bare CBIN header with no body to send".into())
-            }
-            (VerifyState::Checking, _) => {
-                Err(format!("its {} bytes are still being checked", file.len))
-            }
-            (VerifyState::Unchecked, _) => Err("its checksum has not been checked yet".into()),
+            (VerifyState::Checked, _) => Err("the file holds nothing to send".into()),
+            (VerifyState::Checking, _) => Err("it is still being checked".into()),
+            (VerifyState::Unchecked, _) => Err("it has not been checked yet".into()),
             (state, _) => Err(state.detail()),
         }
     }
@@ -1540,7 +1534,6 @@ impl Fresh {
     /// the file to find something out.
     pub fn note(self) -> Option<&'static str> {
         match self {
-            Fresh::Text => Some("A text file. It stays on this computer."),
             Fresh::Electro7Program | Fresh::Electro7Live => {
                 Some("Every section off and almost every control at zero. Not a factory program.")
             }
@@ -2303,10 +2296,7 @@ impl Workspace {
             true
         });
         for name in &rescued {
-            log.say(format!(
-                "“{name}” is kept on this computer because it has changes the instrument \
-                 does not."
-            ));
+            log.say(format!("“{name}” was kept: it has unsent changes."));
         }
         if self.entities.len() == before && rescued.is_empty() {
             return kept;
@@ -3022,7 +3012,7 @@ impl Workspace {
         }
         *check = match &answer {
             Ok(container) if container.checksum_ok => Check::Checked(container.clone()),
-            Ok(_) => Check::Failed("the stored checksum does not match the body".into()),
+            Ok(_) => Check::Failed("the file is damaged".into()),
             Err(why) => Check::Failed(why.clone()),
         };
         let verify = entity.saved.verify();
@@ -3967,10 +3957,10 @@ impl Workspace {
                 crate::telemetry::fault("format", "unreadable");
                 log.trouble(format!("“{name}” is not a file this app understands."))
             }
-            Arrival::Read => log.say(format!("“{name}” is on this computer.")),
-            Arrival::Unverified => log.say(format!(
-                "“{name}” opened, but it does not re-save byte for byte."
-            )),
+            Arrival::Read => log.arrived(&name),
+            Arrival::Unverified => {
+                log.say(format!("“{name}” opened, but may not save back exactly."))
+            }
         }
         id
     }
@@ -5389,26 +5379,33 @@ async fn read_outside(from: &Outside) -> std::io::Result<Vec<u8>> {
 /// Hand `bytes` to the user under `name`, however this target saves a file.
 #[cfg(not(target_arch = "wasm32"))]
 async fn save(name: String, bytes: Vec<u8>) -> Incoming {
-    save_from(name, bytes.len() as u64, bytes.as_slice()).await
+    save_from(name, bytes.as_slice()).await
 }
 
 /// [`save`] for an asset resting in its file: the file is copied across, never held.
 #[cfg(not(target_arch = "wasm32"))]
 async fn save_file(name: String, file: Arc<OnDisk>) -> Incoming {
-    save_from(name, file.len, file.reader()).await
+    save_from(name, file.reader()).await
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn save_from(name: String, len: u64, source: impl std::io::Read) -> Incoming {
+pub(crate) const EXPORT_CANCELED: &str = "Export canceled.";
+
+pub(crate) fn exported(name: &str) -> String {
+    format!("“{name}” was exported.")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn save_from(name: String, source: impl std::io::Read) -> Incoming {
     let Some(handle) = rfd::AsyncFileDialog::new()
         .set_file_name(&name)
         .save_file()
         .await
     else {
-        return Incoming::Note(format!("{name}: save canceled"));
+        return Incoming::Note(EXPORT_CANCELED.to_string());
     };
     match write_beside(handle.path(), source) {
-        Ok(()) => Incoming::Note(format!("wrote {} ({len} bytes)", handle.file_name())),
+        Ok(()) => Incoming::Note(exported(&handle.file_name())),
         Err(e) => Incoming::Failed(format!("{name}: {e}")),
     }
 }
@@ -5437,7 +5434,7 @@ fn write_beside(path: &std::path::Path, mut source: impl std::io::Read) -> std::
 #[cfg(target_arch = "wasm32")]
 async fn save(name: String, bytes: Vec<u8>) -> Incoming {
     match download(&name, &bytes) {
-        Ok(()) => Incoming::Note(format!("downloaded {name} ({} bytes)", bytes.len())),
+        Ok(()) => Incoming::Note(exported(&name)),
         Err(e) => Incoming::Failed(format!("{name}: {e:?}")),
     }
 }
@@ -5450,7 +5447,7 @@ fn save_file(name: &str, file: &OnDisk) -> Incoming {
         return Incoming::Failed(format!("{name}: drawbar no longer reads its file"));
     };
     match hand_over(name, &snapshot) {
-        Ok(()) => Incoming::Note(format!("downloaded {name} ({} bytes)", file.len)),
+        Ok(()) => Incoming::Note(exported(name)),
         Err(e) => Incoming::Failed(format!("{name}: {e:?}")),
     }
 }
@@ -6294,7 +6291,7 @@ mod tests {
         assert!(!workspace.is_view(edited) && !workspace.is_view(owed));
         // Promoting it does not take it out of the queue.
         assert!(queue.holds(owed));
-        assert!(log.status().1.contains("kept on this computer"));
+        assert!(log.status().1.contains("was kept: it has unsent changes"));
     }
 
     /// ⚠️ An edit not yet applied to the bytes is the same loss: a piano library's plan

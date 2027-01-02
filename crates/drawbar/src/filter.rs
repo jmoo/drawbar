@@ -28,16 +28,6 @@ impl State {
             State::Attention => "Needs attention",
         }
     }
-
-    /// The full description, shown on hover.
-    pub fn sentence(self) -> &'static str {
-        match self {
-            State::Sync => "newer here or on the keyboard, or placed on a slot by hand",
-            State::Attention => {
-                "changed on both sides, or moved, replaced or removed on the keyboard"
-            }
-        }
-    }
 }
 
 /// What the library shows. Each field that is set narrows the list; an empty one does

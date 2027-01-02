@@ -37,7 +37,7 @@ pub fn refusal(name: &str) -> Option<&'static str> {
         return Some(why);
     }
     if name.len() > LONGEST {
-        return Some("it is longer than 255 bytes");
+        return Some("it is too long");
     }
     None
 }

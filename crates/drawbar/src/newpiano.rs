@@ -32,6 +32,7 @@ use crate::document::note_field;
 use crate::folders::Folders;
 use crate::log::Log;
 use crate::store::{names, wire, LibPath};
+use crate::strings::counted;
 use crate::work::{self, Job, Progress, Task, Work};
 use crate::workspace::{Origin, Workspace};
 
@@ -47,22 +48,11 @@ pub enum Have {
 impl Have {
     const ALL: [Have; 3] = [Have::Few, Have::PerNote, Have::Strokes];
 
-    /// The choice's words and its hover hint.
-    fn said(self) -> (&'static str, &'static str) {
+    fn said(self) -> &'static str {
         match self {
-            Have::Few => (
-                "Layers or key ranges",
-                "a few takes of many notes: every note at one level, or some of the keys at \
-                 every level",
-            ),
-            Have::PerNote => (
-                "One note per WAV",
-                "each WAV holds one note, struck once; its level sets its layer",
-            ),
-            Have::Strokes => (
-                "Finished strokes",
-                "cut and looped, named like 060-b0-l00.wav; kept as they are",
-            ),
+            Have::Few => "Layers or key ranges",
+            Have::PerNote => "One note per WAV",
+            Have::Strokes => "Already cut (060-b0-l00.wav)",
         }
     }
 }
@@ -79,7 +69,6 @@ pub(crate) fn per_note_options(min_snr_db: f64) -> PlanOptions {
 }
 
 pub const MENU_ITEM: &str = "Piano from recordings…";
-pub const MENU_HINT: &str = "copies WAVs into a new folder, a session to build a library from";
 const UNMARKED: &str = "left unmarked";
 
 /// What the recordings are, as **New ▸ Piano from recordings…** asks.
@@ -134,7 +123,7 @@ pub struct Setup {
     /// another is chosen.
     kind: Kind,
     /// Whether every copy's held notes decay from note-on as its category's do: as the
-    /// first WAV states, until Don't decay long notes is changed.
+    /// first WAV states, until Sustained sound is changed.
     decays: bool,
     /// Skip hits: a hit this many dB or less over the noise is left out of the read.
     limit: f64,
@@ -420,7 +409,7 @@ impl Setup {
             return Some(why.clone());
         }
         if self.name.trim().is_empty() {
-            return Some("the session needs a name".to_string());
+            return Some("Name the session".to_string());
         }
         None
     }
@@ -439,8 +428,8 @@ impl Setup {
         folders: &mut Folders,
         log: &mut Log,
     ) -> Result<u64, String> {
-        let found = (self.found.as_ref()).ok_or("the WAVs are still being read")?;
-        let shape = self.shape().ok_or("the WAVs are still being read")?;
+        let found = (self.found.as_ref()).ok_or("The WAVs are still being read")?;
+        let shape = self.shape().ok_or("The WAVs are still being read")?;
         let leaves = leaves(&self.files);
         let mut copies = Vec::with_capacity(self.files.len());
         for ((path, bytes), marks) in self.files.iter().zip(&found.marks) {
@@ -488,7 +477,7 @@ impl Setup {
             let wav = workspace.ingest(leaf.clone(), Origin::Fresh, copy, &mut Log::default());
             workspace.place(wav, dir.join(&leaf));
         }
-        log.say(format!("{folder}: {count} WAVs"));
+        log.say(format!("{folder}: {}", counted(count, "WAV", "WAVs")));
         folders
             .id_of(&dir)
             .ok_or_else(|| format!("“{folder}” was not made"))
@@ -717,7 +706,7 @@ impl Row {
     /// The row of a file whose loudest hit stood `over_db` over the noise, too little.
     fn quiet(over_db: f64) -> Row {
         Row {
-            said: format!("too quiet, only {over_db:.0} dB over noise: {UNMARKED}"),
+            said: format!("too quiet ({over_db:.0} dB over noise)"),
             quiet: true,
             ..Row::good(String::new())
         }
@@ -737,10 +726,7 @@ fn loudest_too_quiet(plan: &Plan) -> Option<f64> {
 
 /// The line beside Create: how many WAVs, and how many of them were too quiet to mark.
 fn summary_said(wavs: usize, quiet: usize) -> String {
-    let wavs = match wavs {
-        1 => "1 WAV".to_string(),
-        n => format!("{n} WAVs"),
-    };
+    let wavs = counted(wavs, "WAV", "WAVs");
     match quiet {
         0 => wavs,
         n => format!("{wavs}, {n} too quiet for Skip hits"),
@@ -811,7 +797,7 @@ pub(crate) fn detect_set(
     };
     for ((path, _), planned) in files.iter().zip(&planned) {
         if let Err(why) = planned {
-            return Err(format!("{path} did not read: {why}"));
+            return Err(format!("{path} could not be read: {why}"));
         }
     }
     if shape == Shape::PerRange {
@@ -951,10 +937,7 @@ pub(crate) fn clashed(
 
 /// Why two ranges cannot be one set: `a` and `b` both play `note`.
 pub(crate) fn shared_said(a: &str, b: &str, note: u8) -> String {
-    format!(
-        "{a} and {b} both play {}; a range's notes are its own",
-        note::name(note)
-    )
+    format!("{a} and {b} both play {}", note::name(note))
 }
 
 /// The marks each of `planned` gets, as a `detect` set's value, or none where it keeps no
@@ -1152,20 +1135,10 @@ fn mixed(files: &[(String, Vec<u8>)]) -> Option<String> {
 /// first that differs from the first: each its name, rate and channels.
 pub(crate) fn first_differing(formats: &[(&str, u32, u16)]) -> Option<String> {
     let (first, rate, channels) = formats.first()?;
-    let (other, at, with) = formats
+    let (other, ..) = formats
         .iter()
         .find(|(_, r, c)| (r, c) != (rate, channels))?;
-    let said = |channels: u16| match channels {
-        1 => "mono".to_string(),
-        2 => "stereo".to_string(),
-        n => format!("{n} channels"),
-    };
-    Some(format!(
-        "{other} is {at} Hz {}, but {first} is {rate} Hz {}; a session needs one rate and \
-         channel count.",
-        said(*with),
-        said(*channels)
-    ))
+    Some(format!("{first} and {other} differ in rate or channels."))
 }
 
 /// The marks a finished stroke gets from its name: one region over the whole file, named
@@ -1200,13 +1173,13 @@ fn proposed(files: &[(String, Vec<u8>)]) -> Vec<Option<u8>> {
 fn unread(why: &str) -> Row {
     Row {
         bad: true,
-        ..Row::good(format!("did not read: {why}"))
+        ..Row::good(format!("could not be read: {why}"))
     }
 }
 
 /// Why `rows` cannot be made, where one did not read.
 fn unread_refusal(rows: &[Row]) -> Option<String> {
-    (rows.iter().any(|row| row.bad)).then(|| "a WAV did not read: leave it out".to_string())
+    (rows.iter().any(|row| row.bad)).then(|| "Remove the WAV that could not be read".to_string())
 }
 
 /// The answer over `rows`, refused where a row is.
@@ -1299,7 +1272,7 @@ fn marks_of(plan: &Plan) -> Option<String> {
     (!marks.regions.is_empty()).then(|| crate::document::wav::detected_value(&marks))
 }
 
-/// A take's row: "detected 10 notes (C2 – C4) with 3 velocity layers each", and for one
+/// A take's row: "detected 10 notes (C2 – C4) with 3 layers", and for one
 /// of a set of layers ", layer 2 of 3".
 fn taken(plan: &Plan, layer: Option<(usize, usize)>) -> Row {
     let mut per_note: BTreeMap<u8, usize> = BTreeMap::new();
@@ -1313,7 +1286,7 @@ fn taken(plan: &Plan, layer: Option<(usize, usize)>) -> Row {
     else {
         return match loudest_too_quiet(plan) {
             Some(over_db) => Row::quiet(over_db),
-            None => Row::good(format!("no note found: {UNMARKED}")),
+            None => Row::good("no note found".to_string()),
         };
     };
     let mut said = format!("detected {}", notes_span(per_note.len(), low, high));
@@ -1332,14 +1305,12 @@ fn notes_span(notes: usize, low: u8, high: u8) -> String {
     }
 }
 
-/// " with 3 velocity layers each", " with 1 velocity layer each", or " with a mix of
-/// velocity layers".
+/// " with 3 layers", " with 1 layer", or " with a mix of layers".
 fn layers_each(counts: impl Iterator<Item = usize>) -> String {
     let counts: BTreeSet<usize> = counts.collect();
     match counts.iter().collect::<Vec<_>>()[..] {
-        [1] => " with 1 velocity layer each".to_string(),
-        [n] => format!(" with {n} velocity layers each"),
-        _ => " with a mix of velocity layers".to_string(),
+        [n] => format!(" with {}", counted(*n, "layer", "layers")),
+        _ => " with a mix of layers".to_string(),
     }
 }
 
@@ -1467,7 +1438,7 @@ fn unplaced_row(known: &Known) -> Row {
             settable: true,
             ..Row::quiet(over_db)
         },
-        None => Row::good(format!("no note found: {UNMARKED}")),
+        None => Row::good("no note found".to_string()),
     }
 }
 
@@ -1487,7 +1458,7 @@ fn placed_row(placed: &Placed, struck: Option<&Hit>, files: &[(String, Vec<u8>)]
         Placed::Extra { note } => {
             unmarked(format!("{}, more takes than layers", note::name(*note)))
         }
-        Placed::NoPitch => unmarked("no note found".to_string()),
+        Placed::NoPitch => Row::good("no note found".to_string()),
     };
     let note = match placed {
         Placed::Layer { note, .. } | Placed::Duplicate { note, .. } | Placed::Extra { note } => {
@@ -1507,12 +1478,12 @@ fn placed_row(placed: &Placed, struck: Option<&Hit>, files: &[(String, Vec<u8>)]
 }
 
 /// A finished stroke's row: "C4 attack, layer 1", or for a take already marked "marked:
-/// 10 notes (C2 – C4) with 3 velocity layers each".
+/// 10 notes (C2 – C4) with 3 layers".
 fn stroke_row(path: &str, bytes: &[u8]) -> String {
     if let Some((root, bank, layer)) = folder::named_stroke(path) {
         let layer = match layer {
             LayerTag::Index(n) => format!("layer {}", u16::from(n) + 1),
-            LayerTag::Value(n) => format!("layer value {n}"),
+            LayerTag::Value(n) => format!("v{n:02}"),
         };
         return format!("{} {}, {layer}", note::name(root), bank.name());
     }
@@ -1531,7 +1502,7 @@ fn stroke_row(path: &str, bytes: &[u8]) -> String {
             notes_span(per_note.len(), low, high),
             layers_each(per_note.values().copied())
         ),
-        _ => format!("no note found: {UNMARKED}"),
+        _ => "no note found".to_string(),
     }
 }
 
@@ -1576,8 +1547,7 @@ pub fn dialog(
                     }
                     ui.add_space(16.0);
                     let mut held = !setup.decays;
-                    ui.checkbox(&mut held, crate::pianobuild::NO_DECAY)
-                        .on_hover_text(crate::pianobuild::NO_DECAY_HINT);
+                    ui.checkbox(&mut held, crate::pianobuild::NO_DECAY);
                     setup.decays = !held;
                 });
                 ui.add_space(crate::sheet::GAP);
@@ -1663,16 +1633,14 @@ pub fn dialog(
 fn read_as(ui: &mut egui::Ui, have: Option<Have>, enabled: bool) -> Option<Have> {
     let quiet = crate::app::caption(ui.visuals());
     ui.label(egui::RichText::new("Read as").color(quiet));
-    let shown = have.map_or("…", |have| have.said().0);
+    let shown = have.map_or("…", Have::said);
     let mut chosen = have;
     ui.add_enabled_ui(enabled, |ui| {
         egui::ComboBox::from_id_salt("new_piano_have")
             .selected_text(shown)
             .show_ui(ui, |ui| {
                 for each in Have::ALL {
-                    let (words, hint) = each.said();
-                    ui.selectable_value(&mut chosen, Some(each), words)
-                        .on_hover_text(hint);
+                    ui.selectable_value(&mut chosen, Some(each), each.said());
                 }
             });
     });
@@ -1750,7 +1718,7 @@ fn rows(ui: &mut egui::Ui, setup: &mut Setup, reading: bool) -> (Option<usize>, 
                             crate::app::caption(ui.visuals()),
                         ))
                         .frame(false);
-                        if ui.add(leave).on_hover_text("leave out").clicked() {
+                        if ui.add(leave).on_hover_text("Remove").clicked() {
                             removed = Some(i);
                         }
                         ui.end_row();
@@ -1794,10 +1762,7 @@ pub(crate) mod tests {
         let formats = [("Grand-01.wav", 48_000, 1), ("Grand-02.wav", 44_100, 2)];
         assert_eq!(
             first_differing(&formats).as_deref(),
-            Some(
-                "Grand-02.wav is 44100 Hz stereo, but Grand-01.wav is 48000 Hz mono; a \
-                 session needs one rate and channel count."
-            )
+            Some("Grand-01.wav and Grand-02.wav differ in rate or channels.")
         );
         let same = [("a.wav", 44_100, 2), ("b.wav", 44_100, 2)];
         assert_eq!(first_differing(&same), None);
@@ -1884,15 +1849,9 @@ pub(crate) mod tests {
     fn a_take_s_row_counts_its_notes_and_layers() {
         assert_eq!(notes_span(10, 36, 60), "10 notes (C2 – C4)");
         assert_eq!(notes_span(1, 36, 36), "1 note (C2)");
-        assert_eq!(
-            layers_each([3, 3].into_iter()),
-            " with 3 velocity layers each"
-        );
-        assert_eq!(layers_each([1].into_iter()), " with 1 velocity layer each");
-        assert_eq!(
-            layers_each([1, 3].into_iter()),
-            " with a mix of velocity layers"
-        );
+        assert_eq!(layers_each([3, 3].into_iter()), " with 3 layers");
+        assert_eq!(layers_each([1].into_iter()), " with 1 layer");
+        assert_eq!(layers_each([1, 3].into_iter()), " with a mix of layers");
     }
 
     #[test]
@@ -1959,10 +1918,7 @@ pub(crate) mod tests {
         )]);
         let found = super::found(&files, None, &[], plan::MIN_SNR_DB, &Progress::default());
         assert_eq!((found.have, found.shape), (None, Shape::Take));
-        assert_eq!(
-            said(&found),
-            ["detected 2 notes (C3 – G3) with 2 velocity layers each"]
-        );
+        assert_eq!(said(&found), ["detected 2 notes (C3 – G3) with 2 layers"]);
         assert!(found.marks[0].is_some(), "its copy is marked");
         assert_eq!(found.refused, None);
     }
@@ -2105,11 +2061,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             said(&found),
-            [
-                "G3, layer 1 of 2",
-                "G3, layer 2 of 2",
-                "G3 release, layer value 0"
-            ]
+            ["G3, layer 1 of 2", "G3, layer 2 of 2", "G3 release, v00"]
         );
         let regions = |at: usize| {
             let value = found.marks[at].as_deref().unwrap();
@@ -2474,8 +2426,8 @@ pub(crate) mod tests {
         );
         let quiet = &found.rows[1];
         assert!(quiet.quiet && !found.rows[0].quiet);
-        let over = (quiet.said.strip_prefix("too quiet, only "))
-            .and_then(|rest| rest.strip_suffix(" dB over noise: left unmarked"))
+        let over = (quiet.said.strip_prefix("too quiet ("))
+            .and_then(|rest| rest.strip_suffix(" dB over noise)"))
             .and_then(|db| db.parse::<f64>().ok());
         assert!(
             over.is_some_and(|db| db < plan::MIN_SNR_DB),
@@ -2519,8 +2471,8 @@ pub(crate) mod tests {
         assert_eq!(
             said(&found),
             [
-                "detected 3 notes (C3 – C4) with 1 velocity layer each, layer 1 of 2",
-                "detected 3 notes (C3 – C4) with 1 velocity layer each, layer 2 of 2",
+                "detected 3 notes (C3 – C4) with 1 layer, layer 1 of 2",
+                "detected 3 notes (C3 – C4) with 1 layer, layer 2 of 2",
             ]
         );
     }
@@ -2545,7 +2497,7 @@ pub(crate) mod tests {
         };
         assert_eq!([first(1), first(2)], ["048-b0-v40", "048-b0-v00"]);
         let rows = said(&found);
-        assert!(rows[0].ends_with(UNMARKED), "{rows:?}");
+        assert!(rows[0].starts_with("too quiet"), "{rows:?}");
         assert!(rows[1].ends_with("layer 2 of 2"), "{rows:?}");
         assert!(rows[2].ends_with("layer 1 of 2"), "{rows:?}");
     }
@@ -2563,8 +2515,8 @@ pub(crate) mod tests {
         assert_eq!(
             said(&found),
             [
-                "detected 2 notes (C3 – D3) with 2 velocity layers each",
-                "detected 2 notes (C4 – D4) with 2 velocity layers each",
+                "detected 2 notes (C3 – D3) with 2 layers",
+                "detected 2 notes (C4 – D4) with 2 layers",
             ]
         );
         assert_eq!(found.refused, None);
@@ -2582,7 +2534,7 @@ pub(crate) mod tests {
         assert_eq!(found.shape, Shape::PerRange);
         assert_eq!(
             found.refused.as_deref(),
-            Some("Low.wav and Over.wav both play D3; a range's notes are its own")
+            Some("Low.wav and Over.wav both play D3")
         );
         assert!(found.rows[0].bad && found.rows[1].bad && !found.rows[2].bad);
     }
@@ -2644,7 +2596,7 @@ pub(crate) mod tests {
             &Progress::default(),
         );
         assert!(found.rows[1].bad, "{:?}", found.rows);
-        assert!(found.rows[1].said.starts_with("did not read: "));
+        assert!(found.rows[1].said.starts_with("could not be read: "));
         assert!(found.refused.is_some());
     }
 
@@ -3067,7 +3019,7 @@ pub(crate) mod tests {
         assert!(found.rows[1].bad, "{:?}", found.rows[1]);
         assert_eq!(
             found.refused.as_deref(),
-            Some("a WAV did not read: leave it out")
+            Some("Remove the WAV that could not be read")
         );
     }
 
@@ -3242,7 +3194,7 @@ pub(crate) mod tests {
             assert_eq!(
                 wav::read_settings(copy).unwrap().decays,
                 Some(false),
-                "the session's Don't decay long notes"
+                "the session's Sustained sound"
             );
             assert_eq!(
                 wav::read_settings(copy).unwrap().floor,
@@ -3319,7 +3271,7 @@ pub(crate) mod tests {
             let found = setup.found.as_ref().unwrap();
             assert_eq!(found.shape, shape);
             let row = &found.rows[last];
-            assert!(row.said.ends_with(UNMARKED), "{shape:?}: {row:?}");
+            assert!(row.quiet, "{shape:?}: {row:?}");
             setup
                 .make(&mut workspace, &mut folders, &mut Log::default())
                 .unwrap();
@@ -3358,10 +3310,7 @@ pub(crate) mod tests {
         let files = picked(&[("Low.wav", low.clone()), ("Over.wav", over)]);
         let options = PlanOptions::new(Vec::new(), None);
         let why = detect_set(&files, Shape::PerRange, &options).unwrap_err();
-        assert_eq!(
-            why,
-            "Low.wav and Over.wav both play D3; a range's notes are its own"
-        );
+        assert_eq!(why, "Low.wav and Over.wav both play D3");
 
         let high = take(&[(60, -6.0), (60, -24.0)]);
         let files = picked(&[("Low.wav", low), ("High.wav", high)]);

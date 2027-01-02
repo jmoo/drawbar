@@ -1,6 +1,7 @@
 //! What the browser asks for, and [`apply`], which runs it against the workspace, the
 //! device and the tabs.
 
+use drawbar_format::accept::Family;
 use drawbar_format::formats::npno::encode::Kind as PianoKind;
 use drawbar_usb::{Location, ObjectClass};
 
@@ -444,10 +445,10 @@ impl Bulk {
     /// Why the control is disabled, shown on hover.
     pub fn nothing(self) -> &'static str {
         match self {
-            Bulk::Queue | Bulk::Export => "nothing checked is on this computer",
-            Bulk::Copy => "nothing checked is on the instrument",
-            Bulk::Bundle => "nothing is checked",
-            Bulk::Delete => "nothing is checked",
+            Bulk::Queue | Bulk::Export => "Nothing selected is on this computer",
+            Bulk::Copy => "Nothing selected is on the instrument",
+            Bulk::Bundle => "Nothing selected",
+            Bulk::Delete => "Nothing selected",
         }
     }
 }
@@ -469,7 +470,7 @@ impl Fits {
     /// some of the set.
     pub fn label(&self) -> String {
         match self.takes < self.of {
-            true => format!("Queue {} of {}", self.takes, self.of),
+            true => format!("Add {} of {} to Sync", self.takes, self.of),
             false => Bulk::Queue.label().to_string(),
         }
     }
@@ -919,8 +920,7 @@ fn remove(
     }
     if let Some(gone) = workspace.forget(id) {
         log.say(format!(
-            "Removed “{}” from the list. The library is read-only, so its file stays in the \
-             library folder.",
+            "Removed “{}”. The library is read-only, so its file stays.",
             gone.name
         ));
     }
@@ -1043,10 +1043,10 @@ pub fn refuse_unopened(names: &[String], log: &mut Log) {
     match names.len() {
         0 => {}
         1 => log.trouble(format!(
-            "{quoted} was not copied in: drawbar does not open this kind of file."
+            "Not imported, since drawbar does not open this kind of file: {quoted}."
         )),
         _ => log.trouble(format!(
-            "{quoted} were not copied in: drawbar does not open these kinds of file."
+            "Not imported, since drawbar does not open these kinds of file: {quoted}."
         )),
     }
 }
@@ -1061,15 +1061,14 @@ fn import(
 ) {
     if crate::bundle::is_bundle(&name) {
         return log.trouble(format!(
-            "“{name}” was not imported: a bundle unpacks into the library, which cannot \
-             take files now."
+            "Not imported, since the library cannot take files now: “{name}”."
         ));
     }
     if !comes_in(&name) {
         return refuse_unopened(&[name], log);
     }
     if let Some(why) = names::refusal(&name) {
-        return log.trouble(format!("“{name}” was not taken onto this computer: {why}."));
+        return log.trouble(format!("Not imported, since {why}: “{name}”."));
     }
     let root = LibPath::root();
     match browser.folders.clash(&root, &name, workspace, None) {
@@ -1107,7 +1106,7 @@ fn take(
         return refuse_unopened(&[name], log);
     }
     if let Some(why) = names::refusal(&name) {
-        return log.trouble(format!("“{name}” was not taken onto this computer: {why}."));
+        return log.trouble(format!("Not imported, since {why}: “{name}”."));
     }
     let Some(len) = outside_len(&from) else {
         return log.trouble(format!("“{name}” could not be read."));
@@ -1343,7 +1342,7 @@ fn slot_rename(
     };
     let held = match state.connected() {
         true => still_holds(state, class, at, entity),
-        false => Err("no keyboard is attached".to_string()),
+        false => Err("no instrument is attached".to_string()),
     };
     Some(match held {
         Ok(_) if class.slot_name(typed).is_none() => {
@@ -1395,7 +1394,7 @@ fn still_holds(
     };
     match unchanged {
         true => Ok(expect),
-        false => Err(format!("{where_} changed on the keyboard")),
+        false => Err(format!("{where_} changed on the instrument")),
     }
 }
 
@@ -1711,11 +1710,21 @@ pub fn foreign_format(outgoing: &str, resident: &[String]) -> Option<String> {
     {
         return None;
     }
-    let held: Vec<&str> = resident.iter().map(|held| held.trim()).collect();
+    let model = |tag: &str| Family::of_tag(tag).map(|family| family.label().to_string());
+    let ours = model(outgoing);
+    // Two formats of one model are told apart by their tags.
+    let by_model = ours.is_some() && resident.iter().all(|held| model(held.trim()) != ours);
+    let name = |tag: &str| match model(tag).filter(|_| by_model) {
+        Some(model) => model,
+        None => tag.to_string(),
+    };
+    let held: std::collections::BTreeSet<String> =
+        resident.iter().map(|held| name(held.trim())).collect();
+    let held: Vec<String> = held.into_iter().collect();
     Some(format!(
-        "⚠️ This file is {outgoing}; everything read in that folder is {}. Sending it \
-         replaces what is there.",
-        held.join(" or "),
+        "⚠️ This {} file goes in a folder of {} files.",
+        name(outgoing),
+        held.join(" and "),
     ))
 }
 
@@ -1958,8 +1967,7 @@ fn send_to(workspace: &Workspace, device: &mut Device, queue: &mut Queue, log: &
 fn unqueued(name: &str, bound: Bound, state: &DeviceState) -> Option<String> {
     match bound {
         Bound::Full(class) => Some(format!(
-            "“{name}” was not added to Sync: no slot of {} is both read and still free. Drag \
-             it onto a slot to replace what is there.",
+            "“{name}” was not added to Sync: no slot read in {} is free. Drag it onto a slot.",
             state.folder_name(class)
         )),
         Bound::Taken(class, at) => Some(format!(
@@ -2003,7 +2011,7 @@ fn unlink(workspace: &mut Workspace, state: &DeviceState, log: &mut Log, id: u64
     };
     let said = match crate::device::slot_of(state, entity) {
         Some((class, at)) => format!("“{}” is unlinked from {}.", entity.name, place(class, at)),
-        None => format!("“{}” is unlinked from the keyboard.", entity.name),
+        None => format!("“{}” is unlinked from the instrument.", entity.name),
     };
     let before = entity.held_on(keyboard).cloned();
     workspace.keep_off(id, keyboard);
@@ -2067,7 +2075,7 @@ fn queue_all(
             1 => "1 of them belongs in no folder the instrument has, so it was not added to Sync."
                 .to_string(),
             n => format!(
-                "{n} of them belong in no folder the instrument has, so they were not queued."
+                "{n} of them belong in no folder the instrument has, so they were not added to Sync."
             ),
         });
     }
@@ -2113,11 +2121,7 @@ fn save_doc(
         return;
     }
     let Some((class, at)) = crate::device::owed(&device.state, entity) else {
-        return log.say(format!(
-            "“{}” did not come from a slot this app writes to, so there is nowhere to \
-             save it.",
-            entity.name
-        ));
+        return log.say(format!("“{}” cannot be saved to its slot.", entity.name));
     };
     if let Fit::Refuses(why) = fit(&device.state, entity) {
         return log.trouble(format!("“{}” was not saved. {why}", entity.name));
@@ -2370,8 +2374,7 @@ mod tests {
             assert_eq!(there, [], "nothing to copy");
             crate::bundle::unmet(&export, workspace, state).remove(1)
         };
-        let sample = crate::plays::slot_key(ObjectClass::Sample, "Marimba").1;
-        let unnamed = format!("Left out: the sample {sample:#010x}, which “Keys” plays,");
+        let unnamed = "Left out: an unknown sample, which “Keys” plays,";
         assert_eq!(
             marimba(&bench),
             format!("{unnamed} is not on this computer, and no instrument is attached.")
@@ -2490,8 +2493,8 @@ mod tests {
         assert_eq!(
             said,
             [
-                "“a.pdf”, “b.png”, “c.zip” and 2 more were not copied in: drawbar does not \
-              open these kinds of file."
+                "Not imported, since drawbar does not open these kinds of file: “a.pdf”, “b.png”, \
+                 “c.zip” and 2 more."
             ]
         );
     }
@@ -2696,7 +2699,7 @@ mod tests {
         assert_eq!(sent, None);
         assert_eq!(
             said,
-            "The slot was not renamed: Programs 7:4 changed on the keyboard."
+            "The slot was not renamed: Programs 7:4 changed on the instrument."
         );
 
         let mut bench = Bench::new();
@@ -2710,7 +2713,7 @@ mod tests {
 
         let (sent, said) = view_renamed(&mut Bench::new(), class, "LA Grand");
         assert_eq!(sent, None);
-        assert_eq!(said, "The slot was not renamed: no keyboard is attached.");
+        assert_eq!(said, "The slot was not renamed: no instrument is attached.");
     }
 
     /// The keyboard keeps the name a piano or sample was sent with, and gives live slots
@@ -2779,7 +2782,7 @@ mod tests {
         bench
             .device
             .pretend_bodies(ObjectClass::Program, 7, &slot(other));
-        let refused = "“Africa Split.ne5p” was not saved: Programs 7:4 changed on the keyboard.";
+        let refused = "“Africa Split.ne5p” was not saved: Programs 7:4 changed on the instrument.";
         assert_eq!(saved(&mut bench), (None, refused.to_string()));
 
         bench.workspace.note_slot_name(id, "Africa Split");
@@ -2816,7 +2819,7 @@ mod tests {
         let (_, said) = bench.log.status();
         assert_eq!(
             said,
-            "“Africa Split.ne5p” was not synced: Programs 7:4 changed on the keyboard."
+            "“Africa Split.ne5p” was not synced: Programs 7:4 changed on the instrument."
         );
     }
 
@@ -2885,7 +2888,7 @@ mod tests {
             lists_sample(&mut bench, name, len + longer);
             bench.act(vec![Act::SaveDoc(id)]);
             assert_eq!(put_expects(&bench), None, "{name}, {longer} bytes longer");
-            let refused = "“Zoned” was not saved: Samples 7:4 changed on the keyboard.";
+            let refused = "“Zoned” was not saved: Samples 7:4 changed on the instrument.";
             assert_eq!(bench.log.status().1, refused);
             assert!(bench.workspace.get(id).unwrap().is_unsaved());
         }
@@ -3435,7 +3438,7 @@ mod tests {
         );
         let said = bench.log.transcript();
         assert!(
-            said.contains("“sound 4.ne5p” was not added to Sync: no slot of Programs"),
+            said.contains("“sound 4.ne5p” was not added to Sync: no slot read in Programs"),
             "{said}"
         );
     }
@@ -3479,7 +3482,7 @@ mod tests {
         // instrument's refusal for the one it leaves out.
         let checked = [Item::Local(mine), Item::Local(stage)];
         let held = fits(&checked, &bench.workspace, &bench.device.state);
-        assert_eq!(held.label(), "Queue 1 of 2");
+        assert_eq!(held.label(), "Add 1 of 2 to Sync");
         assert!(held
             .why
             .as_deref()
@@ -3489,7 +3492,7 @@ mod tests {
         // reason.
         let refused = fits(&[Item::Local(stage)], &bench.workspace, &bench.device.state);
         assert_eq!(refused.takes, 0);
-        assert_eq!(refused.label(), "Queue 0 of 1");
+        assert_eq!(refused.label(), "Add 0 of 1 to Sync");
         assert!(refused.why.is_some());
 
         // Everything it takes: the usual label, and no reason.
@@ -4473,11 +4476,11 @@ mod tests {
         bench.browser.ask_delete_file(entity);
         let note = bench.browser.ask.take().and_then(|ask| ask.note);
         let note = note.expect("a note");
-        assert!(note.contains("held in memory only"), "{note}");
+        assert!(note.contains("its file stays"), "{note}");
         (bench.browser).ask_discard(&[Item::Local(id)], &bench.workspace, Vec::new());
         let note = bench.browser.ask.take().and_then(|ask| ask.note);
         let note = note.expect("a note");
-        assert!(note.contains("held in memory only"), "{note}");
+        assert!(note.contains("its file stays"), "{note}");
         assert!(!note.contains("deleted from this computer"), "{note}");
 
         bench.act(vec![Act::SaveDoc(id)]);
@@ -4486,7 +4489,7 @@ mod tests {
 
         bench.act(vec![Act::Remove(id)]);
         let (_, said) = bench.log.status();
-        assert!(said.contains("from the list"), "{said}");
+        assert!(said.contains("its file stays"), "{said}");
         assert!(!said.contains("from this computer"), "{said}");
     }
 
@@ -4607,10 +4610,9 @@ mod tests {
             |tags: &[&str]| -> Vec<String> { tags.iter().map(|tag| tag.to_string()).collect() };
         let warning = foreign_format("ns4p", &held(&["ne5p"])).expect("a Stage 4 file here");
         assert!(
-            warning.contains("ns4p") && warning.contains("ne5p"),
+            warning.contains("Stage 4") && warning.contains("Electro 5"),
             "{warning}"
         );
-        assert!(warning.contains("replaces"), "{warning}");
 
         // What the folder is already holding raises nothing, whitespace and case included.
         assert_eq!(foreign_format("ne5p", &held(&["ne5p"])), None);
@@ -5414,10 +5416,7 @@ mod tests {
             assert!(!bench.queue.holds(id), "{class:?}");
             let second = place(class, Location::from_user(1, 2));
             let said = bench.log.status().1;
-            assert!(
-                said.contains(&format!("{second} already has its name")),
-                "{said}"
-            );
+            assert!(said.contains(&format!("{second} has this name")), "{said}");
         }
     }
 
@@ -5447,8 +5446,8 @@ mod tests {
             assert!(!bench.queue.holds(id), "{what}");
             assert_eq!(
                 bench.log.status().1,
-                "“Tone.npno” was not added to Sync: no slot of Pianos is both read and still \
-                 free. Drag it onto a slot to replace what is there."
+                "“Tone.npno” was not added to Sync: no slot read in Pianos is free. Drag it onto a \
+                 slot."
             );
         }
     }
@@ -5672,7 +5671,7 @@ mod tests {
         }]);
         assert!(!bench.queue.holds(id), "queued for a slot it cannot take");
         let said = bench.log.status().1;
-        assert!(said.contains("Samples 1:3 already has its name"), "{said}");
+        assert!(said.contains("Samples 1:3 has this name"), "{said}");
 
         bench.act(vec![Act::Send {
             id,
@@ -5739,7 +5738,7 @@ mod tests {
             .entry(ids[0])
             .and_then(|held| held.failure.clone());
         assert!(
-            failure.is_some_and(|why| why.contains("Samples 1:3 already has its name")),
+            failure.is_some_and(|why| why.contains("Samples 1:3 has this name")),
             "the entry would be sent into a refusal"
         );
     }

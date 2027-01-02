@@ -553,19 +553,13 @@ fn banner(ui: &mut egui::Ui, state: &mut State) {
                 icon(ui, Glyph::ScanEye, 13.0, app::accent(&visuals));
                 ui.label(
                     egui::RichText::new(format!(
-                        "Showing {} targets. A lit outline marks a control with a morph \
-                         stored, a gray one is neutral, and editing here writes the morph \
-                         slot, not the panel value.",
+                        "Editing {} morph targets",
                         SLOTS[slot].1.to_lowercase()
                     ))
                     .font(egui::FontId::proportional(CHIP_TEXT))
                     .color(visuals.text_color()),
                 );
-                if ui
-                    .small_button("Back to the panel")
-                    .on_hover_text("the values the instrument holds with nothing moving")
-                    .clicked()
-                {
+                if ui.small_button("Back to the panel").clicked() {
                     state.lens = None;
                 }
             });
@@ -587,7 +581,7 @@ fn drew(
     piano: &mut PianoLookup,
     sets: &mut Sets,
 ) {
-    controls::heading(ui, &section.title, "", None);
+    controls::heading(ui, &section.title, None);
     if section.fields.iter().any(|field| field.path == PIANO_MODEL) {
         piano.ui(ui);
     }
@@ -719,7 +713,6 @@ fn card_title(ui: &mut egui::Ui, title: &str, playing: Option<bool>) -> bool {
                         )
                         .sense(egui::Sense::click()),
                     )
-                    .on_hover_text("the other stays stored; it is just not playing")
                     .clicked();
             }
             None => {}
@@ -748,7 +741,7 @@ fn cells(
         ui.spacing_mut().item_spacing = egui::vec2(14.0, 10.0);
         for cell in &built {
             match cell {
-                Cell::One(part) => one(ui, ctx, state, part, rows, piano, sets),
+                Cell::One(part) => one(ui, ctx, state, part, piano, sets),
                 Cell::Register(bars) => register(ui, ctx, state, bars, sets),
                 Cell::Transpose => transpose(ui, ctx, state, rows, sets),
             }
@@ -866,7 +859,6 @@ fn one(
     ctx: &Ctx,
     state: &State,
     part: &Part<'_>,
-    rows: &[&Field],
     piano: &mut PianoLookup,
     sets: &mut Sets,
 ) {
@@ -890,8 +882,8 @@ fn one(
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 // The name is the parameter's; the dot is the slot the cell writes.
-                caption(ui, part.field, state.pending.contains(&drawn.path));
-                if let Some(value) = control(ui, drawn, &legal, rows, named) {
+                caption(ui, &part.field.path, state.pending.contains(&drawn.path));
+                if let Some(value) = control(ui, drawn, &legal, named) {
                     sets.push((drawn.path.clone(), value));
                 }
                 if state.lens.is_none() {
@@ -919,61 +911,23 @@ fn outline(ui: &egui::Ui, rect: egui::Rect, neutral: bool) {
     );
 }
 
-/// The name over a control, with its path under the pointer.
-fn caption(ui: &mut egui::Ui, field: &Field, edited: bool) {
-    named_caption(ui, &field.path, edited, note(field));
-}
-
-/// The same caption for a bare path, used by the register that draws nine fields.
-fn named_caption(ui: &mut egui::Ui, path: &str, edited: bool, note: &str) {
+/// The name over the control of the field at `path`.
+fn caption(ui: &mut egui::Ui, path: &str, edited: bool) {
     let quiet = app::caption(ui.visuals());
-    let response = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.add(egui::Label::new(
-                egui::RichText::new(strings::label(path).to_uppercase())
-                    .font(egui::FontId::proportional(LABEL))
-                    .color(quiet),
-            ));
-            // The dot keeps its place while it is not lit, so an edit moves no cell.
-            let ink = match edited {
-                true => app::warn(ui.visuals()),
-                false => egui::Color32::TRANSPARENT,
-            };
-            app::dot(ui, ink, DOT);
-        })
-        .response;
-    let hint = match note {
-        "" => path.to_string(),
-        note => format!("{path} · {note}"),
-    };
-    response.on_hover_text(hint);
-}
-
-/// A note on the encoding for a control's tooltip, or an empty string.
-///
-/// Each note is a fact about the encoding, not a description of the widget.
-fn note(field: &Field) -> &'static str {
-    match field.spec.control {
-        // A slot that stores its sign has an exact center.
-        ControlKind::Bipolar(_)
-            if (field.spec.legal)()
-                .iter()
-                .any(|value| value.starts_with('-')) =>
-        {
-            ""
-        }
-        // Inferred from specimens; not confirmed on hardware.
-        ControlKind::Bipolar(_) => {
-            "center is the slot midpoint: accurate at the ends, approximate between"
-        }
-        // Inferred from specimens; not confirmed on hardware.
-        ControlKind::Pattern { .. } => "step order inferred",
-        ControlKind::Drawbar { .. } => "rank is a position, not a pitch",
-        // Inferred from specimens; not confirmed on hardware.
-        ControlKind::Morph { .. } => "a morph slot with no parameter beside it",
-        _ => "",
-    }
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.add(egui::Label::new(
+            egui::RichText::new(strings::label(path).to_uppercase())
+                .font(egui::FontId::proportional(LABEL))
+                .color(quiet),
+        ));
+        // The dot keeps its place while it is not lit, so an edit moves no cell.
+        let ink = match edited {
+            true => app::warn(ui.visuals()),
+            false => egui::Color32::TRANSPARENT,
+        };
+        app::dot(ui, ink, DOT);
+    });
 }
 
 /// The three performance controls under a morphed parameter.
@@ -1045,7 +999,6 @@ fn control(
     ui: &mut egui::Ui,
     field: &Field,
     legal: &[String],
-    rows: &[&Field],
     named: Option<&str>,
 ) -> Option<String> {
     match field.spec.control {
@@ -1063,8 +1016,8 @@ fn control(
         _ if legal.is_empty() => wide(ui, field),
         ControlKind::Toggle => toggle(ui, field, legal),
         ControlKind::Selector => selector(ui, field, legal),
-        ControlKind::Knob(unit) => turned(ui, field, legal, unit, false, rows),
-        ControlKind::Bipolar(unit) => turned(ui, field, legal, unit, true, rows),
+        ControlKind::Knob(unit) => turned(ui, field, legal, unit, false),
+        ControlKind::Bipolar(unit) => turned(ui, field, legal, unit, true),
         ControlKind::Shift(unit) => shift(ui, field, legal, unit),
         ControlKind::Morph { .. } | ControlKind::Number => plain(ui, field, legal),
     }
@@ -1120,8 +1073,7 @@ fn selector(ui: &mut egui::Ui, field: &Field, legal: &[String]) -> Option<String
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         if strings::unrecognized(&field.value).is_some() {
-            icon(ui, Glyph::CircleHelp, 11.0, app::warn(ui.visuals()))
-                .on_hover_text("drawbar has no name for this stored value");
+            icon(ui, Glyph::CircleHelp, 11.0, app::warn(ui.visuals()));
         }
         egui::ComboBox::from_id_salt(&field.path)
             .selected_text(
@@ -1170,15 +1122,13 @@ fn offerable(path: &str, value: &str) -> bool {
 
 /// A knob, and beside it whatever reading the unit supports.
 ///
-/// ⚠️ A unit is a label, not a promise of conversion. Where the panel's curve is not
-/// published, the knob prints the stored byte and the caption names the scale.
+/// ⚠️ Where the panel's curve is not published, the knob shows only the stored number.
 fn turned(
     ui: &mut egui::Ui,
     field: &Field,
     legal: &[String],
     unit: Unit,
     centered: bool,
-    rows: &[&Field],
 ) -> Option<String> {
     let Some((value, min, max)) = dialed(field, legal) else {
         return plain(ui, field, legal);
@@ -1200,31 +1150,12 @@ fn turned(
             .as_deref()
             .and_then(|spelled| spelled.parse().ok())
             .unwrap_or(value);
-        match reading(unit, centered, shown, min, max) {
-            Some(text) => {
-                ui.label(
-                    egui::RichText::new(text)
-                        .font(egui::FontId::monospace(READING))
-                        .color(ui.visuals().text_color()),
-                );
-            }
-            None => {
-                if let Some(word) = scale(unit) {
-                    let hint = clocked(field, rows);
-                    let drawn = ui.label(
-                        egui::RichText::new(word)
-                            .font(egui::FontId::proportional(READING))
-                            .color(app::warn(ui.visuals())),
-                    );
-                    match hint {
-                        Some(sibling) => drawn.on_hover_text(sibling),
-                        None => drawn.on_hover_text(
-                            "the panel's curve for this unit is not published, so the stored \
-                             value is shown",
-                        ),
-                    };
-                }
-            }
+        if let Some(text) = reading(unit, centered, shown, min, max) {
+            ui.label(
+                egui::RichText::new(text)
+                    .font(egui::FontId::monospace(READING))
+                    .color(ui.visuals().text_color()),
+            );
         }
     });
     moved
@@ -1257,37 +1188,6 @@ fn reading(unit: Unit, centered: bool, value: i64, min: i64, max: i64) -> Option
         )),
         _ => None,
     }
-}
-
-/// What a knob's axis is called where its curve is unpublished.
-fn scale(unit: Unit) -> Option<&'static str> {
-    match unit {
-        Unit::Hertz => Some("Hz scale"),
-        Unit::Milliseconds => Some("ms scale"),
-        Unit::Bpm => Some("BPM scale"),
-        Unit::ClockDivision => Some("division"),
-        Unit::Pan => Some("stored"),
-        _ => None,
-    }
-}
-
-/// The sibling flag that decides how a clocked rate reads, where the body declares one.
-///
-/// ⚠️ Neither field is a reading on its own: the same slot reads in hertz or as a
-/// subdivision depending on the flag beside it.
-/// Inferred from specimens; not confirmed on hardware.
-fn clocked(field: &Field, rows: &[&Field]) -> Option<String> {
-    if !matches!(field.spec.control, ControlKind::Knob(Unit::ClockDivision)) {
-        return None;
-    }
-    let stem = field.path.rsplit_once('_').map(|(head, _)| head)?;
-    let sibling = rows
-        .iter()
-        .find(|other| other.path.starts_with(stem) && other.path.ends_with("_clock"))?;
-    Some(format!(
-        "reads as a clock division or a rate depending on {}",
-        sibling.path
-    ))
 }
 
 /// A signed offset, stepped by one and stopped at the ends of its range.
@@ -1444,7 +1344,7 @@ fn register(ui: &mut egui::Ui, ctx: &Ctx, state: &State, run: &[Part<'_>], sets:
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             let stem = ranked(run[0].field).map_or(run[0].field.path.as_str(), |(stem, _)| stem);
-            named_caption(ui, stem, edited, "rank is a position, not a pitch");
+            caption(ui, stem, edited);
             if let Some(moved) = bars(ui, positions) {
                 sets.extend(bar_sets(run, &positions, &moved));
             }
@@ -1532,7 +1432,7 @@ fn pattern(
             };
             ui.painter().rect_filled(rect, RADIUS, ink);
             if response
-                .on_hover_text(format!("step {} — {held} · step order inferred", step + 1))
+                .on_hover_text(format!("step {} — {held}", step + 1))
                 .clicked()
             {
                 moved = stepped(stored, step, steps, bits_per_step, order);
@@ -1568,8 +1468,7 @@ fn reference(
             egui::RichText::new(text)
                 .font(egui::FontId::monospace(11.5))
                 .color(ink),
-        )
-        .on_hover_text("the file stores the id, which is worked out from the name");
+        );
         ui.label(
             egui::RichText::new(under)
                 .font(egui::FontId::proportional(LABEL))
@@ -1649,16 +1548,14 @@ fn transpose(ui: &mut egui::Ui, ctx: &Ctx, state: &State, rows: &[&Field], sets:
     ui.allocate_ui(egui::vec2(120.0, 0.0), |ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
-            caption(ui, lamp, edited);
+            caption(ui, &lamp.path, edited);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 switched = led::ui(ui, on, "");
                 moved = knob::ui(ui, TRANSPOSE, semitones, least, most);
             });
         });
-    })
-    .response
-    .on_hover_text("two fields, one control: the lamp and the semitones move together");
+    });
 
     // Moving the semitones turns the lamp on, as the panel does.
     let (on, semitones) = match (switched, moved) {
@@ -1749,8 +1646,6 @@ mod tests {
             reading(Unit::Decibels, true, 70, 0, 127),
             Some("+6".to_string())
         );
-        assert_eq!(scale(Unit::Hertz), Some("Hz scale"));
-        assert_eq!(scale(Unit::Panel10), None);
     }
 
     /// The Stage 4 stores an equalizer band's sign, so its dial reads the stored number and
@@ -1789,10 +1684,6 @@ mod tests {
             reading(Unit::None, true, value, min, max).as_deref(),
             Some("-60")
         );
-        assert_eq!(note(cut), "");
-
-        let (_, electro5) = electro5();
-        assert_ne!(note(band(&electro5, "effects_panel.equalizer_bass")), "");
     }
 
     /// A morph slot's neutral value comes from the library's constant for its width, so
@@ -2009,7 +1900,7 @@ mod tests {
                 testing::run(&ctx, input, |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         let legal = (field.spec.legal)();
-                        moved = control(ui, field, &legal, &[], None).or(moved.take());
+                        moved = control(ui, field, &legal, None).or(moved.take());
                     });
                 });
             };
@@ -2048,7 +1939,7 @@ mod tests {
         let mut frame = |events| {
             testing::run(&ctx, headless(events), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    set = control(ui, field, &legal, &[], None).or(set.take());
+                    set = control(ui, field, &legal, None).or(set.take());
                 });
             })
         };
@@ -2294,7 +2185,7 @@ mod tests {
         let legal = (field.spec.legal)();
         let output = testing::run(&testing::context(), headless(Vec::new()), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                control(ui, field, &legal, &[], None);
+                control(ui, field, &legal, None);
             });
         });
         testing::shapes(&output).len()
@@ -2438,7 +2329,7 @@ mod tests {
             let ink = app::warn(&ctx.style().visuals);
             let output = testing::run(&ctx, headless(Vec::new()), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    one(ui, &read, &state, &part, &[], &mut piano, &mut sets);
+                    one(ui, &read, &state, &part, &mut piano, &mut sets);
                 });
             });
             circles(&output, ink)
@@ -2461,11 +2352,11 @@ mod tests {
     fn a_caption_holds_its_edited_dot_and_is_as_wide_without_it() {
         let drawn = |edited: bool| -> (egui::Rect, Vec<egui::Rect>) {
             let ctx = testing::context();
-            let mut caption = egui::Rect::NOTHING;
+            let mut drawn = egui::Rect::NOTHING;
             let output = testing::run(&ctx, headless(Vec::new()), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let drawn = ui.scope(|ui| named_caption(ui, "organ_a_volume", edited, ""));
-                    caption = drawn.response.rect;
+                    let scope = ui.scope(|ui| caption(ui, "organ_a_volume", edited));
+                    drawn = scope.response.rect;
                 });
             });
             let ink = crate::app::warn(&ctx.style().visuals);
@@ -2476,7 +2367,7 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            (caption, lit)
+            (drawn, lit)
         };
         let (edited, lit) = drawn(true);
         let (unchanged, unlit) = drawn(false);

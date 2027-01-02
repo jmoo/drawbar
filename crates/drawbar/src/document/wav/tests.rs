@@ -244,9 +244,9 @@ fn the_clipping_a_gain_would_cause_is_counted_in_strikes() {
     assert_eq!(state.clipping(0.0), Ok(None));
     assert_eq!(state.clipping(-12.0), Ok(None));
     // 0.9 x 1.995 is past full scale; 0.3 x 3.98 is too; 0.05 x 15.85 is not.
-    assert_eq!(state.clipping(6.0), Ok(Some("1 of 3 strikes clips".into())));
-    assert_eq!(state.clipping(12.0), Ok(Some("2 of 3 strikes clip".into())));
-    assert_eq!(state.clipping(24.0), Ok(Some("2 of 3 strikes clip".into())));
+    assert_eq!(state.clipping(6.0), Ok(Some("1 of 3 hits clips".into())));
+    assert_eq!(state.clipping(12.0), Ok(Some("2 of 3 hits clip".into())));
+    assert_eq!(state.clipping(24.0), Ok(Some("2 of 3 hits clip".into())));
     assert!(state.clipping(25.0).is_err());
 }
 
@@ -290,7 +290,7 @@ fn a_wav_closed_with_an_unsaved_gain_opens_on_that_gain() {
         );
     }
     let state = State::new(workspace.get(id).unwrap(), None);
-    assert_eq!(state.clipping(12.0), Ok(Some("2 of 3 strikes clip".into())));
+    assert_eq!(state.clipping(12.0), Ok(Some("2 of 3 hits clip".into())));
 }
 
 /// A gain is found again whatever order the edits around it moved the file's chunks
@@ -574,7 +574,7 @@ fn an_edit_the_build_would_refuse_is_refused() {
     ];
     for edit in refused {
         let why = apply(&out, &out, std::slice::from_ref(&edit)).unwrap_err();
-        assert!(why.starts_with("the build would refuse this"), "{why}");
+        assert!(why.starts_with("Will not build: "), "{why}");
     }
 
     // A take the build refuses already still edits, so it can be mended.
@@ -623,10 +623,10 @@ fn an_edit_leaving_a_loop_or_region_but_no_stroke_is_refused() {
         set(format!("{ADDED}nonsense"), "100..200"),
     ];
     let why = apply(&bytes, &bytes, &stray).unwrap_err();
-    assert!(why.starts_with("the build would refuse this"), "{why}");
+    assert!(why.starts_with("Will not build: "), "{why}");
     let looped = [set(DETECTED.to_string(), "loop 100 200")];
     let why = apply(&bytes, &bytes, &looped).unwrap_err();
-    assert!(why.starts_with("the build would refuse this"), "{why}");
+    assert!(why.starts_with("Will not build: "), "{why}");
 }
 
 #[test]
@@ -666,7 +666,7 @@ fn a_hit_is_renamed_every_region_of_it() {
     assert!(apply(&both, &both, &rename("071-b0-v30")).is_err());
     // A name by index beside the note's layer named by value, which the build refuses.
     let why = apply(&both, &both, &rename("071-b0-l01")).unwrap_err();
-    assert!(why.starts_with("the build would refuse this"), "{why}");
+    assert!(why.starts_with("Will not build: "), "{why}");
     assert!(why.contains("some by value"), "{why}");
 }
 
@@ -934,7 +934,7 @@ fn a_detect_result_for_audio_since_changed_is_let_go() {
     let settle = |detect: &mut Detect, now: &Audio| -> Sets {
         loop {
             let mut sets = Sets::new();
-            detect.follow(&mut sets, Some(now));
+            detect.follow(&mut sets, "take.wav", Some(now));
             if !detect.running() {
                 return sets;
             }
@@ -945,7 +945,7 @@ fn a_detect_result_for_audio_since_changed_is_let_go() {
     detect.start(&ctx, &audio);
     assert!(settle(&mut detect, &gained).is_empty(), "nothing marked");
     let said = detect.said().unwrap();
-    assert!(said.contains("changed while Detect ran"), "{said}");
+    assert!(said.contains("changed. Run Detect again."), "{said}");
 
     detect.start(&ctx, &audio);
     let sets = settle(&mut detect, &audio);

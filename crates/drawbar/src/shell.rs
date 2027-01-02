@@ -18,7 +18,7 @@ use crate::panel::{flat, CARD_RADIUS, GUTTER};
 use crate::platform::{Frame, Platform};
 use crate::sheet;
 use crate::tabs::Spot;
-use crate::zoom::{Step, Stop, Zoom};
+use crate::zoom::{Step, Zoom};
 
 /// The status line at the bottom of the window.
 pub const STATUS: f32 = 30.0;
@@ -46,7 +46,7 @@ pub const LEAST: egui::Vec2 = egui::vec2(
 
 /// What that notice says, and what `index.html` says before the module has loaded.
 const TOO_SMALL: &str = "drawbar needs a larger screen";
-const TOO_SMALL_WHY: &str = "Open it on a larger screen, or make this window wider.";
+const TOO_SMALL_WHY: &str = "Make this window larger.";
 
 /// The search box: its height, its narrowest and widest, and the space between it and
 /// the bar's sides.
@@ -63,7 +63,7 @@ const SIDES_GAP: f32 = 16.0;
 const SEARCH: &str = "omnibox";
 
 /// What the empty search box says.
-const SEARCH_HINT: &str = "Search the library by name, or drop files here";
+const SEARCH_HINT: &str = "Search";
 
 /// The height of a chip or a button in the top bar, and the size of its glyph.
 const CHIP: f32 = 30.0;
@@ -335,9 +335,12 @@ pub(crate) fn new_button(
         egui::containers::menu::MenuButton::from_button(button)
             .ui(ui, |ui| new_menu(ui, acts))
             .0
-            .on_hover_text("something new on this computer");
+            .on_hover_text("New");
     });
 }
+
+/// The width of a pill's right end that its lamp takes, its padding included.
+const LAMP_ROOM: f32 = 25.0;
 
 /// A pill in the top bar: a glyph, an optional label, and an optional lamp, on `fill`
 /// with an optional `border`. The response senses clicks.
@@ -366,7 +369,7 @@ impl Pill<'_> {
             width += 7.0 + galley.size().x;
         }
         if self.lamp.is_some() {
-            width += 8.0 + 7.0;
+            width += LAMP_ROOM - pad;
         }
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(width, CHIP), egui::Sense::click());
@@ -658,18 +661,7 @@ impl DrawbarApp {
             ThemeChoice::Light => Glyph::Sun,
             ThemeChoice::Dark => Glyph::Moon,
         };
-        let face = match ui.visuals().dark_mode {
-            true => "dark",
-            false => "light",
-        };
-        let hint = match self.theme {
-            ThemeChoice::System => format!("Theme: auto, {face} now — {}", self.theme.hint()),
-            choice => format!(
-                "Theme: {} — {}",
-                choice.name().to_lowercase(),
-                choice.hint()
-            ),
-        };
+        let hint = format!("Theme: {}", self.theme.name());
         if glyph_button(ui, glyph, BAR_GLYPH, CHIP, &hint).clicked() {
             self.pick_theme(ui.ctx(), frame, self.theme.next());
         }
@@ -701,8 +693,7 @@ impl DrawbarApp {
                     lamp: Some(good(&visuals)),
                     radius: CHIP / 2.0,
                 }
-                .show(ui)
-                .on_hover_text(format!("{product}: attached"));
+                .show(ui);
                 self.instrument_menu(&pill, frame, acts);
             }
             None => {
@@ -738,10 +729,7 @@ impl DrawbarApp {
                 let connect = ui
                     .add_enabled_ui(self.device.usb(), |ui| pill.show(ui))
                     .inner
-                    .on_hover_text(
-                        "Find a Nord on USB and read what it holds.\n\nClose Nord Sound \
-                         Manager first. It keeps the USB connection to itself while it is open.",
-                    )
+                    .on_hover_text("Close Nord Sound Manager first")
                     .on_disabled_hover_text(NO_USB);
                 // ⚠️ The click reaches `requestDevice()` in the frame it landed in, which
                 // keeps the browser's transient user activation alive.
@@ -769,11 +757,9 @@ impl DrawbarApp {
             0 => "Sync".to_string(),
             n => format!("Sync {n}"),
         };
-        let troubled = self
-            .queue
-            .entries()
-            .iter()
-            .any(|held| held.failure.is_some());
+        let mut waiting = self.queue.entries().iter();
+        let troubled = waiting.find(|held| held.failure.is_some());
+        let troubled = troubled.map(|held| held.id);
         let mac = crate::platform::mac_keyboard(ui.ctx());
         let keys = key_text(Command::Sync, self.platform, mac).unwrap_or_default();
         let (fill, border) = match rows {
@@ -791,16 +777,16 @@ impl DrawbarApp {
             fill,
             border,
             dashed: false,
-            lamp: troubled.then(|| warn(&visuals)),
+            lamp: troubled.map(|_| warn(&visuals)),
             radius: 8.0,
         }
         .show(ui)
-        .on_hover_text(match troubled {
-            true => format!("Sync with the keyboard  {keys}\nA sound placed on a slot cannot go."),
-            false => format!("Sync with the keyboard  {keys}"),
-        });
+        .on_hover_text(format!("Sync  {keys}"));
         if sync.clicked() {
-            acts.push(Act::Sync(None));
+            let lamp = egui::Rect::everything_right_of(sync.rect.right() - LAMP_ROOM);
+            let at = sync.interact_pointer_pos();
+            let on_lamp = at.is_some_and(|at| lamp.contains(at));
+            acts.push(Act::Sync(troubled.filter(|_| on_lamp)));
         }
     }
 
@@ -1170,10 +1156,8 @@ impl DrawbarApp {
             (Ok(zoom), _) => {
                 self.with_zoom_keys(ui.ctx(), format!("Zoom in to {}%", zoom.percent()), &[step])
             }
-            (Err(Stop::End), Step::Out) => "Smallest zoom".to_string(),
-            (Err(Stop::End), _) => "Largest zoom".to_string(),
-            (Err(Stop::Blur), _) => "Any smaller would blur on this display".to_string(),
-            (Err(Stop::Room), _) => "Any larger would not fit this window".to_string(),
+            (Err(_), Step::Out) => "Smallest zoom".to_string(),
+            (Err(_), _) => "Largest zoom".to_string(),
         };
         let response = response.on_hover_text(hint);
         to.ok().filter(|_| response.clicked())
@@ -1189,7 +1173,7 @@ impl DrawbarApp {
             (None, None) => {
                 let (level, text) = self.log.status();
                 let glyph = match level {
-                    Level::Info => Glyph::CircleCheck,
+                    Level::Detail | Level::Info => Glyph::CircleCheck,
                     Level::Warn | Level::Error => Glyph::CircleAlert,
                 };
                 (Some(glyph), level.color(&visuals), text.to_string())
@@ -1221,7 +1205,7 @@ impl DrawbarApp {
             galley.text(),
             egui::TextFormat::simple(egui::FontId::proportional(12.0), tint_),
         );
-        if response.on_hover_text("the whole activity log").clicked() {
+        if response.on_hover_text("Activity log").clicked() {
             acts.push(Act::ToggleLog);
         }
         let problems = self.log.problems();
@@ -1253,10 +1237,7 @@ impl DrawbarApp {
             galley,
             ink,
         );
-        if response
-            .on_hover_text("what went wrong, in the activity log")
-            .clicked()
-        {
+        if response.clicked() {
             acts.push(Act::ShowProblems);
         }
     }

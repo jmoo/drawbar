@@ -578,7 +578,8 @@ impl Detecting {
             if !files.is_empty() && held + of.size > self.batch_bytes as u64 {
                 break;
             }
-            let Some(bytes) = read(of).map_err(|e| format!("{} did not read: {e}", of.name))?
+            let Some(bytes) =
+                read(of).map_err(|e| format!("{} could not be read: {e}", of.name))?
             else {
                 break;
             };
@@ -686,7 +687,7 @@ impl Detecting {
         let name = &self.wavs[wav].name;
         match &self.found[wav] {
             Some(Ok(each)) => Ok(each),
-            Some(Err(why)) => Err(format!("{name} did not read: {why}")),
+            Some(Err(why)) => Err(format!("{name} could not be read: {why}")),
             None => Err(format!("{name} was not read")),
         }
     }
@@ -1552,10 +1553,7 @@ mod tests {
         wavs[0].held = vec![(48, LayerTag::Index(0)), (50, LayerTag::Index(0))];
         let detecting = Detecting::start(wavs, Shape::PerRange, plan::MIN_SNR_DB);
         let (refused, _) = run(detecting, &files);
-        assert_eq!(
-            refused.unwrap_err(),
-            "Low.wav and Over.wav both play D3; a range's notes are its own"
-        );
+        assert_eq!(refused.unwrap_err(), "Low.wav and Over.wav both play D3");
     }
 
     #[test]
@@ -1566,10 +1564,7 @@ mod tests {
         ]);
         let detecting = Detecting::start(wavs(&files), Shape::PerRange, plan::MIN_SNR_DB);
         let (refused, _) = run(detecting, &files);
-        assert_eq!(
-            refused.unwrap_err(),
-            "Low.wav and Over.wav both play D3; a range's notes are its own"
-        );
+        assert_eq!(refused.unwrap_err(), "Low.wav and Over.wav both play D3");
     }
 
     #[test]
@@ -1580,6 +1575,8 @@ mod tests {
         ]);
         let detecting = Detecting::start(wavs(&files), Shape::PerNote, plan::MIN_SNR_DB);
         let (refused, _) = run(detecting, &files);
-        assert!(refused.unwrap_err().starts_with("Bad.wav did not read"));
+        assert!(refused
+            .unwrap_err()
+            .starts_with("Bad.wav could not be read"));
     }
 }

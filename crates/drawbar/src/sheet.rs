@@ -9,9 +9,7 @@ use crate::icon::{sized, Glyph};
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A one-line description of this software.
-pub(crate) const WHAT: &str =
-    "Your keyboard's sounds, in a window: browse what is on your computer and on your \
-                               instrument, edit programs, samples, and pianos, and send them back.";
+pub(crate) const WHAT: &str = "Browse, edit and send your Nord's sounds.";
 
 /// Required on every public face of the project; see `CONTRIBUTING.md`.
 pub(crate) const DISCLAIMER: &str = "Not affiliated with, authorized, or endorsed by Clavia DMI AB. \

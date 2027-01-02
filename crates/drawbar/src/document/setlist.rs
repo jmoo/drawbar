@@ -19,7 +19,7 @@ use crate::browser::{Item, Kind};
 use crate::device::DeviceState;
 use crate::icon::{icon, painted, Glyph};
 use crate::panel::cut;
-use crate::strings::{display_name, place, shown};
+use crate::strings::{display_name, shown};
 use crate::workspace::{LocalEntity, Workspace};
 
 /// How many programs an Electro 5 song orders.
@@ -61,7 +61,7 @@ fn set(file: &mut Cbin<Song>, path: &str, value: &str) -> Result<(), String> {
         .map_err(|_| format!("bad bank {bank:?}"))?;
     let at: u16 = at.trim().parse().map_err(|_| format!("bad slot {at:?}"))?;
     if bank == 0 || at == 0 {
-        return Err("banks and slots are numbered from 1, as shown on the instrument".into());
+        return Err("Banks and slots start at 1".into());
     }
     let target: program::Location = (bank - 1, at - 1)
         .try_into()
@@ -92,11 +92,10 @@ enum Half {
 /// What the editor keeps between frames.
 ///
 /// Holds no edits, since a committed address lands on the working copy at once. It keeps
-/// the half-typed boxes and whether a reorder has happened, which the footer reports.
+/// the half-typed boxes.
 #[derive(Default)]
 pub struct State {
     boxes: HashMap<(usize, Half), String>,
-    reordered: bool,
 }
 
 /// The two places a name for an address can come from.
@@ -119,7 +118,7 @@ enum Stands {
     /// Nothing has read that bank, so what stands there is not known.
     Unread,
     /// The program is here, and a library it plays has no name.
-    Needs { class: ObjectClass, id: u32 },
+    Needs(ObjectClass),
 }
 
 impl Stands {
@@ -157,27 +156,15 @@ impl Stands {
             Stands::Resolves => "resolves".to_string(),
             Stands::Vacant => format!("no program at {}", shown(at)),
             Stands::Unread => "not read yet".to_string(),
-            Stands::Needs { class, .. } => format!("needs a {}", Kind::from_class(*class).chip()),
+            Stands::Needs(class) => format!("needs a {}", Kind::from_class(*class).chip()),
         }
     }
 
-    fn hint(&self, at: Location) -> String {
+    /// Which piano or sample is missing, where one is.
+    fn hint(&self, device: &DeviceState) -> Option<String> {
         match self {
-            Stands::Resolves => format!(
-                "{} is what this entry plays",
-                place(ObjectClass::Program, at)
-            ),
-            Stands::Vacant => {
-                "the instrument has read that bank; this slot holds no program".to_string()
-            }
-            Stands::Unread => format!(
-                "{} has not been read, so what is there is unknown",
-                place(ObjectClass::Program, at)
-            ),
-            Stands::Needs { class, id } => format!(
-                "the program is there, and it plays a {} that is not here ({id:#010x})",
-                Kind::from_class(*class).chip()
-            ),
+            Stands::Needs(class) => Some(crate::plays::missing(*class, device)),
+            Stands::Resolves | Stands::Vacant | Stands::Unread => None,
         }
     }
 }
@@ -284,7 +271,7 @@ fn plays(program: &LocalEntity, seen: &Catalog<'_>) -> Stands {
     let (class, id) = plays.key();
     match crate::plays::name_of((class, id), seen.workspace, seen.device) {
         Some(_) => Stands::Resolves,
-        None => Stands::Needs { class, id },
+        None => Stands::Needs(class),
     }
 }
 
@@ -311,9 +298,7 @@ pub fn claim(entity: &Entity, seen: &Catalog<'_>) -> Option<super::StateLine> {
     (ink == super::Ink::Warn).then(|| super::StateLine {
         words,
         ink,
-        hint: "an entry points at a slot with no program, or at a program playing a \
-               library that is not here"
-            .to_string(),
+        hint: String::new(),
     })
 }
 
@@ -321,19 +306,6 @@ fn read(file: &Cbin<Song>, saved: Option<&Cbin<Song>>, seen: &Catalog<'_>) -> Ve
     (0..SLOTS)
         .map(|index| Row::read(index, file, saved, seen))
         .collect()
-}
-
-/// The sentence under the rows: where names come from, and what sending the list leaves
-/// out.
-fn foot(reordered: bool) -> String {
-    let mut words = "Names come from the library on this computer and the attached \
-                     instrument; the file stores only bank:slot. Sending the list does not \
-                     send the programs it names; queue those separately if they differ."
-        .to_string();
-    if reordered {
-        words.push_str(" Reordering rewrites the slots between the two positions.");
-    }
-    words
 }
 
 /// The `slotN = bank:slot` sets that move the entry at `from` to `to`.
@@ -398,18 +370,13 @@ pub fn ui(
     let rows = read(file, saved.as_ref().and_then(song), seen);
     let (reading, ink) = health(&rows);
     let tint = ink.color(ui.visuals());
-    controls::heading(
-        ui,
-        "The four programs this set list plays",
-        "drag to reorder · type a bank and slot as the panel shows them, numbered from 1",
-        Some((&reading, tint)),
-    );
+    controls::heading(ui, "Programs", Some((&reading, tint)));
     table::heads(ui, COLUMNS, HEADS, &[]);
 
     let mut opened = None;
     let mut moved = None;
     for (index, row) in rows.iter().enumerate() {
-        let (dropped, open) = entry(ui, state, index, row, sets);
+        let (dropped, open) = entry(ui, state, index, row, seen.device, sets);
         opened = opened.or(open);
         moved = moved.or(dropped);
     }
@@ -417,11 +384,10 @@ pub fn ui(
         let addresses: Vec<Location> = rows.iter().map(|row| row.at).collect();
         let shuffled = reorder(&addresses, from, to);
         if !shuffled.is_empty() {
-            state.reordered = true;
             sets.extend(shuffled);
         }
     }
-    footer(ui, state.reordered);
+    footer(ui);
     opened
 }
 
@@ -431,6 +397,7 @@ fn entry(
     state: &mut State,
     index: usize,
     row: &Row,
+    device: &DeviceState,
     sets: &mut Sets,
 ) -> (Option<(usize, usize)>, Option<Item>) {
     let visuals = ui.visuals().clone();
@@ -473,7 +440,6 @@ fn entry(
         cell_rect(cells[0], rect, GLYPH),
         quiet,
     );
-    grip.on_hover_text("drag to move this entry within the set");
 
     let painter = ui.painter().clone();
     let number = painter.layout_no_wrap(
@@ -494,7 +460,7 @@ fn entry(
     );
     plays_cell(ui, cells[3], rect, row);
     address(ui, state, index, row, cells[4], rect, sets);
-    state_cell(ui, index, cells[5], rect, row);
+    state_cell(ui, index, cells[5], rect, row, device);
     let open = arrow(ui, cells[6], rect, index, row);
 
     let dropped = response
@@ -653,6 +619,7 @@ fn state_cell(
     (left, width): (f32, f32),
     rect: egui::Rect,
     row: &Row,
+    device: &DeviceState,
 ) {
     let ink = row.stands.ink(ui.visuals(), app::good(ui.visuals()));
     painted(
@@ -672,12 +639,15 @@ fn state_cell(
         &row.stands.words(row.at),
         egui::TextFormat::simple(egui::FontId::proportional(STATE_TEXT), ink),
     );
+    let Some(hint) = row.stands.hint(device) else {
+        return;
+    };
     let cell = egui::Rect::from_min_size(
         egui::pos2(left, rect.top()),
         egui::vec2(width.max(1.0), rect.height()),
     );
     ui.interact(cell, ui.id().with(("stands", index)), egui::Sense::hover())
-        .on_hover_text(row.stands.hint(row.at));
+        .on_hover_text(hint);
 }
 
 /// The arrow that opens the program an entry names.
@@ -694,8 +664,6 @@ fn arrow(
     );
     let Some(item) = row.open else {
         painted(ui, Glyph::ArrowUpRight, box_, app::unlit(ui.visuals()));
-        ui.interact(box_, ui.id().with(("open", index)), egui::Sense::hover())
-            .on_hover_text("nothing here names a program to open");
         return None;
     };
     let response = ui.interact(box_, ui.id().with(("open", index)), egui::Sense::click());
@@ -704,13 +672,10 @@ fn arrow(
         false => app::caption(ui.visuals()),
     };
     painted(ui, Glyph::ArrowUpRight, box_, ink);
-    response
-        .on_hover_text("open this program")
-        .clicked()
-        .then_some(item)
+    response.on_hover_text("Open").clicked().then_some(item)
 }
 
-fn footer(ui: &mut egui::Ui, reordered: bool) {
+fn footer(ui: &mut egui::Ui) {
     let quiet = app::caption(ui.visuals());
     ui.add_space(8.0);
     ui.horizontal_top(|ui| {
@@ -719,7 +684,7 @@ fn footer(ui: &mut egui::Ui, reordered: bool) {
         icon(ui, Glyph::Info, MARK, quiet);
         ui.add(
             egui::Label::new(
-                egui::RichText::new(foot(reordered))
+                egui::RichText::new("Sending the list does not send its programs.")
                     .size(STATE_TEXT)
                     .color(quiet),
             )
@@ -1071,19 +1036,11 @@ mod tests {
                 ("slot4".to_string(), "1:1".to_string()),
             ]
         );
-        assert!(
-            shown
-                .settle()
-                .iter()
-                .any(|word| word.ends_with("rewrites the slots between the two positions.")),
-            "the sentence says what the drag did"
-        );
     }
 
-    /// The header's hint covers both states the reading counts: a slot read and found
-    /// empty, and a program here playing a library nothing has named.
+    /// The header counts an entry whose slot was read and found empty.
     #[test]
-    fn the_header_claim_covers_both_states_it_counts() {
+    fn the_header_counts_a_vacant_slot() {
         let mut shown = Shown::new();
         shown
             .device
@@ -1097,16 +1054,6 @@ mod tests {
             .expect("a vacant slot is trouble");
 
         assert_eq!(claim.words, "1 entry needs attention");
-        assert!(
-            claim.hint.contains("no program"),
-            "the vacant slot: {}",
-            claim.hint
-        );
-        assert!(
-            claim.hint.contains("not here"),
-            "the unnamed library: {}",
-            claim.hint
-        );
     }
 
     #[test]
@@ -1116,15 +1063,11 @@ mod tests {
             Stands::Resolves,
             Stands::Vacant,
             Stands::Unread,
-            Stands::Needs {
-                class: ObjectClass::Piano,
-                id: 9,
-            },
+            Stands::Needs(ObjectClass::Piano),
         ];
         for (i, a) in all.iter().enumerate() {
             for b in &all[i + 1..] {
                 assert_ne!(a.words(where_), b.words(where_));
-                assert_ne!(a.hint(where_), b.hint(where_));
             }
         }
         assert_eq!(Stands::Vacant.words(where_), "no program at 7:4");

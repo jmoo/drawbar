@@ -27,6 +27,7 @@ use crate::document::piano::library_says;
 use crate::log::Log;
 use crate::sessions::Sessions;
 use crate::store::{names, wire, LibPath};
+use crate::strings::counted;
 use crate::work::{self, Answer, Job, Progress, Task, Work};
 use crate::workspace::{BuiltFrom, Origin, Workspace};
 
@@ -35,12 +36,8 @@ use crate::workspace::{BuiltFrom, Origin, Workspace};
 pub const BUILD_PIANO: &str = "Build piano library…";
 pub const REBUILD: &str = "Rebuild";
 
-/// The words of the choice that held notes keep their recording's own decay, and its
-/// hover.
-pub const NO_DECAY: &str = "Don't decay long notes";
-pub const NO_DECAY_HINT: &str =
-    "Held notes keep their recording's own decay, and loops hold their level: for organs and \
-     other steady sounds.";
+/// The words of the choice that held notes keep their recording's own decay.
+pub const NO_DECAY: &str = "Sustained sound (organ, pad)";
 
 /// The sheet: the WAVs a library is built from, the folder it is saved in, and the
 /// choices for this build.
@@ -74,7 +71,7 @@ impl Sheet {
     /// session, saved in the session's folder, or over the WAV alone where it is in none,
     /// saved beside it. Why not, where it cannot open yet.
     ///
-    /// Over a session that `held` names by folder, Don't decay long notes starts as that
+    /// Over a session that `held` names by folder, Sustained sound starts as that
     /// session's row holds it, in place of what its WAVs state.
     pub fn over(
         id: u64,
@@ -298,12 +295,8 @@ fn blocked(workspace: &Workspace, id: u64, stamp: Option<u64>) -> Option<String>
     if workspace.unfiled(id) || workspace.saves_asked(id) {
         return Some(format!("{} is still saving", library.name));
     }
-    (stamp != Some(library.bytes_stamp)).then(|| {
-        format!(
-            "{} changed since the sheet opened: rebuild it again",
-            library.name
-        )
-    })
+    (stamp != Some(library.bytes_stamp))
+        .then(|| format!("{} changed. Rebuild it again.", library.name))
 }
 
 /// Of the WAVs `ids`, those a build reads, the names of those it leaves out as they mark
@@ -447,7 +440,8 @@ impl Work for CutWav {
 #[derive(Debug)]
 pub struct Built {
     bytes: Vec<u8>,
-    strokes: usize,
+    /// How many strokes of the attack bank it holds.
+    hits: usize,
     roots: usize,
 }
 
@@ -779,7 +773,7 @@ impl Building {
         }
         *stamp = Some(said);
         if let Some(why) = crate::sessions::not_read(entity) {
-            return Err(format!("{name} did not read: {why}"));
+            return Err(format!("Could not read {name}: {why}"));
         }
         if entity.unread() {
             workspace.hurry(*id);
@@ -794,7 +788,7 @@ impl Building {
             return Ok(None);
         };
         let bytes = (workspace.whole(entity.id))
-            .map_err(|e| format!("{} did not read: {e}", entity.name))?;
+            .map_err(|e| format!("Could not read {}: {e}", entity.name))?;
         Ok(Some(bytes.into_owned()))
     }
 
@@ -911,12 +905,15 @@ impl Building {
         let coded = std::mem::take(&mut self.coded);
         let options = Options::new(&sheet.library_name());
         let library = build_coded(&sheet.rules(), &options, coded).map_err(|e| e.to_string())?;
-        let (strokes, roots) = (library.strokes().len(), library.roots().len());
+        let roots = library.roots().len();
+        let hits = (library.strokes().iter())
+            .filter(|stroke| stroke.bank_code() == Bank::Attack.code())
+            .count();
         let mut file = std::io::Cursor::new(Vec::new());
         library.write_to(&mut file).map_err(|e| e.to_string())?;
         Ok(Built {
             bytes: file.into_inner(),
-            strokes,
+            hits,
             roots,
         })
     }
@@ -969,11 +966,12 @@ fn commit(
         }
     };
     if clipped > 0 {
-        log.warn(format!("{clipped} resampled sample(s) saturated at int16"));
+        log.warn("The sound clipped. Lower the recording's level and rebuild.");
     }
     log.say(format!(
-        "Built {} stroke(s) over {} root(s).",
-        built.strokes, built.roots
+        "Built {} over {}.",
+        counted(built.hits, "hit", "hits"),
+        counted(built.roots, "note", "notes")
     ));
     match outside {
         0 => {}
@@ -1184,7 +1182,7 @@ impl Sheet {
                         }
                     })
                     .response
-                    .on_hover_text("5.x for instruments that don't play 6.x");
+                    .on_hover_text("5.x for older instruments");
                 ui.end_row();
                 ui.label("Gain");
                 let mut db = f64::from(self.gain) / 10.0;
@@ -1200,8 +1198,7 @@ impl Sheet {
             });
         ui.checkbox(&mut self.clean, crate::document::audition::CLEAN_AUDIO);
         let mut held = !self.decays;
-        ui.checkbox(&mut held, NO_DECAY)
-            .on_hover_text(NO_DECAY_HINT);
+        ui.checkbox(&mut held, NO_DECAY);
         self.decays = !held;
     }
 }
@@ -1284,7 +1281,7 @@ mod tests {
         ids.push(100);
         let sheet = Sheet::of(dir, "Ivy", ids, Vec::new(), stated(&workspace));
         let refused = built(&sheet, &workspace).unwrap_err();
-        assert_eq!(refused, "Ivy_E4.wav did not read: it is too big");
+        assert_eq!(refused, "Could not read Ivy_E4.wav: it is too big");
     }
 
     /// A WAV stating a value this version does not know still reads, and stops the build
@@ -1348,9 +1345,12 @@ mod tests {
         let library = build(&rules, &Options::new("Ivy"), &recordings).unwrap();
         let whole = drawbar_format::to_bytes(&Entity::Piano(library.to_piano().unwrap())).unwrap();
         assert!(streamed.bytes == whole, "the same library");
+        let attacks = (library.strokes().iter())
+            .filter(|stroke| stroke.bank_code() == Bank::Attack.code())
+            .count();
         assert_eq!(
-            (streamed.strokes, streamed.roots),
-            (library.strokes().len(), library.roots().len())
+            (streamed.hits, streamed.roots),
+            (attacks, library.roots().len())
         );
     }
 
@@ -1915,7 +1915,7 @@ mod tests {
         let newer = built(&sheet, &workspace).unwrap().bytes;
         workspace.adopt(id, newer.clone(), &mut log);
         assert!(!workspace.get(id).unwrap().is_unsaved(), "a clean revision");
-        let why = "Ivy.npno changed since the sheet opened: rebuild it again";
+        let why = "Ivy.npno changed. Rebuild it again.";
         assert_eq!(rebuild.refusal(&workspace).as_deref(), Some(why));
         let stale = built(&rebuild, &workspace).unwrap();
         assert_eq!(

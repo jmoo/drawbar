@@ -472,9 +472,7 @@ pub fn landing(carried: &Held, onto: Onto) -> Result<Act, &'static str> {
         },
         // A copy lands when the instrument answers, after the pointer is released, so
         // there is nothing yet to file.
-        (Item::Slot { .. }, Onto::Group(_)) => {
-            Err("copy it to this computer first, then drag it into the folder")
-        }
+        (Item::Slot { .. }, Onto::Group(_)) => Err("copy it to this computer first"),
         // A folder this app cannot name is no kind's home, so the kind check also keeps
         // drops out of it.
         (Item::Local(id), Onto::Slot { class, at }) => {

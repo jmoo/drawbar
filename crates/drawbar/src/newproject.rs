@@ -56,14 +56,11 @@ impl Making {
         }
     }
 
-    /// The New menu item's name, before its file type, and hover text.
-    pub fn item(self) -> (&'static str, &'static str) {
+    /// The New menu item's name, before its file type.
+    pub fn item(self) -> &'static str {
         match self {
-            Making::Project => (
-                "Sample Editor project",
-                "for Nord Sample Editor; copies the WAVs into a new folder",
-            ),
-            Making::Instrument => ("Sample instrument", "encodes the WAVs"),
+            Making::Project => "Sample Editor project",
+            Making::Instrument => "Sample instrument",
         }
     }
 
@@ -79,16 +76,6 @@ impl Making {
         match self {
             Making::Project => {}
             Making::Instrument => fits(name, MAX_NAME_LEN),
-        }
-    }
-
-    fn caption(self) -> &'static str {
-        match self {
-            Making::Project => {
-                "One zone per file, ordered by root key. The WAVs are copied into a new \
-                 folder with the project."
-            }
-            Making::Instrument => "One zone per file, ordered by root key.",
         }
     }
 }
@@ -275,8 +262,7 @@ impl Draft {
         }
         if self.takes.len() > MOST_ZONES {
             return Some(format!(
-                "{} files, but each file needs its own zone and a project maps only \
-                 {MOST_ZONES} keys",
+                "{} files, but a project holds at most {MOST_ZONES}",
                 self.takes.len()
             ));
         }
@@ -298,12 +284,7 @@ impl Draft {
         roots
             .windows(2)
             .find(|pair| pair[0] == pair[1])
-            .map(|pair| {
-                format!(
-                    "two files are set to {}, but each zone needs its own key",
-                    note::name(pair[0])
-                )
-            })
+            .map(|pair| format!("Two files are set to {}", note::name(pair[0])))
     }
 
     /// The file the picked WAVs make.
@@ -338,7 +319,7 @@ impl Draft {
             let bytes = take
                 .file
                 .clone()
-                .ok_or_else(|| format!("{}: its bytes were not kept", take.path))?;
+                .ok_or_else(|| format!("{}: it was not kept", take.path))?;
             copies.push((leaf, bytes));
         }
         let root = LibPath::root();
@@ -386,7 +367,7 @@ impl Draft {
         for take in &order {
             audio.push(
                 take.pcm()
-                    .ok_or_else(|| format!("{}: it did not read as a WAV", take.path))?,
+                    .ok_or_else(|| format!("{}: it could not be read as a WAV", take.path))?,
             );
         }
         let zones: Vec<encode::NewZone> = order
@@ -464,7 +445,6 @@ pub fn dialog(
     egui::Modal::new(egui::Id::new("new_project")).show(ctx, |ui| {
         ui.set_width(520.0);
         ui.heading(format!("New {}", making.label()));
-        ui.label(egui::RichText::new(making.caption()).small().weak());
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.label("Name");

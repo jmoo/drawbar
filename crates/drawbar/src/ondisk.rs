@@ -157,7 +157,7 @@ impl OnDisk {
         if range.start > range.end || range.end > self.len {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("{range:?} is not within the {}-byte file", self.len),
+                "the file ends early",
             ));
         }
         #[cfg(test)]
@@ -391,7 +391,7 @@ pub struct Missing(pub Range<u64>);
 
 impl std::fmt::Display for Missing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "bytes {}..{} are not read yet", self.0.start, self.0.end)
+        f.write_str("it is not read yet")
     }
 }
 

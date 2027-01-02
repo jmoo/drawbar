@@ -59,17 +59,15 @@ pub fn fits(text: &mut String, limit: usize) {
     text.truncate(end);
 }
 
-/// A section of a page: a sentence-case title, a note beside it, and an optional reading
-/// at the right.
+/// A section of a page: a sentence-case title and an optional reading at the right.
 ///
 /// ⚠️ Distinct from [`crate::panel::panel_header`], the shell's heading, which sets MICRO
 /// caps on `faint_bg_color` in a bar across the dock.
-pub fn heading(ui: &mut egui::Ui, title: &str, note: &str, right: Option<(&str, egui::Color32)>) {
+pub fn heading(ui: &mut egui::Ui, title: &str, right: Option<(&str, egui::Color32)>) {
     const ROW: f32 = 18.0;
     const PAD: f32 = 12.0;
     const GAP: f32 = 8.0;
     const TITLE: f32 = 12.0;
-    const NOTE: f32 = 10.5;
     const READING: f32 = 10.0;
 
     // The first heading on a page needs less room above it than one after a section.
@@ -92,7 +90,6 @@ pub fn heading(ui: &mut egui::Ui, title: &str, note: &str, right: Option<(&str, 
             .font(egui::FontId::new(TITLE, crate::app::bold()))
             .color(ink),
     );
-    let caption = crate::app::caption(row.visuals());
     row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         if let Some((reading, tint)) = right {
             ui.label(
@@ -101,16 +98,6 @@ pub fn heading(ui: &mut egui::Ui, title: &str, note: &str, right: Option<(&str, 
                     .color(tint),
             );
         }
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(note)
-                        .font(egui::FontId::proportional(NOTE))
-                        .color(caption),
-                )
-                .truncate(),
-            );
-        });
     });
     ui.add_space(4.0);
 }
@@ -121,7 +108,7 @@ mod tests {
     use crate::testing::{self, context};
     use crate::workspace::Fresh;
 
-    /// A section heading paints its three parts in sentence case and no background. The
+    /// A section heading paints its two parts in sentence case and no background. The
     /// shell's [`crate::panel::panel_header`] is the one on `faint_bg_color`.
     #[test]
     fn a_section_heading_says_its_parts_and_paints_no_bar() {
@@ -129,13 +116,10 @@ mod tests {
         let warn = crate::app::warn(&ctx.style().visuals);
         let output = testing::run(&ctx, egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                heading(ui, "Key map", "drag a top", Some(("1 silent range", warn)));
+                heading(ui, "Key map", Some(("1 silent range", warn)));
             });
         });
-        assert_eq!(
-            testing::words(&output),
-            ["Key map", "1 silent range", "drag a top"]
-        );
+        assert_eq!(testing::words(&output), ["Key map", "1 silent range"]);
         let fills: Vec<egui::Color32> = testing::rects(&output)
             .iter()
             .map(|drawn| drawn.fill)

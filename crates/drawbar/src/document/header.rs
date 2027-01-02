@@ -2,7 +2,6 @@
 //! its name, where it lives, how big it is, its state, and the one action this kind of
 //! document is for. A kind with nothing for one of those parts leaves the part out.
 
-use drawbar_format::accept::Family;
 use drawbar_usb::{Location, ObjectClass};
 use eframe::egui;
 
@@ -10,7 +9,7 @@ use super::controls::{self, Sets};
 use super::{piano, project, sample, setlist, text, wav, Shape};
 use crate::app::{accent, caption, good, tint, warn};
 use crate::bring::Rows;
-use crate::browser::{Kind, Qualifier, LOAD_ON_INSTRUMENT, SYNC};
+use crate::browser::{Kind, LOAD_ON_INSTRUMENT, SYNC};
 use crate::device::{loadable, place_of, read_only, standing_of, DeviceState};
 use crate::icon::{icon, painted, Glyph};
 use crate::library::{keyboard_mark, mark_ink, mark_sign, Mark, UNSAVED};
@@ -18,7 +17,7 @@ use crate::link::Standing;
 use crate::panel::caps;
 use crate::queue::Queue;
 use crate::room;
-use crate::strings::{counted, display_name, folder, kind_word, place, tagged};
+use crate::strings::{counted, display_name, folder, place, tagged};
 use crate::workspace::{LocalEntity, Origin};
 
 /// The strip's minimum height, its padding at each end, and the gap between two of its
@@ -236,7 +235,6 @@ pub struct Extras {
 pub struct Cell {
     pub label: &'static str,
     pub value: String,
-    pub hint: &'static str,
 }
 
 /// Everything the strip draws from besides the asset itself.
@@ -420,9 +418,9 @@ fn left(
     name(ui, entity, &held, &stored, boxes, sets, act);
     (&stored, &facts.renaming).hash(&mut shows);
 
-    let (badge, hint) = badge(entity);
+    let badge = badge(entity);
     badge.hash(&mut shows);
-    let drawn = pill(
+    pill(
         ui,
         Pill {
             glyph: None,
@@ -441,9 +439,6 @@ fn left(
             live: false,
         },
     );
-    if !hint.is_empty() {
-        drawn.on_hover_text(hint);
-    }
 
     let place = lives(entity, facts.device, facts.sync);
     let shown = place.shown();
@@ -502,7 +497,10 @@ fn left(
 
     if let Some(state) = state(entity, facts) {
         let ink = state.ink.color(&visuals);
-        claim(ui, &state.words, ink).on_hover_text(&state.hint);
+        let drawn = claim(ui, &state.words, ink);
+        if !state.hint.is_empty() {
+            drawn.on_hover_text(&state.hint);
+        }
         state.words.hash(&mut shows);
     }
     shows.finish()
@@ -568,46 +566,33 @@ fn right(
         )
     };
     if let Some((class, at)) = loads(entity, facts.device).filter(|_| !loads_loud) {
-        let why = format!(
-            "the panel plays {} as the instrument holds it; nothing here is sent",
-            place(class, at)
-        );
+        let why = "Plays the slot's saved version";
         act.load = quiet_pill(ui, Glyph::Keyboard, LOAD_ON_INSTRUMENT)
-            .on_hover_text(hint(LOAD_ON_INSTRUMENT, &why, words))
+            .on_hover_text(hint(LOAD_ON_INSTRUMENT, why, words))
             .clicked()
             .then_some((class, at));
     }
-    act.export = quiet_pill(ui, Glyph::ArrowDownToLine, "Export…")
-        .on_hover_text(hint(
-            "Export…",
-            "a copy on this computer, under a name you pick",
-            words,
-        ))
-        .clicked();
+    let export = quiet_pill(ui, Glyph::ArrowDownToLine, "Export…");
+    act.export = match words {
+        true => export,
+        false => export.on_hover_text("Export…"),
+    }
+    .clicked();
 }
-
-/// What the too-quiet limit beside Detect says on hover.
-pub const SKIP_HINT: &str = "Detect skips a hit whose level is no more than this over the \
-                             take's noise: the build raises every layer to one level, and a \
-                             quiet hit's hiss rises with it";
 
 /// "Skip hits [54 dB] or less over noise", the limit a hit must stand over the noise to be
 /// kept by Detect; and the response of its value.
 pub(crate) fn skip_hits(ui: &mut egui::Ui, limit: &mut f64) -> egui::Response {
     let quiet = caption(ui.visuals());
-    ui.label(egui::RichText::new("Skip hits").color(quiet))
-        .on_hover_text(SKIP_HINT);
-    let value = ui
-        .add(
-            egui::DragValue::new(limit)
-                .range(0.0..=90.0)
-                .speed(0.5)
-                .fixed_decimals(0)
-                .suffix(" dB"),
-        )
-        .on_hover_text(SKIP_HINT);
-    ui.label(egui::RichText::new("or less over noise").color(quiet))
-        .on_hover_text(SKIP_HINT);
+    ui.label(egui::RichText::new("Skip hits").color(quiet));
+    let value = ui.add(
+        egui::DragValue::new(limit)
+            .range(0.0..=90.0)
+            .speed(0.5)
+            .fixed_decimals(0)
+            .suffix(" dB"),
+    );
+    ui.label(egui::RichText::new("or less over noise").color(quiet));
     value
 }
 
@@ -704,9 +689,7 @@ fn row(ui: &mut egui::Ui, cells: &[Cell], stage: Stage) {
                 ui.spacing_mut().item_spacing.x = 7.0;
                 ui.label(caps(cell.label).color(caption(ui.visuals())));
                 read(ui, &cell.value);
-            })
-            .response
-            .on_hover_text(cell.hint);
+            });
         }
     };
     match stage {
@@ -928,8 +911,7 @@ fn name(
                     .size(FIXED)
                     .strong()
                     .color(ui.visuals().text_color()),
-            )
-            .on_hover_text("a keyboard has one settings block; it is not renamed");
+            );
         }
         Named::Stored {
             limit,
@@ -1007,62 +989,38 @@ fn settled(
     response
 }
 
-/// The mono badge over a document, and the sentence behind it.
+/// The mono badge over a document.
 ///
 /// ⚠️ Exhaustive over [`Kind`], so a kind the browser learns must get its badge here and
 /// never shows a blank one.
-pub(super) fn badge(entity: &LocalEntity) -> (String, String) {
+pub(super) fn badge(entity: &LocalEntity) -> String {
     let tag = entity.tag();
-    let kind = Kind::of(entity);
-    let word = kind_word(kind, Family::of_tag(&tag).map(Qualifier::Family));
     let version = match (&entity.container, entity.indexed()) {
         (Some(held), _) => Some(held.header.version),
         (None, Some(index)) => Some(index.header().version),
         (None, None) => None,
     };
-    let sentence = match version {
-        Some(version) => format!("{word}, content version {version}"),
-        None => word,
-    };
-    match kind {
+    match Kind::of(entity) {
         Kind::Sample => {
             let generation = sample::named(entity)
                 .and_then(Result::ok)
                 .map_or_else(String::new, |held| format!(" {}", held.generation));
-            (
-                format!("nsmp{generation}"),
-                match version {
-                    Some(version) => format!("content version {version}"),
-                    None => sentence,
-                },
-            )
+            format!("nsmp{generation}")
         }
         Kind::Piano => match stream_version(entity) {
             Some(stream) => match drawbar_format::formats::npno::Version::from_stream(stream) {
-                Some(version) => (
-                    format!("npno {version}"),
-                    format!("piano format {version}, stream version {stream:#05x}"),
-                ),
-                None => (
-                    format!("npno {stream:#05x}"),
-                    format!("stream version {stream:#05x}"),
-                ),
+                Some(version) => format!("npno {version}"),
+                None => "npno".to_string(),
             },
-            None => (tag, sentence),
+            None => tag,
         },
-        Kind::Project => (
-            "project".to_string(),
-            "a Nord Sample Editor project, which builds an nsmp".to_string(),
-        ),
-        Kind::Program => (format!("program v{}", version.unwrap_or(0)), sentence),
-        Kind::SetList => ("set list".to_string(), sentence),
-        Kind::Settings => ("settings".to_string(), sentence),
-        Kind::Wav => (
-            wav::EXTENSION.to_string(),
-            "audio this app can make an instrument out of".to_string(),
-        ),
-        Kind::Other => (tag, "these bytes did not decode".to_string()),
-        Kind::Live
+        Kind::Project => "project".to_string(),
+        Kind::Program => format!("program v{}", version.unwrap_or(0)),
+        Kind::SetList => "set list".to_string(),
+        Kind::Settings => "settings".to_string(),
+        Kind::Wav => wav::EXTENSION.to_string(),
+        Kind::Other
+        | Kind::Live
         | Kind::Text
         | Kind::Synth
         | Kind::OrganPreset
@@ -1072,7 +1030,7 @@ pub(super) fn badge(entity: &LocalEntity) -> (String, String) {
         | Kind::SampleLibrary
         | Kind::PipeLibrary
         // A folder, so no file is one.
-        | Kind::Session => (tag, sentence),
+        | Kind::Session => tag,
     }
 }
 
@@ -1175,7 +1133,7 @@ fn sized(entity: &LocalEntity) -> Option<SizeLine> {
             Ok(lines) => SizeLine {
                 text: counted(lines, "line", "lines"),
                 warn: false,
-                hint: format!("{} bytes", entity.bytes.len()),
+                hint: String::new(),
             },
             Err(why) => SizeLine {
                 text: "not text".to_string(),
@@ -1189,14 +1147,13 @@ fn sized(entity: &LocalEntity) -> Option<SizeLine> {
         return Some(SizeLine {
             text: counted(entries, "entry", "entries"),
             warn: false,
-            hint: "the programs this set list orders".to_string(),
+            hint: String::new(),
         });
     }
-    let bytes = entity.size();
     Some(SizeLine {
-        text: room::measure(bytes),
+        text: room::measure(entity.size()),
         warn: false,
-        hint: format!("{bytes} bytes"),
+        hint: String::new(),
     })
 }
 
@@ -1268,24 +1225,16 @@ pub(crate) fn action(entity: &LocalEntity, device: &DeviceState) -> Option<Loud>
     let kind = Kind::of(entity);
     let linked = standing_of(device, entity);
     let Some(class) = linked.map(|linked| linked.class).or(kind.home()) else {
-        return Some(idle(format!(
-            "no keyboard has a folder for this {}",
-            kind.chip()
-        )));
+        return Some(idle("The instrument does not take this file".to_string()));
     };
     if !device.connected() {
-        return Some(idle(
-            "no keyboard attached, so there is nothing to send to".to_string(),
-        ));
+        return Some(idle("No instrument attached".to_string()));
     }
     if read_only(class) {
-        return Some(idle(format!(
-            "this app does not know what {} holds, so it writes nothing there",
-            folder(class)
-        )));
+        return Some(idle(format!("drawbar cannot write to {}", folder(class))));
     }
     let Some(linked) = linked else {
-        return Some(send(SEND_TO.to_string(), PICK.to_string(), Click::Pick));
+        return Some(send(SEND_TO.to_string(), String::new(), Click::Pick));
     };
     match (linked.standing, linked.at) {
         (Standing::Theirs | Standing::Both, _) => Some(sync()),
@@ -1293,7 +1242,6 @@ pub(crate) fn action(entity: &LocalEntity, device: &DeviceState) -> Option<Loud>
             Some(Loud {
                 short: "Load".to_string(),
                 glyph: Glyph::Keyboard,
-                hint: format!("plays {} on the keyboard", place(class, at)),
                 click: Click::Load(class, at),
                 ..send(
                     LOAD_ON_INSTRUMENT.to_string(),
@@ -1303,12 +1251,11 @@ pub(crate) fn action(entity: &LocalEntity, device: &DeviceState) -> Option<Loud>
             })
         }
         (Standing::Same | Standing::Unread, _) if !class.loads_live() => None,
-        (Standing::Same | Standing::Unread, _) => Some(idle(format!(
-            "{} has not been found on the keyboard yet",
-            folder(class)
-        ))),
+        (Standing::Same | Standing::Unread, _) => {
+            Some(idle(format!("{} not read yet", folder(class))))
+        }
         (Standing::Ahead | Standing::Gone, None) => {
-            Some(send(SEND_TO.to_string(), PICK.to_string(), Click::Pick))
+            Some(send(SEND_TO.to_string(), String::new(), Click::Pick))
         }
         (Standing::Ahead | Standing::Gone, Some(at)) => {
             Some(match over(entity, class, at, device) {
@@ -1331,9 +1278,8 @@ pub(crate) fn action(entity: &LocalEntity, device: &DeviceState) -> Option<Loud>
     }
 }
 
-/// The action that sends a document with no link to a slot the user picks, and its hover.
+/// The action that sends a document with no link to a slot the user picks.
 const SEND_TO: &str = "Send to…";
-const PICK: &str = "opens Sync to pick its slot";
 
 /// The slot the panel can be asked to play for this document: the one it is linked to.
 ///
@@ -1568,63 +1514,37 @@ mod tests {
         assert_eq!((away.shown().as_str(), away.faint), ("Programs 7:4", true));
     }
 
-    /// The badge names the format, and the hover gives the content or stream version.
+    /// The badge names the format.
     #[test]
     fn every_kind_says_what_format_it_is() {
         let (mut workspace, mut log) = workspace();
         let program = workspace.create(Fresh::Program, &mut log).unwrap();
-        assert_eq!(
-            badge(workspace.get(program).unwrap()),
-            (
-                "program v4".to_string(),
-                "Electro 5 program, content version 4".to_string()
-            )
-        );
+        assert_eq!(badge(workspace.get(program).unwrap()), "program v4");
 
         let settings = workspace.create(Fresh::Settings, &mut log).unwrap();
-        assert_eq!(
-            badge(workspace.get(settings).unwrap()),
-            (
-                "settings".to_string(),
-                "Electro 5 settings, content version 0".to_string()
-            )
-        );
+        assert_eq!(badge(workspace.get(settings).unwrap()), "settings");
 
         let (held, id) = opened("blank.ne5t", Fresh::SetList.bytes().unwrap());
-        assert_eq!(
-            badge(held.get(id).unwrap()),
-            (
-                "set list".to_string(),
-                "Electro 5 set list, content version 1".to_string()
-            )
-        );
+        assert_eq!(badge(held.get(id).unwrap()), "set list");
 
         let (held, id) = opened("junk.bin", vec![0x00, 0xff, 0x01, 0xfe]);
-        assert_eq!(
-            badge(held.get(id).unwrap()),
-            ("?".to_string(), "these bytes did not decode".to_string())
-        );
+        assert_eq!(badge(held.get(id).unwrap()), "?");
 
         let (held, id) = opened("Set 1.txt", b"Set 1\n".to_vec());
         assert_eq!(
             badge(held.get(id).unwrap()),
-            ("txt".to_string(), "note".to_string()),
+            "txt",
             "a note has no container, so its bytes decide its badge"
         );
 
         let (held, id) = opened("Marimba.nsmp", sample_bytes());
-        assert_eq!(
-            badge(held.get(id).unwrap()),
-            ("nsmp v2".to_string(), "content version 200".to_string())
-        );
+        assert_eq!(badge(held.get(id).unwrap()), "nsmp v2");
 
         let (held, id) = opened("clarinet.nsmpproj", project_bytes());
-        let (text, hint) = badge(held.get(id).unwrap());
-        assert_eq!(text, "project");
-        assert!(hint.contains("Sample Editor project"), "{hint}");
+        assert_eq!(badge(held.get(id).unwrap()), "project");
 
         let (held, id) = opened("Marimba hit.wav", wav_bytes());
-        assert_eq!(badge(held.get(id).unwrap()).0, "wav");
+        assert_eq!(badge(held.get(id).unwrap()), "wav");
     }
 
     /// A set list is measured in entries, settings show no size, and anything else is
@@ -1718,7 +1638,11 @@ mod tests {
         let unattached = Device::new(egui::Context::default());
         let held = action(workspace.get(id).unwrap(), &unattached.state).unwrap();
         assert_eq!((held.tone, held.click), (Tone::Idle, Click::Nothing));
-        assert!(held.hint.contains("no keyboard attached"), "{}", held.hint);
+        assert!(
+            held.hint.contains("No instrument attached"),
+            "{}",
+            held.hint
+        );
 
         let mut device = Device::new(egui::Context::default());
         let print = workspace.get(id).unwrap().saved_print().unwrap();
@@ -1967,7 +1891,7 @@ mod tests {
     }
 
     #[test]
-    fn hovering_save_or_sync_shows_no_tooltip() {
+    fn hovering_load_save_or_sync_shows_no_tooltip() {
         let (mut workspace, mut log) = workspace();
         let class = ObjectClass::SetList;
         let bytes = Fresh::SetList.bytes().unwrap();
@@ -1981,9 +1905,7 @@ mod tests {
         link_at(&mut workspace, &device.state, id, class, (at, ""), earlier);
 
         let (said, tooltip) = hovered_loud(&workspace, &device.state, id, LOAD_ON_INSTRUMENT);
-        let hint = "plays Set lists 7:4 on the keyboard";
-        assert!(said.iter().any(|word| word == hint), "{said:?}");
-        assert!(tooltip, "an action with a hint shows it");
+        assert!(!tooltip, "{said:?}");
 
         device.pretend_bodies(class, 7, &holds(earlier.crc));
         let (said, tooltip) = hovered_loud(&workspace, &device.state, id, SYNC);
@@ -2004,7 +1926,7 @@ mod tests {
         let loud = action(held.get(id).unwrap(), &device.state).unwrap();
         assert_eq!(loud.tone, Tone::Idle);
         assert_eq!(loud.click, Click::Nothing);
-        assert_eq!(loud.hint, "no keyboard has a folder for this note");
+        assert_eq!(loud.hint, "The instrument does not take this file");
     }
 
     #[test]

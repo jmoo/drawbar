@@ -303,8 +303,10 @@ pub fn ui(
     controls::heading(
         ui,
         "Source strokes",
-        "click a row for its fields",
-        Some((&format!("{} zones", snapshot.zones.len()), quiet)),
+        Some((
+            &crate::strings::counted(snapshot.zones.len(), "zone", "zones"),
+            quiet,
+        )),
     );
     let specs: Vec<RowSpec> = snapshot
         .zones
@@ -324,7 +326,7 @@ pub fn ui(
                     .unwrap_or_default(),
                 hint: match zone.enabled {
                     true => format!("root {}", note::name(zone.root_key)),
-                    false => "switched off, so it plays nothing".to_string(),
+                    false => "off".to_string(),
                 },
             }
         })
@@ -488,7 +490,7 @@ fn velocity(ui: &mut egui::Ui, state: &mut State, snapshot: &Snapshot, sets: &mu
             window: stroke.velocity,
             name: format!("Zone {}", zone.id),
             hint: format!(
-                "Zone {} plays {}–{} at velocity {}–{} · drag an edge to move the window",
+                "Zone {} · {}–{} · velocity {}–{}",
                 zone.id,
                 note::name(zone.bottom_note),
                 note::name(zone.top_note),
@@ -500,7 +502,6 @@ fn velocity(ui: &mut egui::Ui, state: &mut State, snapshot: &Snapshot, sets: &mu
     let rows: Vec<usize> = playing.iter().map(|(row, _, _)| *row).collect();
     let asked = sample::velocity_field(
         ui,
-        "one window per zone — drag the top or bottom edge",
         SPAN,
         &blocks,
         &rows,
@@ -531,12 +532,7 @@ fn velocity(ui: &mut egui::Ui, state: &mut State, snapshot: &Snapshot, sets: &mu
 /// The instrument's own parameters. A project is the source, so these are the only
 /// sound parameters the editors can write.
 fn parameters(ui: &mut egui::Ui, snapshot: &Snapshot, sets: &mut Sets) {
-    controls::heading(
-        ui,
-        "Sound parameters",
-        "all samplib_attrs — the project is the source",
-        None,
-    );
+    controls::heading(ui, "Sound parameters", None);
     ui.horizontal(|ui| {
         ui.add_space(PAD);
         sample::strip(ui, |ui| {
@@ -657,7 +653,7 @@ pub fn loud(placed: Placed, building: bool) -> Loud {
             label: "Building…".to_string(),
             short: "Building…".to_string(),
             tone: Tone::Idle,
-            hint: "the instrument opens in a tab once it is built".to_string(),
+            hint: String::new(),
             ..build
         };
     }
@@ -665,7 +661,7 @@ pub fn loud(placed: Placed, building: bool) -> Loud {
         Ok(wavs) => wavs,
         Err(why) => {
             return Loud {
-                hint: format!("its audio files do not read: {why}"),
+                hint: format!("Its WAVs could not be read: {why}"),
                 ..build
             }
         }
@@ -674,11 +670,7 @@ pub fn loud(placed: Placed, building: bool) -> Loud {
     if unresolved.is_empty() {
         return Loud {
             tone: Tone::Ready,
-            hint: format!(
-                "writes a {} instrument to {}",
-                builds::LAYOUT.generation(),
-                placed.lands
-            ),
+            hint: format!("Builds {}", placed.lands),
             click: Click::Build,
             ..build
         };
@@ -773,13 +765,10 @@ mod tests {
     #[test]
     fn the_build_names_the_file_it_writes() {
         let first = loud_over(&["c3.wav"], &["Marimba/c3.wav"], false);
-        assert_eq!(first.hint, "writes a v2 instrument to Marimba/Marimba.nsmp");
+        assert_eq!(first.hint, "Builds Marimba/Marimba.nsmp");
         let wavs = ["Marimba/c3.wav", "Marimba/Marimba.nsmp"];
         let again = loud_over(&["c3.wav"], &wavs, false);
-        assert_eq!(
-            again.hint,
-            "writes a v2 instrument to Marimba/Marimba 2.nsmp"
-        );
+        assert_eq!(again.hint, "Builds Marimba/Marimba 2.nsmp");
     }
 
     #[test]
@@ -964,7 +953,6 @@ mod tests {
             (BUILD, Tone::Ready, Click::Build)
         );
         assert_eq!(held.glyph, Glyph::Hammer);
-        assert!(held.hint.contains("v2"), "{}", held.hint);
         assert!(held.hint.contains("Marimba/Marimba.nsmp"), "{}", held.hint);
     }
 

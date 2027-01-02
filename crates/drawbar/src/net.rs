@@ -101,7 +101,7 @@ fn read(body: impl std::io::Read) -> Result<Vec<u8>, String> {
 
 fn bounded(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     match bytes.len() > LIMIT {
-        true => Err(format!("the reply is over {LIMIT} bytes")),
+        true => Err("the reply is too long".to_string()),
         false => Ok(bytes),
     }
 }
@@ -120,7 +120,7 @@ mod tests {
     #[test]
     fn a_reply_one_byte_over_the_limit_is_refused() {
         let why = read(std::io::repeat(7).take(LIMIT as u64 + 1)).expect_err("over the limit");
-        assert_eq!(why, format!("the reply is over {LIMIT} bytes"));
+        assert_eq!(why, "the reply is too long");
     }
 
     #[test]

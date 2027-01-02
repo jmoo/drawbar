@@ -379,11 +379,11 @@ impl Report {
             ui.add_space(sheet::GAP);
             ui.add(
                 egui::TextEdit::singleline(&mut self.contact)
-                    .hint_text("Email address, only if you would like a reply")
+                    .hint_text("Email, if you want a reply")
                     .char_limit(CONTACT)
                     .desired_width(f32::INFINITY),
             );
-            sheet::heading(ui, "Attach", Some("shown below exactly as sent"));
+            sheet::heading(ui, "Attach", None);
             let faults = match self.faults.len() {
                 0 => "Recent errors (none)".to_string(),
                 n => format!("Recent errors ({n})"),
@@ -391,14 +391,8 @@ impl Report {
             let picked = ui.checkbox(&mut self.with_faults, faults).changed()
                 | ui.checkbox(&mut self.with_build, "This build and the instrument")
                     .changed()
-                | ui.checkbox(
-                    &mut self.with_log,
-                    format!(
-                        "The activity log's last {} entries, which name your files",
-                        ENTRIES
-                    ),
-                )
-                .changed();
+                | ui.checkbox(&mut self.with_log, "Activity log (names your files)")
+                    .changed();
             self.handpicked |= picked;
             if self.crash.is_some() {
                 self.handpicked |= ui
@@ -424,12 +418,9 @@ impl Report {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.label(
-                egui::RichText::new(
-                    "Reports go only to drawbar's developer, are never published, and are \
-                     deleted after 90 days. ",
-                )
-                .small()
-                .weak(),
+                egui::RichText::new("Reports are private and deleted after 90 days. ")
+                    .small()
+                    .weak(),
             );
             sheet::link(ui, "Privacy", telemetry::PRIVACY);
         });

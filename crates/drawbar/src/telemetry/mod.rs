@@ -567,9 +567,7 @@ mod tests {
             serial: Some("never sent".into()),
             interface: None,
             firmware: Some(204),
-            build: None,
             kind: None,
-            max_transfer: None,
         };
         let instrument = Instrument::of(&card);
         assert_eq!(instrument.firmware, "2.04");

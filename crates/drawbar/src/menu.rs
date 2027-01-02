@@ -136,7 +136,7 @@ pub fn label(command: Command) -> String {
         Command::New(kind) if Fresh::LOOSE.contains(&kind) => kind.label(),
         Command::New(kind) => return format!("{} (.{})", kind.label(), kind.tag()),
         Command::FromWavs(making) => {
-            return format!("{} (.{})…", making.item().0, making.extension());
+            return format!("{} (.{})…", making.item(), making.extension());
         }
         Command::PianoLibrary => crate::newpiano::MENU_ITEM,
         Command::NewFolder => "New folder",
@@ -189,11 +189,6 @@ pub fn label(command: Command) -> String {
 fn hint(command: Command) -> Option<&'static str> {
     match command {
         Command::New(kind) => kind.note(),
-        Command::FromWavs(making) => Some(making.item().1),
-        Command::PianoLibrary => Some(crate::newpiano::MENU_HINT),
-        Command::NewFolder => {
-            Some("a folder in the library on this computer; the instrument never sees it")
-        }
         _ => None,
     }
 }
@@ -625,10 +620,7 @@ impl DrawbarApp {
                 use crate::telemetry::Sharing;
                 let sharing = crate::telemetry::sharing();
                 let why = match sharing {
-                    Sharing::On | Sharing::Off => {
-                        "Counts of visits, errors and instrument operations, with no names, \
-                         files or identifiers. See Privacy."
-                    }
+                    Sharing::On | Sharing::Off => "Anonymous counts only. See Privacy.",
                     Sharing::Refused => {
                         "Your browser asks sites not to track it, so drawbar sends nothing."
                     }

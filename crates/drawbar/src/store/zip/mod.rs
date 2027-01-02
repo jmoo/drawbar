@@ -86,7 +86,7 @@ pub fn end(record: &[u8]) -> Result<End, Unread> {
 pub fn locator(bytes: &[u8]) -> Result<u64, Unread> {
     let mut r = Reader::new(bytes);
     if bytes.len() as u64 != LOCATOR || r.u32()? != LOCATOR_SIG {
-        return Err(Unread::Malformed("its ZIP64 records are missing"));
+        return Err(Unread::Malformed("its directory is damaged"));
     }
     let (disk, at, disks) = (r.u32()?, r.u64()?, r.u32()?);
     if disk != 0 || disks != 1 {
@@ -99,7 +99,7 @@ pub fn locator(bytes: &[u8]) -> Result<u64, Unread> {
 pub fn end64(bytes: &[u8]) -> Result<Directory, Unread> {
     let mut r = Reader::new(bytes);
     if bytes.len() as u64 != END64 || r.u32()? != END64_SIG {
-        return Err(Unread::Malformed("its ZIP64 records are missing"));
+        return Err(Unread::Malformed("its directory is damaged"));
     }
     let _size = r.u64()?;
     let (_made, _needed) = (r.u16()?, r.u16()?);

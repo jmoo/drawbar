@@ -1179,7 +1179,7 @@ impl Browser {
                 offer(
                     ui,
                     "Remove folder",
-                    Some("what is in it moves up a level; nothing is deleted"),
+                    Some("Its contents move up a level"),
                     Act::RemoveFolder(id),
                     acts,
                 );
@@ -1208,10 +1208,7 @@ impl Browser {
                 ..Cells::default()
             },
         );
-        let response = drawn.response.on_hover_text(
-            "Its file is gone from the library folder. Its tags and the slot it came \
-             from are kept until you delete it.",
-        );
+        let response = drawn.response.on_hover_text("Its file is missing");
         menu::context(&response, |ui| {
             offer(ui, "Delete", None, Act::Forget(id), acts);
         });
@@ -1438,7 +1435,7 @@ impl Browser {
     fn tag_menu(&self, ui: &mut egui::Ui, picked: &[u64], acts: &mut Vec<Act>) {
         if picked.is_empty() {
             ui.add_enabled(false, egui::Button::new("Tag"))
-                .on_disabled_hover_text("nothing checked is on this computer");
+                .on_disabled_hover_text("Nothing selected is on this computer");
             return;
         }
         menu::list_button(ui, "Tag", |ui| tag_items(ui, &self.tags, picked, acts));
@@ -1467,10 +1464,7 @@ impl Browser {
                 ..Cells::default()
             },
         );
-        let response = drawn
-            .response
-            .clone()
-            .on_hover_text("attached; the count is its programs");
+        let response = drawn.response.clone();
         if response.clicked() {
             match on_triangle(&drawn) {
                 true => self.twist(Branch::Instrument),
@@ -1543,11 +1537,7 @@ impl Browser {
                     acts,
                 );
                 if let Some(at) = focus {
-                    if ui
-                        .button("Go to loaded")
-                        .on_hover_text(format!("the panel is on {}", shown(at)))
-                        .clicked()
-                    {
+                    if ui.button("Go to loaded").on_hover_text(shown(at)).clicked() {
                         browser.jump = Some((class, at));
                         ui.close();
                     }
@@ -1645,11 +1635,10 @@ impl Browser {
         );
         let mut response = drawn.response;
         if loaded {
-            response = response.on_hover_text("loaded on the instrument's panel");
+            response = response.on_hover_text("Loaded now");
         }
         if viewing {
-            response = response
-                .on_hover_text("open in a tab as a view of this slot — it is not on this computer");
+            response = response.on_hover_text("Not on this computer");
         }
 
         // ⚠️ A partition this app cannot name is only listed.
@@ -1706,18 +1695,12 @@ impl Browser {
         };
         // ⚠️ A partition this app cannot name is only listed.
         if read_only(class) {
-            ui.label(egui::RichText::new("drawbar does not know what this folder holds.").weak());
+            ui.label(egui::RichText::new("Unknown folder").weak());
             return;
         }
         let item = Item::Slot { class, at };
         let free = spare_slot(&device.state, class, queue);
-        offer(
-            ui,
-            "Open",
-            Some("a view of this slot, without adding it to the list on this computer"),
-            Act::Open(item),
-            acts,
-        );
+        offer(ui, "Open", None, Act::Open(item), acts);
         offer(
             ui,
             "Copy to this computer",
@@ -1736,8 +1719,7 @@ impl Browser {
         }
         ui.separator();
         let edits = class.renames_and_copies();
-        let fixed = "the instrument keeps the name a sound was sent with, and copies only \
-                     what it is sent";
+        let fixed = "The instrument cannot rename these";
         if ui
             .add_enabled(edits, egui::Button::new("Rename"))
             .on_disabled_hover_text(fixed)
@@ -1750,7 +1732,7 @@ impl Browser {
         let duplicate = ui
             .add_enabled(edits && free.is_some(), egui::Button::new("Duplicate"))
             .on_disabled_hover_text(match edits {
-                true => "every slot read so far is taken or already placed",
+                true => "No free slot read yet",
                 false => fixed,
             });
         if duplicate.clicked() {
@@ -1856,7 +1838,7 @@ impl Browser {
                     offer(
                         ui,
                         "Remove tag",
-                        Some("removes the tag from everything; nothing is deleted"),
+                        Some("Removes it from every file"),
                         Act::RemoveTag(id),
                         acts,
                     );
@@ -1884,18 +1866,15 @@ fn state_row(ui: &mut egui::Ui, state: State, count: usize, filter: &Filter, act
             indent: indent(0, false),
             glyph: Some(glyph),
             name: state.title(),
-            dot: Some((dot, state.sentence())),
+            dot: Some((dot, state.title())),
             count: Some(count.to_string()),
             ..Cells::default()
         },
     );
-    if drawn.response.on_hover_text(state.sentence()).clicked() {
+    if drawn.response.clicked() {
         narrow(acts, asked);
     }
 }
-
-/// What the Kept apart row says on hover.
-const KEPT: &str = "Changes kept apart from the library: take them or dismiss them";
 
 fn kept_row(ui: &mut egui::Ui, runs: usize, acts: &mut Vec<Act>) {
     let drawn = row(
@@ -1905,12 +1884,12 @@ fn kept_row(ui: &mut egui::Ui, runs: usize, acts: &mut Vec<Act>) {
             indent: indent(0, false),
             glyph: Some(Glyph::FolderGit2),
             name: "Kept apart",
-            dot: Some((crate::app::warn(ui.visuals()), KEPT)),
+            dot: Some((crate::app::warn(ui.visuals()), "Kept apart")),
             count: Some(runs.to_string()),
             ..Cells::default()
         },
     );
-    if drawn.response.on_hover_text(KEPT).clicked() {
+    if drawn.response.clicked() {
         acts.push(Act::ShowKept);
     }
 }

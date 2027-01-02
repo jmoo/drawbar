@@ -29,10 +29,8 @@ mod limits;
 mod tests;
 
 pub(in crate::document) use detected::detect_loud;
-pub(crate) use detected::said as detected_said;
 pub use detected::Detect;
-use detected::DETECT_ASK_WIDTH;
-use detected::DETECT_REPLACES;
+pub(crate) use detected::{ask_replace, said as detected_said};
 use edits::*;
 pub(crate) use edits::{detected_marks, detected_value};
 pub use laid::{Ground, Take};
@@ -339,7 +337,7 @@ fn refused_by_build(before: &wav::Marks, frames: usize, marks: &wav::Marks) -> R
     };
     match builds(before) {
         Ok(_) => Err(format!(
-            "the build would refuse this: {}",
+            "Will not build: {}",
             why.to_string().trim_start_matches(": ")
         )),
         Err(_) => Ok(()),
@@ -362,18 +360,16 @@ pub fn stated(entity: &LocalEntity, held: Option<&Take>) -> Vec<Cell> {
     };
     let take = match marked {
         Ok(marked) => marked.stated(),
-        Err(_) => "its regions do not read".to_string(),
+        Err(_) => "unreadable".to_string(),
     };
     vec![
         Cell {
             label: "Audio",
             value: facts(&layout),
-            hint: "the rate, channels, bit depth and length the file declares",
         },
         Cell {
             label: "Take",
             value: take,
-            hint: "the hits, regions and loops the file marks; a raw take, as recorded, has none",
         },
     ]
 }
@@ -1077,38 +1073,12 @@ impl State {
     }
 
     /// While Detect waits for the user to confirm it may replace the take's regions, ask,
-    /// and start it on Confirm.
+    /// and start it on Replace hits.
     pub fn confirm_detect(&mut self, ctx: &egui::Context) {
         if !self.detect.asking {
             return;
         }
-        let mut answer = None;
-        egui::Modal::new(egui::Id::new("detect_confirm"))
-            .frame(crate::sheet::frame(&ctx.style().visuals))
-            .show(ctx, |ui| {
-                ui.set_width(crate::sheet::width(ui.ctx(), DETECT_ASK_WIDTH));
-                ui.add_space(crate::sheet::GAP * 4.0);
-                crate::sheet::section(ui, |ui| {
-                    ui.add(egui::Label::new(egui::RichText::new(DETECT_REPLACES).strong()).wrap());
-                });
-                crate::sheet::foot(
-                    ui,
-                    |_| {},
-                    |ui| {
-                        // Right to left: Confirm at the far right, Cancel at the left.
-                        if crate::sheet::primary(ui, None, "Confirm").clicked() {
-                            answer = Some(true);
-                        }
-                        if crate::sheet::secondary(ui, None, "Cancel").clicked() {
-                            answer = Some(false);
-                        }
-                    },
-                );
-                if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-                    answer = Some(false);
-                }
-            });
-        if let Some(confirmed) = answer {
+        if let Some(confirmed) = ask_replace(ctx, &self.name) {
             self.detect.asking = false;
             if confirmed {
                 self.detect_now(ctx);
@@ -1141,8 +1111,8 @@ impl State {
         Ok(match (clipped, notes) {
             (0, _) => None,
             (_, 1) => Some("it clips".to_string()),
-            (1, _) => Some(format!("1 of {notes} strikes clips")),
-            _ => Some(format!("{clipped} of {notes} strikes clip")),
+            (1, _) => Some(format!("1 of {notes} hits clips")),
+            _ => Some(format!("{clipped} of {notes} hits clip")),
         })
     }
 }
@@ -1190,7 +1160,7 @@ pub fn ui(
     let mut asked = None;
     state.before_edit = None;
     let audio = state.read.source.as_ref().ok();
-    state.detect.follow(sets, audio);
+    state.detect.follow(sets, &state.name, audio);
     if let Some(said) = state.detect.said() {
         let ink = match state.detect.found {
             Some(Err(_)) => crate::app::bad(ui.visuals()),
@@ -1217,7 +1187,6 @@ pub fn ui(
                 let mut held = !state.decays();
                 if ui
                     .checkbox(&mut held, crate::pianobuild::NO_DECAY)
-                    .on_hover_text(crate::pianobuild::NO_DECAY_HINT)
                     .changed()
                 {
                     let word = if held { "off" } else { "on" };
@@ -1311,7 +1280,7 @@ pub fn ui(
         Err(why) => {
             let said = match read.too_large {
                 true => why.clone(),
-                false => format!("This WAV does not read: {why}"),
+                false => format!("Could not read this WAV: {why}"),
             };
             ui.label(egui::RichText::new(said).color(app::bad(ui.visuals())));
         }

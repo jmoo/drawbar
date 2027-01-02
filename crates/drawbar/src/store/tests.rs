@@ -799,7 +799,7 @@ fn a_piano_library_save_that_cannot_name_a_wav_is_made_again_where_it_is() {
         }
         assert!(root.at("Ivy/Grand.npno").exists(), "{over}: saved");
         assert_eq!(session.said("does not list “Take.wav”"), 1, "{over}");
-        assert_eq!(session.said("changed on disk"), 0, "{over}");
+        assert_eq!(session.said("has changed"), 0, "{over}");
         assert_eq!(session.said("was not saved"), 0, "{over}");
     }
 }
@@ -1213,7 +1213,7 @@ fn a_save_over_a_listed_file_is_refused_only_where_its_contents_changed() {
         theirs,
         "theirs was not written over"
     );
-    assert_eq!(session.said("was not saved, because it changed on disk"), 1);
+    assert_eq!(session.said("was not saved: its file has changed"), 1);
 
     let again = Temp::new();
     fs::write(again.at("Grand.ne5p"), &program).unwrap();
@@ -1254,9 +1254,12 @@ fn a_file_changed_outside_under_an_unsaved_edit_asks_whose_to_keep() {
 
     session.refocus();
     let (title, answers) = session.bench.browser.asking().expect("a question");
-    assert_eq!(title, "“untitled.ne5p” changed on disk");
-    assert_eq!(answers, ["Keep mine", "Keep both", "Take theirs"]);
-    assert_eq!(session.bench.browser.expected(), Some("Keep mine"));
+    assert_eq!(title, "“untitled.ne5p” has changed");
+    assert_eq!(
+        answers,
+        ["Keep my edits", "Keep both", "Use the file on disk"]
+    );
+    assert_eq!(session.bench.browser.expected(), Some("Keep my edits"));
     let entity = session.bench.workspace.get(id).unwrap();
     assert_eq!(entity.bytes, mine, "nothing was taken without asking");
     assert_eq!(
@@ -1361,7 +1364,7 @@ fn a_file_that_becomes_unreadable_closes_its_tab_unless_it_is_unsaved() {
         tabs.prune(workspace, &browser.folders, &browser.sessions);
         assert_eq!(tabs.holds(id), unsaved);
         let asked = browser.asking().map(|(title, _)| title);
-        let title = "“untitled.ne5p” changed on disk".to_string();
+        let title = "“untitled.ne5p” has changed".to_string();
         assert_eq!(asked, unsaved.then_some(title));
     }
 }
@@ -1443,7 +1446,7 @@ fn a_file_whose_time_alone_changed_is_not_said_to_have_changed() {
     session.sync();
     touch(&root, "untitled.ne5p");
     session.refocus();
-    assert_eq!(session.said("changed on disk"), 0);
+    assert_eq!(session.said("has changed"), 0);
 
     let theirs = with_gain(&session.bytes(id), "12");
     write_later(&root, "untitled.ne5p", &theirs);
@@ -1574,7 +1577,7 @@ fn a_save_over_a_file_changed_since_it_was_read_is_refused() {
         theirs,
         "theirs was not written over"
     );
-    assert_eq!(session.said("was not saved, because it changed on disk"), 1);
+    assert_eq!(session.said("was not saved: its file has changed"), 1);
     let entity = session.bench.workspace.get(id).unwrap();
     assert_eq!(entity.bytes, mine, "mine is still held");
     assert!(entity.is_unsaved());
@@ -1864,13 +1867,10 @@ fn a_rescue_file_that_does_not_decode_is_reported_not_offered() {
     let mut second = Session::open(&root);
     let (title, answers) = second.bench.browser.asking().expect("a question is asked");
     assert!(title.contains("drawbar-rescued-1-4.npno"), "{title}");
-    assert!(title.contains("does not read"), "{title}");
+    assert!(title.contains("cannot be read"), "{title}");
     assert_eq!(
         second.bench.browser.asking_note(),
-        Some(
-            "It is not a whole Nord file, so it is no copy of what that slot held, and \
-             cannot be sent back."
-        )
+        Some("It is incomplete and cannot be sent back.")
     );
     let logged = second.bench.log.iter().any(|entry| {
         entry.level == crate::log::Level::Error
@@ -2193,7 +2193,7 @@ fn a_save_whose_file_could_not_be_put_in_place_leaves_a_file_through_a_restart()
     session.make_tag("Sunday");
     assert_eq!(session.said("Finished saving “untitled.ne5p”."), 1);
     session.settle();
-    assert_eq!(session.said("changed on disk"), 0);
+    assert_eq!(session.said("has changed"), 0);
     let held = session.bench.workspace.get(id).expect("the asset");
     assert!(!held.is_unsaved(), "the edit is what the file holds");
     session.close();
@@ -2587,7 +2587,7 @@ fn a_delete_that_fails_again_is_logged_again() {
     let mut session = Session::open(&root);
     session.create();
     session.sync();
-    let failed = "did not change as asked: deleting untitled.ne5p";
+    let failed = "Deleting “untitled.ne5p” failed: ";
     for nth in 1..=2 {
         let id = session.only();
         // A file that changed on disk since drawbar read it is left.
@@ -2655,22 +2655,16 @@ fn a_rescan_reports_what_changed() {
     fs::rename(root.at("Keys.ne5p"), root.at("Organ.ne5p")).unwrap();
     session.refocus();
 
-    assert_eq!(session.said("“Bass.ne5p” was deleted outside drawbar."), 1);
-    assert_eq!(
-        session.said("“Keys.ne5p” was moved to Organ.ne5p outside drawbar"),
-        1
-    );
+    assert_eq!(session.said("“Bass.ne5p” was deleted."), 1);
+    assert_eq!(session.said("“Keys.ne5p” was moved to Organ.ne5p."), 1);
     assert_eq!(
         session.bench.log.status().1,
-        "Outside drawbar, 1 file appeared, 1 was deleted and 1 was moved."
+        "1 file appeared, 1 was deleted and 1 was moved in the library folder."
     );
 
     fs::remove_file(root.at("Pad.ne5p")).unwrap();
     session.refocus();
-    assert_eq!(
-        session.bench.log.status().1,
-        "“Pad.ne5p” was deleted outside drawbar."
-    );
+    assert_eq!(session.bench.log.status().1, "“Pad.ne5p” was deleted.");
 }
 
 /// An asset deleted while its first write is in flight loses its file once that write
@@ -2698,7 +2692,7 @@ fn an_asset_deleted_while_its_file_is_written_goes_without_coming_back() {
 
     assert_eq!(session.bench.workspace.listed().count(), 0);
     assert_eq!(session.said("appeared in the library folder"), 0);
-    assert_eq!(session.said("deleted outside drawbar"), 0);
+    assert_eq!(session.said("” was deleted."), 0);
     assert_eq!(root.names(""), [".drawbar"], "the file is gone");
 }
 
@@ -3064,7 +3058,7 @@ fn a_folder_renamed_inside_a_folder_renamed_in_the_same_pass_waits_for_it() {
     assert_eq!(root.names(""), [".drawbar", "Moved"]);
     assert_eq!(root.names("Moved"), ["Gig2"]);
     assert_eq!(root.names("Moved/Gig2"), ["b.ne5p", "n.pdf"]);
-    assert_eq!(session.said("did not change as asked"), 0);
+    assert_eq!(session.said(" failed: "), 0);
 }
 
 #[test]
@@ -3083,7 +3077,7 @@ fn a_folder_made_inside_a_folder_renamed_in_the_same_pass_waits_for_it() {
         .make(&LibPath::parse("Moved").unwrap(), workspace);
     sync_after_waiting(&mut session);
     assert_eq!(root.names("Moved"), ["New folder", "b.ne5p"]);
-    assert_eq!(session.said("did not change as asked"), 0);
+    assert_eq!(session.said(" failed: "), 0);
 }
 
 #[test]
@@ -3108,7 +3102,7 @@ fn removing_a_folder_inside_a_folder_renamed_in_the_same_pass_moves_its_folders_
     assert_eq!(root.names(""), [".drawbar", "Moved"]);
     assert_eq!(root.names("Moved"), ["Set"]);
     assert_eq!(root.names("Moved/Set"), ["b.ne5p"]);
-    assert_eq!(session.said("did not change as asked"), 0);
+    assert_eq!(session.said(" failed: "), 0);
 }
 
 /// The disk refuses the rename, since an empty folder drawbar does not know has the
@@ -3175,10 +3169,7 @@ fn a_second_rename_waits_for_a_first_the_disk_refuses() {
     assert_eq!(session.only(), id);
     assert_eq!(session.path(id).as_deref(), Some("Sets/a.ne5p"));
     assert!(session.bench.browser.tags.worn(id).contains(&tag));
-    assert_eq!(
-        session.said("did not change as asked: moving Gig to Set"),
-        1
-    );
+    assert_eq!(session.said("Renaming “Gig” failed: "), 1);
 }
 
 #[test]
@@ -3193,7 +3184,7 @@ fn a_second_rename_waits_for_a_first_that_lands() {
     assert_eq!(root.names("Sets"), ["a.ne5p"]);
     assert_eq!(session.path(id).as_deref(), Some("Sets/a.ne5p"));
     assert!(session.bench.browser.tags.worn(id).contains(&tag));
-    assert_eq!(session.said("did not change as asked"), 0);
+    assert_eq!(session.said(" failed: "), 0);
 }
 
 /// A file moved into a folder whose rename has not answered waits for it. Where the
@@ -3255,7 +3246,7 @@ fn a_folder_renamed_while_a_file_in_it_is_renamed_waits_for_it() {
     assert_eq!(fs::read(root.at("Set/b.ne5p")).unwrap(), b"theirs");
     assert_eq!(session.path(id).as_deref(), Some("Set/a.ne5p"));
     assert!(session.bench.browser.tags.worn(id).contains(&tag));
-    assert_eq!(session.said("did not change as asked"), 1);
+    assert_eq!(session.said(" failed: "), 1);
 }
 
 #[test]
@@ -3884,7 +3875,7 @@ fn a_dropped_file_drawbar_does_not_open_is_refused_and_writes_nothing() {
     assert!(root.names("").is_empty(), "{:?}", root.names(""));
     assert_eq!(session.bench.workspace.listed().count(), 0);
     assert_eq!(
-        session.said("“scan.pdf” was not copied in: drawbar does not open this kind of file."),
+        session.said("Not imported, since drawbar does not open this kind of file: “scan.pdf”."),
         1
     );
 }
@@ -3908,7 +3899,10 @@ fn a_mixed_drop_brings_the_sound_in_and_refuses_the_rest() {
 
     assert_eq!(root.names(""), [".drawbar", "Grand.ne5p"]);
     assert_eq!(root.read("Grand.ne5p"), program);
-    assert_eq!(session.said("“scan.pdf” was not copied in"), 1);
+    assert_eq!(
+        session.said("Not imported, since drawbar does not open this kind of file: “scan.pdf”."),
+        1
+    );
 }
 
 /// A file from outside is copied into the folder it was dropped on, and left where it
@@ -4054,7 +4048,7 @@ fn a_damaged_member_of_a_bundle_is_refused_and_the_rest_arrive() {
 
     assert_eq!(root.names("Gig"), ["Grand.ne5p"]);
     assert_eq!(
-        session.said("“Marimba.nsmp” was not made, because the bundle's copy of it is damaged"),
+        session.said("“Marimba.nsmp” was not made: the bundle's copy of it is damaged"),
         1
     );
 }
@@ -4389,7 +4383,7 @@ fn a_folder_holding_a_resting_piano_moves_and_renames() {
     session.rename_folder(brass, "Horns");
     session.sync();
 
-    assert_eq!(session.said("did not change as asked"), 0);
+    assert_eq!(session.said(" failed: "), 0);
     assert_eq!(root.names("Poor"), ["Horns"], "renamed");
     let file = rests(&session).expect("it still rests in its file");
     let len = bytes.len() as u64;
@@ -5524,10 +5518,13 @@ fn a_plan_over_a_resting_piano_changed_outside_is_made_again_over_theirs() {
     assert!(std::sync::Arc::ptr_eq(over, file));
     assert!(entity.is_unsaved());
     let (title, answers) = session.bench.browser.asking().expect("a question");
-    assert_eq!(title, "“Grand.npno” changed on disk");
-    assert_eq!(answers, ["Keep mine", "Keep both", "Take theirs"]);
+    assert_eq!(title, "“Grand.npno” has changed");
+    assert_eq!(
+        answers,
+        ["Keep my edits", "Keep both", "Use the file on disk"]
+    );
 
-    session.bench.browser.answer("Keep mine");
+    session.bench.browser.answer("Keep my edits");
     assert!(session.bench.workspace.save_edit(id));
     session.sync();
     let made = crate::document::piano::rebuild(&theirs, &plan).unwrap();
@@ -5557,7 +5554,7 @@ fn a_plan_that_no_longer_applies_to_its_changed_file_is_kept_until_theirs_is_tak
     assert!(workspace.unapplied(id).is_some());
     assert!(workspace.get(id).unwrap().is_unsaved());
     let (title, _) = session.bench.browser.asking().expect("a question");
-    assert_eq!(title, "“Grand.npno” changed on disk");
+    assert_eq!(title, "“Grand.npno” has changed");
     assert!(session.said("does not apply to the file as it is now") > 0);
 
     let acts = session.bench.browser.answer("Keep both");
@@ -5956,7 +5953,7 @@ fn a_file_made_saved_renamed_and_deleted_is_undone_a_step_at_a_time() {
     session.refocus();
     assert_eq!(root.names(""), [".drawbar"], "the making is undone");
     assert_eq!(session.bench.workspace.listed().count(), 0);
-    for outside in ["outside drawbar", "changed on disk", "appeared"] {
+    for outside in [" in the library folder.", "changed elsewhere", "appeared"] {
         assert_eq!(session.said(outside), 0, "{outside}");
     }
 }
@@ -6112,7 +6109,7 @@ fn a_save_its_undo_and_its_redo_change_what_the_document_holds_nowhere() {
     assert_eq!(root.read("untitled.ne5p"), edited);
     assert_eq!(session.bench.workspace.working(id), held);
     assert!(!session.unsaved(id));
-    assert_eq!(session.said("changed on disk"), 0);
+    assert_eq!(session.said("has changed"), 0);
     assert_eq!(session.bench.workspace.saves_unanswered(), 0);
 }
 
@@ -6619,7 +6616,7 @@ fn a_whole_view_mid_session_keeps_what_was_shown_and_adds_the_rest() {
     assert!(session.bytes(id) == edited);
     assert_eq!(session.worn(id), ["Live"]);
     assert_eq!(session.bench.browser.folders.others.len(), 1100);
-    assert_eq!(session.said("deleted outside drawbar"), 0);
+    assert_eq!(session.said("” was deleted."), 0);
 }
 
 /// A library that stops answering in the middle of a command is asked about once it has
@@ -6793,8 +6790,11 @@ fn an_unsaved_edit_over_a_file_changed_since_asks_which_to_keep() {
     let id = second.only();
     assert!(second.bytes(id) == edited, "the edit shows");
     let (title, answers) = second.bench.browser.asking().expect("a question is asked");
-    assert_eq!(title, "“untitled.ne5p” changed on disk");
-    assert_eq!(answers, ["Keep mine", "Keep both", "Take theirs"]);
+    assert_eq!(title, "“untitled.ne5p” has changed");
+    assert_eq!(
+        answers,
+        ["Keep my edits", "Keep both", "Use the file on disk"]
+    );
 }
 
 /// An unsaved edit of a slot's view is kept by the slot, outside the library folder,
@@ -7031,7 +7031,10 @@ fn a_slot_views_unsaved_edit_over_a_slot_changed_since_asks_which_to_keep() {
     assert!(second.bytes(id) == edited, "the edit shows");
     let (title, answers) = second.bench.browser.asking().expect("a question is asked");
     assert_eq!(title, "“Grand” changed on the instrument");
-    assert_eq!(answers, ["Keep mine", "Keep both", "Take theirs"]);
+    assert_eq!(
+        answers,
+        ["Keep my edits", "Keep both", "Use what the slot holds"]
+    );
 }
 
 /// A slot view edited before the edit an earlier session kept of its slot is read
@@ -7062,8 +7065,11 @@ fn a_slot_view_edited_before_its_kept_edit_is_read_asks_which_to_keep() {
     );
     let (title, answers) = second.bench.browser.asking().expect("a question is asked");
     assert_eq!(title, "“Grand” has unsaved edits from before");
-    assert_eq!(answers, ["Keep mine", "Keep both", "Take theirs"]);
-    let acts = second.bench.browser.answer("Take theirs");
+    assert_eq!(
+        answers,
+        ["Keep these", "Keep both", "Use the earlier edits"]
+    );
+    let acts = second.bench.browser.answer("Use the earlier edits");
     second.bench.act(acts);
     assert!(second.bytes(id) == earlier, "the earlier edit");
     assert!(second.bench.workspace.get(id).unwrap().is_unsaved());
@@ -7340,7 +7346,7 @@ fn takes_written_over_a_wav_changed_on_disk_write_nothing() {
     let outcome = session.write_takes(vec![(a, take.clone()), (b, take)]);
     let refused = refused(outcome);
     assert!(
-        matches!(&refused[..], [(id, super::Why::Failed(why))] if *id == a && why.contains("changed on disk")),
+        matches!(&refused[..], [(id, super::Why::Failed(why))] if *id == a && why.contains("has changed")),
         "{refused:?}"
     );
     assert!(root.read("a.wav") == grown, "theirs stays");
@@ -8433,7 +8439,7 @@ fn a_rename_of_case_alone_leaves_one_asset() {
     assert_eq!(names, ["C3.ne5p", "D3.ne5p"], "one asset each");
     assert_eq!(root.names(""), [".drawbar", "C3.ne5p", "D3.ne5p"]);
     assert_eq!(tagged(&session), [wears("C3.ne5p", &["Sunday"])]);
-    assert_eq!(session.said("outside drawbar"), 0);
+    assert_eq!(session.said(" in the library folder."), 0);
 
     for id in [id, untagged] {
         let Bench { workspace, log, .. } = &mut session.bench;
@@ -9474,7 +9480,7 @@ fn an_undo_of_a_save_keeps_the_unsaved_edit_over_it_without_asking() {
     assert!(session.bytes(grand) == edited, "the edit stays");
     assert!(session.bench.workspace.get(grand).unwrap().is_unsaved());
     assert_eq!(session.bench.browser.asking(), None, "nothing is asked");
-    assert_eq!(session.said("changed on disk"), 0);
+    assert_eq!(session.said("has changed"), 0);
 }
 
 /// An unsaved edit of a file in a folder renamed, and the rename undone, follows the
@@ -9526,12 +9532,12 @@ fn of_two_windows_edits_of_one_file_the_newer_comes_back() {
     let a = again.named("a.ne5p");
     assert!(again.bytes(a) == newer, "the newer edit");
     assert_eq!(
-        again.said("the newer is shown, and the older was let go"),
+        again.said("shows the newer of two unsaved edits. The older was discarded."),
         1
     );
     again.close();
     let last = Session::open(&root);
-    assert_eq!(last.said("the older was let go"), 0, "the older is gone");
+    assert_eq!(last.said("The older was discarded"), 0, "the older is gone");
     assert!(last.bytes(last.named("a.ne5p")) == newer);
 }
 
@@ -9624,7 +9630,7 @@ fn of_two_windows_edits_the_newer_outlives_a_run_that_never_read_the_file() {
         unread.autosave();
         let a = unread.named("a.ne5p");
         assert!(unread.bench.workspace.get(a).unwrap().unread());
-        assert_eq!(unread.said("the newer is shown"), windows - 1);
+        assert_eq!(unread.said("shows the newer of two"), windows - 1);
         unread.close();
 
         let last = Session::open(&root);
@@ -9972,7 +9978,7 @@ fn a_save_that_can_no_longer_be_finished_is_asked_about_and_rolls_back() {
         "the library stays writable"
     );
     assert_eq!(session.tag_names(), ["Sunday"], "the next change is made");
-    assert_eq!(session.said("Undo no longer reaches"), 1);
+    assert_eq!(session.said("Undo history was reset."), 1);
     session.settle();
     assert_eq!(
         session.said("Finished saving"),
@@ -10024,7 +10030,7 @@ fn a_first_save_that_can_no_longer_be_finished_is_not_said_to_be_finished() {
 
     session.make_tag("Sunday");
     session.settle();
-    assert_eq!(session.said("Undo no longer reaches"), 1);
+    assert_eq!(session.said("Undo history was reset."), 1);
     assert_eq!(
         session.said("Finished saving"),
         0,
@@ -10121,7 +10127,7 @@ fn a_record_that_does_not_read_is_left_alone_and_said_so() {
 
     let second = Session::listed(&root);
     assert_eq!(
-        second.said("drawbar left alone 1 unfinished change of other drawbars"),
+        second.said("left alone unfinished changes of other drawbars that do not read: 1"),
         1,
         "{:?}",
         second
@@ -10223,10 +10229,7 @@ fn a_file_two_files_could_each_be_is_told_once() {
     session.settle();
     session.settle();
     assert_eq!(
-        session.said(
-            "drawbar cannot tell which of “Left.ne5p” and “Right.ne5p” is the file that was \
-             at “Grand.ne5p”"
-        ),
+        session.said("“Left.ne5p” and “Right.ne5p” may have lost their tags."),
         1
     );
 }
@@ -10362,7 +10365,7 @@ impl Session {
     /// Dismiss `run` as Kept apart does: asked first, then dismissed.
     fn dismiss_kept(&mut self, run: toshokan::log::Run) {
         self.bench.browser.ask_dismiss_kept(run);
-        let acts = self.bench.browser.answer("Discard");
+        let acts = self.bench.browser.answer("Dismiss");
         assert!(
             matches!(&acts[..], [crate::browser::Act::DismissKept(asked)] if **asked == run),
             "{acts:?}"
@@ -10448,13 +10451,13 @@ fn a_change_to_an_asset_a_branch_made_is_taken_with_the_asset() {
     there.create();
     there.sync();
     here.settle();
-    let kept = here.kept("its origin becomes");
+    let kept = here.kept("its origin changes");
     let row = kept
         .rows
         .iter()
-        .find(|row| row.said.contains("its origin becomes"));
+        .find(|row| row.said.contains("its origin changes"));
     here.take_kept(kept.run, vec![row.unwrap().key.clone()]);
-    assert_eq!(here.said("did not change as asked"), 0);
+    assert_eq!(here.said(" failed: "), 0);
     let left = here.bench.browser.folders.kept().iter();
     let left = left.filter(|left| left.run == kept.run);
     assert!(
@@ -10502,7 +10505,7 @@ fn a_branchs_change_to_a_file_the_library_recorded_since_is_taken_onto_its_asset
         ["“Grand” gains the tag “There”"]
     );
     here.take_kept(theirs.run, Vec::new());
-    assert_eq!(here.said("did not change as asked"), 0);
+    assert_eq!(here.said(" failed: "), 0);
     assert_eq!(here.worn(grand), ["Later", "There"]);
     let mut left = here.bench.browser.folders.kept().iter();
     let left = left.find(|left| left.run == theirs.run);
@@ -10900,9 +10903,7 @@ fn a_file_a_branch_kept_apart_renamed_is_taken_where_the_folder_holds_it() {
     assert_eq!(said, "“Upright” is at “Upright”");
     here.take_kept(run, vec![key.clone()]);
     assert_eq!(
-        here.said(
-            "did not change as asked: the file at Upright.ne5p cannot be taken: no file is there"
-        ),
+        here.said("failed: the file at Upright.ne5p cannot be taken: no file is there"),
         1
     );
 
@@ -10927,7 +10928,10 @@ fn a_session_whose_history_forked_says_it_goes_on_with_its_own() {
     let (mut here, mut there, _, _, _copy) = forked(&root);
     for session in [&mut here, &mut there] {
         session.settle();
-        assert_eq!(session.said("their histories split"), 1);
+        assert_eq!(
+            session.said("This library was changed elsewhere. See Kept apart."),
+            1
+        );
     }
 }
 
@@ -11151,7 +11155,7 @@ fn an_unsaved_edit_a_crash_left_unkept_over_a_file_changed_since_asks() {
     let mut again = Session::open(&root);
     again.take_in(&mut kept);
     let (title, _) = again.bench.browser.asking().expect("a question");
-    assert_eq!(title, "“Pad.ne5p” changed on disk");
+    assert_eq!(title, "“Pad.ne5p” has changed");
 }
 
 #[test]
@@ -11467,7 +11471,11 @@ fn two_windows_take_the_list_in_once() {
 
     assert_eq!(root.names(""), [".drawbar", "Empty", "Gig", "Grand.ne5p"]);
     assert_eq!(second.said("drawbar brought"), 0);
-    assert_eq!(second.said("could not bring"), 0, "no failure");
+    assert_eq!(
+        second.said("Older sounds were not imported"),
+        0,
+        "no failure"
+    );
     assert!(second.store.has_taken_in(&list.hash));
     second.take_in(&mut kept);
     second.read_all();
@@ -11520,15 +11528,8 @@ fn a_take_in_that_writes_nothing_leaves_the_list_for_the_next_session() {
     assert!(!session.store.has_taken_in(&list.hash));
     assert_eq!(session.bench.workspace.listed().count(), 0);
     assert!(session.bench.browser.folders.all().is_empty());
-    assert_eq!(
-        session.said("drawbar could not bring the sounds an earlier version kept"),
-        1
-    );
-    assert_eq!(
-        session.said("did not change as asked"),
-        0,
-        "said once, for the whole"
-    );
+    assert_eq!(session.said("Older sounds were not imported: "), 1);
+    assert_eq!(session.said(" failed: "), 1, "said once, for the whole");
     assert_eq!(session.said("was not saved"), 0, "said once, for the whole");
     session.take_in(&mut kept);
     assert_eq!(root.names(""), [".drawbar"], "tried once a session");
@@ -11630,7 +11631,7 @@ fn a_move_whose_answers_are_lost_is_found_where_it_went() {
     }]);
     session.sync();
     session.settle();
-    assert_eq!(session.said("did not change as asked"), 0);
+    assert_eq!(session.said(" failed: "), 0);
     assert!(!root.at("Grand.ne5p").exists() && root.at("Upright.ne5p").exists());
     session.named("Upright.ne5p");
 }
@@ -11740,7 +11741,7 @@ fn a_file_moved_while_its_first_tag_commits_stays_one_asset() {
     assert_eq!(session.only(), id, "the asset keeps its id");
     assert_eq!(session.path(id).as_deref(), Some("Gig/a.ne5p"));
     assert_eq!(session.worn(id), ["Sunday"]);
-    assert_eq!(session.said("outside drawbar"), 0);
+    assert_eq!(session.said(" in the library folder."), 0);
 }
 
 #[test]
@@ -11768,7 +11769,7 @@ fn a_file_whose_folder_is_renamed_while_its_first_tag_commits_stays_one_asset() 
     assert_eq!(session.only(), id, "the asset keeps its id");
     assert_eq!(session.path(id).as_deref(), Some("Set/a.ne5p"));
     assert_eq!(session.worn(id), ["Sunday"]);
-    assert_eq!(session.said("outside drawbar"), 0);
+    assert_eq!(session.said(" in the library folder."), 0);
 }
 
 /// How long the frame that sends a second tag over a large selection takes, and the one
@@ -11889,7 +11890,7 @@ fn a_file_whose_delete_fails_while_its_first_tag_commits_comes_back() {
     session.decided();
     session.sync();
 
-    assert_eq!(session.said("did not change as asked: deleting a.ne5p"), 1);
+    assert_eq!(session.said("Deleting “a.ne5p” failed: "), 1);
     let back = session.named("a.ne5p");
     assert_eq!(session.path(back).as_deref(), Some("a.ne5p"));
     assert_eq!(session.said("is missing"), 0);
@@ -12002,7 +12003,7 @@ fn a_take_in_whose_record_does_not_fit_brings_each_edit_in_once() {
     assert_eq!(root.read("Gig/Pad 3.ne5p"), edit);
     let pad = first.named("Pad.ne5p");
     assert!(!first.bench.workspace.get(pad).unwrap().is_unsaved());
-    assert_eq!(first.said("the edit is a file of its own, “Pad 3.ne5p”"), 1);
+    assert_eq!(first.said("was saved as “Pad 3.ne5p”."), 1);
     first.sync();
     assert!(first.handed_over(&list));
     older::let_go(&mut storage, &list.hash);
@@ -12266,7 +12267,7 @@ fn a_file_whose_delete_is_refused_comes_back_once_the_library_answers() {
     session.bench.act(vec![crate::browser::Act::Remove(id)]);
     session.decided();
 
-    assert_eq!(session.said("did not change as asked"), 1);
+    assert_eq!(session.said(" failed: "), 1);
     let back = session.named("untitled.ne5p");
     assert_eq!(session.path(back).as_deref(), Some("untitled.ne5p"));
     assert!(root.at("untitled.ne5p").exists(), "the file stays");
@@ -12676,14 +12677,7 @@ fn unread_of(session: &Session, names: &[&'static str]) -> Vec<&'static str> {
 fn a_build_past_the_budget_says_so_and_reads_no_wav_after_it_is_refused() {
     let root = Temp::new();
     let (mut session, refused) = built_past_the_budget(&root);
-    assert_eq!(
-        session.said(
-            "building Marimba.nsmpproj: drawbar holds at most 1 GiB of one library's files in \
-             memory, and the WAVs it plays, with what it holds or is reading already, come to \
-             more"
-        ),
-        1
-    );
+    assert_eq!(session.said("building Marimba.nsmpproj: Marimba/c"), 1);
 
     for _ in 0..4 {
         session.later();
@@ -12925,7 +12919,7 @@ fn a_file_deleted_outside_while_its_save_waits_keeps_its_document() {
     session.answered();
 
     assert_eq!(session.bytes(id), mine);
-    assert_eq!(session.said("deleted outside drawbar"), 0);
+    assert_eq!(session.said("” was deleted."), 0);
 }
 
 #[test]
@@ -12979,7 +12973,7 @@ fn an_undo_of_a_save_the_next_change_finishes_moves_only_the_baseline() {
     assert_eq!(*entity.saved.bytes(), made);
     assert_eq!(session.bench.workspace.working(id), held);
     assert_eq!(session.bench.browser.asking(), None);
-    assert_eq!(session.said("changed on disk"), 0);
+    assert_eq!(session.said("has changed"), 0);
 }
 
 #[test]
@@ -13030,7 +13024,7 @@ fn an_undo_of_a_save_whose_record_is_refused_leaves_the_document_saved_in_its_fi
     session.make_tag("Sunday");
     session.settle();
 
-    assert_eq!(session.said("The library did not change as asked"), 1);
+    assert_eq!(session.said("Undo failed: "), 1);
     assert_eq!(root.read("untitled.ne5p"), edited, "nothing was undone");
     assert_eq!(session.bytes(id), edited);
     assert!(!session.unsaved(id));
@@ -13192,7 +13186,7 @@ fn an_undo_of_a_save_given_up_partway_leaves_the_document_its_edit_unsaved() {
     session.make_tag("Sunday");
 
     assert_eq!(
-        session.said("so it began a new one"),
+        session.said("Undo history was reset."),
         1,
         "the undo is given up"
     );
@@ -13208,7 +13202,7 @@ fn a_redo_of_a_save_given_up_partway_keeps_the_edit_through_a_quit() {
     drop_trash(&root);
     session.make_tag("Sunday");
     assert_eq!(
-        session.said("so it began a new one"),
+        session.said("Undo history was reset."),
         1,
         "the redo is given up"
     );
@@ -13217,7 +13211,10 @@ fn a_redo_of_a_save_given_up_partway_keeps_the_edit_through_a_quit() {
     session.close();
 
     let again = Session::open(&root);
-    assert_eq!(again.said("It is kept for when the file is back."), 1);
+    assert_eq!(
+        again.said("An unsaved edit is waiting for its missing file."),
+        1
+    );
 }
 
 /// Another program puts a file where the undo of a save was putting one back. The library
@@ -13305,7 +13302,7 @@ fn a_touch_read_while_a_save_is_asked_asks_nothing_and_leaves_it_saved() {
     session.written();
     session.settle();
 
-    assert_eq!(session.said("changed on disk"), 0);
+    assert_eq!(session.said("has changed"), 0);
     assert_eq!(session.bench.browser.asking(), None);
     assert_eq!(root.read("untitled.ne5p"), mine, "the save landed");
     assert!(!session.unsaved(id));
@@ -14928,7 +14925,7 @@ fn taking_changes_kept_apart_leaves_what_a_link_agreed_on_since() {
     let agreed = rows.find(|row| row.said.contains("links agreed"));
     assert!(!agreed.expect("listed").takes, "{:?}", kept.rows);
     here.take_kept(kept.run, Vec::new());
-    assert_eq!(here.said("did not change as asked"), 0);
+    assert_eq!(here.said(" failed: "), 0);
     assert_eq!(here.worn(ours), ["Here"]);
     assert_eq!(held_on(&here, "A1"), Some(later));
     here.dismiss_kept(kept.run);
@@ -15002,7 +14999,7 @@ fn a_link_agreement_only_a_take_settles_is_settled_as_the_library_holds_it() {
     let card = kept.iter().find(|kept| forgotten(kept)).expect("one");
     assert!(card.rows[0].takes, "{:?}", card.rows);
     here.take_kept(card.run, vec![card.rows[0].key.clone()]);
-    assert_eq!(here.said("did not change as asked"), 0);
+    assert_eq!(here.said(" failed: "), 0);
     assert_eq!(held_on(&here, "A1"), Some(since));
     for kept in here.bench.browser.folders.kept().to_vec() {
         assert!(!forgotten(&kept), "{:?}", kept.rows);

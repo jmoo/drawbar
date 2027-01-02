@@ -81,7 +81,7 @@ const FIELDS: &[(Section, &[(&str, &str)])] = &[
             ("center_panel.split_point", "Split point"),
             ("center_panel.transpose", "Transpose (semitones)"),
             ("center_panel.transpose_enabled", "Transpose touched"),
-            ("center_panel.unknown_boolean1", "Unnamed bit 18"),
+            ("center_panel.unknown_boolean1", "Unknown setting"),
             ("center_panel.upper_control", "Upper control pedal"),
             ("center_panel.upper_enabled", "Upper part enabled"),
             ("center_panel.upper_octave_shift", "Upper octave shift"),

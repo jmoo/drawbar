@@ -11,9 +11,7 @@ pub(in crate::document) fn detect_loud(state: &State) -> crate::document::header
         short: "Detect".to_string(),
         glyph: crate::icon::Glyph::Search,
         tone: Tone::Ready,
-        hint: "finds the take's notes, layers, cuts and loops, and marks them in place of \
-               its regions"
-            .to_string(),
+        hint: String::new(),
         click: Click::Detect,
     };
     if state.detect.running() {
@@ -21,7 +19,7 @@ pub(in crate::document) fn detect_loud(state: &State) -> crate::document::header
             label: "Detecting…".to_string(),
             short: "Detecting…".to_string(),
             tone: Tone::Idle,
-            hint: "finding the take's hits".to_string(),
+            hint: String::new(),
             click: Click::Nothing,
             ..ready
         };
@@ -29,7 +27,7 @@ pub(in crate::document) fn detect_loud(state: &State) -> crate::document::header
     if state.audio().is_none() {
         return Loud {
             tone: Tone::Idle,
-            hint: "the WAV's audio does not read".to_string(),
+            hint: "The WAV could not be read".to_string(),
             click: Click::Nothing,
             ..ready
         };
@@ -54,11 +52,37 @@ pub struct Detect {
     pub(in crate::document) one_note: bool,
 }
 
-/// What Detect asks before it replaces a take's regions.
-pub(super) const DETECT_REPLACES: &str = "Detect will replace any hits already defined";
-
-/// How wide the Detect question is at most, in points, as the browser's are.
-pub(super) const DETECT_ASK_WIDTH: f32 = 440.0;
+/// Ask whether Detect may replace the hits in `wav`: none yet while the question waits.
+pub(crate) fn ask_replace(ctx: &egui::Context, wav: &str) -> Option<bool> {
+    let mut answer = None;
+    egui::Modal::new(egui::Id::new("detect_confirm"))
+        .frame(crate::sheet::frame(&ctx.style().visuals))
+        .show(ctx, |ui| {
+            ui.set_width(crate::sheet::width(ui.ctx(), 440.0));
+            ui.add_space(crate::sheet::GAP * 4.0);
+            crate::sheet::section(ui, |ui| {
+                let said = egui::RichText::new(format!("Replace the hits in “{wav}”?")).strong();
+                ui.add(egui::Label::new(said).wrap());
+            });
+            crate::sheet::foot(
+                ui,
+                |_| {},
+                |ui| {
+                    // Right to left: Replace hits at the far right, Cancel at the left.
+                    if crate::sheet::primary(ui, None, "Replace hits").clicked() {
+                        answer = Some(true);
+                    }
+                    if crate::sheet::secondary(ui, None, "Cancel").clicked() {
+                        answer = Some(false);
+                    }
+                },
+            );
+            if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                answer = Some(false);
+            }
+        });
+    answer
+}
 
 impl Default for Detect {
     fn default() -> Detect {
@@ -96,7 +120,7 @@ impl Detect {
     /// Take what the search found, once it has, as the set that marks it, where the take
     /// still holds the `audio` it searched: a result for audio since changed, as by a
     /// gain or Revert, is let go.
-    pub fn follow(&mut self, sets: &mut Sets, audio: Option<&Audio>) {
+    pub fn follow(&mut self, sets: &mut Sets, name: &str, audio: Option<&Audio>) {
         let Some((job, searched, limit)) = &self.running else {
             return;
         };
@@ -112,9 +136,7 @@ impl Detect {
         };
         self.running = None;
         if audio.map(audition::print) != Some(searched) {
-            self.found = Some(Err(
-                "the take's audio changed while Detect ran: run it again".to_string(),
-            ));
+            self.found = Some(Err(format!("{name} changed. Run Detect again.")));
             return;
         }
         if found.kept > 0 {
@@ -139,11 +161,9 @@ impl Detect {
 /// What Detect found, under a too-quiet `limit`, as its line says it.
 pub(crate) fn said(found: &crate::work::Detected, limit: f64) -> String {
     let skipped = |n: usize| format!("{n} skipped, {limit:.0} dB or less over noise");
-    match found.kept {
-        0 => format!(
-            "No hits marked · {} · regions unchanged",
-            skipped(found.too_quiet)
-        ),
+    match (found.kept, found.too_quiet) {
+        (0, 0) => "No hits found".to_string(),
+        (0, quiet) => skipped(quiet),
         _ => format!(
             "{} of {}{}",
             crate::strings::counted(found.kept, "hit", "hits"),

@@ -162,8 +162,8 @@ pub enum Made {
     /// No WAV states a shape.
     Plain,
     Session(Session),
-    /// Two WAVs state different shapes, each its name and shape.
-    Mixed([(String, SetShape); 2]),
+    /// Two WAVs state different shapes: their names.
+    Mixed([String; 2]),
 }
 
 /// What the WAVs directly in `dir` make it, as each states ([`Sessions::stated`]). None
@@ -191,9 +191,7 @@ pub fn made_in(dir: &LibPath, workspace: &Workspace, sessions: &Sessions) -> Opt
                 outside: outside.into_iter().map(|(id, _)| *id).collect(),
             })
         }
-        Err(mixed) => Made::Mixed(std::array::from_fn(|i| {
-            (name(mixed.wavs[i]), mixed.shapes[i])
-        })),
+        Err(mixed) => Made::Mixed(mixed.wavs.map(name)),
     })
 }
 
@@ -205,15 +203,9 @@ pub fn session_in(dir: &LibPath, workspace: &Workspace, sessions: &Sessions) -> 
     }
 }
 
-/// Why the folder `dir` is no session, though its WAVs state shapes.
-pub fn mixed_said(dir: &LibPath, mixed: &[(String, SetShape); 2]) -> String {
-    let [(a, one), (b, other)] = mixed;
-    format!(
-        "“{}” is not a session: {a} states {}, {b} {}",
-        dir.leaf(),
-        one.name(),
-        other.name()
-    )
+/// Why a folder is no session, though its WAVs state shapes: two of them differ.
+pub fn mixed_said([a, b]: &[String; 2]) -> String {
+    format!("{a} and {b} were made for different sessions.")
 }
 
 /// How many WAVs [`Sessions::refresh`] reads in one frame, so a library full of them
@@ -575,7 +567,7 @@ fn open_made(
                 tabs.open_session(folder, first);
             }
         }
-        Some(Made::Mixed(mixed)) => log.show(mixed_said(dir, &mixed)),
+        Some(Made::Mixed(mixed)) => log.show(mixed_said(&mixed)),
         Some(Made::Plain) => {}
         None => return false,
     }
@@ -626,7 +618,7 @@ struct Open {
     unreadable: BTreeMap<u64, (Said, String)>,
     /// A hit standing this little over the floor is skipped, in dB.
     limit: f64,
-    /// Whether the session's held notes decay, as its row's Don't decay long notes says:
+    /// Whether the session's held notes decay, as its row's Sustained sound says:
     /// what its WAVs state as the tab is first drawn, then held here, never written. It
     /// plays the hit editor's hits and starts the Build sheet.
     decays: Option<bool>,
@@ -697,7 +689,7 @@ pub struct SessionTabs {
 }
 
 impl SessionTabs {
-    /// Draw the session in `folder`: its row of Detect, Don't decay long notes and Save
+    /// Draw the session in `folder`: its row of Detect, Sustained sound and Save
     /// all, then its overview, the WAV `picked` drawn as it is and the others faded. Any
     /// WAV whose outline is missing or out of date is read first, one a frame. Say which
     /// WAV a click picked and what in it, or the first where `picked` is gone.
@@ -719,7 +711,7 @@ impl SessionTabs {
         let session = match made_in(&dir, workspace, sessions) {
             Some(Made::Session(session)) => session,
             Some(Made::Mixed(mixed)) => {
-                ui.colored_label(crate::app::bad(ui.visuals()), mixed_said(&dir, &mixed));
+                ui.colored_label(crate::app::bad(ui.visuals()), mixed_said(&mixed));
                 return None;
             }
             Some(Made::Plain) => {
@@ -903,7 +895,7 @@ impl SessionTabs {
 }
 
 impl Open {
-    /// Start Don't decay long notes from what the WAVs of `session` state, once.
+    /// Start Sustained sound from what the WAVs of `session` state, once.
     fn seed_decays(&mut self, session: &Session, workspace: &Workspace, sessions: &Sessions) {
         if self.decays.is_some() {
             return;
@@ -1009,8 +1001,8 @@ impl Open {
         done
     }
 
-    /// The session's row: "Skip hits [54 dB] or less over noise", Detect, Don't decay long
-    /// notes and Save all; and under it what the last Detect found.
+    /// The session's row: "Skip hits [54 dB] or less over noise", Detect, Sustained
+    /// sound and Save all; and under it what the last Detect found.
     fn row(
         &mut self,
         ui: &mut egui::Ui,
@@ -1045,15 +1037,11 @@ impl Open {
             let unmarked = outlines.iter().any(|outline| !outline.marks_a_hit());
             let again =
                 (outlines.iter()).any(|outline| outline.id == picked && outline.marks_a_hit());
-            let detect = ui
-                .add_enabled(ready && unmarked, egui::Button::new(label))
-                .on_hover_text("finds hits in WAVs that have none");
+            let detect = ui.add_enabled(ready && unmarked, egui::Button::new(label));
             if detect.clicked() {
                 self.detect(session, workspace);
             }
-            let redo = ui
-                .add_enabled(ready && again, egui::Button::new(again_label))
-                .on_hover_text("replaces the hits in this WAV only");
+            let redo = ui.add_enabled(ready && again, egui::Button::new(again_label));
             if redo.clicked() && self.may_write(&[picked], workspace) {
                 self.asking = Some(picked);
             }
@@ -1063,15 +1051,11 @@ impl Open {
             if let Some(decays) = self.decays.as_mut() {
                 ui.add_space(24.0);
                 let mut held = !*decays;
-                ui.checkbox(&mut held, crate::pianobuild::NO_DECAY)
-                    .on_hover_text(crate::pianobuild::NO_DECAY_HINT);
+                ui.checkbox(&mut held, crate::pianobuild::NO_DECAY);
                 *decays = !held;
             }
             ui.add_space(24.0);
-            let why = "saves every WAV of the session with an unsaved edit";
-            let save = ui
-                .add_enabled(!unsaved.is_empty(), egui::Button::new("Save all"))
-                .on_hover_text(why);
+            let save = ui.add_enabled(!unsaved.is_empty(), egui::Button::new("Save all"));
             if save.clicked() {
                 acts.extend(unsaved.iter().copied().map(crate::browser::Act::SaveDoc));
             }
@@ -1127,10 +1111,8 @@ impl Open {
         sessions: &Sessions,
     ) {
         ui.horizontal(|ui| {
-            let said = match session.outside.len() {
-                1 => "1 WAV isn't in the session".to_string(),
-                n => format!("{n} WAVs aren't in the session"),
-            };
+            let wavs = crate::strings::counted(session.outside.len(), "WAV", "WAVs");
+            let said = format!("{wavs} not in the session");
             ui.label(egui::RichText::new(said).color(crate::app::caption(ui.visuals())));
             if ui.button("Add").clicked() {
                 self.add(session, workspace, sessions);
@@ -1279,35 +1261,13 @@ impl Open {
     }
 
     /// While Detect again waits for the user to confirm it may replace a WAV's hits, ask,
-    /// and start it on Confirm.
+    /// and start it on Replace hits.
     fn confirm(&mut self, ctx: &egui::Context, session: &Session, workspace: &mut Workspace) {
         let Some(again) = self.asking else {
             return;
         };
-        let mut answer = None;
-        egui::Modal::new(egui::Id::new("session_detect_confirm"))
-            .frame(crate::sheet::frame(&ctx.style().visuals))
-            .show(ctx, |ui| {
-                ui.set_width(crate::sheet::width(ui.ctx(), 440.0));
-                ui.add_space(crate::sheet::GAP * 4.0);
-                crate::sheet::section(ui, |ui| {
-                    let said = egui::RichText::new(AGAIN_REPLACES).strong();
-                    ui.add(egui::Label::new(said).wrap());
-                });
-                crate::sheet::foot(
-                    ui,
-                    |_| {},
-                    |ui| {
-                        if crate::sheet::primary(ui, None, "Confirm").clicked() {
-                            answer = Some(true);
-                        }
-                        if crate::sheet::secondary(ui, None, "Cancel").clicked() {
-                            answer = Some(false);
-                        }
-                    },
-                );
-            });
-        if let Some(go) = answer {
+        let name = workspace.get(again).map_or("", |wav| wav.name.as_str());
+        if let Some(go) = crate::document::wav::ask_replace(ctx, name) {
             self.asking = None;
             if go {
                 self.start(session, workspace, Some(again));
@@ -1390,7 +1350,7 @@ fn outline_of(
     match Outline::read(workspace, entity) {
         Some(Ok(outline)) => Some(outline),
         Some(Err(why)) => {
-            let said = format!("{} did not read: {why}", entity.name);
+            let said = format!("Could not read {}: {why}", entity.name);
             unreadable.insert(entity.id, (said_stamp(workspace, entity), said));
             None
         }
@@ -1401,9 +1361,6 @@ fn outline_of(
         }
     }
 }
-
-/// What Detect again asks before it replaces a WAV's hits.
-const AGAIN_REPLACES: &str = "Detect again will replace the hits in this WAV";
 
 /// Detect running over a session, and what it found while that waits to be written.
 struct Run {
@@ -1417,6 +1374,11 @@ struct Run {
     found: Option<Found>,
 }
 
+/// Why Detect's answer over a WAV changed meanwhile is let go.
+fn changed(name: &str) -> String {
+    format!("{name} changed. Run Detect again.")
+}
+
 /// The bytes of `wav` while they are still the ones Detect started on, or none while they
 /// are not read, whose read is asked for.
 pub(crate) fn read_held(workspace: &Workspace, wav: &Wav) -> Result<Option<Vec<u8>>, String> {
@@ -1424,7 +1386,7 @@ pub(crate) fn read_held(workspace: &Workspace, wav: &Wav) -> Result<Option<Vec<u
         .get(wav.id)
         .ok_or("it is no longer in the library")?;
     if held.bytes_stamp != wav.stamp {
-        return Err("it changed while Detect ran: run it again".to_string());
+        return Err(changed(&wav.name));
     }
     if let Some(why) = not_read(held) {
         return Err(why);
@@ -1458,10 +1420,7 @@ pub(crate) fn detected_takes(
         let entity = workspace.get(each.id).ok_or("a WAV left the library")?;
         // ⚠️ Its last read was checked, but a sync may change it before Detect answers.
         if entity.bytes_stamp != each.stamp {
-            return Err(format!(
-                "{} changed while Detect ran: run it again",
-                each.name
-            ));
+            return Err(changed(&each.name));
         }
         let Some(stated) = sessions.of(workspace, entity) else {
             if sessions.needs_read(each.id) && !waits {
@@ -1471,7 +1430,7 @@ pub(crate) fn detected_takes(
             continue;
         };
         if stated.audio.is_none() {
-            return Err(format!("{} does not read as a WAV", each.name));
+            return Err(format!("Could not read {}", each.name));
         }
         let marks = match value {
             Some(value) => crate::document::wav::detected_marks(value)?,
@@ -1505,7 +1464,7 @@ fn adopt(
             if sessions.needs_read(*id) {
                 workspace.hurry(*id);
             }
-            return Err("Reading those WAVs: choose Add again".to_string());
+            return Err("Still reading. Add them again.".to_string());
         };
         every.push((entity, stated));
     }
@@ -1526,7 +1485,7 @@ fn adopt(
     outside
         .map(|(entity, stated)| {
             if stated.audio.is_none() {
-                return Err(format!("{} does not read as a WAV", entity.name));
+                return Err(format!("Could not read {}", entity.name));
             }
             let own = stated.take.settings;
             let settings = wav::Settings {
@@ -1604,10 +1563,7 @@ pub fn ask_close(ctx: &egui::Context, name: &str, count: usize) -> Option<Closin
             ui.set_width(crate::sheet::width(ui.ctx(), 440.0));
             ui.add_space(crate::sheet::GAP * 4.0);
             crate::sheet::section(ui, |ui| {
-                let wavs = match count {
-                    1 => "1 WAV".to_string(),
-                    n => format!("{n} WAVs"),
-                };
+                let wavs = crate::strings::counted(count, "WAV", "WAVs");
                 let said = format!("“{name}” has unsaved edits to {wavs}.");
                 ui.add(egui::Label::new(egui::RichText::new(said).strong()).wrap());
             });
@@ -1918,7 +1874,7 @@ mod tests {
             .any(|o| o.id == ids[0] && o.stamp == stamp));
     }
 
-    /// A session's Don't decay long notes starts from what its WAVs state, decaying where
+    /// A session's Sustained sound starts from what its WAVs state, decaying where
     /// they disagree, as the Build sheet does. Changed on the row, it starts the Build
     /// sheet over the session, and no WAV is written.
     #[test]
@@ -2370,7 +2326,7 @@ mod tests {
             .values()
             .map(|(_, why)| why.as_str())
             .collect();
-        assert_eq!(said, ["Ivy_E3.wav did not read: it is too big"]);
+        assert_eq!(said, ["Could not read Ivy_E3.wav: it is too big"]);
 
         let wav = Wav {
             id: 100,
@@ -2631,7 +2587,7 @@ mod tests {
             "drawn without it"
         );
         assert_eq!(open.overview.as_ref().unwrap().outlines().len(), 1);
-        assert!((open.unreadable.values()).any(|(_, why)| why.starts_with("Ivy_D3.wav")));
+        assert!((open.unreadable.values()).any(|(_, why)| why.contains("Ivy_D3.wav")));
         assert!(
             open.refresh(&wavs, &workspace, &Sessions::default()),
             "and stays drawn"
@@ -2852,7 +2808,7 @@ mod tests {
         assert_eq!((&session.wavs, &session.outside), (&vec![100], &ids));
 
         let refused = adopt(&session, &workspace, &sessions).unwrap_err();
-        assert!(refused.contains("48000 Hz"), "{refused}");
+        assert!(refused.contains("differ in rate or channels"), "{refused}");
     }
 
     /// Add lets go of what the row said of the last write, as Detect does.
@@ -2895,7 +2851,7 @@ mod tests {
         assert_eq!(tabs.showing(), crate::tabs::Spot::Library, "no tab opens");
         assert_eq!(
             log.status().1,
-            "“Ivy” is not a session: Ivy_C3.wav states per-note, Ivy_D3.wav per-layer"
+            "Ivy_C3.wav and Ivy_D3.wav were made for different sessions."
         );
     }
 
@@ -2972,7 +2928,7 @@ mod tests {
         let peer = wav::with_marks(&bytes, &marks).unwrap();
         workspace.took(1, Some(peer), None);
         let refused = read_held(&workspace, &wav).unwrap_err();
-        assert_eq!(refused, "it changed while Detect ran: run it again");
+        assert_eq!(refused, "Ivy_C3.wav changed. Run Detect again.");
     }
 
     /// What the library skims of a WAV stating one note per WAV.

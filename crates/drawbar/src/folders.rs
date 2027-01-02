@@ -231,6 +231,20 @@ pub struct KeptRow {
 }
 
 impl Folders {
+    /// Whether the library is in the browser's own storage, not a folder.
+    pub fn in_browser(&self) -> bool {
+        let named = self.place.as_ref().is_some_and(|at| at.name.is_some());
+        cfg!(target_arch = "wasm32") && !named
+    }
+
+    /// The library, as a sentence about deleting from it names it.
+    pub fn spoken(&self) -> &'static str {
+        match self.in_browser() {
+            true => "the library in this browser",
+            false => "the library on this computer",
+        }
+    }
+
     pub fn all(&self) -> &[Folder] {
         &self.list
     }

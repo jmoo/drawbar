@@ -45,16 +45,14 @@ pub fn apply(bytes: &[u8], sets: &[(String, String)]) -> Result<(Vec<Field>, Vec
     let mut entity =
         drawbar_format::from_stream(&mut Cursor::new(bytes)).map_err(|e| e.to_string())?;
     {
-        let body = entity
-            .registry_mut()
-            .ok_or("this entity has no field registry")?;
+        let body = entity.registry_mut().ok_or("this file has no settings")?;
         for (path, value) in sets {
             body.set_field(path, value).map_err(|e| e.to_string())?;
         }
     }
     let fields = entity
         .registry()
-        .ok_or("this entity has no field registry")?
+        .ok_or("this file has no settings")?
         .fields();
     let out = drawbar_format::to_bytes(&entity).map_err(|e| e.to_string())?;
     Ok((fields, out))

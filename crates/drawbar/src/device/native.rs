@@ -140,12 +140,10 @@ fn open() -> Result<(DeviceCard, Device<UsbTransport>), ConnectFault> {
     let kind = kind.or_else(|| transport.kind().ok());
 
     let card = DeviceCard {
-        build: identity.map(|id| id.build),
         firmware: identity.map(|id| id.firmware),
         interface: Some(transport.interface_number()),
         kind,
         manufacturer: info.manufacturer_string().map(str::to_string),
-        max_transfer: identity.map(|id| id.max_transfer),
         product: info
             .product_string()
             .unwrap_or("unnamed device")

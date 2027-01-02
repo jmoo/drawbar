@@ -40,11 +40,7 @@ enum Refused {
 impl Refused {
     fn into_reason(self) -> String {
         match self {
-            Refused::Version => {
-                "a newer drawbar keeps its list of libraries in this browser; reload the page to \
-                 use it"
-                    .into()
-            }
+            Refused::Version => "drawbar was updated. Reload the page".into(),
             Refused::Other(why) => why,
         }
     }

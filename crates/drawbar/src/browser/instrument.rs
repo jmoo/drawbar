@@ -14,21 +14,12 @@ pub fn about(ui: &mut egui::Ui, device: &Device) {
         return;
     };
     let mut fact = |what: &str, value: Option<String>| {
+        let Some(value) = value else {
+            return;
+        };
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(what).small().weak());
-            match value {
-                Some(value) => {
-                    ui.label(egui::RichText::new(value).small().monospace());
-                }
-                None => {
-                    ui.label(
-                        egui::RichText::new("not asked for on this build")
-                            .small()
-                            .weak()
-                            .italics(),
-                    );
-                }
-            }
+            ui.label(egui::RichText::new(value).small().monospace());
         });
     };
     fact("product", Some(card.product.clone()));
@@ -43,19 +34,4 @@ pub fn about(ui: &mut egui::Ui, device: &Device) {
         card.interface.map(|held| format!("{held} (vendor)")),
     );
     fact("firmware", device.state.firmware());
-    fact("build", card.build.map(|held| held.to_string()));
-    fact("kind", card.kind.map(|held| format!("{held:#06x}")));
-    fact(
-        "max transfer",
-        card.max_transfer.map(|held| format!("{held} bytes")),
-    );
-    ui.label(
-        egui::RichText::new(
-            "The build and kind words are the device's answers to those requests; \
-             their meaning is unknown.",
-        )
-        .small()
-        .weak()
-        .italics(),
-    );
 }

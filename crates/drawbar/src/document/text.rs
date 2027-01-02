@@ -42,11 +42,7 @@ impl std::fmt::Display for NotText {
             NotText::Claimed(format) => {
                 write!(f, "a note cannot begin the way a {format} file does")
             }
-            NotText::TooLong(held) => write!(
-                f,
-                "a note holds at most {} KiB, and this is {held} bytes",
-                MAX_BYTES / 1024
-            ),
+            NotText::TooLong(_) => write!(f, "a note holds at most {} KiB", MAX_BYTES / 1024),
             NotText::NotUtf8 => write!(f, "a note is UTF-8"),
             NotText::Control(c) => write!(f, "a note does not hold U+{:04X}", u32::from(*c)),
         }

@@ -216,11 +216,10 @@ async fn execute<T: Transport>(
                 .await
                 .map_err(spoil(fault, None))?;
             Ok(Some(format!(
-                "{}: {} banks, {} items, {}, one pass",
+                "{}: {} banks, {} items",
                 class.label(),
                 walked.banks,
                 walked.items,
-                walked.how,
             )))
         }
 
@@ -384,10 +383,7 @@ fn unkeepable(e: &std::io::Error) -> String {
         .get_ref()
         .is_some_and(|e| e.is::<crate::store::Outdated>())
     {
-        true => format!(
-            "{e}. Reload the page to replace what a slot holds; sending to an empty slot \
-             still works"
-        ),
+        true => e.to_string(),
         false => format!("there was nowhere on this computer to keep it: {e}"),
     }
 }
@@ -458,7 +454,10 @@ async fn rescue(at: Location, backup: Kept, emit: &Emit) -> String {
         at,
         place: place.clone(),
     });
-    format!("its former contents are kept at {place}. Put them back")
+    format!(
+        "what it held is kept at {place}. Import that file and send it to {}",
+        shown(at)
+    )
 }
 
 /// How a [`put`] that did not fail ended.
@@ -695,7 +694,7 @@ async fn put_back<T: Transport>(
         Err(restore) => {
             fault.saw(&restore);
             format!(
-                "{why} (restoring failed as well: {restore}); {}, and {}.",
+                "{why} (restoring failed as well: {restore}); {}, and {}",
                 aftermath(class, at),
                 rescue(at, backup, emit).await
             )
@@ -713,7 +712,7 @@ fn unreadable(what: &str, e: &std::io::Error) -> String {
 
 fn aftermath(class: ObjectClass, at: Location) -> String {
     match class.overwrites_in_place() {
-        true => format!("{} may hold a partly written body", shown(at)),
+        true => format!("{} may be partly written", shown(at)),
         false => format!("{} is empty", shown(at)),
     }
 }
@@ -842,15 +841,10 @@ fn explain(e: Error, at: Location) -> String {
         Error::DeviceStatus(op::OUT_OF_RANGE) => {
             format!("{} is out of range for this instrument", shown(at))
         }
-        Error::DeviceStatus(op::OCCUPIED) => format!(
-            "{} is occupied, and the instrument does not overwrite in place",
-            shown(at)
-        ),
-        Error::DeviceStatus(op::NAME_TAKEN) => format!(
-            "something else in the library already has the name this write gave {}, \
-             and the instrument keeps one of each name",
-            shown(at)
-        ),
+        Error::DeviceStatus(op::OCCUPIED) => format!("{} is not empty", shown(at)),
+        Error::DeviceStatus(op::NAME_TAKEN) => {
+            format!("another slot already has the name sent to {}", shown(at))
+        }
         other => other.to_string(),
     }
 }
@@ -933,7 +927,6 @@ struct Planned {
 struct Walked {
     banks: u32,
     items: usize,
-    how: &'static str,
 }
 
 /// Scan only the banks and capacities declared by the instrument.
@@ -990,10 +983,6 @@ async fn scan_class<T: Transport>(
 
             let mut remaining = MOST_OCCUPIED;
             let mut items = 0;
-            let how = match &found {
-                Some(_) => "by cursor",
-                None => "slot by slot",
-            };
             for planned in &plan {
                 let slots = match &found {
                     Some(found) => shape(found, planned, remaining)?,
@@ -1013,7 +1002,6 @@ async fn scan_class<T: Transport>(
             Ok(Walked {
                 banks: plan.len() as u32,
                 items,
-                how,
             })
         })
         .await
@@ -1364,11 +1352,7 @@ mod tests {
     #[test]
     fn an_occupant_an_updated_page_cannot_keep_says_to_reload() {
         let why = unkeepable(&std::io::Error::other(crate::store::Outdated));
-        assert_eq!(
-            why,
-            "drawbar.app was updated since this page was loaded. Reload the page to replace \
-             what a slot holds; sending to an empty slot still works"
-        );
+        assert_eq!(why, "drawbar was updated. Reload the page");
         let why = unkeepable(&std::io::Error::other("the disk is full"));
         assert_eq!(
             why,

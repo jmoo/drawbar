@@ -135,14 +135,6 @@ impl ThemeChoice {
         }
     }
 
-    pub(crate) fn hint(self) -> &'static str {
-        match self {
-            ThemeChoice::System => "following the system — click for light",
-            ThemeChoice::Light => "always light — click for dark",
-            ThemeChoice::Dark => "always dark — click to follow the system again",
-        }
-    }
-
     pub(crate) fn preference(self) -> egui::ThemePreference {
         match self {
             ThemeChoice::System => egui::ThemePreference::System,
@@ -530,8 +522,7 @@ impl DrawbarApp {
                     }
                 },
                 (None, None) => {
-                    self.log
-                        .trouble(format!("{name} arrived with no contents."));
+                    self.log.trouble(format!("{name} is empty."));
                     None
                 }
             };
@@ -995,10 +986,8 @@ impl DrawbarApp {
         }
         let name = store.root().name().unwrap_or_default();
         self.log.trouble(format!(
-            "This browser no longer lets drawbar into {name}, so it was closed. Choose it \
-             in File ▸ {} to open it again. Until then the library is {}.",
-            crate::menu::RECENT,
-            crate::libraries::THIS_COMPUTER
+            "{name} was closed. Open it again with File ▸ {}.",
+            crate::menu::RECENT
         ));
         self.switch_library(ctx, crate::store::Root::Private);
     }
@@ -1084,10 +1073,8 @@ impl DrawbarApp {
                     if let Some(denied) = denied {
                         let name = denied.name().unwrap_or_default();
                         self.log.say(format!(
-                            "{name} opens again once you let this browser into it: choose it \
-                             in File ▸ {}. Until then the library is {}.",
-                            crate::menu::RECENT,
-                            crate::libraries::THIS_COMPUTER
+                            "Open {name} again with File ▸ {}.",
+                            crate::menu::RECENT
                         ));
                     }
                 }
@@ -1134,10 +1121,8 @@ impl DrawbarApp {
         let folders = &self.browser.folders;
         let files = folders.count(None, &self.workspace) > 0;
         match (files, folders.others.is_empty()) {
-            (true, _) => Some("drawbar imports a library only into an empty one, and this one holds files."),
-            (false, false) => {
-                Some("drawbar imports a library only into an empty one, and this one holds hidden files.")
-            }
+            (true, _) => Some("Import needs an empty library."),
+            (false, false) => Some("Import needs an empty library. This one holds hidden files."),
             (false, true) => None,
         }
     }
@@ -1157,30 +1142,12 @@ impl DrawbarApp {
     /// browser's own and something may.
     #[cfg(target_arch = "wasm32")]
     fn tell_risk(&mut self) {
-        use crate::store::Risk;
-
         let risk = self.store.as_ref().and_then(Store::risk);
-        let Some(risk) = risk.filter(|_| !self.told_risk) else {
+        if risk.is_none() || std::mem::replace(&mut self.told_risk, true) {
             return;
-        };
-        self.told_risk = true;
-        let what = match risk {
-            Risk::Unvisited => {
-                "This browser deletes it after seven days of use without a visit to \
-                 drawbar."
-            }
-            Risk::Pressure => "This browser may clear it when space runs low.",
-        };
-        let elsewhere = match crate::libraries::picking() {
-            crate::libraries::Picking::On => format!(
-                " File ▸ {} keeps it in a folder on this computer instead.",
-                crate::menu::OPEN_FOLDER
-            ),
-            _ => String::new(),
-        };
+        }
         self.log.say(format!(
-            "The library is kept only in this browser's storage. {what} Keep a copy with \
-             File ▸ {}.{elsewhere}",
+            "This browser may delete the library. Keep a copy with File ▸ {}.",
             crate::menu::EXPORT_LIBRARY
         ));
     }
@@ -1322,8 +1289,7 @@ impl eframe::App for DrawbarApp {
             None => {
                 for at in kept {
                     self.log.trouble(format!(
-                        "{} may be empty. What was in it is kept on this computer, and goes \
-                         into the library drawbar opens next.",
+                        "{} may be empty. Its old contents are on this computer.",
                         crate::strings::shown(at)
                     ));
                 }
@@ -2295,7 +2261,7 @@ mod tests {
         app.browser.folders.others = vec![crate::store::LibPath::root().join("scan.pdf")];
         assert_eq!(
             app.copy_refused(),
-            Some("drawbar imports a library only into an empty one, and this one holds hidden files.")
+            Some("Import needs an empty library. This one holds hidden files.")
         );
 
         let id = app
@@ -2304,10 +2270,7 @@ mod tests {
             .unwrap();
         app.workspace
             .place(id, crate::store::LibPath::root().join("Grand.ne5p"));
-        assert_eq!(
-            app.copy_refused(),
-            Some("drawbar imports a library only into an empty one, and this one holds files.")
-        );
+        assert_eq!(app.copy_refused(), Some("Import needs an empty library."));
     }
 
     #[test]
@@ -2339,7 +2302,7 @@ mod tests {
             .log
             .iter()
             .map(|entry| entry.text.as_str())
-            .filter(|text| text.contains("not copied in"))
+            .filter(|text| text.starts_with("Not imported, since"))
             .collect();
         let [refusal] = refusals[..] else {
             panic!("one refusal line: {refusals:?}");
@@ -2778,7 +2741,7 @@ mod tests {
         let failed = |app: &DrawbarApp| {
             app.log
                 .iter()
-                .any(|entry| entry.text.contains("could not bring"))
+                .any(|entry| entry.text.contains("Older sounds were not imported"))
         };
         until(&ctx, &mut app, "the take-in is refused", failed);
         app.let_older_go(&mut storage);
@@ -4838,8 +4801,8 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_save_refused_in_a_read_only_library_is_said_once_for_save_and_for_export() {
-        let refused = "“Marimba.nsmp” was not saved, because the library is read-only. The edit \
-                       is kept and still unsaved.";
+        let refused = "“Marimba.nsmp” was not saved: the library is read-only. The edit is \
+                       kept and still unsaved.";
         for (press, carry) in [
             ("Save", browser::Act::SaveDoc as fn(u64) -> browser::Act),
             ("Export", browser::Act::Export),

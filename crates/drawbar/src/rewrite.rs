@@ -380,9 +380,7 @@ pub async fn stream(
     match info.checksum_ok {
         true => Ok(()),
         false => Err(changed(
-            "the copy does not match its checksum: the file is not the one the edit was made \
-             over"
-                .into(),
+            "the file has changed since the edit was made".into(),
         )),
     }
 }

@@ -454,14 +454,14 @@ impl Settable for Outline {
 }
 
 /// Why a key set is refused on the wide chain.
-const WIDE_MAP: &str = "only a v2 instrument carries a keyboard map this editor writes";
+const WIDE_MAP: &str = "This file's zones are read-only";
 
 /// Apply one `path = value`. Paths are the CLI's: `name`, `zone1.root_key`,
 /// `zone1.top_note`, `zone1.low_note`.
 fn set(sample: &mut impl Settable, path: &str, value: &str) -> Result<(), String> {
     if path == "name" {
         if !sample.name_is_editable() {
-            return Err("this instrument stores no name".to_string());
+            return Err("This file has no name".to_string());
         }
         return sample.set_name(value).map_err(|e| e.to_string());
     }
@@ -521,7 +521,7 @@ fn gain_units(db: f64) -> Result<u32, String> {
     match rounded.is_finite() && rounded >= 0.0 && rounded <= f64::from(keymap::GAIN_MAX) {
         true => Ok(rounded as u32),
         false => Err(format!(
-            "{db} dB is outside what the gain field holds (up to {:.1} dB)",
+            "Gain goes up to {:.1} dB",
             gain_db(keymap::GAIN_MAX, keymap::GAIN_UNITY)
         )),
     }
@@ -902,24 +902,12 @@ pub fn key_map(
         true => app::good(&visuals),
         false => app::warn(&visuals),
     };
-    let reading = format!(
-        "{} · {}–{}",
-        keys::coverage(silent.len()),
-        note::name(span.low),
-        note::name(span.high)
-    );
-    controls::heading(
-        ui,
-        "Key map",
-        match edges {
-            keys::Edges::Fixed => "these zones cannot be written",
-            keys::Edges::TopOnly => "v2 derives each low from the zone below: drag a top",
-            keys::Edges::Both => {
-                "drag either edge; pull zones apart to leave keys silent, never to overlap"
-            }
-        },
-        Some((&reading, ink)),
-    );
+    let coverage = keys::coverage(silent.len());
+    let reading = match edges {
+        keys::Edges::Fixed => format!("read-only · {coverage}"),
+        keys::Edges::TopOnly | keys::Edges::Both => coverage,
+    };
+    controls::heading(ui, "Key map", Some((&reading, ink)));
 
     let lane: Vec<keys::Band> = zones
         .iter()
@@ -929,7 +917,7 @@ pub fn key_map(
             name: zone.name.clone(),
             range_text: format!("{}–{}", note::name(zone.low), note::name(zone.top)),
             hint: format!(
-                "{} · root {} · answers {}–{}",
+                "{} · root {} · {}–{}",
                 zone.name,
                 note::name(zone.root),
                 note::name(zone.low),
@@ -1195,7 +1183,7 @@ pub fn cell(ui: &mut egui::Ui, label: &str, width: f32, body: impl FnOnce(&mut e
 /// A read-only cell for a value the file states.
 ///
 /// It sizes itself to its own text, since it has no control to size it by.
-pub fn read_cell(ui: &mut egui::Ui, label: &str, value: &str, note: &str) {
+pub fn read_cell(ui: &mut egui::Ui, label: &str, value: &str) {
     let laid = |text: &str, font: egui::FontId| {
         ui.fonts(|fonts| {
             fonts
@@ -1205,12 +1193,10 @@ pub fn read_cell(ui: &mut egui::Ui, label: &str, value: &str, note: &str) {
         })
     };
     let width = laid(value, egui::FontId::monospace(VALUE_TEXT)) + 20.0;
-    let width = width
-        .max(laid(
-            &label.to_uppercase(),
-            egui::FontId::proportional(LABEL_TEXT),
-        ))
-        .max(laid(note, egui::FontId::proportional(10.0)));
+    let width = width.max(laid(
+        &label.to_uppercase(),
+        egui::FontId::proportional(LABEL_TEXT),
+    ));
     cell(ui, label, width, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
@@ -1221,13 +1207,6 @@ pub fn read_cell(ui: &mut egui::Ui, label: &str, value: &str, note: &str) {
                     .color(ui.visuals().weak_text_color()),
             );
         });
-        if !note.is_empty() {
-            ui.label(
-                egui::RichText::new(note)
-                    .size(10.0)
-                    .color(app::caption(ui.visuals())),
-            );
-        }
     });
 }
 
@@ -1288,28 +1267,16 @@ pub fn action_response(
 ///
 /// The key map is pinned above this by the document; the name is the header's.
 pub fn ui(ui: &mut egui::Ui, state: &mut State, snapshot: &Snapshot, sets: &mut Sets) {
-    if !snapshot.zones.is_empty() && !snapshot.zones_editable {
-        ui.horizontal_wrapped(|ui| {
-            ui.add_space(PAD);
-            ui.label(
-                egui::RichText::new(
-                    "This instrument's keyboard map cannot be read, so its zones are \
-                     read-only. You can still set the name.",
-                )
-                .size(FACTS_TEXT)
-                .color(app::caption(ui.visuals())),
-            );
-        });
-    }
-
     velocity(ui, state, snapshot);
 
     let quiet = app::caption(ui.visuals());
     controls::heading(
         ui,
         "Zones",
-        "click a row for its fields",
-        Some((&format!("{} zones", snapshot.zones.len()), quiet)),
+        Some((
+            &crate::strings::counted(snapshot.zones.len(), "zone", "zones"),
+            quiet,
+        )),
     );
     let specs: Vec<RowSpec> = snapshot
         .zones
@@ -1353,24 +1320,13 @@ pub fn ui(ui: &mut egui::Ui, state: &mut State, snapshot: &Snapshot, sets: &mut 
                     ui,
                     "Low note",
                     &note::name(bottom(&snapshot.zones, index).unwrap_or(NSMP_SPAN.low)),
-                    "derived from the zone below",
                 ),
             }
             if let Some((low, high)) = zone.velocity {
-                read_cell(
-                    ui,
-                    "Velocity window",
-                    &format!("{low}–{high}"),
-                    "stated by the record",
-                );
+                read_cell(ui, "Velocity window", &format!("{low}–{high}"));
             }
             if let Some(gain) = zone.gain {
-                read_cell(
-                    ui,
-                    "Gain",
-                    &decibels(gain_db(gain, zone::GAIN_UNITY)),
-                    "the zone record's own",
-                );
+                read_cell(ui, "Gain", &decibels(gain_db(gain, zone::GAIN_UNITY)));
             }
         });
     });
@@ -1382,14 +1338,13 @@ pub fn ui(ui: &mut egui::Ui, state: &mut State, snapshot: &Snapshot, sets: &mut 
         controls::heading(
             ui,
             "Sound parameters",
-            "the loader's preset for this category, read-only",
-            None,
+            Some(("read-only", app::caption(ui.visuals()))),
         );
         ui.horizontal_wrapped(|ui| {
             ui.add_space(PAD);
             strip(ui, |ui| {
                 for (label, value) in &snapshot.sound {
-                    read_cell(ui, label, value, "");
+                    read_cell(ui, label, value);
                 }
             });
         });
@@ -1422,19 +1377,13 @@ fn velocity(ui: &mut egui::Ui, state: &mut State, snapshot: &Snapshot) {
                 top: zone.top_note,
                 window,
                 name: format!("Zone {}", row + 1),
-                hint: format!(
-                    "Zone {} answers at velocity {}–{} · stated by the record, read-only",
-                    row + 1,
-                    window.0,
-                    window.1
-                ),
+                hint: format!("Zone {} · velocity {}–{}", row + 1, window.0, window.1),
             }
         })
         .collect();
     let rows: Vec<usize> = stated.iter().map(|(row, _)| *row).collect();
     let asked = velocity_field(
         ui,
-        "every stroke answers the full window",
         span(&map_zones(snapshot), NSMP_SPAN),
         &blocks,
         &rows,
@@ -1464,7 +1413,6 @@ pub(super) enum VelocityAsk {
 /// may be fewer than the rows.
 pub(super) fn velocity_field(
     ui: &mut egui::Ui,
-    note: &str,
     span: keys::Span,
     blocks: &[keys::VelBlock],
     rows: &[usize],
@@ -1479,7 +1427,7 @@ pub(super) fn velocity_field(
             app::warn(&visuals),
         ),
     };
-    controls::heading(ui, "Velocity", note, Some((&cover, ink)));
+    controls::heading(ui, "Velocity", Some((&cover, ink)));
     let picked = selected.and_then(|row| rows.iter().position(|held| *held == row));
     let acted = ui
         .horizontal(|ui| {
@@ -1548,7 +1496,6 @@ fn per_key(
     controls::heading(
         ui,
         "Per key",
-        "drag across a lane to draw values; the table below edits one key at a time",
         Some((
             &format!(
                 "instrument {}",
@@ -1699,7 +1646,7 @@ pub(super) fn fold(ui: &mut egui::Ui, open: &mut bool, shown: &str) -> bool {
         };
         icon(ui, glyph, CHEVRON, app::caption(ui.visuals()));
         let label = match *open {
-            true => "Hide the per-key table",
+            true => "Hide table",
             false => shown,
         };
         ui.label(
@@ -1719,11 +1666,7 @@ fn key_table(ui: &mut egui::Ui, state: &mut State, table: &KeyTable) {
     let open = ui
         .horizontal(|ui| {
             ui.add_space(PAD);
-            fold(
-                ui,
-                &mut state.table,
-                "Show the 128-key gain and detune table",
-            )
+            fold(ui, &mut state.table, "Gain and detune table")
         })
         .inner;
     if !open {
@@ -1858,12 +1801,10 @@ fn identity(categories: Option<Vec<String>>, sub: Option<String>) -> Option<Cell
         (Some(categories), _) if !categories.is_empty() => Some(Cell {
             label: "Category",
             value: categories.join(", "),
-            hint: "the cat section, as the file holds it",
         }),
         (_, Some(sub)) if !sub.trim().is_empty() => Some(Cell {
             label: "Sub name",
             value: sub,
-            hint: "the vendor's second name",
         }),
         _ => None,
     }
@@ -2159,7 +2100,7 @@ mod tests {
         assert_eq!(held.max_name_len, None);
         assert_eq!(
             apply(&bytes, &[("name".into(), "Vibes".into())]).unwrap_err(),
-            "this instrument stores no name"
+            "This file has no name"
         );
     }
 
@@ -2303,11 +2244,6 @@ mod tests {
         assert!(wide.zones.iter().all(|zone| zone.velocity.is_some()));
         let (said, sets) = bodied(&ctx, &mut State::default(), &wide);
         assert!(said.iter().any(|text| text == "Velocity"), "{said:?}");
-        assert!(
-            said.iter()
-                .any(|text| text == "every stroke answers the full window"),
-            "{said:?}"
-        );
         assert!(sets.is_empty(), "a stated window is not an edit");
 
         let narrow = v2_snapshot();
@@ -2360,8 +2296,7 @@ mod tests {
         let (said, sets) = mapped(&ctx, &mut State::default(), &snapshot, Vec::new());
         assert!(sets.is_empty());
         assert!(
-            said.iter()
-                .any(|word| word.text == "1 silent range · C1–C7"),
+            said.iter().any(|word| word.text == "1 silent range"),
             "the keys above the zone answer nothing: {said:?}"
         );
     }
