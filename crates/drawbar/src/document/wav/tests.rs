@@ -970,21 +970,24 @@ fn detects_question_names_all_it_replaces() {
         assert_eq!(state.detect.running(), replaces, "{answer}");
 
         let mut sets = Sets::new();
-        while state.detect.running() {
+        loop {
             let audio = state.read.source.as_ref().ok();
             state.detect.follow(&mut sets, &state.name, audio);
+            if !state.detect.running() {
+                break;
+            }
             std::thread::yield_now();
+        }
+        if !replaces {
+            assert!(sets.is_empty(), "{answer}");
+            assert_eq!(state.read.marks.as_ref(), Ok(&own), "{answer}");
+            continue;
         }
         let (after, _) = apply(&bytes, &bytes, &sets).unwrap();
         let marks = wav::read_marks(&after).unwrap();
-        match replaces {
-            false => assert_eq!(marks, own, "{answer}"),
-            true => {
-                assert!(marks_a_stroke(&marks), "{marks:?}");
-                assert!(!marks.regions.contains(&own.regions[0]), "{marks:?}");
-                assert!(!marks.loops.contains(&own.loops[0]), "{marks:?}");
-            }
-        }
+        assert!(marks_a_stroke(&marks), "{marks:?}");
+        assert!(!marks.regions.contains(&own.regions[0]), "{marks:?}");
+        assert!(!marks.loops.contains(&own.loops[0]), "{marks:?}");
     }
 }
 

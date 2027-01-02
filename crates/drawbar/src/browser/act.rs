@@ -919,11 +919,11 @@ fn remove(
         return workspace.remove(id, log);
     }
     if let Some(gone) = workspace.forget(id) {
-        let stays = match browser.folders.unwritten.remove(&id) {
-            true => "",
-            false => {
+        let stays = match browser.folders.filed.contains(&id) {
+            true => {
                 " The library is read-only, so its file stays and returns when drawbar restarts."
             }
+            false => "",
         };
         log.say(format!("Removed “{}”.{stays}", gone.name));
     }
@@ -4477,16 +4477,15 @@ mod tests {
 
         let entity = bench.workspace.get(id).unwrap();
         bench.browser.ask_delete_file(entity);
-        let note = bench.browser.ask.take().and_then(|ask| ask.note);
-        let note = note.expect("a note");
-        assert!(note.contains("its file stays"), "{note}");
-        assert!(note.contains("returns when drawbar restarts"), "{note}");
+        let one = bench.browser.ask.take().and_then(|ask| ask.note);
         (bench.browser).ask_discard(&[Item::Local(id)], &bench.workspace, Vec::new());
-        let note = bench.browser.ask.take().and_then(|ask| ask.note);
-        let note = note.expect("a note");
-        assert!(note.contains("its file stays"), "{note}");
-        assert!(note.contains("returns when drawbar restarts"), "{note}");
-        assert!(!note.contains("deleted from this computer"), "{note}");
+        let set = bench.browser.ask.take().and_then(|ask| ask.note);
+        for note in [one, set] {
+            let note = note.expect("a note");
+            assert!(note.contains("no file in the library"), "{note}");
+            assert!(!note.contains("returns"), "{note}");
+            assert!(!note.contains("deleted from"), "{note}");
+        }
 
         bench.act(vec![Act::SaveDoc(id)]);
         let (_, said) = bench.log.status();
@@ -4494,8 +4493,8 @@ mod tests {
 
         bench.act(vec![Act::Remove(id)]);
         let (_, said) = bench.log.status();
-        assert!(said.contains("its file stays"), "{said}");
-        assert!(said.contains("returns when drawbar restarts"), "{said}");
+        assert!(said.starts_with("Removed “"), "{said}");
+        assert!(!said.contains("returns"), "{said}");
         assert!(!said.contains("from this computer"), "{said}");
     }
 

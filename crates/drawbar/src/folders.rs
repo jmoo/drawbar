@@ -189,9 +189,9 @@ pub struct Folders {
     ops: Vec<Op>,
     /// Assets whose file went missing outside drawbar while it held them.
     pub missing: BTreeSet<u64>,
-    /// Assets a read-only library holds no file of, so drawbar holds the only copy of
-    /// what is in them.
-    pub unwritten: BTreeSet<u64>,
+    /// Assets a read-only library holds a file of, as of this frame. Empty for a library
+    /// open for writing.
+    pub filed: BTreeSet<u64>,
     lost: Vec<Lost>,
     pub place: Option<Where>,
     /// Files drawbar does not open, shown only while [`Folders::all_files`] is on.

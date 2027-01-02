@@ -2567,7 +2567,7 @@ fn a_deletion_in_a_read_only_library_says_what_returns() {
     let grand = session.named("Grand.ne5p");
     let new = session.create();
     let name = session.bench.workspace.get(new).unwrap().name.clone();
-    session.autosave();
+    session.poll();
 
     let Bench {
         browser, workspace, ..
@@ -2599,6 +2599,48 @@ fn a_deletion_in_a_read_only_library_says_what_returns() {
     let listed: Vec<&str> = listed.map(|entity| entity.name.as_str()).collect();
     assert!(listed.contains(&"Grand.ne5p"), "{listed:?}");
     assert!(!listed.contains(&name.as_str()), "{listed:?}");
+}
+
+/// The question a deletion asks in a read-only library goes by the file as the frame's look
+/// at the folder found it, gone or back, with nothing synced since.
+#[test]
+fn a_deletion_in_a_read_only_library_knows_a_file_gone_or_back() {
+    use crate::browser::Item;
+    let (root, _) = newer_drawbar_wrote();
+    let program = Fresh::Program.bytes().unwrap();
+    fs::write(root.at("Grand.ne5p"), &program).unwrap();
+    let mut session = Session::open(&root);
+    let grand = session.named("Grand.ne5p");
+    session.edit(grand, "12");
+    session.autosave();
+    session.poll();
+    for there in [true, false, true] {
+        match there {
+            true => fs::write(root.at("Grand.ne5p"), &program).unwrap(),
+            false => fs::remove_file(root.at("Grand.ne5p")).unwrap(),
+        }
+        session.settle();
+        session.poll();
+        let folders = &session.bench.browser.folders;
+        assert_eq!(folders.missing.contains(&grand), !there);
+        for set in [false, true] {
+            let Bench {
+                browser, workspace, ..
+            } = &mut session.bench;
+            match set {
+                true => browser.ask_discard(&[Item::Local(grand)], workspace, vec![]),
+                false => browser.ask_delete_file(workspace.get(grand).unwrap()),
+            }
+            let note = browser.asking_note().unwrap().to_string();
+            assert_eq!(
+                note.contains("returns when drawbar restarts"),
+                there,
+                "{note}"
+            );
+            assert_eq!(note.contains("no file in the library"), !there, "{note}");
+            browser.answer("Cancel");
+        }
+    }
 }
 
 /// A save where nothing may be written is held in memory only, so the edit it saved is
@@ -10051,7 +10093,7 @@ fn a_save_that_can_no_longer_be_finished_is_asked_about_and_rolls_back() {
     );
     assert_eq!(session.tag_names(), ["Sunday"], "the next change is made");
     assert_eq!(
-        session.said("Changes up to the last library change can no longer be undone."),
+        session.said("Undo and Redo no longer reach earlier library changes or edits beyond them."),
         1
     );
     session.settle();
@@ -10106,7 +10148,7 @@ fn a_first_save_that_can_no_longer_be_finished_is_not_said_to_be_finished() {
     session.make_tag("Sunday");
     session.settle();
     assert_eq!(
-        session.said("Changes up to the last library change can no longer be undone."),
+        session.said("Undo and Redo no longer reach earlier library changes or edits beyond them."),
         1
     );
     assert_eq!(
@@ -11015,8 +11057,8 @@ fn a_session_whose_history_forked_says_it_goes_on_with_its_own() {
         session.settle();
         assert_eq!(
             session.said(
-                "This library was changed elsewhere, so changes up to the last library change can \
-                 no longer be undone. See Kept apart."
+                "This library was changed elsewhere, so Undo and Redo no longer reach earlier \
+                 library changes or edits beyond them. See Kept apart."
             ),
             1
         );
@@ -11699,7 +11741,7 @@ fn a_change_whose_answers_are_lost_leaves_undo_to_the_next_change() {
     let lost = session
         .bench
         .log
-        .levels("Changes up to the last library change can no longer be undone.");
+        .levels("Undo and Redo no longer reach earlier library changes or edits beyond them.");
     assert!(!lost.is_empty(), "the loss is said");
     assert!(lost.iter().all(|level| *level == Level::Warn), "{lost:?}");
     session.tag(&[id], "C");
@@ -13286,7 +13328,7 @@ fn an_undo_of_a_save_given_up_partway_leaves_the_document_its_edit_unsaved() {
     session.make_tag("Sunday");
 
     assert_eq!(
-        session.said("Changes up to the last library change can no longer be undone."),
+        session.said("Undo and Redo no longer reach earlier library changes or edits beyond them."),
         1,
         "the undo is given up"
     );
@@ -13302,7 +13344,7 @@ fn a_redo_of_a_save_given_up_partway_keeps_the_edit_through_a_quit() {
     drop_trash(&root);
     session.make_tag("Sunday");
     assert_eq!(
-        session.said("Changes up to the last library change can no longer be undone."),
+        session.said("Undo and Redo no longer reach earlier library changes or edits beyond them."),
         1,
         "the redo is given up"
     );

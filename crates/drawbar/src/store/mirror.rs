@@ -706,15 +706,20 @@ impl Store {
         let unheld = self.unheld(workspace);
         let lost = unheld.filter(|entity| {
             let undrafted = self.unsaved(entity, workspace) && self.base(entity.id).is_none();
-            !opened || undrafted || (!open && !self.written(entity.id))
+            let record = self.records.get(&entity.id);
+            let written = record.is_some_and(|record| record.fingerprint.is_some());
+            !opened || undrafted || (!open && !written)
         });
         lost.map(|entity| entity.name.clone()).collect()
     }
 
-    /// Whether the library was seen to hold a file of an asset.
-    fn written(&self, id: u64) -> bool {
-        let record = self.records.get(&id);
-        record.is_some_and(|record| record.fingerprint.is_some())
+    /// The assets whose file was in the library when last looked for.
+    fn filed(&self) -> impl Iterator<Item = u64> + '_ {
+        let filed = |record: &Record| record.fingerprint.is_some() && !record.missing;
+        let records = self.records.iter();
+        records
+            .filter(move |(_, record)| filed(record))
+            .map(|(id, _)| *id)
     }
 
     /// What a draft of an asset's unsaved edit is made over: the identity of its file, as
@@ -1246,7 +1251,12 @@ impl Store {
             let found = self.backend.rescued();
             self.take_in_rescues(found, workspace, browser, log);
         }
-        browser.folders.place = Some(self.place());
+        let place = self.place();
+        browser.folders.filed = match place.read_only {
+            true => self.filed().collect(),
+            false => Default::default(),
+        };
+        browser.folders.place = Some(place);
         // The count of files found moves with no answer to wake the window.
         if self.listing() {
             let soon = std::time::Duration::from_millis(250);
@@ -1942,8 +1952,8 @@ impl Store {
                 // none it holds until the next one it hears of.
                 timeline.forget_library();
                 log.warn(format!(
-                    "The library did not answer “{label}”. Changes up to the last library change can \
-                     no longer be undone."
+                    "The library did not answer “{label}”. Undo and Redo no longer reach earlier \
+                     library changes or edits beyond them."
                 ));
                 self.rescan();
             }
@@ -2033,7 +2043,9 @@ impl Store {
                 for id in std::mem::take(&mut self.awaiting) {
                     self.unheard(id, workspace);
                 }
-                log.say("Changes up to the last library change can no longer be undone.");
+                log.say(
+                    "Undo and Redo no longer reach earlier library changes or edits beyond them.",
+                );
                 // What the record it gave up left unfinished is the user's to settle.
                 self.refresh();
             }
@@ -2672,8 +2684,8 @@ impl Store {
             timeline.forget_library();
             self.awaiting.clear();
             log.say(
-                "This library was changed elsewhere, so changes up to the last library change can \
-                 no longer be undone. See Kept apart.",
+                "This library was changed elsewhere, so Undo and Redo no longer reach earlier \
+                 library changes or edits beyond them. See Kept apart.",
             );
         }
         if !left.is_empty() {
@@ -4629,10 +4641,6 @@ impl Store {
         self.keep_slot_edits(workspace, pass != Pass::Files);
         if !self.open() {
             self.refuse_edits(workspace);
-            let folders = &mut browser.folders;
-            let listed = workspace.listed().map(|entity| entity.id);
-            let unwritten = |id: &u64| !self.written(*id) || folders.missing.contains(id);
-            folders.unwritten = listed.filter(unwritten).collect();
             return true;
         }
         if self.scan != Scan::Idle && pass != Pass::Last {

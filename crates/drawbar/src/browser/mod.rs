@@ -830,7 +830,7 @@ impl Browser {
     /// unsaved edits, where it has any.
     fn ask_delete(&mut self, name: &str, act: Act, lost: Option<String>) {
         let hidden = matches!(act, Act::DeleteHidden(_));
-        let unwritten = matches!(act, Act::Remove(id) if self.folders.unwritten.contains(&id));
+        let unwritten = matches!(act, Act::Remove(id) if !self.folders.filed.contains(&id));
         let note = match (self.folders.read_only(), hidden) {
             (true, _) if unwritten => {
                 "It has no file in the library, so Undo cannot bring it back.".to_string()
@@ -1190,7 +1190,7 @@ impl Browser {
                 counted(slots, "item is", "items are")
             ));
         }
-        let unwritten = |id: &&u64| self.folders.unwritten.contains(id);
+        let unwritten = |id: &&u64| !self.folders.filed.contains(id);
         let unwritten = match self.folders.read_only() {
             true => ids.iter().filter(unwritten).count(),
             false => 0,
