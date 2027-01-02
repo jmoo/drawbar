@@ -77,7 +77,7 @@ struct Text {
 const NOTICES: &[Notice] = &[
     Notice {
         covers: "drawbar",
-        holder: "Copyright (c) 2023-2026, John Moore",
+        holder: "Copyright (c) 2023-2027, John Moore",
         page: REPO,
         source: None,
         license: "BSD 3-Clause",
