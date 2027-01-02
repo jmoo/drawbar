@@ -459,16 +459,13 @@ fn left(
     let glyph = Kind::of(entity).glyph();
     let slot = loads(entity, facts.device);
     slot.is_some().hash(&mut shows);
-    // ⚠️ Load discards what was edited on the panel, so it goes where no other button is
-    // ever drawn: the row's start, where the buttons at the right leave little room.
-    if stage == Stage::Narrow {
-        load(ui, slot, stage, act);
-    }
     icon(ui, glyph, KIND, accent(&visuals));
 
     let (held, stored) = named(entity, facts.shape, facts.view, facts.renaming.clone());
     name(ui, entity, &held, &stored, boxes, sets, act);
     (&stored, &facts.renaming).hash(&mut shows);
+    // ⚠️ Load discards what was edited on the panel, so it goes where no other control is
+    // ever drawn. A narrow strip has no such place, and leaves Load to the Selection card.
     if stage != Stage::Narrow {
         load(ui, slot, stage, act);
     }
@@ -1398,8 +1395,8 @@ fn state(entity: &LocalEntity, facts: &Facts<'_>) -> Option<StateLine> {
 }
 
 /// The one loud action: Save while it is edited, else a send to a slot the user picks
-/// for a document with no link, a load of a slot that holds it, or Sync where the two
-/// differ. A document whose class is not loaded live, with nothing to sync, has none.
+/// for a document with no link, or Sync where it and its slot differ. A document its slot
+/// holds has none.
 ///
 /// A project's is its build, which [`project::loud`] gives.
 ///
@@ -2220,7 +2217,7 @@ mod tests {
     }
 
     #[test]
-    fn the_headers_load_is_never_where_another_button_was_at_any_width() {
+    fn the_headers_load_is_never_where_another_control_was_at_any_width() {
         let standings = standings();
         for width in (300..=1300).step_by(20).map(|width| width as f32) {
             for (was, before, id, _) in &standings {
@@ -2229,13 +2226,16 @@ mod tests {
                     for _ in 0..2 {
                         strip_frame(&ctx, before, *id, width, Vec::new());
                     }
-                    let held = testing::buttons(&ctx);
+                    let held = testing::controls(&ctx);
                     for _ in 0..2 {
                         let (_, said) = strip_frame(&ctx, after, *next, width, Vec::new());
                         let label = [LOAD_ON_INSTRUMENT, "Load"]
                             .into_iter()
                             .find(|label| said.iter().any(|word| word.text == *label));
-                        assert_eq!(label.is_some(), *offers, "{is} at {width}");
+                        // A narrow strip offers none, and how wide that is depends on the name.
+                        if width >= 1000.0 || !offers {
+                            assert_eq!(label.is_some(), *offers, "{is} at {width}");
+                        }
                         let Some(label) = label else { continue };
                         let (load, at) = testing::button_of(&ctx, &said, label);
                         let under = held

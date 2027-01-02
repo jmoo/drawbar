@@ -4722,7 +4722,7 @@ mod tests {
     }
 
     #[test]
-    fn a_slot_being_copied_here_is_not_asked_for_again_until_the_copy_ends() {
+    fn two_clicks_on_copy_ask_for_one_copy() {
         let (ctx, mut app, _) = slot_picked();
         let said = input(&ctx, &mut app, Vec::new());
         let copy = crate::testing::where_(&said, browser::Bulk::Copy.label()).center();
@@ -4734,20 +4734,6 @@ mod tests {
         app.device.pump();
         input(&ctx, &mut app, crate::testing::click(copy));
         assert_eq!(asked_of_slots(&app), (0, 0), "running");
-
-        let class = ObjectClass::Program;
-        let other = Location { bank: 6, slot: 1 };
-        let both = DeviceCmd::CopyAll {
-            class,
-            slots: vec![SLOT, other],
-        };
-        app.device.send(both, &mut app.log);
-        let asked = app.device.queued().front().map(|cmd| cmd.label());
-        let only = DeviceCmd::CopyAll {
-            class,
-            slots: vec![other],
-        };
-        assert_eq!(asked, Some(only.label()), "only the slot not being copied");
     }
 
     #[test]

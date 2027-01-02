@@ -567,7 +567,7 @@ fn one(ui: &mut egui::Ui, picked: &Single, acts: &mut Vec<Act>) {
     ui.label(egui::RichText::new(name).font(egui::FontId::new(14.0, bold())))
         .on_hover_text(format!("{} · {}", picked.name, picked.about));
     let quiet = ui.visuals().weak_text_color();
-    // ⚠️ Load discards what was edited on the panel, so it goes where no other button is
+    // ⚠️ Load discards what was edited on the panel, so it goes where no other control is
     // ever drawn: beside the place, above everything that comes and goes.
     let line = |ui: &egui::Ui| egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
     let right = egui::Layout::right_to_left(egui::Align::TOP);
@@ -584,6 +584,8 @@ fn one(ui: &mut egui::Ui, picked: &Single, acts: &mut Vec<Act>) {
         let left = egui::Layout::left_to_right(egui::Align::TOP).with_main_wrap(true);
         ui.allocate_ui_with_layout(line(ui), left, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
+            // Text that can be selected takes clicks, and Load can appear over this.
+            ui.style_mut().interaction.selectable_labels = false;
             let place = picked.at.as_deref().unwrap_or("This computer");
             let ink = match picked.faint {
                 true => quiet,
@@ -2476,7 +2478,7 @@ mod tests {
     }
 
     #[test]
-    fn the_cards_load_is_never_where_another_button_was_at_any_width() {
+    fn the_cards_load_is_never_where_another_control_was_at_any_width() {
         let least = crate::shell::SIDE_LEAST as usize;
         for width in (least..=400).step_by(10).map(|width| width as f32) {
             for was in 0..5 {
@@ -2487,7 +2489,7 @@ mod tests {
                     for _ in 0..3 {
                         inspect_at(&mut pair[was].1, width, Vec::new());
                     }
-                    let held = testing::buttons(&ctx);
+                    let held = testing::controls(&ctx);
                     let was = pair[was].0;
                     let (is, after, offers) = &mut pair[is];
                     for _ in 0..3 {

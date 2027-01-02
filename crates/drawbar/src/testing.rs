@@ -288,15 +288,15 @@ pub(crate) fn where_(said: &[Word], text: &str) -> egui::Rect {
         .rect
 }
 
-/// The id and place of each button, and of anything else a click works, in the last frame
-/// `ctx` ran. A box typed in is not one.
-pub(crate) fn buttons(ctx: &egui::Context) -> Vec<(egui::Id, egui::Rect)> {
+/// The id and place of everything a click works in the last frame `ctx` ran, text fields
+/// included.
+pub(crate) fn controls(ctx: &egui::Context) -> Vec<(egui::Id, egui::Rect)> {
     ctx.viewport(|viewport| {
         let widgets = &viewport.prev_pass.widgets;
         widgets
             .layer_ids()
             .flat_map(|layer| widgets.get_layer(layer))
-            .filter(|held| held.enabled && held.sense.senses_click() && !held.sense.senses_drag())
+            .filter(|held| held.enabled && held.sense.senses_click())
             .map(|held| (held.id, held.rect))
             .collect()
     })
@@ -306,7 +306,7 @@ pub(crate) fn buttons(ctx: &egui::Context) -> Vec<(egui::Id, egui::Rect)> {
 pub(crate) fn button_of(ctx: &egui::Context, said: &[Word], text: &str) -> (egui::Id, egui::Rect) {
     let at = where_(said, text).center();
     let over = |(_, rect): &(egui::Id, egui::Rect)| rect.contains(at);
-    buttons(ctx).into_iter().rfind(over).expect("a button")
+    controls(ctx).into_iter().rfind(over).expect("a button")
 }
 
 /// Whether the last frame `ctx` ran left a tooltip open.
