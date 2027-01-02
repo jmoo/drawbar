@@ -62,6 +62,18 @@ pub struct PianoPreset {
     pub piano_b_fx: FxChain,
 }
 
+/// The decode of zeroed bytes.
+impl Default for PianoPreset {
+    fn default() -> Self {
+        PianoPreset::try_from([0; BODY_LEN]).expect("every piano preset field decodes zero")
+    }
+}
+
+/// A new piano preset: the default body, addressed to bank 0 slot 0.
+pub fn new() -> Cbin<PianoPreset> {
+    crate::formats::blank(FORMAT, KNOWN_VERSIONS)
+}
+
 pub fn read_from(reader: &mut (impl Read + Seek)) -> Result<Cbin<PianoPreset>, Error> {
     crate::formats::read_known(reader, FORMAT, KNOWN_VERSIONS)
 }

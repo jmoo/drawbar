@@ -150,6 +150,18 @@ pub struct SynthPreset {
     pub synth_fast_attack: bool,
 }
 
+/// The decode of zeroed bytes.
+impl Default for SynthPreset {
+    fn default() -> Self {
+        SynthPreset::try_from([0; BODY_LEN]).expect("every synth preset field decodes zero")
+    }
+}
+
+/// A new synth preset: the default body, addressed to bank 0 slot 0.
+pub fn new() -> Cbin<SynthPreset> {
+    crate::formats::blank(FORMAT, KNOWN_VERSIONS)
+}
+
 pub fn read_from(reader: &mut (impl Read + Seek)) -> Result<Cbin<SynthPreset>, Error> {
     crate::formats::read_known(reader, FORMAT, KNOWN_VERSIONS)
 }

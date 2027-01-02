@@ -352,6 +352,20 @@ impl Registry for Cbin<Program> {
     }
 }
 
+/// The decode of zeroed bytes.
+impl Default for Program {
+    fn default() -> Self {
+        Program::try_from([0; BODY_LEN]).expect("every program field decodes zero")
+    }
+}
+
+/// A new program: the default body, addressed to bank 0 slot 0.
+///
+/// ⚠️ Its [`Program::version_echo`] is 0, not the header's version.
+pub fn new() -> Cbin<Program> {
+    crate::formats::blank(FORMAT, KNOWN_VERSIONS)
+}
+
 pub fn read_from(reader: &mut (impl Read + Seek)) -> Result<Cbin<Program>, Error> {
     crate::formats::read_known(reader, FORMAT, KNOWN_VERSIONS)
 }

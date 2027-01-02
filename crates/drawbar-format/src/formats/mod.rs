@@ -143,6 +143,19 @@ pub(crate) fn known_version(
     }
 }
 
+/// A new `format` file holding the default body, addressed to bank 0 slot 0 under the
+/// newest version in `supported`.
+pub(crate) fn blank<B: Default>(
+    format: &'static str,
+    supported: &'static [u32],
+) -> crate::cbin::Cbin<B> {
+    let version = *(supported.last()).expect("a decoded format knows a version");
+    crate::cbin::Cbin {
+        header: crate::cbin::Header::new(format, (0, 0), version),
+        body: B::default(),
+    }
+}
+
 /// Read one `format` container, refusing a schema version outside `supported`.
 pub(crate) fn read_known<B: crate::cbin::Body>(
     reader: &mut (impl std::io::Read + std::io::Seek),

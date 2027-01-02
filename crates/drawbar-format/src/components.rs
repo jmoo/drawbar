@@ -785,12 +785,22 @@ pub enum VibChorus {
 /// ⚠️ Not a [`RangedI8`]: the Stage 2 EX factory live buffers hold 15 in this slot, so
 /// an untouched buffer stores an out-of-table pattern. Unknown patterns are preserved,
 /// not refused.
-#[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StageTranspose {
     raw: u8,
 }
 
+/// 0 semitones.
+impl Default for StageTranspose {
+    fn default() -> Self {
+        StageTranspose { raw: Self::BIAS }
+    }
+}
+
 impl StageTranspose {
+    /// The stored pattern that reads as 0 semitones.
+    const BIAS: u8 = 6;
+
     /// The stored 4-bit pattern.
     pub fn raw(&self) -> u8 {
         self.raw
@@ -798,7 +808,7 @@ impl StageTranspose {
 
     /// The semitone reading, or `None` for a pattern past the panel's `+6`.
     pub fn semitones(&self) -> Option<i8> {
-        (self.raw <= 12).then(|| self.raw as i8 - 6)
+        (self.raw <= 12).then(|| self.raw as i8 - Self::BIAS as i8)
     }
 }
 

@@ -311,6 +311,20 @@ pub struct Panel {
     pub program_output_sub_destination: Selector<2>,
 }
 
+/// The decode of zeroed bytes, except the octave shifts, which start at 0 octaves.
+///
+/// ⚠️ `extern_octave_shift` starts at its stored zero: which stored value reads as 0
+/// octaves is not known.
+impl Default for Panel {
+    fn default() -> Self {
+        let mut panel = Panel::try_from([0; 263]).expect("every panel field decodes zero");
+        panel.piano_octave_shift = OctaveShift::default();
+        panel.synth_octave_shift = OctaveShift::default();
+        panel.organ_octave_shift = OctaveShift::default();
+        panel
+    }
+}
+
 /// One organ preset: nine drawbars with their morph slots, then the vibrato and
 /// percussion switches. Bits are MSB-first from preset byte 0, which is panel byte 124
 /// for preset 1 and 151 for preset 2.

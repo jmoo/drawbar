@@ -890,3 +890,96 @@ fn a_stage4_program_older_than_3_13_does_not_name_its_oscillator_type() {
         assert_eq!(bytes[44..], newer[44..], "{path}: both store 1");
     }
 }
+
+/// What a new file's fields hold, those at a stored zero left out.
+fn set_in(entity: &Entity) -> Vec<(String, u64)> {
+    let values = entity.registry().expect("a decoded body").field_values();
+    (values.into_iter())
+        .filter(|value| value.bits != 0)
+        .map(|value| (value.name, value.bits))
+        .collect()
+}
+
+/// The stored value that reads as no shift differs by model: 6 for both transposes, 7 for
+/// a Stage 2 octave shift and 6 for a Stage 3's.
+#[test]
+fn a_new_stage_2_or_3_program_holds_only_its_transpose_and_octave_shifts_at_no_shift() {
+    let stage2 = Entity::Program(Program::Stage2(ns2::program::new()));
+    let stage3 = Entity::Program(Program::Stage3(ns3::program::new()));
+    for (entity, blocks, sections, octave) in [
+        (
+            stage2,
+            ["slot_a", "slot_b"],
+            &["organ", "piano", "synth", "extern"][..],
+            7,
+        ),
+        (
+            stage3,
+            ["panel_a", "panel_b"],
+            &["piano", "synth", "organ"][..],
+            6,
+        ),
+    ] {
+        let mut expected = vec![("transpose".to_string(), 6)];
+        for block in blocks {
+            for section in sections {
+                expected.push((format!("{block}.{section}_octave_shift"), octave));
+            }
+        }
+        assert_eq!(set_in(&entity), expected);
+        let registry = entity.registry().unwrap();
+        for (path, _) in &expected {
+            assert_eq!(field_at(registry, path).value, "0", "{path}");
+        }
+    }
+}
+
+#[test]
+fn a_new_stage_3_synth_or_stage_4_file_holds_zero_in_every_field() {
+    for entity in [
+        Entity::Synth(Synth::Stage3(ns3::synth::new())),
+        Entity::Program(Program::Stage4(ns4::program::new())),
+        Entity::OrganPreset(OrganPreset::Stage4(ns4::organ_preset::new())),
+        Entity::PianoPreset(PianoPreset::Stage4(ns4::piano_preset::new())),
+        Entity::Synth(Synth::Stage4(ns4::synth::new())),
+    ] {
+        assert_eq!(set_in(&entity), [], "{}", entity.identity().format);
+    }
+}
+
+#[test]
+fn a_new_stage_file_reads_back_byte_for_byte_under_the_newest_known_version() {
+    fn newest(versions: &[u32]) -> Option<u32> {
+        versions.iter().copied().max()
+    }
+    let (ns2p, ns3f, ns3y) = (ns2::program::new(), ns3::program::new(), ns3::synth::new());
+    let (ns4p, ns4o) = (ns4::program::new(), ns4::organ_preset::new());
+    let (ns4n, ns4y) = (ns4::piano_preset::new(), ns4::synth::new());
+    for (header, known) in [
+        (&ns2p.header, ns2::program::KNOWN_VERSIONS),
+        (&ns3f.header, ns3::program::KNOWN_VERSIONS),
+        (&ns3y.header, ns3::synth::KNOWN_VERSIONS),
+        (&ns4p.header, ns4::program::KNOWN_VERSIONS),
+        (&ns4o.header, ns4::organ_preset::KNOWN_VERSIONS),
+        (&ns4n.header, ns4::piano_preset::KNOWN_VERSIONS),
+        (&ns4y.header, ns4::synth::KNOWN_VERSIONS),
+    ] {
+        assert_eq!(Some(header.version), newest(known), "{:?}", header.tag);
+        assert_eq!(header.slot(), (0, 0), "{:?}", header.tag);
+    }
+    for (tag, entity) in [
+        ("ns2p", Entity::Program(Program::Stage2(ns2p))),
+        ("ns3f", Entity::Program(Program::Stage3(ns3f))),
+        ("ns3y", Entity::Synth(Synth::Stage3(ns3y))),
+        ("ns4p", Entity::Program(Program::Stage4(ns4p))),
+        ("ns4o", Entity::OrganPreset(OrganPreset::Stage4(ns4o))),
+        ("ns4n", Entity::PianoPreset(PianoPreset::Stage4(ns4n))),
+        ("ns4y", Entity::Synth(Synth::Stage4(ns4y))),
+    ] {
+        let bytes = drawbar_format::to_bytes(&entity).unwrap();
+        let read = drawbar_format::from_stream(&mut std::io::Cursor::new(&bytes))
+            .unwrap_or_else(|e| panic!("a new {tag} file is refused: {e}"));
+        assert_eq!(read.identity().format, tag);
+        assert_eq!(drawbar_format::to_bytes(&read).unwrap(), bytes, "{tag}");
+    }
+}

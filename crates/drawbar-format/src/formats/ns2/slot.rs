@@ -392,6 +392,18 @@ pub struct Slot {
     pub eq_mid_flt_freq: Frequency,
 }
 
+/// The decode of zeroed bytes, except the octave shifts, which start at 0 octaves.
+impl Default for Slot {
+    fn default() -> Self {
+        let mut slot = Slot::try_from([0; 249]).expect("every slot field decodes zero");
+        slot.organ_octave_shift = OctaveShift::default();
+        slot.piano_octave_shift = OctaveShift::default();
+        slot.synth_octave_shift = OctaveShift::default();
+        slot.extern_octave_shift = OctaveShift::default();
+        slot
+    }
+}
+
 /// One organ preset: a B3, a Vox and a Farfisa registration, each bar with its morph
 /// slots. Bits are MSB-first from preset byte 0, which is slot byte 28 for preset 1 and
 /// 83 for preset 2.
