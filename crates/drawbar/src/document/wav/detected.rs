@@ -52,7 +52,8 @@ pub struct Detect {
     pub(in crate::document) one_note: bool,
 }
 
-/// Ask whether Detect may replace the hits in `wav`: none yet while the question waits.
+/// Ask whether Detect may replace every region and loop `wav` marks: none yet while the
+/// question waits.
 pub(crate) fn ask_replace(ctx: &egui::Context, wav: &str) -> Option<bool> {
     let mut answer = None;
     egui::Modal::new(egui::Id::new("detect_confirm"))
@@ -61,15 +62,16 @@ pub(crate) fn ask_replace(ctx: &egui::Context, wav: &str) -> Option<bool> {
             ui.set_width(crate::sheet::width(ui.ctx(), 440.0));
             ui.add_space(crate::sheet::GAP * 4.0);
             crate::sheet::section(ui, |ui| {
-                let said = egui::RichText::new(format!("Replace the hits in “{wav}”?")).strong();
-                ui.add(egui::Label::new(said).wrap());
+                let said = format!("Replace all hits, regions and loops in “{wav}”?");
+                ui.add(egui::Label::new(egui::RichText::new(said).strong()).wrap());
             });
             crate::sheet::foot(
                 ui,
                 |_| {},
                 |ui| {
-                    // Right to left: Replace hits at the far right, Cancel at the left.
-                    if crate::sheet::primary(ui, None, "Replace hits").clicked() {
+                    // Right to left: the replacement at the far right, Cancel at the left.
+                    if crate::sheet::primary(ui, None, "Replace hits, regions and loops").clicked()
+                    {
                         answer = Some(true);
                     }
                     if crate::sheet::secondary(ui, None, "Cancel").clicked() {

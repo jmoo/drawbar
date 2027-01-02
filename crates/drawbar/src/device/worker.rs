@@ -198,17 +198,17 @@ async fn execute<T: Transport>(
                 .await
                 .map_err(spoil(fault, None))?;
             let filled = slots.iter().filter(|s| s.is_some()).count();
-            let note = format!(
+            emit.send(DeviceEvent::Detail(format!(
                 "bank {bank}: {filled} of {} slots hold something",
                 slots.len()
-            );
+            )));
             emit.send(DeviceEvent::ClassStatus {
                 class,
                 status,
                 banks: None,
             });
             emit.send(DeviceEvent::BankScanned { class, bank, slots });
-            Ok(Some(note))
+            Ok(None)
         }
 
         DeviceCmd::ScanClass { class } => {
@@ -437,7 +437,7 @@ async fn discard(backup: Option<Kept>, emit: &Emit) {
     if let Some(kept) = backup {
         let place = kept.place();
         if let Err(e) = kept.remove().await {
-            emit.send(DeviceEvent::Note(format!(
+            emit.send(DeviceEvent::Warn(format!(
                 "{place} is no longer needed, and could not be deleted: {e}"
             )));
         }
@@ -1358,6 +1358,26 @@ mod tests {
             why,
             "there was nowhere on this computer to keep it: the disk is full"
         );
+    }
+
+    /// A backup no longer needed that cannot be deleted is a problem the log lists.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_backup_that_cannot_be_deleted_is_warned_of() {
+        let dir = crate::testing::Temp::new();
+        let scratch = Scratch::shelved_in(dir.at("shelf"));
+        let kept = drawbar_usb::block_on(scratch.create("Grand.npno")).unwrap();
+        std::fs::remove_file(kept.place()).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let emit = Emit::new(tx, egui::Context::default());
+        drawbar_usb::block_on(discard(Some(kept), &emit));
+
+        let mut bench = crate::testing::Bench::new();
+        bench.device.pretend(rx.try_recv().expect("it is said"));
+        bench.land();
+        assert_eq!(bench.log.problems(), 1);
+        let said = &bench.log.last().unwrap().text;
+        assert!(said.contains("could not be deleted"), "{said}");
     }
 
     #[test]

@@ -2496,7 +2496,8 @@ fn playback(ui: &mut egui::Ui, facts: &Facts, plan: &mut Plan) {
                 plan.damper_top = (key != facts.damper_top).then_some(key);
             }
         });
-        field(ui, "Category", |ui| {
+        let resets = plan.damper_top.is_none();
+        let category = field(ui, "Category", |ui| {
             let held = plan.kind.map_or(facts.kind, |kind| kind.code());
             let mut picked = Kind::from_code(held);
             egui::ComboBox::from_id_salt("piano_kind")
@@ -2514,8 +2515,10 @@ fn playback(ui: &mut egui::Ui, facts: &Facts, plan: &mut Plan) {
                 plan.damper_top = (top != facts.damper_top).then_some(top);
             }
             plan.kind = (kind.code() != facts.kind).then_some(kind);
-        })
-        .on_hover_text("Also resets Keys ring on above");
+        });
+        if resets {
+            category.on_hover_text("Also resets Keys ring on above");
+        }
     });
 }
 
@@ -2867,7 +2870,7 @@ fn roots(ui: &mut egui::Ui, facts: &Facts, plan: &mut Plan, summary: &Summary, v
         let in_range = line.in_range;
         let (rect, _) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::hover());
-        // ⚠️ Before the lamps drawn over it, for the reason [`switch_row`] states.
+        // ⚠️ Before the lamps drawn over it: egui gives a click to the widget added last.
         let response = ui.interact(
             rect,
             ui.id().with(("root_row", root.note)),
@@ -4487,6 +4490,27 @@ mod tests {
             }
             painted.lamps.dedup();
             painted
+        }
+    }
+
+    /// Category says it also resets the key above which notes ring on only while a pick
+    /// of it would.
+    #[test]
+    fn category_says_it_resets_the_damper_limit_only_where_it_does() {
+        for (set, says) in [(None, true), (Some(80), false)] {
+            let mut editor = Editor::new(facts().total * 2);
+            editor.ctx.style_mut(|style| {
+                style.interaction.tooltip_delay = 0.0;
+                style.interaction.show_tooltips_only_when_still = false;
+            });
+            editor.driven(Vec::new(), |plan| plan.damper_top = set);
+            let painted = editor.frame(Vec::new());
+            let at = painted.words.iter().position(|word| word == "CATEGORY");
+            let at = painted.rects[at.expect("Category is drawn")];
+            let at = at.right_center() + egui::vec2(20.0, 0.0);
+            editor.frame(vec![egui::Event::PointerMoved(at)]);
+            let said = (0..3).any(|_| editor.frame(Vec::new()).said("Also resets"));
+            assert_eq!(said, says, "{set:?}");
         }
     }
 

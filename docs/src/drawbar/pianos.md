@@ -13,8 +13,8 @@ the space for the part you'll play.
 1. Connect the instrument so drawbar can read its free piano memory.
 2. Under **This computer**, right-click the piano and choose **Duplicate**.
    Open the copy and find **Trim to fit** below the keys.
-3. Compare the size kept with the space available, and cut until it fits. The
-   meter suggests a cut that would free enough space.
+3. Compare the size kept with the space available, and cut until it fits.
+   **Fit** makes the smallest cut that frees enough space.
 4. Check the keys across the range you'll play, especially at its ends. A
    hatched range is silent. You can switch a cut back on while you try others.
 5. When the meter says the piano fits, choose **Save**. Use **Export…** if you

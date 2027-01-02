@@ -163,7 +163,13 @@ mod tests {
 
     /// What a card of `rows` takeable changes says.
     fn words(rows: usize) -> Vec<String> {
-        let row = |n: usize| crate::folders::KeptRow {
+        let (output, _) = drawn(&kept(&vec![false; rows]), Vec::new());
+        crate::testing::words(&output)
+    }
+
+    /// A card of one takeable change per item of `forgotten`, and whether each is.
+    fn kept(forgotten: &[bool]) -> Kept {
+        let row = |(n, forgotten): (usize, &bool)| crate::folders::KeptRow {
             key: (
                 toshokan::EntityId::from_u128(n as u128),
                 toshokan::report::What::File,
@@ -172,9 +178,9 @@ mod tests {
             id: None,
             said: format!("change {n}"),
             takes: true,
-            forgotten: false,
+            forgotten: *forgotten,
         };
-        let kept = Kept {
+        Kept {
             kind: KeptKind::Run,
             run: toshokan::log::Run {
                 writer: toshokan::WriterId::from_u128(7),
@@ -187,17 +193,44 @@ mod tests {
                 tip: None,
             },
             title: "A branch".into(),
-            rows: (0..rows).map(row).collect(),
+            rows: forgotten.iter().enumerate().map(row).collect(),
             dismissible: true,
-        };
+        }
+    }
+
+    /// The last of a few frames of `kept`'s card, with a click on the word `click` in it,
+    /// and the run that asks to be dismissed.
+    fn drawn(kept: &Kept, click: Vec<&str>) -> (egui::FullOutput, Option<toshokan::log::Run>) {
         let ctx = crate::testing::context();
-        let input = crate::testing::screen(egui::vec2(800.0, 4000.0), Vec::new());
-        let output = crate::testing::run(&ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                card(ui, &kept, &mut Vec::new(), &mut None, &mut false);
-            });
-        });
-        crate::testing::words(&output)
+        let mut dismiss = None;
+        let mut frame = |events| {
+            let input = crate::testing::screen(egui::vec2(800.0, 4000.0), events);
+            crate::testing::run(&ctx, input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    card(ui, kept, &mut Vec::new(), &mut dismiss, &mut false);
+                });
+            })
+        };
+        let mut output = frame(Vec::new());
+        for word in click {
+            let at = crate::testing::where_(&crate::testing::painted(&output), word).center();
+            output = frame(crate::testing::click(at));
+        }
+        (output, dismiss)
+    }
+
+    /// A dismissal settles every row but a forgotten one, so Dismiss answers a click only
+    /// on a card with another.
+    #[test]
+    fn dismiss_answers_only_where_it_settles_a_change() {
+        for (forgotten, answers) in [
+            (&[true, true][..], false),
+            (&[true, false][..], true),
+            (&[false][..], true),
+        ] {
+            let (_, dismissed) = drawn(&kept(forgotten), vec!["Dismiss…"]);
+            assert_eq!(dismissed.is_some(), answers, "{forgotten:?}");
+        }
     }
 
     #[test]

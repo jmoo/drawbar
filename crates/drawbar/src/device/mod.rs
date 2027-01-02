@@ -697,7 +697,11 @@ pub enum DeviceEvent {
         /// Where the file is, in words a person can follow to it.
         place: String,
     },
+    /// Protocol detail, for the copied log.
+    Detail(String),
     Note(String),
+    /// Something that went wrong beside a command that did its work.
+    Warn(String),
     OpOk(String),
     OpFailed(String),
     InstrumentChanged,
@@ -769,8 +773,10 @@ pub struct DeviceState {
 /// What the log says while Sync is off because the attached keyboard is
 /// [`DeviceState::unsure`].
 pub const UNSURE: &str = match cfg!(target_arch = "wasm32") {
-    true => "Sync is off: two instruments share this name. Use the desktop app.",
-    false => "Sync is off: two instruments share this name. Disconnect and connect it again.",
+    true => "Sync is off: drawbar cannot tell which instrument this is. Use the desktop app.",
+    false => {
+        "Sync is off: drawbar cannot tell which instrument this is. Disconnect and connect it again."
+    }
 };
 
 impl DeviceCard {
@@ -2589,7 +2595,7 @@ impl Device {
                 continue;
             };
             if here != there {
-                log.info(format!(
+                log.detail(format!(
                     "{} reports crc32 {there:#010x}; “{}” is saved as {here:#010x}",
                     place(class, at),
                     entity.name
@@ -2617,7 +2623,7 @@ impl Device {
             match event {
                 DeviceEvent::Connected(card) => {
                     crate::telemetry::attached(Some(&card));
-                    log.info(format!(
+                    log.detail(format!(
                         "connected: {} ({:04x}:{:04x})",
                         card.product, card.vendor_id, card.product_id
                     ));
@@ -2848,7 +2854,9 @@ impl Device {
                     let place = place(class, at);
                     log.trouble(format!("“{name}” was not renamed: {place} {why}."));
                 }
+                DeviceEvent::Detail(text) => log.detail(text),
                 DeviceEvent::Note(text) => log.info(text),
+                DeviceEvent::Warn(text) => log.warn(text),
                 DeviceEvent::OpOk(text) => {
                     log.info(text);
                     let renamed = self.running.as_mut().and_then(|run| run.renamed.take());
@@ -2891,7 +2899,7 @@ impl Device {
                 }
                 // External changes invalidate every cached name used by later dialogs.
                 DeviceEvent::InstrumentChanged => {
-                    log.info("the instrument changed; every cached name is dropped");
+                    log.detail("the instrument changed; every cached name is dropped");
                     self.state.needs.clear();
                     log.say("Something changed on the instrument. Reading it again…");
                     self.resync();

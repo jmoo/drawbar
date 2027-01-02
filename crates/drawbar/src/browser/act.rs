@@ -53,6 +53,12 @@ pub enum Act {
         name: String,
         bytes: Vec<u8>,
     },
+    /// [`Act::Import`] of a file read after `import` began, which counts it.
+    Opened {
+        name: String,
+        bytes: Vec<u8>,
+        import: Option<u64>,
+    },
     /// Copy a file from outside the library into the folder `dir`, as `name`.
     Take {
         from: Outside,
@@ -356,6 +362,7 @@ impl Act {
             | Act::BuildPiano(_)
             | Act::ReadAgain(_)
             | Act::Import { .. }
+            | Act::Opened { .. }
             | Act::Take { .. }
             | Act::Unpack(_)
             | Act::TakeOver { .. }
@@ -640,6 +647,7 @@ pub fn apply(
     for id in acts.iter().flat_map(Act::reads) {
         workspace.retry(id);
     }
+    workspace.importing = Some(workspace.new_import());
     let mut held = std::mem::take(&mut browser.held);
     held.extend(acts);
     for act in held {
@@ -679,6 +687,15 @@ pub fn apply(
                 crate::device::link_kept(&device.state, workspace, id);
             }
             Act::Import { name, bytes } => import(browser, workspace, log, name, bytes),
+            Act::Opened {
+                name,
+                bytes,
+                import: with,
+            } => {
+                let now = std::mem::replace(&mut workspace.importing, with);
+                import(browser, workspace, log, name, bytes);
+                workspace.importing = now;
+            }
             Act::Restore { id, bytes } => workspace.replace_bytes(id, bytes, Cause::Follow, log),
             Act::Take { from, dir, name } => take(browser, workspace, log, from, dir, name),
             Act::Unpack(read) => unpack(browser, workspace, log, read),
@@ -898,6 +915,7 @@ pub fn apply(
             Act::ShowKept => browser.show_kept = true,
         }
     }
+    workspace.importing = None;
 }
 
 /// Take an asset off this computer, and its file with it, or off the list only where the
@@ -920,7 +938,8 @@ fn remove(
     }
     if let Some(gone) = workspace.forget(id) {
         log.say(format!(
-            "Removed “{}”. The library is read-only, so its file stays.",
+            "Removed “{}”. The library is read-only, so its file stays and returns when \
+             drawbar restarts.",
             gone.name
         ));
     }
@@ -1722,7 +1741,7 @@ pub fn foreign_format(outgoing: &str, resident: &[String]) -> Option<String> {
         resident.iter().map(|held| name(held.trim())).collect();
     let held: Vec<String> = held.into_iter().collect();
     Some(format!(
-        "⚠️ This {} file goes in a folder of {} files.",
+        "⚠️ This {} file goes in a folder of {} files and replaces what is in the slot.",
         name(outgoing),
         held.join(" and "),
     ))
@@ -4477,10 +4496,12 @@ mod tests {
         let note = bench.browser.ask.take().and_then(|ask| ask.note);
         let note = note.expect("a note");
         assert!(note.contains("its file stays"), "{note}");
+        assert!(note.contains("returns when drawbar restarts"), "{note}");
         (bench.browser).ask_discard(&[Item::Local(id)], &bench.workspace, Vec::new());
         let note = bench.browser.ask.take().and_then(|ask| ask.note);
         let note = note.expect("a note");
         assert!(note.contains("its file stays"), "{note}");
+        assert!(note.contains("returns when drawbar restarts"), "{note}");
         assert!(!note.contains("deleted from this computer"), "{note}");
 
         bench.act(vec![Act::SaveDoc(id)]);
@@ -4490,6 +4511,7 @@ mod tests {
         bench.act(vec![Act::Remove(id)]);
         let (_, said) = bench.log.status();
         assert!(said.contains("its file stays"), "{said}");
+        assert!(said.contains("returns when drawbar restarts"), "{said}");
         assert!(!said.contains("from this computer"), "{said}");
     }
 
@@ -4613,6 +4635,7 @@ mod tests {
             warning.contains("Stage 4") && warning.contains("Electro 5"),
             "{warning}"
         );
+        assert!(warning.contains("replaces"), "{warning}");
 
         // What the folder is already holding raises nothing, whitespace and case included.
         assert_eq!(foreign_format("ne5p", &held(&["ne5p"])), None);

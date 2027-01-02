@@ -299,13 +299,15 @@ impl Cuts {
 
 /// `marks` with `hit`'s `cut` moved to `frame`, in a take of `total` frames: its region,
 /// or its loop, and an attack's fade with the attack's end. Refused where the hit has no
-/// such cut, or `frame` is not in its [`Cuts::room`].
+/// such cut, or `frame` is not in its [`Cuts::room`], with the times at
+/// `rate` frames a second.
 pub fn moved(
     marks: &wav::Marks,
     hit: Hit,
     cut: Cut,
     frame: u32,
     total: u32,
+    rate: u32,
 ) -> Result<wav::Marks, String> {
     let marked = Marked::from_marks(marks);
     let cuts = Cuts::of(&marked, hit);
@@ -313,7 +315,15 @@ pub fn moved(
         .room(cut, total)
         .ok_or_else(|| format!("{}: {} has no {}", cuts.label, cuts.name, cut.name()))?;
     if !room.contains(&frame) {
-        return Err(format!("{} {} cannot go there", cuts.name, cut.name()));
+        let time = |frame: u32| take::clock(f64::from(frame) / f64::from(rate), 3);
+        return Err(format!(
+            "{} {} cannot go to {}, only {} to {}",
+            cuts.name,
+            cut.name(),
+            time(frame),
+            time(*room.start()),
+            time(*room.end())
+        ));
     }
     // The first region of each part, as [`Cuts::of`] takes it; the regions are read in
     // the order the file holds them.
@@ -1275,7 +1285,15 @@ mod tests {
             }],
             loops: vec![wav::Loop::forward(10, 39)],
         };
-        let end = moved(&marks, (60, LayerTag::Value(22)), Cut::LoopEnd, 20, 100).unwrap();
+        let end = moved(
+            &marks,
+            (60, LayerTag::Value(22)),
+            Cut::LoopEnd,
+            20,
+            100,
+            44_100,
+        )
+        .unwrap();
         assert_eq!(
             end.loops[0].end, 19,
             "the loop's last frame is the one before the rise"
@@ -1499,7 +1517,8 @@ mod tests {
             let region = &marks.regions[i];
             (region.start, region.start + region.frames)
         };
-        let moved = |hit, cut, frame| super::moved(&marks(), hit, cut, frame, 100_000).unwrap();
+        let moved =
+            |hit, cut, frame| super::moved(&marks(), hit, cut, frame, 100_000, 44_100).unwrap();
 
         let out = moved(c4, Cut::AttackStart, 800);
         assert_eq!(at(&out, 0), (800, 9000));
@@ -1525,12 +1544,13 @@ mod tests {
         assert_eq!(at(&out, 3), (27_000, 30_000));
         assert_eq!(at(&out, 2), (20_000, 30_000));
 
-        let past = super::moved(&marks(), c4, Cut::LoopStart, 7500, 100_000);
+        let past = super::moved(&marks(), c4, Cut::LoopStart, 7500, 100_000, 1000);
+        let past = past.unwrap_err();
         assert!(
-            past.unwrap_err().contains("loop start"),
-            "past the loop's end"
+            past.contains("loop start cannot go to 0:07.500, only 0:"),
+            "{past}"
         );
-        assert!(super::moved(&marks(), c4, Cut::FadeFrom, 5000, 100_000).is_err());
+        assert!(super::moved(&marks(), c4, Cut::FadeFrom, 5000, 100_000, 44_100).is_err());
     }
 
     #[test]

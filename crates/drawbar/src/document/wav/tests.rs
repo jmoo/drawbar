@@ -908,6 +908,44 @@ fn detect_asks_before_replacing_regions() {
     );
 }
 
+/// What Detect replaces, as its question and its button name it.
+pub(crate) const REPLACED: &str = "hits, regions and loops";
+
+/// One frame of `ask`, a Detect question, with `events`, and what it painted.
+pub(crate) fn asked(
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+    mut ask: impl FnMut(&egui::Context),
+) -> Vec<crate::testing::Word> {
+    let input = crate::testing::screen(egui::vec2(900.0, 600.0), events);
+    let output = crate::testing::run(ctx, input, |ctx| ask(ctx));
+    crate::testing::painted(&output)
+}
+
+/// On a take that marks regions and a loop, the question and its button name all that
+/// Detect replaces. Cancel leaves the take, and the button starts the search.
+#[test]
+fn detects_question_names_all_it_replaces() {
+    let ctx = crate::testing::context();
+    let mut state = opened(&marked_take(&[0.9, 0.3]));
+    let marks = state.read.marks.as_ref().unwrap();
+    assert!(!marks.regions.is_empty() && !marks.loops.is_empty());
+    let button = format!("Replace {REPLACED}");
+    for (answer, runs) in [("Cancel", false), (button.as_str(), true)] {
+        state.start_detect(&ctx);
+        asked(&ctx, Vec::new(), |ctx| state.confirm_detect(ctx));
+        let said = asked(&ctx, Vec::new(), |ctx| state.confirm_detect(ctx));
+        let title = format!("Replace all {REPLACED} in “{}”?", state.name);
+        assert!(said.iter().any(|word| word.text == title), "{said:?}");
+        let at = crate::testing::where_(&said, answer).center();
+        asked(&ctx, crate::testing::click(at), |ctx| {
+            state.confirm_detect(ctx)
+        });
+        assert!(!state.detect.asking, "{answer} answers it");
+        assert_eq!(state.detect.running(), runs, "{answer}");
+    }
+}
+
 /// Detect's result marks the take only while it holds the audio searched, and says
 /// the limit it ran with, whatever the field holds since.
 #[test]
@@ -1162,7 +1200,14 @@ fn a_wav_marking_nothing_is_added_whole_as_a_key_off() {
     let (deleted, _) = apply(&added, &added, &sets).unwrap();
     assert!(wav::read_marks(&deleted).unwrap().regions.is_empty());
     assert_eq!(view.picked, None);
-    let dragged = hit::moved(&marks, (77, Value(0)), hit::Cut::ReleaseStart, 500, frames);
+    let dragged = hit::moved(
+        &marks,
+        (77, Value(0)),
+        hit::Cut::ReleaseStart,
+        500,
+        frames,
+        44_100,
+    );
     assert_eq!(dragged.unwrap().regions[0].start, 500, "{sets:?}");
 }
 

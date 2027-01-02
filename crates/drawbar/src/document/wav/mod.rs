@@ -26,7 +26,7 @@ mod edits;
 mod laid;
 mod limits;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(in crate::document) use detected::detect_loud;
 pub use detected::Detect;
@@ -144,7 +144,10 @@ pub fn apply(
     let (marks, settings, total) = edited_take(
         || wav::read_marks(current).map_err(error),
         settings,
-        || Ok(wav::layout(current).map_err(error)?.frames()),
+        || {
+            let layout = wav::layout(current).map_err(error)?;
+            Ok((layout.frames(), layout.format.rate))
+        },
         sets,
     )?;
     let mut out = match total {
@@ -171,13 +174,17 @@ pub fn apply(
     Ok((out, total))
 }
 
-/// `take` with `sets` made of it, over `frames` of audio. A gain is refused: it is no
+/// `take` with `sets` made of it, over `frames` of audio at `rate`. A gain is refused: it is no
 /// edit of the take's marks and settings.
-pub fn retake(take: &Take, frames: usize, sets: &[(String, String)]) -> Result<Take, String> {
+pub fn retake(
+    take: &Take,
+    (frames, rate): (usize, u32),
+    sets: &[(String, String)],
+) -> Result<Take, String> {
     let (marks, settings, total) = edited_take(
         || Ok(take.marks.clone()),
         take.settings.clone(),
-        || Ok(frames),
+        || Ok((frames, rate)),
         sets,
     )?;
     if total.is_some() {
@@ -190,12 +197,12 @@ pub fn retake(take: &Take, frames: usize, sets: &[(String, String)]) -> Result<T
 }
 
 /// What `sets` make of a take that marks what `marks` reads, which is read only where a
-/// set moves a mark, states `settings`, and holds as many frames as `frames` reads: the
+/// set moves a mark, states `settings`, and holds the frames, at the rate, `length` reads: the
 /// marks where a set moved one, the settings, and the gain in dB where one was set.
 fn edited_take(
     marks: impl Fn() -> Result<wav::Marks, String>,
     mut settings: wav::Settings,
-    frames: impl Fn() -> Result<usize, String>,
+    length: impl Fn() -> Result<(usize, u32), String>,
     sets: &[(String, String)],
 ) -> Result<(Option<wav::Marks>, wav::Settings, Option<f64>), String> {
     let mut total = None;
@@ -265,14 +272,14 @@ fn edited_take(
             Some(held) => held,
             None => marks()?,
         };
-        let frames = frames()?;
+        let (frames, rate) = length()?;
         let frames = u32::try_from(frames).map_err(|_| {
             format!("{path}: the take's {frames} frames are more than a cue can mark")
         })?;
-        made = Some(hit::moved(&held, hit, cut, frame, frames)?);
+        made = Some(hit::moved(&held, hit, cut, frame, frames, rate)?);
     }
     if let Some(made) = &made {
-        refused_by_build(&marks()?, frames()?, made)?;
+        refused_by_build(&marks()?, length()?.0, made)?;
     }
     Ok((made, settings, total))
 }
@@ -301,7 +308,7 @@ pub fn edited(
         None => Take::of(&entity.bytes).ok().map(std::borrow::Cow::Owned),
     };
     if let (false, Some(now), Ok(layout)) = (gains, now, wav::layout(&entity.bytes)) {
-        return retake(&now, layout.frames(), sets).map(Edited::Take);
+        return retake(&now, (layout.frames(), layout.format.rate), sets).map(Edited::Take);
     }
     let current = match take {
         Some(take) => std::borrow::Cow::Owned(take.lay(&entity.bytes)?),
@@ -1073,7 +1080,7 @@ impl State {
     }
 
     /// While Detect waits for the user to confirm it may replace the take's regions, ask,
-    /// and start it on Replace hits.
+    /// and start it on a yes.
     pub fn confirm_detect(&mut self, ctx: &egui::Context) {
         if !self.detect.asking {
             return;
@@ -1207,7 +1214,7 @@ pub fn ui(
             let frames = (audio.samples.len() / usize::from(audio.channels.max(1))) as u32;
             let dragged = match (&read.marks, picked, state.close.dragging(picked)) {
                 (Ok(marks), Some(hit), Some((cut, frame))) => {
-                    hit::moved(marks, hit, cut, frame, frames)
+                    hit::moved(marks, hit, cut, frame, frames, audio.rate)
                         .ok()
                         .map(|moved| Ok(take::Marked::from_marks(&moved)))
                 }

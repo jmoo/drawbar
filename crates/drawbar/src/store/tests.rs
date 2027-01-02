@@ -1852,7 +1852,7 @@ fn a_rescue_cut_short_by_a_crash_is_deleted_and_never_reaches_the_library() {
 }
 
 /// A rescue file that does not read, such as one an older drawbar left half written, is
-/// no copy of the slot. It is said so, and offered only to be discarded.
+/// not offered to be sent back, and the question says it may be the slot's only copy.
 #[test]
 fn a_rescue_file_that_does_not_decode_is_reported_not_offered() {
     let root = Temp::new();
@@ -1867,10 +1867,10 @@ fn a_rescue_file_that_does_not_decode_is_reported_not_offered() {
     let mut second = Session::open(&root);
     let (title, answers) = second.bench.browser.asking().expect("a question is asked");
     assert!(title.contains("drawbar-rescued-1-4.npno"), "{title}");
-    assert!(title.contains("cannot be read"), "{title}");
+    assert!(title.contains("could not be verified"), "{title}");
     assert_eq!(
         second.bench.browser.asking_note(),
-        Some("It is incomplete and cannot be sent back.")
+        Some("It may be the only copy of that slot.")
     );
     let logged = second.bench.log.iter().any(|entry| {
         entry.level == crate::log::Level::Error
@@ -3902,6 +3902,48 @@ fn a_mixed_drop_brings_the_sound_in_and_refuses_the_rest() {
     assert_eq!(
         session.said("Not imported, since drawbar does not open this kind of file: “scan.pdf”."),
         1
+    );
+}
+
+/// The status strip counts the files one import copied in, however their copies
+/// interleave with another import's, and a file copied over twice once.
+#[test]
+fn the_strip_counts_the_files_of_one_import() {
+    let (root, outside) = (Temp::new(), Temp::new());
+    let program = Fresh::Program.bytes().unwrap();
+    fs::write(outside.at("In.ne5p"), &program).unwrap();
+    let mut session = Session::open(&root);
+    let take = |name: &str| crate::browser::Act::Take {
+        from: outside.at("In.ne5p"),
+        dir: LibPath::root(),
+        name: name.into(),
+    };
+    session.bench.act(vec![take("a.ne5p"), take("b.ne5p")]);
+    session.bench.act(vec![take("c.ne5p")]);
+    session.sync();
+    assert_eq!(
+        session.bench.log.status().1,
+        "“c.ne5p” is on this computer.",
+        "an import of its own"
+    );
+
+    session.bench.act(vec![take("d.ne5p"), take("e.ne5p")]);
+    session.sync();
+    assert_eq!(
+        session.bench.log.status().1,
+        "2 files are on this computer."
+    );
+
+    let id = session.named("a.ne5p");
+    let over = || crate::browser::Act::TakeOver {
+        id,
+        from: outside.at("In.ne5p"),
+    };
+    session.bench.act(vec![over(), over()]);
+    session.sync();
+    assert_eq!(
+        session.bench.log.status().1,
+        "“a.ne5p” is on this computer."
     );
 }
 
@@ -10929,7 +10971,9 @@ fn a_session_whose_history_forked_says_it_goes_on_with_its_own() {
     for session in [&mut here, &mut there] {
         session.settle();
         assert_eq!(
-            session.said("This library was changed elsewhere. See Kept apart."),
+            session.said(
+                "This library was changed elsewhere, so Undo history was reset. See Kept apart."
+            ),
             1
         );
     }
@@ -12003,7 +12047,7 @@ fn a_take_in_whose_record_does_not_fit_brings_each_edit_in_once() {
     assert_eq!(root.read("Gig/Pad 3.ne5p"), edit);
     let pad = first.named("Pad.ne5p");
     assert!(!first.bench.workspace.get(pad).unwrap().is_unsaved());
-    assert_eq!(first.said("was saved as “Pad 3.ne5p”."), 1);
+    assert_eq!(first.said("is now “Pad 3.ne5p”."), 1);
     first.sync();
     assert!(first.handed_over(&list));
     older::let_go(&mut storage, &list.hash);
@@ -12677,7 +12721,13 @@ fn unread_of(session: &Session, names: &[&'static str]) -> Vec<&'static str> {
 fn a_build_past_the_budget_says_so_and_reads_no_wav_after_it_is_refused() {
     let root = Temp::new();
     let (mut session, refused) = built_past_the_budget(&root);
-    assert_eq!(session.said("building Marimba.nsmpproj: Marimba/c"), 1);
+    let why = |entry: &&crate::log::Entry| {
+        entry
+            .text
+            .starts_with("building Marimba.nsmpproj: Marimba/c")
+            && entry.text.contains("drawbar holds at most 1 GiB at once")
+    };
+    assert_eq!(session.bench.log.iter().filter(why).count(), 1);
 
     for _ in 0..4 {
         session.later();
@@ -14922,7 +14972,7 @@ fn taking_changes_kept_apart_leaves_what_a_link_agreed_on_since() {
 
     let kept = here.kept("gains the tag “Here”");
     let mut rows = kept.rows.iter();
-    let agreed = rows.find(|row| row.said.contains("links agreed"));
+    let agreed = rows.find(|row| row.said.contains("its last Sync changes"));
     assert!(!agreed.expect("listed").takes, "{:?}", kept.rows);
     here.take_kept(kept.run, Vec::new());
     assert_eq!(here.said(" failed: "), 0);
@@ -14957,11 +15007,11 @@ fn a_take_that_names_only_what_a_link_agreed_on_takes_nothing() {
     here.settle();
     there.settle();
 
-    let kept = here.kept("links agreed");
+    let kept = here.kept("its last Sync changes");
     let mut rows = kept.rows.iter();
-    let agreed = rows.find(|row| row.said.contains("links agreed"));
+    let agreed = rows.find(|row| row.said.contains("its last Sync changes"));
     here.take_kept(kept.run, vec![agreed.expect("listed").key.clone()]);
-    assert_eq!(here.kept("links agreed").rows, kept.rows);
+    assert_eq!(here.kept("its last Sync changes").rows, kept.rows);
 }
 
 /// A drawbar's own data is copied, and both copies sync a link the library held as

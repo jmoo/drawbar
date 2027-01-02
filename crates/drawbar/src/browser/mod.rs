@@ -836,7 +836,10 @@ impl Browser {
                 format!("It is deleted from {library}.")
             }
             (false, true) => "Undo brings it back.".to_string(),
-            (true, _) => "The library is read-only, so its file stays.".to_string(),
+            (true, _) => {
+                "The library is read-only, so its file stays and returns when drawbar restarts."
+                    .to_string()
+            }
         };
         let mut note = vec![note];
         note.extend(lost);
@@ -1071,10 +1074,10 @@ impl Browser {
             },
             Some(_) => Ask {
                 title: format!(
-                    "A write to the instrument left “{}”, which cannot be read",
+                    "A write to the instrument left “{}”, which could not be verified",
                     rescue.name
                 ),
-                note: Some("It is incomplete and cannot be sent back.".into()),
+                note: Some("It may be the only copy of that slot.".into()),
                 verb: Verb::Discard,
                 acts: act(Rescuing::Discard),
                 others,
@@ -1191,10 +1194,13 @@ impl Browser {
                 self.folders.spoken()
             )),
             (1, true) => note.push(
-                "1 item leaves the list. The library is read-only, so its file stays.".to_string(),
+                "1 item leaves the list. The library is read-only, so its file stays and returns \
+                 when drawbar restarts."
+                    .to_string(),
             ),
             (n, true) => note.push(format!(
-                "{n} items leave the list. The library is read-only, so their files stay."
+                "{n} items leave the list. The library is read-only, so their files stay and \
+                 return when drawbar restarts."
             )),
         }
         let edited = ids

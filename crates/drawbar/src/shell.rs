@@ -348,6 +348,8 @@ struct Pill<'a> {
     glyph: Glyph,
     mark: egui::Color32,
     label: Option<&'a str>,
+    /// What a screen reader calls it, labeled or not.
+    name: &'a str,
     ink: egui::Color32,
     fill: egui::Color32,
     border: Option<egui::Stroke>,
@@ -373,6 +375,9 @@ impl Pill<'_> {
         }
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(width, CHIP), egui::Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), self.name)
+        });
         let painter = ui.painter();
         let fill = match response.hovered() {
             true => ui.visuals().widgets.hovered.weak_bg_fill,
@@ -678,14 +683,13 @@ impl DrawbarApp {
     ) {
         let visuals = ui.visuals().clone();
         let ink = visuals.widgets.inactive.fg_stroke.color;
-        let label = |text: &str| (!narrow).then(|| text.to_string());
         match self.device.state.product() {
             Some(product) => {
-                let label = label(product);
                 let pill = Pill {
                     glyph: Glyph::Keyboard,
                     mark: good(&visuals),
-                    label: label.as_deref(),
+                    label: (!narrow).then_some(product),
+                    name: product,
                     ink,
                     fill: visuals.panel_fill,
                     border: None,
@@ -694,6 +698,10 @@ impl DrawbarApp {
                     radius: CHIP / 2.0,
                 }
                 .show(ui);
+                let pill = match narrow {
+                    true => pill.on_hover_text(product),
+                    false => pill,
+                };
                 self.instrument_menu(&pill, frame, acts);
             }
             None => {
@@ -703,19 +711,17 @@ impl DrawbarApp {
                 );
                 // Labeled however narrow, if briefly: with nothing attached, it is the only
                 // way in.
-                let label = Some(
-                    match (looking, narrow) {
-                        (true, false) => "Looking for an instrument…",
-                        (true, true) => "Looking…",
-                        (false, false) => "Connect instrument…",
-                        (false, true) => "Connect…",
-                    }
-                    .to_string(),
-                );
+                let label = match (looking, narrow) {
+                    (true, false) => "Looking for an instrument…",
+                    (true, true) => "Looking…",
+                    (false, false) => "Connect instrument…",
+                    (false, true) => "Connect…",
+                };
                 let pill = Pill {
                     glyph: Glyph::Plug,
                     mark: ink,
-                    label: label.as_deref(),
+                    label: Some(label),
+                    name: label,
                     ink,
                     fill: egui::Color32::TRANSPARENT,
                     border: Some(egui::Stroke::new(
@@ -773,6 +779,7 @@ impl DrawbarApp {
             glyph: Glyph::RefreshCw,
             mark: lit,
             label: (!narrow || rows > 0).then_some(label.as_str()),
+            name: &label,
             ink: visuals.widgets.active.fg_stroke.color,
             fill,
             border,
@@ -2640,6 +2647,87 @@ mod tests {
         app.workspace.mark_saved(id);
         assert_eq!(rows(&app), 1);
         assert!(settled(&ctx, &mut app, SCREEN).wrote("Sync 1"));
+    }
+
+    /// A click on Sync's lamp opens the sheet on the row that cannot go, and one on the
+    /// button beside it on no row.
+    #[test]
+    fn syncs_lamp_picks_the_row_with_the_problem_and_its_body_none() {
+        for (on_lamp, body) in [(true, false), (false, true)] {
+            let ctx = testing::context();
+            let mut app = app(&ctx, None);
+            attach(&mut app);
+            let id = app
+                .workspace
+                .create(crate::workspace::Fresh::Program, &mut app.log)
+                .unwrap();
+            crate::queue::enqueue(
+                &app.workspace,
+                &mut app.device,
+                &mut app.queue,
+                &mut app.log,
+                id,
+                ObjectClass::Program,
+                drawbar_usb::Location { bank: 0, slot: 3 },
+            );
+            app.device.pretend_attached_as("Nord Stage 4");
+            crate::queue::refit(
+                &app.workspace,
+                &app.device.state,
+                &mut app.queue,
+                &mut app.log,
+            );
+            let painted = settled(&ctx, &mut app, SCREEN);
+            assert!(app.queue.entry(id).unwrap().failure.is_some());
+            let label = painted
+                .words
+                .iter()
+                .find(|word| word.text.starts_with("Sync"));
+            let label = label.expect("Sync is drawn").rect;
+            let at = match body {
+                true => label.center(),
+                false => label.right_center() + egui::vec2(8.0 + 3.5, 0.0),
+            };
+            app.device.asks.sheet = None;
+            frame_of(&ctx, &mut app, SCREEN, testing::click(at));
+            let sheet = app.device.asks.sheet.as_ref().expect("Sync opened");
+            assert_eq!(sheet.picked, on_lamp.then_some(id));
+        }
+    }
+
+    /// The instrument's pill has no label in a narrow window, and keeps its name.
+    #[test]
+    fn the_instruments_pill_keeps_its_name_without_a_label() {
+        for narrow in [false, true] {
+            let ctx = testing::context();
+            let named = |events| {
+                testing::run(&ctx, testing::screen(SCREEN, events), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let product = "Nord Electro 5";
+                        Pill {
+                            glyph: Glyph::Keyboard,
+                            mark: egui::Color32::WHITE,
+                            label: (!narrow).then_some(product),
+                            name: product,
+                            ink: egui::Color32::WHITE,
+                            fill: egui::Color32::BLACK,
+                            border: None,
+                            dashed: false,
+                            lamp: None,
+                            radius: 8.0,
+                        }
+                        .show(ui);
+                    });
+                })
+            };
+            named(Vec::new());
+            let output = named(testing::click(egui::pos2(20.0, 20.0)));
+            let labels = output.platform_output.events.iter();
+            let labels: Vec<_> = labels
+                .map(|event| event.widget_info().label.clone())
+                .collect();
+            assert_eq!(labels, [Some("Nord Electro 5".to_string())]);
+        }
     }
 
     /// ⚠️ With nothing attached there is nothing to send to and no room to report. Every

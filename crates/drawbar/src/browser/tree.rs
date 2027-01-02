@@ -1719,10 +1719,9 @@ impl Browser {
         }
         ui.separator();
         let edits = class.renames_and_copies();
-        let fixed = "The instrument cannot rename these";
         if ui
             .add_enabled(edits, egui::Button::new("Rename"))
-            .on_disabled_hover_text(fixed)
+            .on_disabled_hover_text("The instrument cannot rename these")
             .clicked()
         {
             self.start_rename(item, &name);
@@ -1731,9 +1730,10 @@ impl Browser {
         }
         let duplicate = ui
             .add_enabled(edits && free.is_some(), egui::Button::new("Duplicate"))
-            .on_disabled_hover_text(match edits {
-                true => "No free slot read yet",
-                false => fixed,
+            .on_disabled_hover_text(match (edits, device.state.first_free(class, &[])) {
+                (false, _) => "The instrument cannot duplicate these",
+                (true, None) => "Every slot read so far is taken",
+                (true, Some(_)) => "Every free slot read so far is reserved by Sync",
             });
         if duplicate.clicked() {
             if let Some(to) = free {

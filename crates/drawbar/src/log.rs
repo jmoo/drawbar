@@ -5,7 +5,7 @@
 //! the status line a sentence about sounds and places. [`Log::say`] and [`Log::trouble`]
 //! write both.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use eframe::egui;
 
@@ -299,8 +299,8 @@ pub struct Log {
     clock: f64,
     /// The sentence the status strip shows when nothing is running.
     status: (Level, String),
-    /// When a file last came in, and how many came in with it.
-    arriving: (f64, usize),
+    /// The files each import has brought in, by its number.
+    arriving: BTreeMap<u64, BTreeSet<u64>>,
     /// The serial the next entry takes.
     next: u64,
     /// An Undo pressed in the popover, until taken.
@@ -316,7 +316,7 @@ impl Default for Log {
             entries: VecDeque::new(),
             clock: 0.0,
             status: (Level::Info, READY.to_string()),
-            arriving: (f64::NEG_INFINITY, 0),
+            arriving: BTreeMap::new(),
             next: 0,
             pressed: None,
         }
@@ -330,8 +330,12 @@ impl Log {
     }
 
     /// Keep protocol detail for the copied log.
-    pub fn info(&mut self, text: impl Into<String>) {
+    pub fn detail(&mut self, text: impl Into<String>) {
         self.push(Level::Detail, text);
+    }
+
+    pub fn info(&mut self, text: impl Into<String>) {
+        self.push(Level::Info, text);
     }
 
     pub fn warn(&mut self, text: impl Into<String>) {
@@ -349,14 +353,14 @@ impl Log {
         self.push(Level::Info, text);
     }
 
-    /// Say that the file `name` came in. The status strip counts files that come in
-    /// together.
-    pub fn arrived(&mut self, name: &str) {
-        let (at, files) = self.arriving;
-        let together = self.clock - at < 2.0 && self.status.0 == Level::Info;
-        let files = if together { files + 1 } else { 1 };
-        self.arriving = (self.clock, files);
+    /// Say that the file `id`, called `name`, came in. The status strip counts the files
+    /// one `import` brings in.
+    pub fn arrived(&mut self, id: u64, name: &str, import: Option<u64>) {
         self.say(format!("“{name}” is on this computer."));
+        let Some(import) = import else { return };
+        let files = self.arriving.entry(import).or_default();
+        files.insert(id);
+        let files = files.len();
         if files > 1 {
             self.show(format!("{files} files are on this computer."));
         }
@@ -571,7 +575,10 @@ impl Log {
                 bar.ctx().copy_text(self.transcript());
             }
             if bar
-                .add(egui::Button::new(egui::RichText::new("Clear").size(11.5)).corner_radius(7.0))
+                .add(
+                    egui::Button::new(egui::RichText::new("Clear log").size(11.5))
+                        .corner_radius(7.0),
+                )
                 .clicked()
             {
                 self.clear();
@@ -756,7 +763,7 @@ fn elapsed(seconds: f64) -> String {
 
 fn written<'a>(entries: impl Iterator<Item = &'a Entry>) -> String {
     entries
-        .map(|entry| format!("{:>8}  {}\n", elapsed(entry.at), entry.text))
+        .map(|entry| format!("{:>8.1}s  {}\n", entry.at, entry.text))
         .collect()
 }
 
@@ -784,19 +791,70 @@ mod tests {
         assert_eq!(log.len(), 2);
     }
 
-    /// Files that come in together are one count on the strip and a line each in the log.
+    /// One import's files are one count on the strip and a line each in the log, however
+    /// long they take and whatever else comes in between.
     #[test]
-    fn files_that_arrive_together_are_counted_on_the_strip() {
+    fn the_files_of_one_import_are_counted_on_the_strip() {
         let mut log = Log::default();
-        log.arrived("Grand.ne5p");
+        log.arrived(1, "Grand.ne5p", Some(1));
         assert_eq!(log.status().1, "“Grand.ne5p” is on this computer.");
-        log.arrived("Bass.ne5p");
-        assert_eq!(log.status().1, "2 files are on this computer.");
-        assert_eq!(log.len(), 2);
-
-        log.clock += 60.0;
-        log.arrived("Pad.ne5p");
+        log.arrived(2, "Pad.ne5p", Some(2));
         assert_eq!(log.status().1, "“Pad.ne5p” is on this computer.");
+        log.arrived(3, "Strings.ne5p", None);
+        assert_eq!(log.status().1, "“Strings.ne5p” is on this computer.");
+        log.clock += 60.0;
+        log.arrived(4, "Bass.ne5p", Some(1));
+        assert_eq!(log.status().1, "2 files are on this computer.");
+        log.arrived(4, "Bass.ne5p", Some(1));
+        assert_eq!(log.status().1, "2 files are on this computer.");
+        assert_eq!(log.len(), 5);
+    }
+
+    /// What the popover lists, all of it or only the problems.
+    fn listed(log: &mut Log, mut problems_only: bool) -> Vec<String> {
+        let ctx = crate::testing::context();
+        let mut words = Vec::new();
+        for _ in 0..2 {
+            let input = crate::testing::screen(egui::vec2(900.0, 600.0), Vec::new());
+            let output = crate::testing::run(&ctx, input, |ctx| {
+                log.popover(ctx, &mut problems_only, egui::Rect::NOTHING);
+            });
+            words = crate::testing::words(&output);
+        }
+        words
+    }
+
+    #[test]
+    fn only_protocol_detail_is_left_out_of_the_list_and_none_of_the_copied_log() {
+        let mut log = Log::default();
+        log.detail("a detail");
+        log.info("a note");
+        log.warn("a warning");
+        log.trouble("a failure");
+        let all = listed(&mut log, false);
+        let problems = listed(&mut log, true);
+        for (line, among_all, among_problems) in [
+            ("a detail", false, false),
+            ("a note", true, false),
+            ("a warning", true, true),
+            ("a failure", true, true),
+        ] {
+            let holds = |words: &[String]| words.iter().any(|word| word == line);
+            assert_eq!(holds(&all), among_all, "{line}: {all:?}");
+            assert_eq!(holds(&problems), among_problems, "{line}: {problems:?}");
+            assert!(log.transcript().contains(line), "{line}");
+        }
+        assert!(all.contains(&"Problems · 2".to_string()), "{all:?}");
+    }
+
+    #[test]
+    fn the_copied_log_keeps_tenths_of_a_second() {
+        let mut log = Log {
+            clock: 307.5,
+            ..Log::default()
+        };
+        log.info("only this");
+        assert_eq!(log.transcript(), "   307.5s  only this\n");
     }
 
     #[test]
@@ -811,7 +869,7 @@ mod tests {
     fn protocol_detail_stays_out_of_the_status_line() {
         let mut log = Log::default();
         log.say("Reading Programs — bank 1…");
-        log.info("bank 1: 43 of 50 slots hold something");
+        log.detail("bank 1: 43 of 50 slots hold something");
         assert_eq!(log.status().1, "Reading Programs — bank 1…");
     }
 
@@ -839,7 +897,7 @@ mod tests {
     fn a_problem_is_anything_said_above_info() {
         let mut log = Log::default();
         log.say("Read Programs.");
-        log.info("bank 1: 43 of 50 slots hold something");
+        log.detail("bank 1: 43 of 50 slots hold something");
         assert_eq!(log.problems(), 0);
         log.warn("one slot answered twice");
         log.trouble("Could not read the instrument.");

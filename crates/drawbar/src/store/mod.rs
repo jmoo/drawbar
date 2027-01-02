@@ -400,7 +400,7 @@ pub struct Rescue {
     #[cfg(target_arch = "wasm32")]
     pub file: web_sys::File,
     /// Why it does not read as one whole Nord file, for the activity log, where it does
-    /// not. It is then no copy of what the slot held, and is offered only to be discarded.
+    /// not. It may still be the only copy of what the slot held.
     pub broken: Option<String>,
 }
 

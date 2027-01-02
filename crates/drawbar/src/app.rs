@@ -537,9 +537,10 @@ impl DrawbarApp {
         }
         #[cfg(target_arch = "wasm32")]
         {
+            let import = self.workspace.new_import();
             for (from, at) in crate::dropped::take() {
                 let dir = self.browser.landing_dir(Some(at));
-                imports.extend(self.take_in(from, dir, takes, &mut refused));
+                imports.extend(self.take_in(from, dir, takes, import, &mut refused));
             }
             crate::dropped::catch(ctx, takes);
         }
@@ -613,11 +614,21 @@ impl DrawbarApp {
     fn take_picked(&mut self) -> Vec<browser::Act> {
         let takes = self.store.as_ref().is_some_and(Store::takes_files);
         let picked = self.workspace.take_picked();
+        if picked.is_empty() {
+            return Vec::new();
+        }
+        let import = self.workspace.new_import();
         let mut refused = Vec::new();
         let acts = picked
             .into_iter()
             .filter_map(|from| {
-                self.take_in(from, crate::store::LibPath::root(), takes, &mut refused)
+                self.take_in(
+                    from,
+                    crate::store::LibPath::root(),
+                    takes,
+                    import,
+                    &mut refused,
+                )
             })
             .collect();
         browser::refuse_unopened(&refused, &mut self.log);
@@ -625,12 +636,14 @@ impl DrawbarApp {
     }
 
     /// Copy `from` into the folder `dir`, where the library `takes` a copy, and otherwise
-    /// read it into memory. A file drawbar does not open joins `refused` instead.
+    /// read it into memory, as part of `import`. A file drawbar does not open joins `refused`
+    /// instead.
     fn take_in(
         &mut self,
         from: crate::store::Outside,
         dir: crate::store::LibPath,
         takes: bool,
+        import: u64,
         refused: &mut Vec<String>,
     ) -> Option<browser::Act> {
         let name = crate::store::outside_name(&from);
@@ -641,7 +654,7 @@ impl DrawbarApp {
         if takes {
             return Some(browser::Act::Take { from, dir, name });
         }
-        self.workspace.read_outside(name, from);
+        self.workspace.read_outside(name, from, Some(import));
         None
     }
 
@@ -1217,7 +1230,11 @@ impl eframe::App for DrawbarApp {
         };
         let mut arrived: Vec<browser::Act> = polled
             .into_iter()
-            .map(|(name, bytes)| browser::Act::Import { name, bytes })
+            .map(|(name, bytes, import)| browser::Act::Opened {
+                name,
+                bytes,
+                import,
+            })
             .collect();
         // What is open is needed whatever is drawn, so the library keeps it. The first
         // of what is picked is asked for once each time the selection changes: an act on
@@ -4059,6 +4076,68 @@ mod tests {
         input(&ctx, &mut app, vec![undo_key(true)]);
         assert_eq!(bytes(&app, id), changed);
         assert!(!app.workspace.get(id).unwrap().is_unsaved());
+    }
+
+    /// Fit switches off what does not fit, as one step Undo takes back.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_click_on_fit_trims_the_piano_and_undo_brings_it_back() {
+        use drawbar_format::formats::npno::synthetic::{take, Build};
+        use drawbar_format::formats::npno::Bank;
+        use drawbar_usb::ObjectClass;
+        use eframe::App as _;
+
+        let piano = Build {
+            version: 0x464,
+            channels: 1,
+            takes: vec![
+                take(60, Bank::Attack, 0, 40),
+                take(60, Bank::Release, 0, 40),
+            ],
+            map: (21..=108).map(|key: u8| (key, 60)).collect(),
+        };
+        let piano = piano.bytes().unwrap();
+        let (ctx, mut app) = keyed();
+        app.device.pretend_attached_as("Nord Electro 5");
+        app.device
+            .pretend_partitions(&[(ObjectClass::Piano, "Piano", 1024)]);
+        let unit = crate::device::pretend_allocation_unit(1024).get();
+        app.device.state.inventory.push(drawbar_usb::wire::Status {
+            class: ObjectClass::Piano,
+            count: 1,
+            free: piano.len() as u32 * 2 / 3 / unit,
+            used: 0,
+            dirty: 0,
+            spare: 0,
+        });
+        let id = app.workspace.ingest(
+            "Grand.npno".into(),
+            Origin::Fresh,
+            piano.clone(),
+            &mut app.log,
+        );
+        app.tabs.open(id);
+        let frame = |app: &mut DrawbarApp, events| {
+            let mut window = eframe::Frame::_new_kittest();
+            let input = crate::testing::screen(egui::vec2(1280.0, 2400.0), events);
+            let output = crate::testing::run(&ctx, input, |ctx| app.update(ctx, &mut window));
+            crate::testing::painted(&output)
+        };
+        let offers = |said: &[crate::testing::Word]| said.iter().any(|word| word.text == "Fit");
+        frame(&mut app, Vec::new());
+        let said = frame(&mut app, Vec::new());
+        let fit = crate::testing::where_(&said, "Fit").center();
+        let before = steps(&app).0;
+
+        frame(&mut app, crate::testing::click(fit));
+        frame(&mut app, Vec::new());
+        assert!(!offers(&frame(&mut app, Vec::new())), "it fits");
+        assert_eq!(steps(&app).0, before + 1);
+
+        frame(&mut app, vec![undo_key(false)]);
+        frame(&mut app, Vec::new());
+        assert!(offers(&frame(&mut app, Vec::new())), "every switch is back");
+        assert_eq!(steps(&app), (before, 1));
     }
 
     /// A click on the program's “+” and `undo` pressed in one frame, in the order given.

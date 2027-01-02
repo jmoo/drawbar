@@ -161,8 +161,8 @@ picked in Brave. The default, `desktop`, does what the disk reports.
 drawbar's walks put two or three drawbars on one library folder, or on copies that a
 simulated sync keeps in step, and take seeded random steps. After each step they
 check that an edit not yet saved stays with its asset, that another drawbar's save
-under an unsaved edit asks whose to keep, that Take theirs and Keep both do what
-they say, and that questions end and an answered one is not asked again. About one
+under an unsaved edit asks whose to keep, that Use the file on disk and Keep both
+do what they say, and that questions end and an answered one is not asked again. About one
 change in three is undone and redone at once, to check that Undo and Redo of it are
 offered. When a walk chooses Undo or Redo, it checks that the Edit menu offers and
 names the step its history holds, and that Undo stops once every step is undone. On

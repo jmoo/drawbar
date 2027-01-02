@@ -431,6 +431,10 @@ fn entry(
         ui.id().with(("grip", index)),
         egui::Sense::drag(),
     );
+    grip.widget_info(|| {
+        let name = format!("Move entry {}", index + 1);
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), name)
+    });
     if grip.dragged() {
         egui::DragAndDrop::set_payload(ui.ctx(), Carried(index));
     }

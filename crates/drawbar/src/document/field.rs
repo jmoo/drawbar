@@ -1002,7 +1002,7 @@ fn control(
     named: Option<&str>,
 ) -> Option<String> {
     match field.spec.control {
-        ControlKind::Reference(library) => reference(ui, field, library, named),
+        ControlKind::Reference(library) => reference(ui, library, named),
         _ if field.spec.read_only.is_some() => stated(ui, field),
         ControlKind::Drawbar { bars: 1, rank, .. } => bar(ui, field, rank),
         ControlKind::Drawbar { order, .. } => packed(ui, field, order),
@@ -1445,23 +1445,17 @@ fn pattern(
 /// An id into a library the file does not contain.
 fn reference(
     ui: &mut egui::Ui,
-    field: &Field,
     library: drawbar_format::fields::Library,
     named: Option<&str>,
 ) -> Option<String> {
     let quiet = app::caption(ui.visuals());
     ui.vertical_centered(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        let (text, ink, under) = match named {
-            Some(name) => (
-                name.to_string(),
-                ui.visuals().text_color(),
-                format!("{} {}", library.label(), field.value),
-            ),
+        let (text, ink) = match named {
+            Some(name) => (name.to_string(), ui.visuals().text_color()),
             None => (
-                field.value.clone(),
+                format!("unknown {}", library.label()),
                 app::warn(ui.visuals()),
-                format!("{} — not in the library", library.label()),
             ),
         };
         ui.label(
@@ -1470,7 +1464,7 @@ fn reference(
                 .color(ink),
         );
         ui.label(
-            egui::RichText::new(under)
+            egui::RichText::new(library.label())
                 .font(egui::FontId::proportional(LABEL))
                 .color(quiet),
         );

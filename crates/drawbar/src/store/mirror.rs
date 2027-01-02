@@ -16,7 +16,7 @@ use super::diff;
 use super::drafts::Draft;
 use super::exec::too_much;
 use super::ids::Ids;
-use super::keys::{Came, TAGS, TAG_NAMES};
+use super::keys::{Came, AGREED, BUILT_FROM, LINKS, ORIGIN, TAGS, TAG_NAMES};
 use super::shown::Shown;
 use super::{
     names, older, Backend, Cmd, CopyOf, Event, Failure, Fingerprint, Found, Holds, Intent, Key,
@@ -1937,7 +1937,7 @@ impl Store {
                 // Whether the library took a step is not known, so the Edit menu offers
                 // none it holds until the next one it hears of.
                 timeline.forget_library();
-                log.info(format!("the library did not answer: {label}"));
+                log.detail(format!("the library did not answer: {label}"));
                 self.rescan();
             }
             Event::Skimmed(answers) => {
@@ -2382,7 +2382,7 @@ impl Store {
             log.error(format!("opening the library: {why}"));
         }
         if ignored > 0 {
-            log.info(format!(
+            log.detail(format!(
                 "left alone unfinished changes of other drawbars that do not read: {ignored}"
             ));
         }
@@ -2663,7 +2663,9 @@ impl Store {
         if retired {
             timeline.forget_library();
             self.awaiting.clear();
-            log.say("This library was changed elsewhere. See Kept apart.");
+            log.say(
+                "This library was changed elsewhere, so Undo history was reset. See Kept apart.",
+            );
         }
         if !left.is_empty() {
             let left: Vec<String> = left.iter().map(|dir| format!("“{dir}”")).collect();
@@ -2690,7 +2692,7 @@ impl Store {
             });
         }
         for (file, joined) in &joined {
-            log.info(format!(
+            log.detail(format!(
                 "“{file}”: joined the tags of entity {} into entity {}",
                 joined.entity, joined.into
             ));
@@ -3537,7 +3539,7 @@ impl Store {
                 self.save(copy, workspace, &[]);
                 ids.insert(copy);
                 log.say(format!(
-                    "The unsaved edit of “{}” was saved as “{name}”.",
+                    "The unsaved edit of “{}” is now “{name}”.",
                     asset.name
                 ));
             }
@@ -4552,7 +4554,7 @@ impl Store {
                         self.let_go.push(source);
                         log.say(format!("Your edits are kept as “{name}”."));
                     }
-                    None => log.arrived(&name),
+                    None => log.arrived(id, &name, workspace.import_of(id)),
                 };
             }
             Err(Failure::Moved) if record.fingerprint.is_none() => {
@@ -4581,6 +4583,7 @@ impl Store {
             }
             None => {
                 self.records.remove(&id);
+                let import = workspace.import_of(id);
                 let fetched = workspace.fetched_copy_failed(id);
                 if fetched && workspace.give_up_bundle() {
                     log.trouble("The bundle was not written: a copy did not land.");
@@ -4594,7 +4597,7 @@ impl Store {
                             "“{name}” was not imported: {why}. It is \
                              kept in memory instead."
                         ));
-                        workspace.read_outside(name, from);
+                        workspace.read_outside(name, from, import);
                     }
                     _ => log.trouble(format!("“{name}” was not made: {why}.")),
                 }
@@ -5778,7 +5781,16 @@ fn kept_said(name: Option<&str>, what: &What, does: &Option<super::KeptDo>) -> S
         (What::Field(key), Some(KeptDo::Lose(tag))) if key == TAGS.name() => {
             format!("{asset} loses the tag “{tag}”")
         }
-        (What::Field(key), _) => format!("{asset}: its {key} changes"),
+        (What::Field(key), _) => {
+            let what = match key.as_str() {
+                key if key == LINKS.name() => "slot on the instrument",
+                key if key == AGREED.name() => "last Sync",
+                key if key == ORIGIN.name() => "origin",
+                key if key == BUILT_FROM.name() => "list of recordings",
+                _ => "details",
+            };
+            format!("{asset}: its {what} changes")
+        }
     }
 }
 

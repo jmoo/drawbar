@@ -1132,7 +1132,7 @@ fn mixed(files: &[(String, Vec<u8>)]) -> Option<String> {
 }
 
 /// Why recordings of different rates or channel counts cannot be one set, naming the
-/// first that differs from the first: each its name, rate and channels.
+/// first and the first that differs from it.
 pub(crate) fn first_differing(formats: &[(&str, u32, u16)]) -> Option<String> {
     let (first, rate, channels) = formats.first()?;
     let (other, ..) = formats

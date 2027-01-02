@@ -1260,8 +1260,8 @@ impl Open {
         self.found = None;
     }
 
-    /// While Detect again waits for the user to confirm it may replace a WAV's hits, ask,
-    /// and start it on Replace hits.
+    /// While Detect again waits for the user to confirm it may replace a WAV's marks, ask,
+    /// and start it on a yes.
     fn confirm(&mut self, ctx: &egui::Context, session: &Session, workspace: &mut Workspace) {
         let Some(again) = self.asking else {
             return;
@@ -2358,6 +2358,32 @@ mod tests {
         (workspace, ids, session, sessions, open)
     }
 
+    /// Detect again asks as Detect does on one WAV, naming all it replaces, and runs on a
+    /// yes alone.
+    #[test]
+    fn detect_agains_question_names_all_it_replaces() {
+        use crate::document::wav::tests::{asked, REPLACED};
+        let (mut workspace, ids, session, _, mut open) = drawn_session();
+        let ctx = crate::testing::context();
+        let button = format!("Replace {REPLACED}");
+        for (answer, runs) in [("Cancel", false), (button.as_str(), true)] {
+            open.asking = Some(ids[0]);
+            let mut frame = |open: &mut Open, events| {
+                asked(&ctx, events, |ctx| {
+                    open.confirm(ctx, &session, &mut workspace)
+                })
+            };
+            frame(&mut open, Vec::new());
+            let said = frame(&mut open, Vec::new());
+            let title = format!("Replace all {REPLACED} in “Ivy_C3.wav”?");
+            assert!(said.iter().any(|word| word.text == title), "{said:?}");
+            let at = crate::testing::where_(&said, answer).center();
+            frame(&mut open, crate::testing::click(at));
+            assert_eq!(open.asking, None, "{answer} answers it");
+            assert_eq!(open.detecting.is_some(), runs, "{answer}");
+        }
+    }
+
     /// Detect runs only once every WAV of the session is drawn as it is now: a member
     /// not read yet, or whose read failed, is named and asked for again, and nothing is
     /// planned.
@@ -2781,7 +2807,7 @@ mod tests {
         };
         let clean = [(crate::document::wav::CLEAN.to_string(), "off".to_string())];
         let own = Take::of(&bytes).unwrap();
-        let edited = crate::document::wav::retake(&own, 0, &clean).unwrap();
+        let edited = crate::document::wav::retake(&own, (0, 44_100), &clean).unwrap();
         assert_eq!(stated(&edited), "clean=off\nshape=per-pedal\n");
 
         let takes = adopt(&session, &workspace, &Sessions::default()).unwrap();

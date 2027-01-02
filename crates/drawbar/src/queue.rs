@@ -91,16 +91,21 @@ impl FieldDiff {
         let Some(class) = self.refers else {
             return [label(&self.path), self.here.clone(), self.there.clone()];
         };
+        let chip = Kind::from_class(class).chip();
+        let unknown = format!("unknown {chip}");
         let named = |value: &String| match crate::document::library_id(value) {
             Some(0) if [PIANO_ID, SAMPLE_ID].contains(&self.path.as_str()) => {
                 "by the dials".to_string()
             }
             Some(0) => "none".to_string(),
-            Some(id) => plays::name_of((class, id), workspace, device).unwrap_or(value.clone()),
+            Some(id) => plays::name_of((class, id), workspace, device).unwrap_or(unknown.clone()),
             None => value.clone(),
         };
-        let what = crate::strings::title(Kind::from_class(class).chip());
-        [what, named(&self.here), named(&self.there)]
+        let (here, mut there) = (named(&self.here), named(&self.there));
+        if here == unknown && there == unknown {
+            there = format!("another {unknown}");
+        }
+        [crate::strings::title(chip), here, there]
     }
 }
 
@@ -1511,7 +1516,7 @@ fn field_row(ui: &mut egui::Ui, width: f32, tracks: &[Range<f32>], said: [&str; 
         );
     }
     let [name, here, there] = said;
-    let _ = response.on_hover_text(format!("{name}: {here} → {there}"));
+    let _ = response.on_hover_text(format!("{name}: {here} | {there}"));
 }
 
 /// The single row for a diff that is not a field list.
@@ -2696,14 +2701,21 @@ mod tests {
             "{said:?}"
         );
         let sample = said.iter().find(|[what, ..]| what == "Sample");
-        let unnamed = format!(
-            "{:#010x}",
-            plays::slot_key(ObjectClass::Sample, "Marimba").1
-        );
         assert_eq!(
             sample.map(|[_, here, _]| here.as_str()),
-            Some(unnamed.as_str()),
-            "an id nothing names stays as it is"
+            Some("unknown sample")
+        );
+
+        let sets = [("piano_panel.id".into(), id(ObjectClass::Piano, "Upright"))];
+        let (_, upright) = crate::fields::apply(&bytes, &sets).unwrap();
+        let sets = [("piano_panel.id".into(), id(ObjectClass::Piano, "Reed"))];
+        let (_, reed) = crate::fields::apply(&bytes, &sets).unwrap();
+        let Diff::Fields(fields) = compare(&upright, &reed) else {
+            panic!("two programs differ by field");
+        };
+        assert_eq!(
+            fields[0].said(&workspace, &device.state),
+            ["Piano", "unknown piano", "another unknown piano"]
         );
     }
 
@@ -2724,7 +2736,7 @@ mod tests {
         assert_eq!(fields.len(), 1);
         assert_eq!(
             fields[0].said(&workspace, &device.state),
-            ["Sample", "0xd98a9e12", "none"]
+            ["Sample", "unknown sample", "none"]
         );
     }
 
