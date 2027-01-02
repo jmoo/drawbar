@@ -537,10 +537,9 @@ impl DrawbarApp {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let import = self.workspace.new_import();
             for (from, at) in crate::dropped::take() {
                 let dir = self.browser.landing_dir(Some(at));
-                imports.extend(self.take_in(from, dir, takes, import, &mut refused));
+                imports.extend(self.take_in(from, dir, takes, &mut refused));
             }
             crate::dropped::catch(ctx, takes);
         }
@@ -614,21 +613,11 @@ impl DrawbarApp {
     fn take_picked(&mut self) -> Vec<browser::Act> {
         let takes = self.store.as_ref().is_some_and(Store::takes_files);
         let picked = self.workspace.take_picked();
-        if picked.is_empty() {
-            return Vec::new();
-        }
-        let import = self.workspace.new_import();
         let mut refused = Vec::new();
         let acts = picked
             .into_iter()
             .filter_map(|from| {
-                self.take_in(
-                    from,
-                    crate::store::LibPath::root(),
-                    takes,
-                    import,
-                    &mut refused,
-                )
+                self.take_in(from, crate::store::LibPath::root(), takes, &mut refused)
             })
             .collect();
         browser::refuse_unopened(&refused, &mut self.log);
@@ -636,14 +625,12 @@ impl DrawbarApp {
     }
 
     /// Copy `from` into the folder `dir`, where the library `takes` a copy, and otherwise
-    /// read it into memory, as part of `import`. A file drawbar does not open joins `refused`
-    /// instead.
+    /// read it into memory. A file drawbar does not open joins `refused` instead.
     fn take_in(
         &mut self,
         from: crate::store::Outside,
         dir: crate::store::LibPath,
         takes: bool,
-        import: u64,
         refused: &mut Vec<String>,
     ) -> Option<browser::Act> {
         let name = crate::store::outside_name(&from);
@@ -654,7 +641,7 @@ impl DrawbarApp {
         if takes {
             return Some(browser::Act::Take { from, dir, name });
         }
-        self.workspace.read_outside(name, from, Some(import));
+        self.workspace.read_outside(name, from);
         None
     }
 
@@ -1230,11 +1217,7 @@ impl eframe::App for DrawbarApp {
         };
         let mut arrived: Vec<browser::Act> = polled
             .into_iter()
-            .map(|(name, bytes, import)| browser::Act::Opened {
-                name,
-                bytes,
-                import,
-            })
+            .map(|(name, bytes)| browser::Act::Import { name, bytes })
             .collect();
         // What is open is needed whatever is drawn, so the library keeps it. The first
         // of what is picked is asked for once each time the selection changes: an act on
@@ -4124,19 +4107,23 @@ mod tests {
             crate::testing::painted(&output)
         };
         let offers = |said: &[crate::testing::Word]| said.iter().any(|word| word.text == "Fit");
+        let working = |app: &DrawbarApp| app.document.working(&app.workspace, id);
         frame(&mut app, Vec::new());
         let said = frame(&mut app, Vec::new());
         let fit = crate::testing::where_(&said, "Fit").center();
         let before = steps(&app).0;
+        let whole = working(&app);
 
         frame(&mut app, crate::testing::click(fit));
         frame(&mut app, Vec::new());
         assert!(!offers(&frame(&mut app, Vec::new())), "it fits");
         assert_eq!(steps(&app).0, before + 1);
+        assert!(working(&app) != whole, "a switch is off");
 
         frame(&mut app, vec![undo_key(false)]);
         frame(&mut app, Vec::new());
-        assert!(offers(&frame(&mut app, Vec::new())), "every switch is back");
+        assert!(offers(&frame(&mut app, Vec::new())));
+        assert!(working(&app) == whole, "every switch is back");
         assert_eq!(steps(&app), (before, 1));
     }
 

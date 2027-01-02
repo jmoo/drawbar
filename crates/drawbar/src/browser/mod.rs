@@ -819,7 +819,7 @@ impl Browser {
     }
 
     /// Ask before an asset is deleted with its file.
-    fn ask_delete_file(&mut self, entity: &LocalEntity) {
+    pub(crate) fn ask_delete_file(&mut self, entity: &LocalEntity) {
         let lost = entity
             .is_unsaved()
             .then(|| self.edits_lost("Its unsaved edits are lost.", &[entity.id]));
@@ -830,7 +830,11 @@ impl Browser {
     /// unsaved edits, where it has any.
     fn ask_delete(&mut self, name: &str, act: Act, lost: Option<String>) {
         let hidden = matches!(act, Act::DeleteHidden(_));
+        let unwritten = matches!(act, Act::Remove(id) if self.folders.unwritten.contains(&id));
         let note = match (self.folders.read_only(), hidden) {
+            (true, _) if unwritten => {
+                "It has no file in the library, so Undo cannot bring it back.".to_string()
+            }
             (false, false) => {
                 let library = self.folders.spoken();
                 format!("It is deleted from {library}.")
@@ -1172,7 +1176,7 @@ impl Browser {
 
     /// Ask once before a checked set is deleted, saying what happens to each part: a slot
     /// is emptied on the instrument, and a local file only leaves the list.
-    fn ask_discard(&mut self, checked: &[Item], workspace: &Workspace, acts: Vec<Act>) {
+    pub(crate) fn ask_discard(&mut self, checked: &[Item], workspace: &Workspace, acts: Vec<Act>) {
         let slots = checked
             .iter()
             .filter(|item| matches!(item, Item::Slot { .. }))
@@ -1186,7 +1190,12 @@ impl Browser {
                 counted(slots, "item is", "items are")
             ));
         }
-        match (locals, self.folders.read_only()) {
+        let unwritten = |id: &&u64| self.folders.unwritten.contains(id);
+        let unwritten = match self.folders.read_only() {
+            true => ids.iter().filter(unwritten).count(),
+            false => 0,
+        };
+        match (locals - unwritten, self.folders.read_only()) {
             (0, _) => {}
             (n, false) => note.push(format!(
                 "{} deleted from {}.",
@@ -1202,6 +1211,13 @@ impl Browser {
                 "{n} items leave the list. The library is read-only, so their files stay and \
                  return when drawbar restarts."
             )),
+        }
+        if unwritten > 0 {
+            note.push(format!(
+                "{} no file in the library, so Undo cannot bring {} back.",
+                counted(unwritten, "item has", "items have"),
+                if unwritten == 1 { "it" } else { "them" }
+            ));
         }
         let edited = ids
             .iter()

@@ -2572,8 +2572,8 @@ impl Device {
     /// Log each slot just read whose body differs from what the asset linked to it was
     /// saved as.
     ///
-    /// Once per asset per read of its bank, at info level: the checksums are protocol
-    /// detail, and the user sees the row's mark.
+    /// Once per asset per read of its bank, as protocol detail: the user sees the row's
+    /// mark.
     fn disagreements(&self, class: ObjectClass, bank: u32, workspace: &Workspace, log: &mut Log) {
         for entity in workspace.listed() {
             let Some(linked) = standing_of(&self.state, entity) else {
@@ -2899,7 +2899,6 @@ impl Device {
                 }
                 // External changes invalidate every cached name used by later dialogs.
                 DeviceEvent::InstrumentChanged => {
-                    log.detail("the instrument changed; every cached name is dropped");
                     self.state.needs.clear();
                     log.say("Something changed on the instrument. Reading it again…");
                     self.resync();
@@ -3806,6 +3805,10 @@ mod tests {
             let entity = workspace.get(id).expect("it is on the list");
             let linked = standing_of(&device.state, entity).expect("linked where it landed");
             assert_eq!(linked.at, Some(at));
+            let levels = log.levels("crc32");
+            assert!(levels
+                .iter()
+                .all(|level| *level == crate::log::Level::Detail));
             (linked.standing, log.transcript(), crc)
         };
 

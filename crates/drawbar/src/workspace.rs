@@ -1673,7 +1673,6 @@ enum Incoming {
     Opened {
         name: String,
         bytes: Vec<u8>,
-        import: Option<u64>,
     },
     /// A file File ▸ Import… picked, to be copied into the library.
     Picked(Outside),
@@ -1856,12 +1855,6 @@ pub struct Workspace {
     /// Assets whose file is being copied in, each with what it is a copy of. Each is
     /// unread until its copy lands.
     arriving: std::collections::BTreeMap<u64, CopyOf>,
-    /// How many imports were numbered.
-    imports: u64,
-    /// The import what comes in now belongs to, while one runs.
-    pub importing: Option<u64>,
-    /// The import each asset copied in came with.
-    came: std::collections::BTreeMap<u64, u64>,
     /// A bundle waiting on slots being copied to this computer.
     bundling: Option<Bundling>,
     /// The files of drawbar's own an arriving asset is copied from, deleted once it has
@@ -2048,9 +2041,6 @@ impl Workspace {
             checking: None,
             to_check: Default::default(),
             arriving: Default::default(),
-            imports: 0,
-            importing: None,
-            came: Default::default(),
             fetched: Default::default(),
             bundling: None,
             moving_over: Default::default(),
@@ -3634,19 +3624,7 @@ impl Workspace {
         });
         self.layout += 1;
         self.arriving.insert(id, from);
-        self.came.extend(self.importing.map(|import| (id, import)));
         id
-    }
-
-    /// A number for an import, whose files the status strip counts together.
-    pub fn new_import(&mut self) -> u64 {
-        self.imports += 1;
-        self.imports
-    }
-
-    /// The import the asset `id` was last copied in with.
-    pub fn import_of(&self, id: u64) -> Option<u64> {
-        self.came.get(&id).copied()
     }
 
     /// [`Workspace::arrive`] from a file the instrument was read into, which is deleted
@@ -3685,8 +3663,6 @@ impl Workspace {
         self.relist(id, len);
         if self.get(id).is_some() {
             self.arriving.insert(id, from);
-            self.came.remove(&id);
-            self.came.extend(self.importing.map(|import| (id, import)));
         }
     }
 
@@ -3961,17 +3937,12 @@ impl Workspace {
     }
 
     /// Read the file outside the library at `from` whole, and open it as a file kept
-    /// nowhere yet, as a library that cannot take a copy of it holds it. It comes in with
-    /// `import`.
-    pub fn read_outside(&self, name: String, from: Outside, import: Option<u64>) {
+    /// nowhere yet, as a library that cannot take a copy of it holds it.
+    pub fn read_outside(&self, name: String, from: Outside) {
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         spawn(async move {
             let _ = tx.send(match read_outside(&from).await {
-                Ok(bytes) => Incoming::Opened {
-                    name,
-                    bytes,
-                    import,
-                },
+                Ok(bytes) => Incoming::Opened { name, bytes },
                 Err(e) => Incoming::Failed(format!("{name}: {e}")),
             });
             ctx.request_repaint();
@@ -3986,7 +3957,7 @@ impl Workspace {
                 crate::telemetry::fault("format", "unreadable");
                 log.trouble(format!("“{name}” is not a file this app understands."))
             }
-            Arrival::Read => log.arrived(id, &name, self.importing),
+            Arrival::Read => log.say(format!("“{name}” is on this computer.")),
             Arrival::Unverified => {
                 log.say(format!("“{name}” opened, but may not save back exactly."))
             }
@@ -4023,16 +3994,12 @@ impl Workspace {
     /// Drain whatever the pickers finished with, fold in the checks, reads and decodes
     /// that have answered and start the next, and return the files picked to open, by
     /// name. Call once per frame.
-    pub fn poll(&mut self, log: &mut Log) -> Vec<(String, Vec<u8>, Option<u64>)> {
+    pub fn poll(&mut self, log: &mut Log) -> Vec<(String, Vec<u8>)> {
         self.frame += 1;
         let mut opened = Vec::new();
         while let Ok(message) = self.rx.try_recv() {
             match message {
-                Incoming::Opened {
-                    name,
-                    bytes,
-                    import,
-                } => opened.push((name, bytes, import)),
+                Incoming::Opened { name, bytes } => opened.push((name, bytes)),
                 Incoming::Picked(from) => self.picked.push(from),
                 Incoming::Unbundled(read) => self.unbundled.push(read),
                 Incoming::Wavs { making, files } => self.draft = Draft::plan(making, files),
@@ -5224,7 +5191,6 @@ impl Workspace {
     /// file.
     pub fn forget(&mut self, id: u64) -> Option<LocalEntity> {
         self.arriving.remove(&id);
-        self.came.remove(&id);
         self.built_asks.remove(&id);
         self.moving_over.remove(&id);
         self.keeping.remove(&id);

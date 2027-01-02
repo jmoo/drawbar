@@ -5,7 +5,7 @@
 //! the status line a sentence about sounds and places. [`Log::say`] and [`Log::trouble`]
 //! write both.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::VecDeque;
 
 use eframe::egui;
 
@@ -299,8 +299,6 @@ pub struct Log {
     clock: f64,
     /// The sentence the status strip shows when nothing is running.
     status: (Level, String),
-    /// The files each import has brought in, by its number.
-    arriving: BTreeMap<u64, BTreeSet<u64>>,
     /// The serial the next entry takes.
     next: u64,
     /// An Undo pressed in the popover, until taken.
@@ -316,7 +314,6 @@ impl Default for Log {
             entries: VecDeque::new(),
             clock: 0.0,
             status: (Level::Info, READY.to_string()),
-            arriving: BTreeMap::new(),
             next: 0,
             pressed: None,
         }
@@ -351,19 +348,6 @@ impl Log {
         let text = text.into();
         self.status = (Level::Info, text.clone());
         self.push(Level::Info, text);
-    }
-
-    /// Say that the file `id`, called `name`, came in. The status strip counts the files
-    /// one `import` brings in.
-    pub fn arrived(&mut self, id: u64, name: &str, import: Option<u64>) {
-        self.say(format!("“{name}” is on this computer."));
-        let Some(import) = import else { return };
-        let files = self.arriving.entry(import).or_default();
-        files.insert(id);
-        let files = files.len();
-        if files > 1 {
-            self.show(format!("{files} files are on this computer."));
-        }
     }
 
     /// Like [`Log::say`], for something that went wrong.
@@ -459,6 +443,13 @@ impl Log {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+    }
+
+    /// The level of each entry with `words` in it, oldest first.
+    #[cfg(test)]
+    pub(crate) fn levels(&self, words: &str) -> Vec<Level> {
+        let held = self.iter().filter(|entry| entry.text.contains(words));
+        held.map(|entry| entry.level).collect()
     }
 
     /// The whole log as plain lines, for the clipboard.
@@ -770,6 +761,8 @@ fn written<'a>(entries: impl Iterator<Item = &'a Entry>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device::DeviceEvent;
+    use crate::workspace::Origin;
 
     /// The strip's line and the log's line are written together, so a user reading only
     /// the strip is never told less than happened.
@@ -791,23 +784,40 @@ mod tests {
         assert_eq!(log.len(), 2);
     }
 
-    /// One import's files are one count on the strip and a line each in the log, however
-    /// long they take and whatever else comes in between.
+    /// What drawbar itself logs of an instrument and a file: only the lines that hold
+    /// protocol detail are kept off the list, and the copied log has them all.
     #[test]
-    fn the_files_of_one_import_are_counted_on_the_strip() {
-        let mut log = Log::default();
-        log.arrived(1, "Grand.ne5p", Some(1));
-        assert_eq!(log.status().1, "“Grand.ne5p” is on this computer.");
-        log.arrived(2, "Pad.ne5p", Some(2));
-        assert_eq!(log.status().1, "“Pad.ne5p” is on this computer.");
-        log.arrived(3, "Strings.ne5p", None);
-        assert_eq!(log.status().1, "“Strings.ne5p” is on this computer.");
-        log.clock += 60.0;
-        log.arrived(4, "Bass.ne5p", Some(1));
-        assert_eq!(log.status().1, "2 files are on this computer.");
-        log.arrived(4, "Bass.ne5p", Some(1));
-        assert_eq!(log.status().1, "2 files are on this computer.");
-        assert_eq!(log.len(), 5);
+    fn only_lines_of_protocol_detail_are_logged_as_detail() {
+        let mut bench = crate::testing::Bench::new();
+        bench.device.pretend_attached();
+        let card = bench.device.state.card().expect("attached").clone();
+        for event in [
+            DeviceEvent::Connected(card),
+            DeviceEvent::Note("a slot was read back".into()),
+            DeviceEvent::Warn("one slot answered twice".into()),
+            DeviceEvent::InstrumentChanged,
+        ] {
+            bench.device.pretend(event);
+        }
+        bench.land();
+        let program = crate::workspace::Fresh::Program.bytes().unwrap();
+        let (workspace, log) = (&mut bench.workspace, &mut bench.log);
+        workspace.ingest("a.ne5p".into(), Origin::Fresh, program, log);
+        workspace.ingest("a.txt".into(), Origin::Fresh, b"words".to_vec(), log);
+        for (line, level) in [
+            ("connected: Nord Electro 5 (", Level::Detail),
+            ("Nord Electro 5 is attached.", Level::Info),
+            ("a slot was read back", Level::Info),
+            ("one slot answered twice", Level::Warn),
+            ("Something changed on the instrument.", Level::Info),
+            ("bytes), verified", Level::Detail),
+            ("a.txt: text (5 bytes)", Level::Detail),
+        ] {
+            assert_eq!(log.levels(line), [level], "{line}: {}", log.transcript());
+            assert!(log.transcript().contains(line), "{line}");
+            let listed = listed(log, false).iter().any(|word| word.contains(line));
+            assert_eq!(listed, level != Level::Detail, "{line}");
+        }
     }
 
     /// What the popover lists, all of it or only the problems.

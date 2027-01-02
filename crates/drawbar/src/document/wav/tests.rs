@@ -922,36 +922,9 @@ pub(crate) fn asked(
     crate::testing::painted(&output)
 }
 
-/// On a take that marks regions and a loop, the question and its button name all that
-/// Detect replaces. Cancel leaves the take, and the button starts the search.
-#[test]
-fn detects_question_names_all_it_replaces() {
-    let ctx = crate::testing::context();
-    let mut state = opened(&marked_take(&[0.9, 0.3]));
-    let marks = state.read.marks.as_ref().unwrap();
-    assert!(!marks.regions.is_empty() && !marks.loops.is_empty());
-    let button = format!("Replace {REPLACED}");
-    for (answer, runs) in [("Cancel", false), (button.as_str(), true)] {
-        state.start_detect(&ctx);
-        asked(&ctx, Vec::new(), |ctx| state.confirm_detect(ctx));
-        let said = asked(&ctx, Vec::new(), |ctx| state.confirm_detect(ctx));
-        let title = format!("Replace all {REPLACED} in “{}”?", state.name);
-        assert!(said.iter().any(|word| word.text == title), "{said:?}");
-        let at = crate::testing::where_(&said, answer).center();
-        asked(&ctx, crate::testing::click(at), |ctx| {
-            state.confirm_detect(ctx)
-        });
-        assert!(!state.detect.asking, "{answer} answers it");
-        assert_eq!(state.detect.running(), runs, "{answer}");
-    }
-}
-
-/// Detect's result marks the take only while it holds the audio searched, and says
-/// the limit it ran with, whatever the field holds since.
-#[test]
-fn a_detect_result_for_audio_since_changed_is_let_go() {
-    let rate = 35_002u32;
-    let audio = Audio {
+/// Four seconds of `rate`: silence, then a note that dies away.
+fn struck(rate: u32) -> Audio {
+    Audio {
         rate,
         channels: 1,
         samples: (0..rate as usize * 4)
@@ -963,7 +936,63 @@ fn a_detect_result_for_audio_since_changed_is_let_go() {
                 }
             })
             .collect(),
+    }
+}
+
+/// On a take that marks a region of the user's own and a loop, the question and its button
+/// name all that Detect replaces. Cancel keeps both marks, and the button replaces them.
+#[test]
+fn detects_question_names_all_it_replaces() {
+    let ctx = crate::testing::context();
+    let own = wav::Marks {
+        regions: vec![wav::Region {
+            start: 100,
+            frames: 5000,
+            label: "verse".into(),
+        }],
+        loops: vec![wav::Loop::forward(1000, 1999)],
     };
+    let bytes = wav::write(&struck(35_002), wav::Encoding::Int { bits: 16 }).unwrap();
+    let bytes = wav::with_marks(&bytes, &own).unwrap();
+    let mut state = opened(&bytes);
+    let button = format!("Replace {REPLACED}");
+    for (answer, replaces) in [("Cancel", false), (button.as_str(), true)] {
+        state.start_detect(&ctx);
+        asked(&ctx, Vec::new(), |ctx| state.confirm_detect(ctx));
+        let said = asked(&ctx, Vec::new(), |ctx| state.confirm_detect(ctx));
+        let title = format!("Replace all {REPLACED} in “{}”?", state.name);
+        assert!(said.iter().any(|word| word.text == title), "{said:?}");
+        let at = crate::testing::where_(&said, answer).center();
+        asked(&ctx, crate::testing::click(at), |ctx| {
+            state.confirm_detect(ctx)
+        });
+        assert!(!state.detect.asking, "{answer} answers it");
+        assert_eq!(state.detect.running(), replaces, "{answer}");
+
+        let mut sets = Sets::new();
+        while state.detect.running() {
+            let audio = state.read.source.as_ref().ok();
+            state.detect.follow(&mut sets, &state.name, audio);
+            std::thread::yield_now();
+        }
+        let (after, _) = apply(&bytes, &bytes, &sets).unwrap();
+        let marks = wav::read_marks(&after).unwrap();
+        match replaces {
+            false => assert_eq!(marks, own, "{answer}"),
+            true => {
+                assert!(marks_a_stroke(&marks), "{marks:?}");
+                assert!(!marks.regions.contains(&own.regions[0]), "{marks:?}");
+                assert!(!marks.loops.contains(&own.loops[0]), "{marks:?}");
+            }
+        }
+    }
+}
+
+/// Detect's result marks the take only while it holds the audio searched, and says
+/// the limit it ran with, whatever the field holds since.
+#[test]
+fn a_detect_result_for_audio_since_changed_is_let_go() {
+    let audio = struck(35_002);
     let gained = Audio {
         samples: audio.samples.iter().map(|v| v * 0.5).collect(),
         ..audio.clone()

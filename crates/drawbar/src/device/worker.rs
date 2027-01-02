@@ -3406,6 +3406,20 @@ mod wire_tests {
     }
 
     #[test]
+    fn a_rescan_counts_the_slots_that_hold_something_as_protocol_detail() {
+        let at = Location { bank: 0, slot: 1 };
+        let mut device = Puppet::stocked(&[("Bank 1", 4)], &[(at, "Africa Split")]);
+        let class = ObjectClass::Program;
+        let (_, events) = drive(&mut device, DeviceCmd::ScanBank { class, bank: 1 });
+        let mut details = events.try_iter().filter_map(|event| match event {
+            DeviceEvent::Detail(text) => Some(text),
+            _ => None,
+        });
+        let counted = "bank 1: 1 of 4 slots hold something";
+        assert_eq!(details.next().as_deref(), Some(counted));
+    }
+
+    #[test]
     fn a_rescan_recounts_its_class_before_the_bank_lands() {
         let held = [
             (Location { bank: 0, slot: 1 }, "Africa Split"),

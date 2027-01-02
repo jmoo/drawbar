@@ -53,12 +53,6 @@ pub enum Act {
         name: String,
         bytes: Vec<u8>,
     },
-    /// [`Act::Import`] of a file read after `import` began, which counts it.
-    Opened {
-        name: String,
-        bytes: Vec<u8>,
-        import: Option<u64>,
-    },
     /// Copy a file from outside the library into the folder `dir`, as `name`.
     Take {
         from: Outside,
@@ -362,7 +356,6 @@ impl Act {
             | Act::BuildPiano(_)
             | Act::ReadAgain(_)
             | Act::Import { .. }
-            | Act::Opened { .. }
             | Act::Take { .. }
             | Act::Unpack(_)
             | Act::TakeOver { .. }
@@ -647,7 +640,6 @@ pub fn apply(
     for id in acts.iter().flat_map(Act::reads) {
         workspace.retry(id);
     }
-    workspace.importing = Some(workspace.new_import());
     let mut held = std::mem::take(&mut browser.held);
     held.extend(acts);
     for act in held {
@@ -687,15 +679,6 @@ pub fn apply(
                 crate::device::link_kept(&device.state, workspace, id);
             }
             Act::Import { name, bytes } => import(browser, workspace, log, name, bytes),
-            Act::Opened {
-                name,
-                bytes,
-                import: with,
-            } => {
-                let now = std::mem::replace(&mut workspace.importing, with);
-                import(browser, workspace, log, name, bytes);
-                workspace.importing = now;
-            }
             Act::Restore { id, bytes } => workspace.replace_bytes(id, bytes, Cause::Follow, log),
             Act::Take { from, dir, name } => take(browser, workspace, log, from, dir, name),
             Act::Unpack(read) => unpack(browser, workspace, log, read),
@@ -915,7 +898,6 @@ pub fn apply(
             Act::ShowKept => browser.show_kept = true,
         }
     }
-    workspace.importing = None;
 }
 
 /// Take an asset off this computer, and its file with it, or off the list only where the
@@ -937,11 +919,13 @@ fn remove(
         return workspace.remove(id, log);
     }
     if let Some(gone) = workspace.forget(id) {
-        log.say(format!(
-            "Removed “{}”. The library is read-only, so its file stays and returns when \
-             drawbar restarts.",
-            gone.name
-        ));
+        let stays = match browser.folders.unwritten.remove(&id) {
+            true => "",
+            false => {
+                " The library is read-only, so its file stays and returns when drawbar restarts."
+            }
+        };
+        log.say(format!("Removed “{}”.{stays}", gone.name));
     }
 }
 

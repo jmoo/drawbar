@@ -9,6 +9,7 @@ use super::exec::MOST_BYTES;
 use super::*;
 use crate::browser::Kind;
 use crate::link::{self, standing, Keyboard, Link, Print, Spot, Standing, There};
+use crate::log::Level;
 use crate::testing::{Bench, Temp};
 use crate::timeline::{Asked, Documents, Timeline, Went};
 use crate::workspace::{Cause, Fresh, Origin, VerifyState, Working};
@@ -2555,6 +2556,51 @@ fn a_library_that_opens_read_only_keeps_unsaved_edits() {
     assert!(again.bytes(grand) == edit, "the edit is kept");
 }
 
+/// Deleting from a read-only library says the file returns only of an asset the library
+/// holds a file of, which then does, and says of one it holds none of that it is gone.
+#[test]
+fn a_deletion_in_a_read_only_library_says_what_returns() {
+    use crate::browser::{Act, Item};
+    let (root, _) = newer_drawbar_wrote();
+    fs::write(root.at("Grand.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
+    let mut session = Session::open(&root);
+    let grand = session.named("Grand.ne5p");
+    let new = session.create();
+    let name = session.bench.workspace.get(new).unwrap().name.clone();
+    session.autosave();
+
+    let Bench {
+        browser, workspace, ..
+    } = &mut session.bench;
+    browser.ask_discard(&[Item::Local(grand), Item::Local(new)], workspace, vec![]);
+    let note = browser.asking_note().unwrap().to_string();
+    assert!(note.contains("its file stays and returns"), "{note}");
+    assert!(note.contains("1 item has no file in the library"), "{note}");
+    browser.answer("Later");
+    for (id, returns) in [(grand, true), (new, false)] {
+        let Bench {
+            browser, workspace, ..
+        } = &mut session.bench;
+        browser.ask_delete_file(workspace.get(id).unwrap());
+        let note = browser.asking_note().unwrap().to_string();
+        assert_eq!(note.contains("returns when drawbar restarts"), returns);
+        assert_eq!(note.contains("no file in the library"), !returns);
+        let acts = browser.answer("Delete");
+        assert!(matches!(acts[..], [Act::Remove(gone)] if gone == id));
+        session.bench.act(acts);
+        let (_, said) = session.bench.log.status();
+        assert_eq!(said.contains("returns when drawbar restarts"), returns);
+        assert!(session.bench.workspace.get(id).is_none());
+    }
+    session.close();
+
+    let again = Session::open(&root);
+    let listed = again.bench.workspace.listed();
+    let listed: Vec<&str> = listed.map(|entity| entity.name.as_str()).collect();
+    assert!(listed.contains(&"Grand.ne5p"), "{listed:?}");
+    assert!(!listed.contains(&name.as_str()), "{listed:?}");
+}
+
 /// A save where nothing may be written is held in memory only, so the edit it saved is
 /// kept as a draft and comes back unsaved when the library opens again.
 #[test]
@@ -3664,6 +3710,7 @@ fn a_large_piano_opens_and_draws_before_its_check_answers() {
     workspace.settle_files(log);
     let entity = workspace.get(id).unwrap();
     assert!(matches!(entity.verify(), VerifyState::Checked));
+    assert_eq!(log.levels("checksum ok"), [Level::Detail]);
     assert_eq!(entity.verify().note(), None);
     assert!(
         entity.saved.crc32().is_some(),
@@ -3905,13 +3952,11 @@ fn a_mixed_drop_brings_the_sound_in_and_refuses_the_rest() {
     );
 }
 
-/// The status strip counts the files one import copied in, however their copies
-/// interleave with another import's, and a file copied over twice once.
+/// Each file copied in is said by its name, and one copied over twice each time.
 #[test]
-fn the_strip_counts_the_files_of_one_import() {
+fn a_file_copied_in_is_said_each_time_it_lands() {
     let (root, outside) = (Temp::new(), Temp::new());
-    let program = Fresh::Program.bytes().unwrap();
-    fs::write(outside.at("In.ne5p"), &program).unwrap();
+    fs::write(outside.at("In.ne5p"), Fresh::Program.bytes().unwrap()).unwrap();
     let mut session = Session::open(&root);
     let take = |name: &str| crate::browser::Act::Take {
         from: outside.at("In.ne5p"),
@@ -3919,32 +3964,17 @@ fn the_strip_counts_the_files_of_one_import() {
         name: name.into(),
     };
     session.bench.act(vec![take("a.ne5p"), take("b.ne5p")]);
-    session.bench.act(vec![take("c.ne5p")]);
     session.sync();
-    assert_eq!(
-        session.bench.log.status().1,
-        "“c.ne5p” is on this computer.",
-        "an import of its own"
-    );
-
-    session.bench.act(vec![take("d.ne5p"), take("e.ne5p")]);
-    session.sync();
-    assert_eq!(
-        session.bench.log.status().1,
-        "2 files are on this computer."
-    );
-
     let id = session.named("a.ne5p");
-    let over = || crate::browser::Act::TakeOver {
-        id,
-        from: outside.at("In.ne5p"),
-    };
-    session.bench.act(vec![over(), over()]);
-    session.sync();
-    assert_eq!(
-        session.bench.log.status().1,
-        "“a.ne5p” is on this computer."
-    );
+    for landed in 2..4 {
+        let from = outside.at("In.ne5p");
+        session
+            .bench
+            .act(vec![crate::browser::Act::TakeOver { id, from }]);
+        session.sync();
+        assert_eq!(session.said("“a.ne5p” is on this computer."), landed);
+    }
+    assert_eq!(session.said("“b.ne5p” is on this computer."), 1);
 }
 
 /// A file from outside is copied into the folder it was dropped on, and left where it
@@ -10020,7 +10050,10 @@ fn a_save_that_can_no_longer_be_finished_is_asked_about_and_rolls_back() {
         "the library stays writable"
     );
     assert_eq!(session.tag_names(), ["Sunday"], "the next change is made");
-    assert_eq!(session.said("Undo history was reset."), 1);
+    assert_eq!(
+        session.said("Changes up to the last library change can no longer be undone."),
+        1
+    );
     session.settle();
     assert_eq!(
         session.said("Finished saving"),
@@ -10072,7 +10105,10 @@ fn a_first_save_that_can_no_longer_be_finished_is_not_said_to_be_finished() {
 
     session.make_tag("Sunday");
     session.settle();
-    assert_eq!(session.said("Undo history was reset."), 1);
+    assert_eq!(
+        session.said("Changes up to the last library change can no longer be undone."),
+        1
+    );
     assert_eq!(
         session.said("Finished saving"),
         0,
@@ -10169,8 +10205,11 @@ fn a_record_that_does_not_read_is_left_alone_and_said_so() {
 
     let second = Session::listed(&root);
     assert_eq!(
-        second.said("left alone unfinished changes of other drawbars that do not read: 1"),
-        1,
+        second
+            .bench
+            .log
+            .levels("1 unfinished change by another drawbar could not be read."),
+        [Level::Warn],
         "{:?}",
         second
             .bench
@@ -10252,8 +10291,12 @@ fn the_drawbar_that_joins_the_tags_of_one_file_logs_it() {
 
     here.refresh();
     there.refresh();
-    let line = "“Grand.ne5p”: joined the tags of entity";
-    assert_eq!(here.said(line), 1, "the drawbar that joined them");
+    let line = "Two sets of tags on “Grand.ne5p” were joined.";
+    assert_eq!(
+        here.bench.log.levels(line),
+        [Level::Info],
+        "the drawbar that joined them"
+    );
     assert_eq!(there.said(line), 0, "the drawbar that read the join");
 }
 
@@ -10493,11 +10536,11 @@ fn a_change_to_an_asset_a_branch_made_is_taken_with_the_asset() {
     there.create();
     there.sync();
     here.settle();
-    let kept = here.kept("its origin changes");
+    let kept = here.kept("where it came from changes");
     let row = kept
         .rows
         .iter()
-        .find(|row| row.said.contains("its origin changes"));
+        .find(|row| row.said.contains("where it came from changes"));
     here.take_kept(kept.run, vec![row.unwrap().key.clone()]);
     assert_eq!(here.said(" failed: "), 0);
     let left = here.bench.browser.folders.kept().iter();
@@ -10972,7 +11015,8 @@ fn a_session_whose_history_forked_says_it_goes_on_with_its_own() {
         session.settle();
         assert_eq!(
             session.said(
-                "This library was changed elsewhere, so Undo history was reset. See Kept apart."
+                "This library was changed elsewhere, so changes up to the last library change can \
+                 no longer be undone. See Kept apart."
             ),
             1
         );
@@ -11652,6 +11696,12 @@ fn a_change_whose_answers_are_lost_leaves_undo_to_the_next_change() {
     session.tag(&[id], "B");
     session.settle();
     assert_eq!(session.undo_label(), None, "no step it may not have taken");
+    let lost = session
+        .bench
+        .log
+        .levels("Changes up to the last library change can no longer be undone.");
+    assert!(!lost.is_empty(), "the loss is said");
+    assert!(lost.iter().all(|level| *level == Level::Warn), "{lost:?}");
     session.tag(&[id], "C");
     assert!(session
         .undo_label()
@@ -13236,7 +13286,7 @@ fn an_undo_of_a_save_given_up_partway_leaves_the_document_its_edit_unsaved() {
     session.make_tag("Sunday");
 
     assert_eq!(
-        session.said("Undo history was reset."),
+        session.said("Changes up to the last library change can no longer be undone."),
         1,
         "the undo is given up"
     );
@@ -13252,7 +13302,7 @@ fn a_redo_of_a_save_given_up_partway_keeps_the_edit_through_a_quit() {
     drop_trash(&root);
     session.make_tag("Sunday");
     assert_eq!(
-        session.said("Undo history was reset."),
+        session.said("Changes up to the last library change can no longer be undone."),
         1,
         "the redo is given up"
     );
@@ -14450,7 +14500,7 @@ fn linked_on_two(root: &Temp, local: &Temp) -> [Session; 2] {
 /// How many of `sessions` logged that they joined the entities two drawbars made of
 /// Grand.ne5p.
 fn joins_said(sessions: &[&Session]) -> usize {
-    let joined = "“Grand.ne5p”: joined the tags of entity";
+    let joined = "Two sets of tags on “Grand.ne5p” were joined.";
     sessions.iter().map(|session| session.said(joined)).sum()
 }
 

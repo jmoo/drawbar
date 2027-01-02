@@ -706,11 +706,15 @@ impl Store {
         let unheld = self.unheld(workspace);
         let lost = unheld.filter(|entity| {
             let undrafted = self.unsaved(entity, workspace) && self.base(entity.id).is_none();
-            let record = self.records.get(&entity.id);
-            let written = record.is_some_and(|record| record.fingerprint.is_some());
-            !opened || undrafted || (!open && !written)
+            !opened || undrafted || (!open && !self.written(entity.id))
         });
         lost.map(|entity| entity.name.clone()).collect()
+    }
+
+    /// Whether the library was seen to hold a file of an asset.
+    fn written(&self, id: u64) -> bool {
+        let record = self.records.get(&id);
+        record.is_some_and(|record| record.fingerprint.is_some())
     }
 
     /// What a draft of an asset's unsaved edit is made over: the identity of its file, as
@@ -1937,7 +1941,10 @@ impl Store {
                 // Whether the library took a step is not known, so the Edit menu offers
                 // none it holds until the next one it hears of.
                 timeline.forget_library();
-                log.detail(format!("the library did not answer: {label}"));
+                log.warn(format!(
+                    "The library did not answer “{label}”. Changes up to the last library change can \
+                     no longer be undone."
+                ));
                 self.rescan();
             }
             Event::Skimmed(answers) => {
@@ -2026,7 +2033,7 @@ impl Store {
                 for id in std::mem::take(&mut self.awaiting) {
                     self.unheard(id, workspace);
                 }
-                log.say("Undo history was reset.");
+                log.say("Changes up to the last library change can no longer be undone.");
                 // What the record it gave up left unfinished is the user's to settle.
                 self.refresh();
             }
@@ -2382,8 +2389,9 @@ impl Store {
             log.error(format!("opening the library: {why}"));
         }
         if ignored > 0 {
-            log.detail(format!(
-                "left alone unfinished changes of other drawbars that do not read: {ignored}"
+            log.warn(format!(
+                "{} by another drawbar could not be read.",
+                crate::strings::counted(ignored, "unfinished change", "unfinished changes")
             ));
         }
         self.phase = match writable {
@@ -2664,7 +2672,8 @@ impl Store {
             timeline.forget_library();
             self.awaiting.clear();
             log.say(
-                "This library was changed elsewhere, so Undo history was reset. See Kept apart.",
+                "This library was changed elsewhere, so changes up to the last library change can \
+                 no longer be undone. See Kept apart.",
             );
         }
         if !left.is_empty() {
@@ -2691,11 +2700,8 @@ impl Store {
                 ),
             });
         }
-        for (file, joined) in &joined {
-            log.detail(format!(
-                "“{file}”: joined the tags of entity {} into entity {}",
-                joined.entity, joined.into
-            ));
+        for (file, _) in &joined {
+            log.info(format!("Two sets of tags on “{file}” were joined."));
         }
         self.keep_apart(kept, workspace, browser, log);
         if !first {
@@ -4554,7 +4560,7 @@ impl Store {
                         self.let_go.push(source);
                         log.say(format!("Your edits are kept as “{name}”."));
                     }
-                    None => log.arrived(id, &name, workspace.import_of(id)),
+                    None => log.say(format!("“{name}” is on this computer.")),
                 };
             }
             Err(Failure::Moved) if record.fingerprint.is_none() => {
@@ -4583,7 +4589,6 @@ impl Store {
             }
             None => {
                 self.records.remove(&id);
-                let import = workspace.import_of(id);
                 let fetched = workspace.fetched_copy_failed(id);
                 if fetched && workspace.give_up_bundle() {
                     log.trouble("The bundle was not written: a copy did not land.");
@@ -4597,7 +4602,7 @@ impl Store {
                             "“{name}” was not imported: {why}. It is \
                              kept in memory instead."
                         ));
-                        workspace.read_outside(name, from, import);
+                        workspace.read_outside(name, from);
                     }
                     _ => log.trouble(format!("“{name}” was not made: {why}.")),
                 }
@@ -4624,6 +4629,10 @@ impl Store {
         self.keep_slot_edits(workspace, pass != Pass::Files);
         if !self.open() {
             self.refuse_edits(workspace);
+            let folders = &mut browser.folders;
+            let listed = workspace.listed().map(|entity| entity.id);
+            let unwritten = |id: &u64| !self.written(*id) || folders.missing.contains(id);
+            folders.unwritten = listed.filter(unwritten).collect();
             return true;
         }
         if self.scan != Scan::Idle && pass != Pass::Last {
@@ -5783,13 +5792,13 @@ fn kept_said(name: Option<&str>, what: &What, does: &Option<super::KeptDo>) -> S
         }
         (What::Field(key), _) => {
             let what = match key.as_str() {
-                key if key == LINKS.name() => "slot on the instrument",
-                key if key == AGREED.name() => "last Sync",
-                key if key == ORIGIN.name() => "origin",
-                key if key == BUILT_FROM.name() => "list of recordings",
-                _ => "details",
+                key if key == LINKS.name() => "its slot on the instrument",
+                key if key == AGREED.name() => "its last Sync",
+                key if key == ORIGIN.name() => "where it came from",
+                key if key == BUILT_FROM.name() => "its list of recordings",
+                _ => "its details",
             };
-            format!("{asset}: its {what} changes")
+            format!("{asset}: {what} changes")
         }
     }
 }
