@@ -15,7 +15,7 @@ use drawbar_usb::wire::Dependency;
 use drawbar_usb::{Location, ObjectClass};
 
 use crate::app::{accent, bold, caption, good, tint, ui as ui_text, warn};
-use crate::browser::{tag_items, Act, Browser, Bulk, Item, Kind, Offer, LOAD_ON_INSTRUMENT};
+use crate::browser::{tag_items, Act, Browser, Bulk, Item, Kind, Offer, LOAD};
 use crate::device::{fit, occupancy, Device, DeviceState, Fit};
 use crate::document::Click;
 use crate::icon::{icon, painted, Glyph};
@@ -575,9 +575,9 @@ fn one(ui: &mut egui::Ui, picked: &Single, acts: &mut Vec<Act>) {
         match picked.loads {
             Some((class, at)) => {
                 let load = ui.push_id(("load", class, at.bank, at.slot), |ui| {
-                    ui.small_button(LOAD_ON_INSTRUMENT)
+                    ui.small_button(LOAD)
                 });
-                let hint = crate::document::load_hint(class, at);
+                let hint = crate::document::load_hint(class, at, false);
                 if load.inner.on_hover_text(hint).clicked() {
                     acts.push(Act::LoadOnInstrument { class, at });
                 }
@@ -585,7 +585,7 @@ fn one(ui: &mut egui::Ui, picked: &Single, acts: &mut Vec<Act>) {
             // Its room stays empty: text that can be selected takes clicks too.
             None => {
                 let font = egui::TextStyle::Button.resolve(ui.style());
-                let words = LOAD_ON_INSTRUMENT.to_owned();
+                let words = LOAD.to_owned();
                 let text = ui.painter().layout_no_wrap(words, font, quiet).size().x;
                 let room = text + 2.0 * ui.spacing().button_padding.x;
                 ui.allocate_space(egui::vec2(room, 0.0));
@@ -593,8 +593,6 @@ fn one(ui: &mut egui::Ui, picked: &Single, acts: &mut Vec<Act>) {
         }
         let left = egui::Layout::left_to_right(egui::Align::TOP);
         ui.allocate_ui_with_layout(line(ui), left, |ui| {
-            // The least card leaves less room than the "…" of a cut text takes.
-            ui.shrink_clip_rect(ui.max_rect());
             let font = ui_text().resolve(ui.style());
             let mut words = egui::text::LayoutJob::default();
             let mut say = |text: &str, ink| {
@@ -2391,7 +2389,14 @@ mod tests {
     fn inspect_at(bench: &mut Bench, width: f32, events: Vec<egui::Event>) -> egui::FullOutput {
         let input = testing::screen(egui::vec2(800.0, 900.0), events);
         testing::run(&bench.ctx, input, |ctx| {
+            // The shell's own frame: none, and a gutter at the right.
+            let gutter = crate::panel::GUTTER as i8;
+            let frame = egui::Frame::NONE.inner_margin(egui::Margin {
+                right: gutter,
+                ..egui::Margin::ZERO
+            });
             egui::SidePanel::right("inspector")
+                .frame(frame)
                 .exact_width(width)
                 .show(ctx, |panel| {
                     let Bench {
@@ -2456,7 +2461,7 @@ mod tests {
             _ => (ObjectClass::Program, "ne5p"),
         };
         let at = Location { bank: 6, slot: 0 };
-        ["slot", "unlinked", "same", "theirs", "edited"]
+        ["slot", "unlinked", "same", "ahead", "theirs", "edited"]
             .map(|label| {
                 let mut bench = Bench::new();
                 let bytes = kind.bytes().unwrap();
@@ -2478,8 +2483,12 @@ mod tests {
                 let linked = item.local().filter(|_| label != "unlinked");
                 if let Some(id) = linked {
                     let (workspace, state) = (&mut bench.workspace, &bench.device.state);
-                    crate::device::link_copy(state, workspace, id, class, at, print);
-                    if label == "theirs" {
+                    let mut base = print;
+                    if label == "ahead" {
+                        base.crc = !print.crc;
+                    }
+                    crate::device::link_copy(state, workspace, id, class, at, base);
+                    if ["ahead", "theirs"].contains(&label) {
                         holds(&mut bench, !print.crc);
                     }
                     if label == "edited" {
@@ -2508,10 +2517,9 @@ mod tests {
             let ctx = context();
             pair.iter_mut().for_each(|held| held.1.ctx = ctx.clone());
             for width in (least..=400).step_by(10).map(|width| width as f32) {
-                for was in 0..5 {
-                    for is in 0..5 {
+                for was in 0..6 {
+                    for is in 0..6 {
                         ctx.data_mut(|data| data.clear());
-
                         for _ in 0..3 {
                             inspect_at(&mut pair[was].1, width, Vec::new());
                         }
@@ -2520,12 +2528,12 @@ mod tests {
                         let (is, after, offers) = &mut pair[is];
                         for _ in 0..3 {
                             let said = testing::painted(&inspect_at(after, width, Vec::new()));
-                            let shown = said.iter().any(|word| word.text == LOAD_ON_INSTRUMENT);
+                            let shown = said.iter().any(|word| word.text == LOAD);
                             assert_eq!(shown, *offers, "{called}, {is} at {width}");
                             if !shown {
                                 continue;
                             }
-                            let (load, at) = testing::button_of(&ctx, &said, LOAD_ON_INSTRUMENT);
+                            let (load, at) = testing::button_of(&ctx, &said, LOAD);
                             let under = held
                                 .iter()
                                 .find(|(id, rect)| *id != load && rect.shrink(0.5).intersects(at));
@@ -2534,6 +2542,25 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The place line at the default width, and what of it the least width leaves.
+    #[test]
+    fn the_default_panel_shows_newer_here_beside_load_in_full() {
+        let all = standings(Fresh::Program, "Africa Split");
+        let (_, mut bench, _) = all.into_iter().find(|held| held.0 == "ahead").unwrap();
+        for (width, shows) in [
+            (crate::shell::INSPECTOR, "Programs 7:1 · newer here"),
+            (crate::shell::SIDE_LEAST, "Programs 7:1 ·…"),
+        ] {
+            inspect_at(&mut bench, width, Vec::new());
+            let said = testing::painted(&inspect_at(&mut bench, width, Vec::new()));
+            testing::where_(&said, LOAD);
+            let line = |word: &&testing::Word| word.text == "Programs 7:1 · newer here";
+            let line = said.iter().find(line).expect("the place line");
+            let glyphs = line.galley.rows.iter().flat_map(|row| &row.glyphs);
+            assert_eq!(glyphs.map(|glyph| glyph.chr).collect::<String>(), shows);
         }
     }
 
@@ -2601,10 +2628,7 @@ mod tests {
         );
         let said = inspected(&mut bench);
         assert!(said.iter().any(|word| word == "Programs 7:1"), "{said:?}");
-        assert!(
-            said.iter().any(|word| word == LOAD_ON_INSTRUMENT),
-            "{said:?}"
-        );
+        assert!(said.iter().any(|word| word == LOAD), "{said:?}");
         assert!(!copy(&bench), "a copy is already on this computer");
     }
 
@@ -2738,8 +2762,9 @@ mod tests {
         link(&mut bench, print);
         bench.browser.check(Item::Local(id));
 
-        let (said, tooltip) = hovered(&mut bench, LOAD_ON_INSTRUMENT);
-        let hint = "the panel plays Programs 5:1 as the instrument holds it; nothing here is sent";
+        let (said, tooltip) = hovered(&mut bench, LOAD);
+        let hint = "the panel plays Programs 5:1 as the instrument holds it; nothing here is sent \
+                    (Load on instrument)";
         assert!(said.iter().any(|word| word == hint), "{said:?}");
         assert!(tooltip, "an action with a hint shows it");
 

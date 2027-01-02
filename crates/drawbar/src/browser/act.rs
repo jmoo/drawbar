@@ -25,6 +25,9 @@ use crate::workspace::{Cause, Fresh, LocalEntity, Origin, Unbundled, VerifyState
 /// What [`Act::LoadOnInstrument`] is called wherever it is offered.
 pub const LOAD_ON_INSTRUMENT: &str = "Load on instrument";
 
+/// The same where there is no room for its words. Its hover names it in full.
+pub const LOAD: &str = "Load";
+
 /// What [`Act::Sync`] is called wherever a file offers it.
 pub const SYNC: &str = "Sync…";
 

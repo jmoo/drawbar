@@ -32,7 +32,7 @@ mod tree;
 
 pub use act::{
     apply, bulk, comes_in, foreign_format, refuse_unopened, send_warnings, Act, Bulk, Rescuing,
-    LOAD_ON_INSTRUMENT, SYNC,
+    LOAD, LOAD_ON_INSTRUMENT, SYNC,
 };
 pub(crate) use act::{batches, filed_at};
 #[cfg(test)]

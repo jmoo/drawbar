@@ -11,7 +11,7 @@ use super::controls::{self, Sets};
 use super::{piano, project, sample, setlist, text, wav, Shape};
 use crate::app::{accent, caption, good, tint, warn};
 use crate::bring::Rows;
-use crate::browser::{Kind, Qualifier, LOAD_ON_INSTRUMENT, SYNC};
+use crate::browser::{Kind, Qualifier, LOAD, LOAD_ON_INSTRUMENT, SYNC};
 use crate::device::{loadable, place_of, read_only, standing_of, DeviceState};
 use crate::icon::{icon, painted, Glyph};
 use crate::library::{keyboard_mark, mark_ink, mark_sign, Mark, UNSAVED};
@@ -570,7 +570,7 @@ fn load(ui: &mut egui::Ui, slot: Option<(ObjectClass, Location)>, stage: Stage, 
         ui,
         Pill {
             glyph: Some((Glyph::Keyboard, SMALL, quiet)),
-            label: Some(if words { LOAD_ON_INSTRUMENT } else { "Load" }),
+            label: Some(if words { LOAD_ON_INSTRUMENT } else { LOAD }),
             ink: quiet,
             mono: false,
             stroke: ui.visuals().widgets.noninteractive.bg_stroke.color,
@@ -580,20 +580,19 @@ fn load(ui: &mut egui::Ui, slot: Option<(ObjectClass, Location)>, stage: Stage, 
             click: Some(egui::Id::new(("header load", class, at.bank, at.slot))),
         },
     );
-    if drawn
-        .on_hover_text(hint(LOAD_ON_INSTRUMENT, &load_hint(class, at), words))
-        .clicked()
-    {
+    if drawn.on_hover_text(load_hint(class, at, words)).clicked() {
         act.load = slot;
     }
 }
 
-/// What Load on instrument says on hover, wherever it is offered.
-pub(crate) fn load_hint(class: ObjectClass, at: Location) -> String {
-    format!(
+/// What Load on instrument says on hover, wherever it is offered, naming it where the
+/// control shows less than its `words`.
+pub(crate) fn load_hint(class: ObjectClass, at: Location, words: bool) -> String {
+    let why = format!(
         "the panel plays {} as the instrument holds it; nothing here is sent",
         place(class, at)
-    )
+    );
+    hint(LOAD_ON_INSTRUMENT, &why, words)
 }
 
 /// The state dot and its phrase as one widget, so a wrapping row keeps them on the same
@@ -2245,7 +2244,7 @@ mod tests {
                         let held = testing::controls(&ctx);
                         for _ in 0..2 {
                             let (_, said) = strip_frame(&ctx, after, *next, width, Vec::new());
-                            let label = [LOAD_ON_INSTRUMENT, "Load"]
+                            let label = [LOAD_ON_INSTRUMENT, LOAD]
                                 .into_iter()
                                 .find(|label| said.iter().any(|word| word.text == *label));
                             // A narrow strip offers none, and how wide that is depends on the name.

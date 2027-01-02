@@ -4670,7 +4670,7 @@ mod tests {
                 let mut release = vec![button(spot, false)];
                 release.extend(gone.then_some(egui::Event::PointerGone));
                 let said = input(&ctx, &mut app, release);
-                crate::testing::where_(&said, browser::LOAD_ON_INSTRUMENT);
+                crate::testing::where_(&said, browser::LOAD);
                 input(&ctx, &mut app, click(spot));
                 let case = format!("right: {right}, gone: {gone}");
                 assert_eq!(asked_of_slots(&app), (1, 0), "{case}");
@@ -4689,7 +4689,7 @@ mod tests {
         let said = input(&ctx, &mut app, click(copy.center()));
         assert_eq!(asked_of_slots(&app), (0, 0), "as Load appears");
 
-        let (_, load) = button_of(&ctx, &said, browser::LOAD_ON_INSTRUMENT);
+        let (_, load) = button_of(&ctx, &said, browser::LOAD);
         input(&ctx, &mut app, click(load.center()));
         assert_eq!(asked_of_slots(&app), (0, 1), "the first click meant for it");
     }
@@ -4712,7 +4712,7 @@ mod tests {
             assert_eq!(asked_of_slots(&app), (1, 0), "{press:?} after the swap");
 
             // The pointer resting on it changes nothing for the keyboard.
-            let (load, rect) = button_of(&ctx, &said, browser::LOAD_ON_INSTRUMENT);
+            let (load, rect) = button_of(&ctx, &said, browser::LOAD);
             let parked = vec![egui::Event::PointerMoved(rect.center())];
             input(&ctx, &mut app, parked);
             ctx.memory_mut(|memory| memory.request_focus(load));
