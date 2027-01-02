@@ -236,7 +236,14 @@ ranged_unsigned! {
 ///
 /// A stored value outside the bound is a decode error: place the type in a body as
 /// [`OrUnknown`] where the slot holds more than the bound.
-#[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+///
+/// A bound that does not fit `BITS` cannot be built, its default included:
+///
+/// ```compile_fail,E0080
+/// use drawbar_format::types::TwosComplement;
+/// let _ = TwosComplement::<4, 0, -6, 8>::default();
+/// ```
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TwosComplement<
     const BITS: u32,
     const UNIT: u8,
@@ -283,6 +290,15 @@ impl<const BITS: u32, const UNIT: u8, const MIN: i8, const MAX: i8, const DIAL: 
 
     pub fn inner(&self) -> i8 {
         self.inner
+    }
+}
+
+impl<const BITS: u32, const UNIT: u8, const MIN: i8, const MAX: i8, const DIAL: bool> Default
+    for TwosComplement<BITS, UNIT, MIN, MAX, DIAL>
+{
+    fn default() -> Self {
+        let () = Self::VALID;
+        TwosComplement { inner: 0 }
     }
 }
 
@@ -337,6 +353,14 @@ impl<const BITS: u32, const UNIT: u8, const MIN: i8, const MAX: i8, const DIAL: 
 ///
 /// For a slot that holds more than its control reaches: only a `T` can be built, and no
 /// stored value stops the body from decoding.
+///
+/// A `T` wider than a byte cannot be decoded:
+///
+/// ```compile_fail,E0080
+/// use drawbar_format::bits::Packed;
+/// use drawbar_format::types::{OrUnknown, RangedU16};
+/// let _ = OrUnknown::<RangedU16<511>>::from_bits(0);
+/// ```
 #[derive(Copy, Clone, PartialEq, Eq, Hash)]
 pub struct OrUnknown<T> {
     stored: u8,
@@ -385,6 +409,7 @@ impl<T: Packed> Packed for OrUnknown<T> {
     type Error = Infallible;
 
     fn from_bits(bits: u64) -> Result<Self, Infallible> {
+        let () = Self::VALID;
         Ok(OrUnknown {
             stored: bits as u8,
             value: PhantomData,
