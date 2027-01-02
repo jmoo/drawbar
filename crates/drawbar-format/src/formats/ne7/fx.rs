@@ -1,12 +1,11 @@
 //! One section's effects chunk of an Electro 7 program: 41 bytes, placed once per section.
 
-use super::TwosComplement;
 use crate::components::{Frequency, Level, Rate, Selector, Time};
 use crate::fields::Unit;
-use crate::types::RangedU8;
+use crate::types::{OrUnknown, RangedU8, TwosComplement};
 
 /// An equalizer band's gain, in the control's own steps.
-pub type EqGain = TwosComplement<7, { Unit::None.code() }, -60, 60>;
+pub type EqGain = OrUnknown<TwosComplement<7, { Unit::None.code() }, -60, 60>>;
 
 /// The effects of one section: two modulations, amp and equalizer, delay, compressor and
 /// the section's reverb amount.
@@ -30,7 +29,7 @@ pub struct Effects {
     pub mod_1_amount: Level,
     // Confirmed on hardware for the upper two bits; the low bit is inferred from specimens.
     #[bits(27..=29)]
-    pub mod_1_type: RangedU8<4>,
+    pub mod_1_type: OrUnknown<RangedU8<4>>,
     // Confirmed on hardware.
     #[bits(31..=31)]
     pub mod_2_enabled: bool,
@@ -42,7 +41,7 @@ pub struct Effects {
     pub mod_2_amount: Level,
     // Confirmed on hardware for the upper two bits; the low bit is inferred from specimens.
     #[bits(50..=52)]
-    pub mod_2_type: RangedU8<4>,
+    pub mod_2_type: OrUnknown<RangedU8<4>>,
     // Confirmed on hardware.
     #[bits(53..=53)]
     pub mod_2_wide_enabled: bool,
@@ -54,7 +53,7 @@ pub struct Effects {
     pub amp_sim_eq_drive: Level,
     // Confirmed on hardware.
     #[bits(64..=66)]
-    pub amp_sim_eq_type: RangedU8<5>,
+    pub amp_sim_eq_type: OrUnknown<RangedU8<5>>,
     // Confirmed on hardware. The control's ends are -60 and +60.
     #[bits(67..=73)]
     pub amp_sim_eq_treb: EqGain,
@@ -147,22 +146,14 @@ mod tests {
     }
 
     #[test]
-    fn values_past_the_controllers_ends_are_refused() {
-        // Treble -61 as 0b100_0011 in bits 67..=73.
-        let mut bytes = [0u8; 41];
-        bytes[8] = 0b0001_0000;
-        bytes[9] = 0b1100_0000;
-        assert!(Effects::try_from(bytes).is_err(), "treble -61");
-        // Modulation 1 type 5 in bits 27..=29.
-        let mut bytes = [0u8; 41];
-        bytes[3] = 0b0001_0100;
-        assert!(Effects::try_from(bytes).is_err(), "mod 1 type 5");
-        // Amp type 6 in bits 64..=66.
-        let mut bytes = [0u8; 41];
-        bytes[8] = 0b1100_0000;
-        assert!(Effects::try_from(bytes).is_err(), "amp type 6");
-        assert!(EqGain::new(60).is_ok());
-        assert!(EqGain::new(61).is_err());
+    fn values_past_the_controllers_ends_read_as_unknown() {
+        // Modulation 1 type 5 in bits 27..=29, amp type 6 in 64..=66 and treble -61, as
+        // 0b100_0011, in 67..=73.
+        let fx = chunk(&[(3, 0b0001_0100), (8, 0b110_10000), (9, 0b11_000000)]);
+        assert_eq!(fx.mod_1_type.to_string(), "unknown (5)");
+        assert_eq!(fx.amp_sim_eq_type.to_string(), "unknown (6)");
+        assert_eq!(fx.amp_sim_eq_treb.to_string(), "unknown (67)");
+        assert_eq!(fx.amp_sim_eq_mid, 0);
     }
 
     #[test]

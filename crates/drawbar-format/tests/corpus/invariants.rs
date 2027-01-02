@@ -8,6 +8,7 @@ use crate::oracle::KEY_MAP_OUTSIDE_PARTNER_LAW;
 use crate::samples::{self, edited, moved, planned_key_map, stroke_bodies};
 use crate::sidecar;
 use crate::Context;
+use drawbar_format::components::OctaveShiftNibble;
 use drawbar_format::formats::{npno, nsmp, nsmpproj};
 use drawbar_format::{Entity, Live, OrganPreset, PianoPreset, Program, Sample, Synth};
 use std::io::Cursor;
@@ -295,7 +296,7 @@ fn routes_a_section(_: &[u8], entity: &Entity) -> Result<(), String> {
 }
 
 /// A field and the octave shift it holds.
-type Octaves = (&'static str, i8);
+type Octaves = (&'static str, OctaveShiftNibble);
 
 /// A field, the value it holds, and the highest stored value the panel reaches.
 type Selector = (&'static str, u16, u16);
@@ -305,7 +306,7 @@ type Selector = (&'static str, u16, u16);
 fn stage4_selectors(_: &[u8], entity: &Entity) -> Result<(), String> {
     let (octaves, selectors): (Vec<Octaves>, Vec<Selector>) = match entity {
         Entity::Program(Program::Stage4(p)) | Entity::Live(Live::Stage4(p)) => (
-            vec![("organ_a.octave_shift", p.organ_a.octave_shift.octaves())],
+            vec![("organ_a.octave_shift", p.organ_a.octave_shift)],
             vec![
                 ("organ_a.model", p.organ_a.model.raw().into(), 5),
                 ("organ_b.model", p.organ_b.model.raw().into(), 5),
@@ -334,7 +335,7 @@ fn stage4_selectors(_: &[u8], entity: &Entity) -> Result<(), String> {
             ],
         ),
         Entity::OrganPreset(OrganPreset::Stage4(p)) => (
-            vec![("organ_a.octave_shift", p.organ_a.octave_shift.octaves())],
+            vec![("organ_a.octave_shift", p.organ_a.octave_shift)],
             vec![
                 ("organ_a.model", p.organ_a.model.raw().into(), 5),
                 ("organ_b.model", p.organ_b.model.raw().into(), 5),
@@ -346,7 +347,7 @@ fn stage4_selectors(_: &[u8], entity: &Entity) -> Result<(), String> {
             ],
         ),
         Entity::PianoPreset(PianoPreset::Stage4(p)) => (
-            vec![("piano_a.octave_shift", p.piano_a.octave_shift.octaves())],
+            vec![("piano_a.octave_shift", p.piano_a.octave_shift)],
             vec![
                 ("piano_a.piano_type", p.piano_a.piano_type.raw().into(), 5),
                 ("piano_b.piano_type", p.piano_b.piano_type.raw().into(), 5),
@@ -360,7 +361,7 @@ fn stage4_selectors(_: &[u8], entity: &Entity) -> Result<(), String> {
         Entity::Synth(Synth::Stage4(p)) => (
             vec![(
                 "synth_a_performance.octave_shift",
-                p.synth_a_performance.octave_shift.octaves(),
+                p.synth_a_performance.octave_shift,
             )],
             vec![
                 (
@@ -394,7 +395,7 @@ fn stage4_selectors(_: &[u8], entity: &Entity) -> Result<(), String> {
     };
     let wrong: Vec<String> = octaves
         .into_iter()
-        .filter(|(_, shift)| !(-6..=6).contains(shift))
+        .filter(|(_, shift)| shift.is_unknown())
         .map(|(field, shift)| format!("{field} = {shift}, outside six octaves"))
         .chain(
             selectors

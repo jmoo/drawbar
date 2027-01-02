@@ -7,7 +7,7 @@ use crate::components::{
     Drawbar, Level, PercussionDecayElectro7, PercussionHarmonicElectro7, PercussionVolumeElectro7,
     Selector,
 };
-use crate::types::RangedU8;
+use crate::types::{OrUnknown, RangedU8};
 
 #[drawbar_bits_derive::bitbody(17)]
 pub struct OrganHeader {
@@ -16,7 +16,7 @@ pub struct OrganHeader {
     pub enabled: bool,
     // Confirmed on hardware.
     #[bits(9..=11)]
-    pub model: RangedU8<5>,
+    pub model: OrUnknown<RangedU8<5>>,
     // Confirmed on hardware.
     #[bits(12..=18)]
     pub level: Level,
@@ -34,13 +34,13 @@ pub struct OrganHeader {
     /// count of positions: six, three and four. Confirmed on hardware. Which model
     /// plays which is inferred from specimens: `model` 0, 1 and 2 in this order.
     #[bits(28..=30)]
-    pub b3_vib_type: RangedU8<5>,
+    pub b3_vib_type: OrUnknown<RangedU8<5>>,
     // Confirmed on hardware.
     #[bits(31..=33)]
-    pub vox_vib_type: RangedU8<2>,
+    pub vox_vib_type: OrUnknown<RangedU8<2>>,
     // Confirmed on hardware.
     #[bits(34..=36)]
-    pub farfisa_vib_type: RangedU8<3>,
+    pub farfisa_vib_type: OrUnknown<RangedU8<3>>,
     // Confirmed on hardware. The bit after it is unexplained, and the two may be one
     // selector.
     #[bits(37..=37)]
@@ -166,15 +166,14 @@ mod tests {
     }
 
     #[test]
-    fn a_vibrato_type_past_its_models_count_is_refused() {
-        let mut raw = [0u8; 17];
-        raw[3] = 0b0000_1100;
-        assert!(OrganHeader::try_from(raw).is_err(), "B3 vibrato type 6");
-        raw[3] = 0b0000_1010;
-        raw[4] = 0b1100_0000;
-        assert!(OrganHeader::try_from(raw).is_err(), "Vox vibrato type 3");
-        raw[4] = 0b1001_1000;
-        assert!(OrganHeader::try_from(raw).is_ok(), "5, 2 and 3");
+    fn a_position_past_its_controls_count_reads_as_unknown() {
+        // Model 6 in bits 9..=11, then the three vibrato types at 6, 3 and 4.
+        let organ = header(&[(1, 0b0110_0000), (3, 0b0000_1100), (4, 0b1110_0000)]);
+        assert_eq!(organ.model.to_string(), "unknown (6)");
+        assert_eq!(organ.level, 0);
+        assert_eq!(organ.b3_vib_type.to_string(), "unknown (6)");
+        assert_eq!(organ.vox_vib_type.to_string(), "unknown (3)");
+        assert_eq!(organ.farfisa_vib_type.to_string(), "unknown (4)");
     }
 
     #[test]
@@ -183,16 +182,14 @@ mod tests {
             let mut raw = [0u8; 12];
             raw[0] = 0x0b;
             raw[1] = nibble << 4;
-            OrganOctaves::try_from(raw).map(|set| set.octave_shift.inner())
+            OrganOctaves::try_from(raw).unwrap().octave_shift
         };
-        assert_eq!(shift(0x0).unwrap(), 0);
-        assert_eq!(shift(0x1).unwrap(), 1);
-        assert_eq!(shift(0x6).unwrap(), 6);
-        assert_eq!(shift(0xa).unwrap(), -6);
-        assert_eq!(shift(0xf).unwrap(), -1);
-        assert!(shift(0x7).is_err(), "+7");
-        assert!(shift(0x9).is_err(), "-7");
-        assert!(OctaveShift::new(-7).is_err());
+        for (nibble, octaves) in [(0x0, 0i8), (0x1, 1), (0x6, 6), (0xa, -6), (0xf, -1)] {
+            assert_eq!(shift(nibble), octaves, "stored {nibble}");
+        }
+        for nibble in [0x7, 0x8, 0x9] {
+            assert_eq!(shift(nibble).to_string(), format!("unknown ({nibble})"));
+        }
     }
 
     #[test]

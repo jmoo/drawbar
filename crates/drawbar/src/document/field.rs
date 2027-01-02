@@ -1654,16 +1654,15 @@ fn reference(
 
 /// The unclassified default: a menu over a short list, a knob over a long run.
 ///
-/// A long list that is no range is a menu of the values with a meaning, and of the one the
-/// field holds.
+/// A menu lists the values with a meaning, and the one the field holds.
 fn plain(ui: &mut egui::Ui, field: &Field, legal: &[String]) -> Option<String> {
-    if legal.len() <= MENU_MAX && !legal.is_empty() {
-        return selector(ui, field, legal);
+    let known = named(legal);
+    match dialed(field, legal) {
+        Some((value, min, max)) if known.len() > MENU_MAX => {
+            knob::ui(ui, &field.path, value, min, max)
+        }
+        _ => selector(ui, field, &known),
     }
-    let Some((value, min, max)) = dialed(field, legal) else {
-        return selector(ui, field, &named(legal));
-    };
-    knob::ui(ui, &field.path, value, min, max)
 }
 
 /// A field too wide to enumerate: its stored bits, typed as they are spelled.
@@ -2262,6 +2261,22 @@ mod tests {
         let offered = offered(&field.path, &legal, &field.value);
         assert_eq!(offered.len(), 14, "{offered:?}");
         assert_eq!(offered.last(), Some(&field.value));
+    }
+
+    #[test]
+    fn an_electro7_selector_stored_past_its_positions_is_offered_them_and_itself() {
+        for (held, menu) in [
+            ("2", &["0", "1", "2"][..]),
+            ("unknown (3)", &["0", "1", "2", "unrecognized value (3)"]),
+        ] {
+            let (_, fields) = electro7(&[("piano.touch", held)]);
+            let touch = fields.iter().find(|field| field.path == "piano.touch");
+            let touch = touch.unwrap();
+            assert_eq!(touch.value, held);
+            let (words, _) = clicked(touch, &strings::value_label(&touch.path, held));
+            let listed = &words[words.iter().position(|word| word == "0").unwrap()..];
+            assert_eq!(listed, menu, "holding {held}: {words:?}");
+        }
     }
 
     /// Every control the Electro 5 view offers comes from the library's layout, and a

@@ -1,7 +1,9 @@
-//! Range-checked integers for bit-packed fields. An out-of-range stored
-//! value is a decode error, never a silent wrap.
+//! Range-checked integers for bit-packed fields. An out-of-range stored value is a
+//! decode error, never a silent wrap, unless the field is an [`OrUnknown`], which keeps it.
 
-use std::fmt::{Debug, Formatter};
+use std::convert::Infallible;
+use std::fmt::{self, Debug, Display, Formatter};
+use std::marker::PhantomData;
 
 use crate::bank::Location;
 use crate::bits::{bits_for, Packed};
@@ -216,8 +218,8 @@ ranged_unsigned! {
     /// positions, model slots, selectors. With the bound in the type, a value cannot be
     /// built too wide for its slot, so encoding it cannot fail.
     ///
-    /// `MAX` is what the slot holds, not what the instrument uses: tightening it to the
-    /// instrument's range would reject files this decoder accepts.
+    /// Alone in a body, `MAX` is what the slot holds: a stored value past it refuses the
+    /// file. Where the control reaches less than its slot, place it as [`OrUnknown`].
     RangedU8, u8, as_u8
 }
 
@@ -227,6 +229,228 @@ ranged_unsigned! {
     /// [`RangedU8`] with a wider inner type, and the same rule about `MAX`: it is the
     /// slot's bound, not the instrument's.
     RangedU16, u16, as_u16
+}
+
+/// A signed value stored in `BITS`-bit two's complement, reading in `UNIT` and bounded by
+/// `MIN..=MAX`. `DIAL` makes its control a dial around zero, and its absence a stepper.
+///
+/// A stored value outside the bound is a decode error: place the type in a body as
+/// [`OrUnknown`] where the slot holds more than the bound.
+///
+/// A bound that does not fit `BITS` cannot be built, its default included:
+///
+/// ```compile_fail,E0080
+/// use drawbar_format::types::TwosComplement;
+/// let _ = TwosComplement::<4, 0, -6, 8>::default();
+/// ```
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TwosComplement<
+    const BITS: u32,
+    const UNIT: u8,
+    const MIN: i8,
+    const MAX: i8,
+    const DIAL: bool = false,
+> {
+    inner: i8,
+}
+
+impl<const BITS: u32, const UNIT: u8, const MIN: i8, const MAX: i8, const DIAL: bool>
+    TwosComplement<BITS, UNIT, MIN, MAX, DIAL>
+{
+    const VALID: () = {
+        assert!(BITS > 0 && BITS <= 8, "the value must fit in an i8");
+        assert!(MIN <= 0 && 0 <= MAX, "the bound must hold zero");
+        assert!(
+            MIN as i16 >= -1i16 << (BITS - 1),
+            "MIN must fit in the field's two's complement"
+        );
+        assert!(
+            (MAX as i16) < 1i16 << (BITS - 1),
+            "MAX must fit in the field's two's complement"
+        );
+    };
+    pub const MIN: i8 = {
+        let () = Self::VALID;
+        MIN
+    };
+    pub const MAX: i8 = {
+        let () = Self::VALID;
+        MAX
+    };
+
+    pub fn new(value: i8) -> Result<Self, ParseError> {
+        if value < Self::MIN || value > Self::MAX {
+            return Err(ParseError::OutOfBounds {
+                value: format!("{value}"),
+                bound: format!("{MIN}..={MAX}"),
+            });
+        }
+        Ok(TwosComplement { inner: value })
+    }
+
+    pub fn inner(&self) -> i8 {
+        self.inner
+    }
+}
+
+impl<const BITS: u32, const UNIT: u8, const MIN: i8, const MAX: i8, const DIAL: bool> Default
+    for TwosComplement<BITS, UNIT, MIN, MAX, DIAL>
+{
+    fn default() -> Self {
+        let () = Self::VALID;
+        TwosComplement { inner: 0 }
+    }
+}
+
+impl<const BITS: u32, const UNIT: u8, const MIN: i8, const MAX: i8, const DIAL: bool> Packed
+    for TwosComplement<BITS, UNIT, MIN, MAX, DIAL>
+{
+    const MAX_BITS: u32 = {
+        let () = Self::VALID;
+        BITS
+    };
+    const CONTROL: ControlKind = match DIAL {
+        true => ControlKind::Bipolar(Unit::expect_code(UNIT)),
+        false => ControlKind::Shift(Unit::expect_code(UNIT)),
+    };
+    type Error = ParseError;
+
+    fn from_bits(bits: u64) -> Result<Self, ParseError> {
+        let unused = u8::BITS - BITS;
+        Self::new(((bits as u8) << unused) as i8 >> unused)
+    }
+
+    fn to_bits(&self) -> u64 {
+        u64::from(self.inner as u8 & (u8::MAX >> (u8::BITS - BITS)))
+    }
+}
+
+impl<const BITS: u32, const UNIT: u8, const MIN: i8, const MAX: i8, const DIAL: bool> Debug
+    for TwosComplement<BITS, UNIT, MIN, MAX, DIAL>
+{
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.inner)
+    }
+}
+
+impl<const BITS: u32, const UNIT: u8, const MIN: i8, const MAX: i8, const DIAL: bool> Display
+    for TwosComplement<BITS, UNIT, MIN, MAX, DIAL>
+{
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{:+}", self.inner)
+    }
+}
+
+impl<const BITS: u32, const UNIT: u8, const MIN: i8, const MAX: i8, const DIAL: bool> PartialEq<i8>
+    for TwosComplement<BITS, UNIT, MIN, MAX, DIAL>
+{
+    fn eq(&self, other: &i8) -> bool {
+        self.inner == *other
+    }
+}
+
+/// A `T`, or a stored pattern that `T` refuses, which reads as `unknown (raw)` and is kept.
+///
+/// For a slot that holds more than its control reaches: only a `T` can be built, and no
+/// stored value stops the body from decoding.
+///
+/// A `T` wider than a byte cannot be decoded:
+///
+/// ```compile_fail,E0080
+/// use drawbar_format::bits::Packed;
+/// use drawbar_format::types::{OrUnknown, RangedU16};
+/// let _ = OrUnknown::<RangedU16<511>>::from_bits(0);
+/// ```
+#[derive(Copy, Clone, PartialEq, Eq, Hash)]
+pub struct OrUnknown<T> {
+    stored: u8,
+    value: PhantomData<T>,
+}
+
+impl<T: Packed> OrUnknown<T> {
+    const VALID: () = assert!(T::MAX_BITS <= u8::BITS, "the slot must fit a byte");
+
+    /// The value, or `None` for a stored pattern outside `T`.
+    pub fn known(&self) -> Option<T> {
+        T::from_bits(u64::from(self.stored)).ok()
+    }
+
+    pub fn is_unknown(&self) -> bool {
+        self.known().is_none()
+    }
+}
+
+impl<T: Packed + Default> Default for OrUnknown<T> {
+    fn default() -> Self {
+        T::default().into()
+    }
+}
+
+impl<T: Packed> From<T> for OrUnknown<T> {
+    fn from(value: T) -> Self {
+        let () = Self::VALID;
+        OrUnknown {
+            stored: value.to_bits() as u8,
+            value: PhantomData,
+        }
+    }
+}
+
+impl<T: Packed> Packed for OrUnknown<T> {
+    const MAX_BITS: u32 = {
+        let () = Self::VALID;
+        T::MAX_BITS
+    };
+    const DECODE_BITS: u32 = match T::DECODE_BITS < u8::BITS {
+        true => T::DECODE_BITS,
+        false => u8::BITS,
+    };
+    const CONTROL: ControlKind = T::CONTROL;
+    type Error = Infallible;
+
+    fn from_bits(bits: u64) -> Result<Self, Infallible> {
+        let () = Self::VALID;
+        Ok(OrUnknown {
+            stored: bits as u8,
+            value: PhantomData,
+        })
+    }
+
+    fn to_bits(&self) -> u64 {
+        u64::from(self.stored)
+    }
+}
+
+impl<T: Packed + Debug> Debug for OrUnknown<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.known() {
+            Some(value) => value.fmt(f),
+            None => write!(f, "unknown ({})", self.stored),
+        }
+    }
+}
+
+impl<T: Packed + Display> Display for OrUnknown<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.known() {
+            Some(value) => value.fmt(f),
+            None => write!(f, "unknown ({})", self.stored),
+        }
+    }
+}
+
+/// An unknown stored pattern equals no number.
+impl<T: Packed + PartialEq<u8>> PartialEq<u8> for OrUnknown<T> {
+    fn eq(&self, other: &u8) -> bool {
+        self.known().is_some_and(|value| value == *other)
+    }
+}
+
+/// An unknown stored pattern equals no number.
+impl<T: Packed + PartialEq<i8>> PartialEq<i8> for OrUnknown<T> {
+    fn eq(&self, other: &i8) -> bool {
+        self.known().is_some_and(|value| value == *other)
+    }
 }
 
 /// A pair of u16 coordinates over an `X_COUNT` × `Y_COUNT` space.
