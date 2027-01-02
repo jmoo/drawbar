@@ -44,7 +44,7 @@ pub(crate) mod wav;
 use advanced::Advanced;
 use controls::{Ctx, Sets};
 
-pub(crate) use header::action;
+pub(crate) use header::{action, load_hint, loads};
 pub use header::{Cell, Click, Extras, Face, Ink, Loud, SizeLine, Stage, StateLine, Tone};
 pub use sample::{note_field, note_picker};
 
@@ -1703,13 +1703,10 @@ fn extras(
         },
         Shape::Verbatim => {
             // The strip's own write, relabeled for a body that cannot be edited.
-            let loud = header::action(entity, &device.state).map(|loud| match loud.click {
-                header::Click::Load(..) => loud,
-                _ => Loud {
-                    label: "Send as-is".to_string(),
-                    short: "Send".to_string(),
-                    ..loud
-                },
+            let loud = header::action(entity, &device.state).map(|loud| Loud {
+                label: "Send as-is".to_string(),
+                short: "Send".to_string(),
+                ..loud
             });
             header::Extras {
                 loud,

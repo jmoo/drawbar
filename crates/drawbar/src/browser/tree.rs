@@ -1376,6 +1376,10 @@ impl Browser {
         };
         let item = Item::Local(id);
         let slot = slot_items(entity, workspace, &device.state);
+        let labels: Vec<&String> = slot.sends.iter().map(|(label, _)| label).collect();
+        if !menu::steady(ui, id, (&labels, slot.link_to.is_empty())) {
+            return;
+        }
         offer(ui, "Open", None, Act::Open(item), acts);
         for (label, act) in slot.sends {
             offer(ui, &label, None, act, acts);
@@ -1709,6 +1713,10 @@ impl Browser {
         }
         let item = Item::Slot { class, at };
         let free = spare_slot(&device.state, class, queue);
+        let loadable = crate::device::loadable(&device.state, class, at);
+        if !menu::steady(ui, (class, at.bank, at.slot), loadable) {
+            return;
+        }
         offer(
             ui,
             "Open",
@@ -1723,7 +1731,7 @@ impl Browser {
             Act::Copy { class, at },
             acts,
         );
-        if crate::device::loadable(&device.state, class, at) {
+        if loadable {
             offer(
                 ui,
                 LOAD_ON_INSTRUMENT,
@@ -2319,6 +2327,68 @@ mod tests {
             .collect();
         let why = "Hidden: it ends with a dot, which Windows drops.";
         assert!(said.iter().any(|word| word == why), "{said:?}");
+    }
+
+    #[test]
+    fn a_files_menu_closes_rather_than_put_load_where_send_to_was() {
+        let mut bench = Bench::new();
+        let (class, at) = (ObjectClass::Program, Location { bank: 6, slot: 0 });
+        let bytes = crate::workspace::Fresh::Program.bytes().unwrap();
+        let print = crate::workspace::print_of(&bytes).unwrap();
+        let fresh = crate::workspace::Origin::Fresh;
+        let id = (bench.workspace).ingest("Grand.ne5p".into(), fresh, bytes, &mut bench.log);
+        bench
+            .device
+            .pretend_bodies(class, 7, &[Some(("Grand", print.crc))]);
+        let frame = |bench: &mut Bench, events: Vec<egui::Event>| {
+            let mut acts = Vec::new();
+            let input = testing::screen(egui::vec2(800.0, 600.0), events);
+            let ctx = bench.ctx.clone();
+            let output = testing::run(&ctx, input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let row = ui.button("the row");
+                    menu::context(&row, |ui| {
+                        (bench.browser).local_menu(
+                            ui,
+                            id,
+                            &bench.workspace,
+                            &bench.device,
+                            &mut acts,
+                        );
+                    });
+                });
+            });
+            (acts, testing::painted(&output))
+        };
+        let open = |bench: &mut Bench| {
+            let (_, said) = frame(bench, Vec::new());
+            let row = testing::where_(&said, "the row").center();
+            let right = |pressed| egui::Event::PointerButton {
+                pos: row,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(
+                bench,
+                vec![egui::Event::PointerMoved(row), right(true), right(false)],
+            );
+            frame(bench, Vec::new());
+            frame(bench, Vec::new()).1
+        };
+        let spot = testing::where_(&open(&mut bench), "Send to…").center();
+        let press = vec![egui::Event::PointerMoved(spot), testing::button(spot, true)];
+        frame(&mut bench, press);
+        let (workspace, state) = (&mut bench.workspace, &bench.device.state);
+        crate::device::link_copy(state, workspace, id, class, at, print);
+        let (acts, said) = frame(&mut bench, vec![testing::button(spot, false)]);
+        assert_eq!(acts, [], "the release");
+        let load = |said: &[testing::Word]| said.iter().any(|word| word.text == LOAD_ON_INSTRUMENT);
+        assert!(!load(&said), "the frame it is linked in: {said:?}");
+        let (acts, said) = frame(&mut bench, testing::click(spot));
+        assert_eq!((acts.as_slice(), load(&said)), (&[][..], false), "{said:?}");
+
+        assert!(load(&open(&mut bench)), "opened again, it offers Load");
     }
 
     #[test]

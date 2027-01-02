@@ -4604,107 +4604,150 @@ mod tests {
         );
     }
 
-    /// The slots asked to be copied here and the slots asked to be loaded, each waiting for
-    /// the instrument.
-    fn asked_of_slots(app: &DrawbarApp) -> (Vec<Vec<Location>>, Vec<Location>) {
-        let (mut copies, mut loads) = (Vec::new(), Vec::new());
-        for cmd in app.device.queued() {
-            match cmd {
-                DeviceCmd::CopyAll { slots, .. } => copies.push(slots.clone()),
-                DeviceCmd::Select { at, .. } => loads.push(*at),
-                _ => {}
-            }
-        }
-        (copies, loads)
-    }
+    const SLOT: Location = Location { bank: 6, slot: 0 };
 
-    /// A click where Copy to this computer was loads nothing, which would discard what was
-    /// edited on the panel, until the pointer has left Load on instrument.
-    #[test]
-    fn two_clicks_on_copy_to_this_computer_copy_once_and_load_nothing() {
+    /// The app with a program slot of the instrument picked, and what the slot holds. What
+    /// is asked of the instrument waits where it can be read.
+    fn slot_picked() -> (egui::Context, DrawbarApp, Vec<u8>) {
         let (ctx, mut app) = keyed();
-        let (class, at) = (ObjectClass::Program, Location { bank: 6, slot: 0 });
+        let class = ObjectClass::Program;
         let bytes = crate::workspace::Fresh::Program.bytes().unwrap();
         let crc = crate::workspace::print_of(&bytes).unwrap().crc;
         app.device
             .pretend_bodies(class, 7, &[Some(("Africa Split", crc))]);
-        app.browser.check(browser::Item::Slot { class, at });
-        // Holds the protocol's one place, so what is asked for stays where it can be read.
+        app.browser.check(browser::Item::Slot { class, at: SLOT });
         app.device.state.in_flight = Some(DeviceCmd::ScanClass { class }.words());
         input(&ctx, &mut app, Vec::new());
-        let said = input(&ctx, &mut app, Vec::new());
-        let copy = crate::testing::where_(&said, browser::Bulk::Copy.label());
-        let spot = egui::pos2(copy.left() + 4.0, copy.center().y);
-
-        input(&ctx, &mut app, crate::testing::click(spot));
-        assert_eq!(asked_of_slots(&app), (vec![vec![at]], vec![]), "one copy");
-
-        let info = app.device.state.slot(class, at).flatten().unwrap().clone();
-        app.device.pretend(DeviceEvent::Got {
-            info,
-            origin: Origin::Device { class, at },
-            bytes,
-            why: Purpose::Copy,
-        });
-        // The copy lands while the button is held, so the release is on what took its place.
-        input(&ctx, &mut app, vec![crate::testing::button(spot, true)]);
-        input(&ctx, &mut app, vec![crate::testing::button(spot, false)]);
-        let said = input(&ctx, &mut app, Vec::new());
-        let load = crate::testing::where_(&said, browser::LOAD_ON_INSTRUMENT);
-        assert!(load.contains(spot), "{load:?} is where Copy was, {spot:?}");
-        for _ in 0..2 {
-            input(&ctx, &mut app, crate::testing::click(spot));
-        }
-        assert_eq!(asked_of_slots(&app), (vec![vec![at]], vec![]), "no load");
-
-        let away = egui::pos2(spot.x, load.bottom() + 60.0);
-        input(&ctx, &mut app, vec![egui::Event::PointerMoved(away)]);
-        input(&ctx, &mut app, Vec::new());
-        input(&ctx, &mut app, crate::testing::click(spot));
-        let loaded = (vec![vec![at]], vec![at]);
-        assert_eq!(asked_of_slots(&app), loaded, "back on it, a click loads");
+        (ctx, app, bytes)
     }
 
-    /// The header's Load on instrument takes the place of Sync… once the two sides agree.
+    /// The copy of the picked slot arrives, to be taken in by the next frame.
+    fn copied(app: &mut DrawbarApp, bytes: &[u8]) {
+        let class = ObjectClass::Program;
+        app.device.pretend(DeviceEvent::Got {
+            info: app
+                .device
+                .state
+                .slot(class, SLOT)
+                .flatten()
+                .unwrap()
+                .clone(),
+            origin: Origin::Device { class, at: SLOT },
+            bytes: bytes.to_vec(),
+            why: Purpose::Copy,
+        });
+    }
+
+    /// How many copies and how many loads wait for the instrument.
+    fn asked_of_slots(app: &DrawbarApp) -> (usize, usize) {
+        let queued = app.device.queued();
+        let count = |of: fn(&DeviceCmd) -> bool| queued.iter().filter(|cmd| of(cmd)).count();
+        (
+            count(|cmd| matches!(cmd, DeviceCmd::CopyAll { .. })),
+            count(|cmd| matches!(cmd, DeviceCmd::Select { .. })),
+        )
+    }
+
+    /// Load on instrument discards what was edited on the panel, so a click begun on Copy
+    /// to this computer, or made where it was, must not reach it.
     #[test]
-    fn a_click_where_the_headers_sync_was_loads_nothing_until_the_pointer_has_left() {
-        let (ctx, mut app) = keyed();
-        let (class, at) = (ObjectClass::Program, Location { bank: 6, slot: 0 });
-        let (id, _) = in_front(&ctx, &mut app, crate::workspace::Fresh::Program);
-        let print = app.workspace.get(id).unwrap().saved_print().unwrap();
-        let holds = |app: &mut DrawbarApp, crc| {
-            app.device.pretend_bodies(class, 7, &[Some(("Grand", crc))]);
-        };
-        holds(&mut app, print.crc);
-        crate::device::link_copy(&app.device.state, &mut app.workspace, id, class, at, print);
-        holds(&mut app, !print.crc);
-        app.device.state.in_flight = Some(DeviceCmd::ScanClass { class }.words());
-        input(&ctx, &mut app, Vec::new());
+    fn a_click_on_copy_that_the_copy_lands_during_loads_nothing() {
+        use crate::testing::{button, button_of, click};
 
-        // The header's, left of the inspector's own.
-        let header = |said: &[crate::testing::Word], label: &str| {
-            said.iter()
-                .filter(|word| word.text == label)
-                .map(|word| word.rect)
-                .min_by(|a, b| a.top().total_cmp(&b.top()))
-                .unwrap_or_else(|| panic!("{label} was never painted"))
-        };
-        let spot = header(&input(&ctx, &mut app, Vec::new()), browser::SYNC).center();
-        input(&ctx, &mut app, vec![egui::Event::PointerMoved(spot)]);
-        holds(&mut app, print.crc);
-        input(&ctx, &mut app, Vec::new());
+        let copy = browser::Bulk::Copy.label();
+        for gone in [false, true] {
+            for right in [false, true] {
+                let (ctx, mut app, bytes) = slot_picked();
+                let said = input(&ctx, &mut app, Vec::new());
+                let (_, rect) = button_of(&ctx, &said, copy);
+                let spot = match right {
+                    true => rect.right_center() - egui::vec2(2.0, 0.0),
+                    false => rect.left_center() + egui::vec2(2.0, 0.0),
+                };
+                input(&ctx, &mut app, click(spot));
+                input(&ctx, &mut app, vec![button(spot, true)]);
+                copied(&mut app, &bytes);
+                let mut release = vec![button(spot, false)];
+                release.extend(gone.then_some(egui::Event::PointerGone));
+                let said = input(&ctx, &mut app, release);
+                crate::testing::where_(&said, browser::LOAD_ON_INSTRUMENT);
+                input(&ctx, &mut app, click(spot));
+                let case = format!("right: {right}, gone: {gone}");
+                assert_eq!(asked_of_slots(&app), (1, 0), "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_click_in_the_frame_the_copy_lands_in_loads_nothing_and_the_next_on_load_does() {
+        use crate::testing::{button_of, click};
+
+        let (ctx, mut app, bytes) = slot_picked();
         let said = input(&ctx, &mut app, Vec::new());
-        let load = header(&said, browser::LOAD_ON_INSTRUMENT);
-        assert!(load.contains(spot), "{load:?} is where Sync… was, {spot:?}");
+        let (_, copy) = button_of(&ctx, &said, browser::Bulk::Copy.label());
+        copied(&mut app, &bytes);
+        let said = input(&ctx, &mut app, click(copy.center()));
+        assert_eq!(asked_of_slots(&app), (0, 0), "as Load appears");
 
-        input(&ctx, &mut app, crate::testing::click(spot));
-        assert_eq!(asked_of_slots(&app).1, [], "no load");
+        let (_, load) = button_of(&ctx, &said, browser::LOAD_ON_INSTRUMENT);
+        input(&ctx, &mut app, click(load.center()));
+        assert_eq!(asked_of_slots(&app), (0, 1), "the first click meant for it");
+    }
 
-        let away = spot + egui::vec2(0.0, 200.0);
-        input(&ctx, &mut app, vec![egui::Event::PointerMoved(away)]);
-        input(&ctx, &mut app, Vec::new());
-        input(&ctx, &mut app, crate::testing::click(spot));
-        assert_eq!(asked_of_slots(&app).1, [at], "back on it, a click loads");
+    #[test]
+    fn enter_and_space_load_only_once_load_is_given_the_focus() {
+        use crate::testing::{button_of, key};
+
+        for press in [egui::Key::Enter, egui::Key::Space] {
+            let (ctx, mut app, bytes) = slot_picked();
+            let said = input(&ctx, &mut app, Vec::new());
+            let (copy, _) = button_of(&ctx, &said, browser::Bulk::Copy.label());
+            ctx.memory_mut(|memory| memory.request_focus(copy));
+            input(&ctx, &mut app, vec![key(press)]);
+            assert_eq!(asked_of_slots(&app), (1, 0), "{press:?} on Copy copies");
+
+            copied(&mut app, &bytes);
+            let said = input(&ctx, &mut app, vec![key(press)]);
+            input(&ctx, &mut app, vec![key(press)]);
+            assert_eq!(asked_of_slots(&app), (1, 0), "{press:?} after the swap");
+
+            // The pointer resting on it changes nothing for the keyboard.
+            let (load, rect) = button_of(&ctx, &said, browser::LOAD_ON_INSTRUMENT);
+            let parked = vec![egui::Event::PointerMoved(rect.center())];
+            input(&ctx, &mut app, parked);
+            ctx.memory_mut(|memory| memory.request_focus(load));
+            input(&ctx, &mut app, vec![key(press)]);
+            assert_eq!(asked_of_slots(&app), (1, 1), "{press:?} on Load loads");
+        }
+    }
+
+    #[test]
+    fn a_slot_being_copied_here_is_not_asked_for_again_until_the_copy_ends() {
+        let (ctx, mut app, _) = slot_picked();
+        let said = input(&ctx, &mut app, Vec::new());
+        let copy = crate::testing::where_(&said, browser::Bulk::Copy.label()).center();
+        input(&ctx, &mut app, crate::testing::click(copy));
+        input(&ctx, &mut app, crate::testing::click(copy));
+        assert_eq!(asked_of_slots(&app), (1, 0), "waiting");
+
+        app.device.state.in_flight = None;
+        app.device.pump();
+        input(&ctx, &mut app, crate::testing::click(copy));
+        assert_eq!(asked_of_slots(&app), (0, 0), "running");
+
+        let class = ObjectClass::Program;
+        let other = Location { bank: 6, slot: 1 };
+        let both = DeviceCmd::CopyAll {
+            class,
+            slots: vec![SLOT, other],
+        };
+        app.device.send(both, &mut app.log);
+        let asked = app.device.queued().front().map(|cmd| cmd.label());
+        let only = DeviceCmd::CopyAll {
+            class,
+            slots: vec![other],
+        };
+        assert_eq!(asked, Some(only.label()), "only the slot not being copied");
     }
 
     #[test]

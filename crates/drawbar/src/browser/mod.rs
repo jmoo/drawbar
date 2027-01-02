@@ -264,6 +264,8 @@ pub struct Browser {
     selection: Selection,
     rename: Option<Rename>,
     ask: Option<Ask>,
+    /// How many questions were answered, which tells the one showing from the last.
+    answered: u64,
     /// Questions waiting for the one showing to be answered.
     later: VecDeque<Ask>,
     /// Whether Kept apart shows, over the window.
@@ -300,6 +302,7 @@ impl Default for Browser {
             selection: Selection::default(),
             rename: None,
             ask: None,
+            answered: 0,
             later: VecDeque::new(),
             show_kept: false,
             folders: Folders::default(),
@@ -699,7 +702,7 @@ impl Browser {
             return self.kept_sheet(ctx, acts);
         };
         let mut decision = None;
-        egui::Modal::new(egui::Id::new("browser_ask"))
+        egui::Modal::new(egui::Id::new(("browser_ask", self.answered)))
             .frame(sheet::frame(&ctx.style().visuals))
             .show(ctx, |ui| {
                 ui.set_width(sheet::width(ui.ctx(), ASK_WIDTH));
@@ -720,13 +723,14 @@ impl Browser {
                     |ui| {
                         // Right to left: the verb at the far right, the cancel at the left.
                         for (answer, label) in ask.answers().into_iter().rev() {
-                            let clicked = match answer {
+                            let button = match answer {
                                 Answer::Verb => ask.verb.button(ui),
                                 _ if answer == ask.strong => sheet::primary(ui, None, label),
                                 _ => sheet::secondary(ui, None, label),
-                            }
-                            .clicked();
-                            if clicked {
+                            };
+                            // A double-click on one question does not answer the next.
+                            let again = button.double_clicked() || button.triple_clicked();
+                            if button.clicked() && !again {
                                 decision = Some(answer);
                             }
                         }
@@ -742,6 +746,7 @@ impl Browser {
         let Some(ask) = self.ask.take() else {
             return;
         };
+        self.answered += 1;
         match decision {
             Answer::Verb => acts.extend(ask.acts),
             Answer::Other(at) => {
@@ -1856,10 +1861,14 @@ mod tests {
             class: ObjectClass::Program,
             at,
         };
-        let frame = |browser: &mut Browser, events: Vec<egui::Event>| {
+        // A second a frame, so that no click is the second of a double-click.
+        let mut time = 0.0;
+        let mut frame = |browser: &mut Browser, events: Vec<egui::Event>| {
             let mut acts = Vec::new();
+            time += 1.0;
             let input = egui::RawInput {
                 events,
+                time: Some(time),
                 ..Default::default()
             };
             let output = testing::run(&ctx, input, |ctx| browser.dialog(ctx, &mut acts));
@@ -1891,6 +1900,62 @@ mod tests {
             assert_eq!(acts.contains(&delete()), runs, "{answer}: {acts:?}");
             assert!(browser.ask.is_none(), "{answer} closes the question");
         }
+    }
+
+    #[test]
+    fn a_double_click_on_one_question_does_not_answer_the_next() {
+        let ctx = testing::context();
+        let mut browser = Browser::default();
+        for id in [1, 2] {
+            let title = format!("Delete {id}?");
+            browser.raise(Ask::new(title, None, Verb::Delete, vec![Act::Remove(id)]));
+        }
+        let mut frame = |time: f64, events: Vec<egui::Event>| {
+            let mut acts = Vec::new();
+            let input = egui::RawInput {
+                time: Some(time),
+                ..testing::screen(egui::vec2(800.0, 600.0), events)
+            };
+            let output = testing::run(&ctx, input, |ctx| browser.dialog(ctx, &mut acts));
+            (acts, testing::painted(&output))
+        };
+        frame(0.0, Vec::new());
+        let (_, said) = frame(0.1, Vec::new());
+        let at = testing::where_(&said, "Delete").center();
+        assert_eq!(frame(1.0, testing::click(at)).0, [Act::Remove(1)]);
+        frame(1.02, Vec::new());
+        let (_, said) = frame(1.04, Vec::new());
+        testing::where_(&said, "Delete 2?");
+        assert!(testing::where_(&said, "Delete").contains(at));
+        assert_eq!(frame(1.15, testing::click(at)).0, [], "the second click");
+        frame(1.17, Vec::new());
+        let fresh = frame(3.0, testing::click(at)).0;
+        assert_eq!(fresh, [Act::Remove(2)], "a click of its own");
+    }
+
+    #[test]
+    fn a_press_on_one_question_does_not_answer_another_that_takes_its_place() {
+        let ctx = testing::context();
+        let mut browser = Browser::default();
+        for id in [1, 2] {
+            let title = format!("Delete {id}?");
+            browser.raise(Ask::new(title, None, Verb::Delete, vec![Act::Remove(id)]));
+        }
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut acts = Vec::new();
+            let input = testing::screen(egui::vec2(800.0, 600.0), events);
+            let output = testing::run(&ctx, input, |ctx| browser.dialog(ctx, &mut acts));
+            (acts, testing::painted(&output))
+        };
+        frame(Vec::new());
+        let at = testing::where_(&frame(Vec::new()).1, "Delete").center();
+        frame(vec![
+            egui::Event::PointerMoved(at),
+            testing::button(at, true),
+        ]);
+        frame(vec![testing::key(egui::Key::Escape)]);
+        frame(Vec::new());
+        assert_eq!(frame(vec![testing::button(at, false)]).0, []);
     }
 
     #[test]

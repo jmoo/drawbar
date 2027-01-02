@@ -16,7 +16,7 @@ use crate::device::{loadable, place_of, read_only, standing_of, DeviceState};
 use crate::icon::{icon, painted, Glyph};
 use crate::library::{keyboard_mark, mark_ink, mark_sign, Mark, UNSAVED};
 use crate::link::Standing;
-use crate::panel::{caps, guarded};
+use crate::panel::caps;
 use crate::queue::Queue;
 use crate::room;
 use crate::strings::{counted, display_name, folder, kind_word, place, tagged};
@@ -233,13 +233,11 @@ pub struct Loud {
 }
 
 /// What a click on the loud action asks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum Click {
     Nothing,
     /// Queue a write of this document to a free slot.
     Pick,
-    /// Play the slot on the instrument.
-    Load(ObjectClass, Location),
     /// Save the edits, as ⌘S does.
     Save,
     /// Build this project into the instrument it describes.
@@ -358,7 +356,7 @@ pub(super) fn ui(
                 ui,
                 &mut act,
                 |rhs, act| right(rhs, entity, facts, stage, act),
-                |lhs, act| shows = left(lhs, entity, facts, boxes, sets, act),
+                |lhs, act| shows = left(lhs, entity, facts, stage, boxes, sets, act),
             );
             restage = learned.frame(shows, stage, width, wrapped);
             ui.data_mut(|data| data.insert_temp(key, learned));
@@ -449,6 +447,7 @@ fn left(
     ui: &mut egui::Ui,
     entity: &LocalEntity,
     facts: &Facts<'_>,
+    stage: Stage,
     boxes: (&mut String, &mut String),
     sets: &mut Sets,
     act: &mut Clicked,
@@ -458,11 +457,21 @@ fn left(
     let visuals = ui.visuals().clone();
     let quiet = caption(&visuals);
     let glyph = Kind::of(entity).glyph();
+    let slot = loads(entity, facts.device);
+    slot.is_some().hash(&mut shows);
+    // ⚠️ Load discards what was edited on the panel, so it goes where no other button is
+    // ever drawn: the row's start, where the buttons at the right leave little room.
+    if stage == Stage::Narrow {
+        load(ui, slot, stage, act);
+    }
     icon(ui, glyph, KIND, accent(&visuals));
 
     let (held, stored) = named(entity, facts.shape, facts.view, facts.renaming.clone());
     name(ui, entity, &held, &stored, boxes, sets, act);
     (&stored, &facts.renaming).hash(&mut shows);
+    if stage != Stage::Narrow {
+        load(ui, slot, stage, act);
+    }
 
     let (badge, hint) = badge(entity);
     badge.hash(&mut shows);
@@ -482,7 +491,7 @@ fn left(
             dashed: false,
             pad: 6.0,
             height: CONTROL,
-            live: false,
+            click: None,
         },
     );
     if !hint.is_empty() {
@@ -522,7 +531,7 @@ fn left(
             dashed: false,
             pad: 6.0,
             height: CONTROL,
-            live: false,
+            click: None,
         },
     );
     match place.mark {
@@ -550,6 +559,43 @@ fn left(
         state.words.hash(&mut shows);
     }
     shows.finish()
+}
+
+/// Load on instrument, where the instrument holds something in the document's `slot`.
+fn load(ui: &mut egui::Ui, slot: Option<(ObjectClass, Location)>, stage: Stage, act: &mut Clicked) {
+    let Some((class, at)) = slot else {
+        return;
+    };
+    let words = stage == Stage::Full;
+    let quiet = caption(ui.visuals());
+    let drawn = pill(
+        ui,
+        Pill {
+            glyph: Some((Glyph::Keyboard, SMALL, quiet)),
+            label: Some(if words { LOAD_ON_INSTRUMENT } else { "Load" }),
+            ink: quiet,
+            mono: false,
+            stroke: ui.visuals().widgets.noninteractive.bg_stroke.color,
+            dashed: false,
+            pad: 7.0,
+            height: CONTROL,
+            click: Some(egui::Id::new(("header load", class, at.bank, at.slot))),
+        },
+    );
+    if drawn
+        .on_hover_text(hint(LOAD_ON_INSTRUMENT, &load_hint(class, at), words))
+        .clicked()
+    {
+        act.load = slot;
+    }
+}
+
+/// What Load on instrument says on hover, wherever it is offered.
+pub(crate) fn load_hint(class: ObjectClass, at: Location) -> String {
+    format!(
+        "the panel plays {} as the instrument holds it; nothing here is sent",
+        place(class, at)
+    )
 }
 
 /// The state dot and its phrase as one widget, so a wrapping row keeps them on the same
@@ -589,39 +635,29 @@ fn right(
     let visuals = ui.visuals().clone();
     let quiet = caption(&visuals);
     // A take's Detect and its limit have a row of their own, under this one.
-    let loads_loud = facts.extras.limit.is_none() && loud(ui, entity, facts, stage, act);
+    if facts.extras.limit.is_none() {
+        loud(ui, entity, facts, stage, act);
+    }
 
     let words = stage == Stage::Full;
-    let quiet_pill = |ui: &mut egui::Ui, glyph, label: &str| {
-        pill(
-            ui,
-            Pill {
-                glyph: Some((glyph, SMALL, quiet)),
-                label: words.then_some(label),
-                ink: quiet,
-                mono: false,
-                stroke: visuals.widgets.noninteractive.bg_stroke.color,
-                dashed: false,
-                pad: match words {
-                    true => 7.0,
-                    false => 5.0,
-                },
-                height: CONTROL,
-                live: true,
+    let export = pill(
+        ui,
+        Pill {
+            glyph: Some((Glyph::ArrowDownToLine, SMALL, quiet)),
+            label: words.then_some("Export…"),
+            ink: quiet,
+            mono: false,
+            stroke: visuals.widgets.noninteractive.bg_stroke.color,
+            dashed: false,
+            pad: match words {
+                true => 7.0,
+                false => 5.0,
             },
-        )
-    };
-    if let Some((class, at)) = loads(entity, facts.device).filter(|_| !loads_loud) {
-        let why = format!(
-            "the panel plays {} as the instrument holds it; nothing here is sent",
-            place(class, at)
-        );
-        act.load = quiet_pill(ui, Glyph::Keyboard, LOAD_ON_INSTRUMENT)
-            .on_hover_text(hint(LOAD_ON_INSTRUMENT, &why, words))
-            .clicked()
-            .then_some((class, at));
-    }
-    act.export = quiet_pill(ui, Glyph::ArrowDownToLine, "Export…")
+            height: CONTROL,
+            click: Some(egui::Id::new(("header export", entity.id))),
+        },
+    );
+    act.export = export
         .on_hover_text(hint(
             "Export…",
             "a copy on this computer, under a name you pick",
@@ -678,68 +714,56 @@ fn take_row(
     }
 }
 
-/// The loud action, where the document has one. Says whether it loads the document's
-/// slot, which the quiet Load on instrument then leaves to it.
+/// The loud action, where the document has one.
 fn loud(
     ui: &mut egui::Ui,
     entity: &LocalEntity,
     facts: &Facts<'_>,
     stage: Stage,
     act: &mut Clicked,
-) -> bool {
+) {
     let visuals = ui.visuals().clone();
     let quiet = caption(&visuals);
     let own = action(entity, facts.device);
     let Some(loud) = facts.extras.loud.as_ref().or(own.as_ref()) else {
-        return false;
+        return;
     };
     let label = match stage {
         Stage::Narrow => &loud.short,
         _ => &loud.label,
     };
-    let draw = |ui: &mut egui::Ui, live: bool| {
-        let tone = match live {
-            true => loud.tone,
-            false => Tone::Idle,
-        };
-        let (stroke, mark, ink) = match tone {
-            Tone::Ready => (accent(&visuals), accent(&visuals), visuals.text_color()),
-            Tone::Blocked => (warn(&visuals), warn(&visuals), visuals.text_color()),
-            Tone::Idle => (visuals.widgets.noninteractive.bg_stroke.color, quiet, quiet),
-        };
-        let drawn = pill(
-            ui,
-            Pill {
-                glyph: Some((loud.glyph, LOUD, mark)),
-                label: Some(label),
-                ink,
-                mono: false,
-                stroke,
-                dashed: tone == Tone::Idle,
-                pad: 8.0,
-                height: CONTROL,
-                live: tone == Tone::Ready,
-            },
-        );
-        match loud.hint.is_empty() {
-            true => drawn,
-            false => drawn.on_hover_text(&loud.hint),
-        }
+    let (stroke, mark, ink) = match loud.tone {
+        Tone::Ready => (accent(&visuals), accent(&visuals), visuals.text_color()),
+        Tone::Blocked => (warn(&visuals), warn(&visuals), visuals.text_color()),
+        Tone::Idle => (visuals.widgets.noninteractive.bg_stroke.color, quiet, quiet),
     };
-    let clicked = match loud.click {
-        Click::Load(..) => guarded(ui, egui::Id::new("header load"), draw),
-        _ => draw(ui, true).clicked(),
-    };
+    let drawn = pill(
+        ui,
+        Pill {
+            glyph: Some((loud.glyph, LOUD, mark)),
+            label: Some(label),
+            ink,
+            mono: false,
+            stroke,
+            dashed: loud.tone == Tone::Idle,
+            pad: 8.0,
+            height: CONTROL,
+            click: (loud.tone == Tone::Ready)
+                .then(|| egui::Id::new(("header action", entity.id, loud.click))),
+        },
+    );
+    let clicked = drawn.clicked();
+    if !loud.hint.is_empty() {
+        drawn.on_hover_text(&loud.hint);
+    }
     match (clicked, loud.click) {
         (true, Click::Pick) => act.pick = true,
         (true, Click::Save) => act.save = true,
-        (true, Click::Load(class, at)) => act.load = Some((class, at)),
         (true, Click::Build) => act.build = true,
         (true, Click::Sync) => act.sync = true,
         (true, Click::Detect) => act.detect = true,
         (false, _) | (true, Click::Nothing) => {}
     }
-    matches!(loud.click, Click::Load(..))
 }
 
 /// A hover that explains the control, and also names it once the stage has hidden its
@@ -877,8 +901,8 @@ struct Pill<'a> {
     dashed: bool,
     pad: f32,
     height: f32,
-    /// Whether it highlights on hover and responds to a click.
-    live: bool,
+    /// Its id, where it highlights on hover and responds to a click.
+    click: Option<egui::Id>,
 }
 
 fn pill(ui: &mut egui::Ui, held: Pill<'_>) -> egui::Response {
@@ -897,13 +921,13 @@ fn pill(ui: &mut egui::Ui, held: Pill<'_>) -> egui::Response {
         _ => 0.0,
     };
     let width = held.pad * 2.0 + marked + gap + word.as_ref().map_or(0.0, |laid| laid.size().x);
-    let sense = match held.live {
-        true => egui::Sense::click(),
-        false => egui::Sense::hover(),
-    };
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, held.height), sense);
+    let size = egui::vec2(width, held.height);
+    let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    if let Some(id) = held.click {
+        response = ui.interact(rect, id, egui::Sense::click());
+    }
 
-    if held.live && response.hovered() {
+    if held.click.is_some() && response.hovered() {
         painter.rect_filled(rect, RADIUS, visuals.widgets.hovered.weak_bg_fill);
     }
     let stroke = egui::Stroke::new(1.0_f32, held.stroke);
@@ -1433,20 +1457,11 @@ pub(crate) fn action(entity: &LocalEntity, device: &DeviceState) -> Option<Loud>
     };
     match (linked.standing, linked.at) {
         (Standing::Theirs | Standing::Both, _) => Some(sync()),
-        (Standing::Same | Standing::Unread, Some(at)) if loadable(device, class, at) => {
-            Some(Loud {
-                short: "Load".to_string(),
-                glyph: Glyph::Keyboard,
-                hint: format!("plays {} on the keyboard", place(class, at)),
-                click: Click::Load(class, at),
-                ..send(
-                    LOAD_ON_INSTRUMENT.to_string(),
-                    String::new(),
-                    Click::Nothing,
-                )
-            })
+        (Standing::Same | Standing::Unread, _)
+            if !class.loads_live() || loads(entity, device).is_some() =>
+        {
+            None
         }
-        (Standing::Same | Standing::Unread, _) if !class.loads_live() => None,
         (Standing::Same | Standing::Unread, _) => Some(idle(format!(
             "{} has not been found on the keyboard yet",
             folder(class)
@@ -1483,7 +1498,7 @@ const PICK: &str = "opens Sync to pick its slot";
 ///
 /// ⚠️ The slot's content, never this document's: a copy edited here loads what the
 /// instrument still holds.
-pub(super) fn loads(entity: &LocalEntity, device: &DeviceState) -> Option<(ObjectClass, Location)> {
+pub(crate) fn loads(entity: &LocalEntity, device: &DeviceState) -> Option<(ObjectClass, Location)> {
     crate::device::slot_of(device, entity).filter(|(class, at)| loadable(device, *class, *at))
 }
 
@@ -1850,7 +1865,7 @@ mod tests {
         );
     }
 
-    /// The loud action follows the link: a send to a free slot with none, a load of a
+    /// The loud action follows the link: a send to a free slot with none, nothing for a
     /// slot that holds the document, a send to one that holds an earlier version, and
     /// nothing while only the user can say which is current.
     #[test]
@@ -1880,9 +1895,9 @@ mod tests {
         assert_eq!((held.label.as_str(), held.click), ("Send to…", Click::Pick));
 
         link_at(&mut workspace, &device.state, id, class, (at, ""), earlier);
-        let held = action(workspace.get(id).unwrap(), &device.state).unwrap();
-        assert_eq!(held.label, LOAD_ON_INSTRUMENT, "the slot holds it");
-        assert_eq!(held.click, Click::Load(class, at));
+        let entity = workspace.get(id).unwrap();
+        assert!(action(entity, &device.state).is_none(), "the slot holds it");
+        assert_eq!(loads(entity, &device.state), Some((class, at)));
         let badge = |workspace: &Workspace, device: &Device| {
             lives(
                 workspace.get(id).unwrap(),
@@ -2128,11 +2143,6 @@ mod tests {
         device.pretend_bodies(class, 7, &holds(print.crc));
         link_at(&mut workspace, &device.state, id, class, (at, ""), earlier);
 
-        let (said, tooltip) = hovered_loud(&workspace, &device.state, id, LOAD_ON_INSTRUMENT);
-        let hint = "plays Set lists 7:4 on the keyboard";
-        assert!(said.iter().any(|word| word == hint), "{said:?}");
-        assert!(tooltip, "an action with a hint shows it");
-
         device.pretend_bodies(class, 7, &holds(earlier.crc));
         let (said, tooltip) = hovered_loud(&workspace, &device.state, id, SYNC);
         assert!(!tooltip, "Sync… has no hint, so no tooltip opens: {said:?}");
@@ -2142,6 +2152,121 @@ mod tests {
         workspace.replace_bytes(id, edited, crate::workspace::Cause::User, &mut log);
         let (said, tooltip) = hovered_loud(&workspace, &device.state, id, "Save");
         assert!(!tooltip, "Save has no hint, so no tooltip opens: {said:?}");
+    }
+
+    /// A program in each way its header can stand, and whether it offers Load on instrument.
+    fn standings() -> Vec<(&'static str, Bench, u64, bool)> {
+        let (class, at) = (ObjectClass::Program, Location { bank: 6, slot: 0 });
+        let made = |linked: bool, edited: bool, holds: Option<bool>| {
+            let mut bench = Bench::new();
+            let bytes = Fresh::Program.bytes().unwrap();
+            let name = "Africa Split.ne5p".to_string();
+            let id = (bench.workspace).ingest(name, Origin::Fresh, bytes.clone(), &mut bench.log);
+            let print = bench.workspace.get(id).unwrap().saved_print().unwrap();
+            bench.device.pretend_attached();
+            if let Some(same) = holds {
+                let crc = if same { print.crc } else { !print.crc };
+                let held = [Some(("Africa Split", crc))];
+                bench.device.pretend_bodies(class, 7, &held);
+            }
+            if linked {
+                let (workspace, state) = (&mut bench.workspace, &bench.device.state);
+                link_at(workspace, state, id, class, (at, ""), print);
+            }
+            if edited {
+                let mut bytes = bytes;
+                *bytes.last_mut().unwrap() ^= 0xff;
+                let user = crate::workspace::Cause::User;
+                (bench.workspace).replace_bytes(id, bytes, user, &mut bench.log);
+            }
+            (bench, id)
+        };
+        [
+            ("unlinked", false, false, Some(true)),
+            ("unread", true, false, None),
+            ("edited, unread", true, true, None),
+            ("edited", true, true, Some(true)),
+            ("same", true, false, Some(true)),
+            ("theirs", true, false, Some(false)),
+        ]
+        .map(|(label, linked, edited, holds)| {
+            let (bench, id) = made(linked, edited, holds);
+            (label, bench, id, linked && holds.is_some())
+        })
+        .into()
+    }
+
+    /// One frame of the header of `id`, `width` wide.
+    fn strip_frame(
+        ctx: &egui::Context,
+        bench: &Bench,
+        id: u64,
+        width: f32,
+        events: Vec<egui::Event>,
+    ) -> (Clicked, Vec<testing::Word>) {
+        let entity = bench.workspace.get(id).unwrap();
+        let mut facts = facts(&bench.device.state, &bench.queue);
+        facts.faces = &[Face::Basic, Face::Advanced];
+        let mut act = Clicked::default();
+        let input = testing::screen(egui::vec2(width, 300.0), events);
+        let output = testing::run(ctx, input, |ctx| {
+            let frame = egui::CentralPanel::default().frame(egui::Frame::NONE);
+            frame.show(ctx, |ui| {
+                let boxes = (&mut String::new(), &mut String::new());
+                act = super::ui(ui, entity, &facts, boxes, &mut Vec::new());
+            });
+        });
+        (act, testing::painted(&output))
+    }
+
+    #[test]
+    fn the_headers_load_is_never_where_another_button_was_at_any_width() {
+        let standings = standings();
+        for width in (300..=1300).step_by(20).map(|width| width as f32) {
+            for (was, before, id, _) in &standings {
+                for (is, after, next, offers) in &standings {
+                    let ctx = testing::context();
+                    for _ in 0..2 {
+                        strip_frame(&ctx, before, *id, width, Vec::new());
+                    }
+                    let held = testing::buttons(&ctx);
+                    for _ in 0..2 {
+                        let (_, said) = strip_frame(&ctx, after, *next, width, Vec::new());
+                        let label = [LOAD_ON_INSTRUMENT, "Load"]
+                            .into_iter()
+                            .find(|label| said.iter().any(|word| word.text == *label));
+                        assert_eq!(label.is_some(), *offers, "{is} at {width}");
+                        let Some(label) = label else { continue };
+                        let (load, at) = testing::button_of(&ctx, &said, label);
+                        let under = held
+                            .iter()
+                            .find(|(id, rect)| *id != load && rect.shrink(0.5).intersects(at));
+                        assert_eq!(under, None, "{was} to {is} at {width}: Load at {at:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_press_on_export_that_load_appears_during_exports() {
+        let standings = standings();
+        let of = |label: &str| standings.iter().find(|held| held.0 == label).unwrap();
+        let (_, before, id, _) = of("edited, unread");
+        let (_, after, next, _) = of("edited");
+        for gone in [false, true] {
+            let ctx = testing::context();
+            strip_frame(&ctx, before, *id, 1200.0, Vec::new());
+            let (_, said) = strip_frame(&ctx, before, *id, 1200.0, Vec::new());
+            let spot = testing::where_(&said, "Export…").center();
+            let press = vec![egui::Event::PointerMoved(spot), testing::button(spot, true)];
+            strip_frame(&ctx, before, *id, 1200.0, press);
+            let mut release = vec![testing::button(spot, false)];
+            release.extend(gone.then_some(egui::Event::PointerGone));
+            let (act, said) = strip_frame(&ctx, after, *next, 1200.0, release);
+            testing::where_(&said, LOAD_ON_INSTRUMENT);
+            assert_eq!((act.export, act.load), (true, None), "gone: {gone}");
+        }
     }
 
     #[test]

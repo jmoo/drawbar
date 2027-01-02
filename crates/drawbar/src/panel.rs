@@ -353,44 +353,6 @@ pub fn tonal_button(ui: &mut egui::Ui, glyph: Option<Glyph>, label: &str) -> egu
     response
 }
 
-/// How a [`guarded`] button was last drawn.
-#[derive(Clone, Copy)]
-struct Guard {
-    /// The frame it appeared in, and the last it was drawn in.
-    since: u64,
-    frame: u64,
-    held: bool,
-}
-
-/// Draw a button whose click loses work and which can appear where another button was. One
-/// that appears under the pointer or with the focus is inert until both have left it, so a
-/// click meant for the other button does nothing. Returns whether it was clicked.
-///
-/// `key` names the button across frames. `draw` is told whether the button is live.
-pub(crate) fn guarded(
-    ui: &mut egui::Ui,
-    key: egui::Id,
-    draw: impl FnOnce(&mut egui::Ui, bool) -> egui::Response,
-) -> bool {
-    let frame = ui.ctx().cumulative_frame_nr();
-    let last = ui
-        .data(|data| data.get_temp::<Guard>(key))
-        .filter(|last| last.frame + 1 >= frame);
-    let since = last.map_or(frame, |last| last.since);
-    let live = last.is_none_or(|last| !last.held);
-
-    let response = draw(ui, live);
-    let pointed = ui
-        .input(|input| input.pointer.hover_pos())
-        .is_some_and(|at| response.rect.contains(at));
-    let held = (since == frame || !live) && (pointed || response.has_focus());
-    ui.data_mut(|data| data.insert_temp(key, Guard { since, frame, held }));
-    if held == live {
-        ui.ctx().request_repaint();
-    }
-    response.clicked() && !held
-}
-
 /// Style the egui buttons in a `Ui` like [`tonal_button`]s, for buttons another module
 /// builds, such as menu buttons.
 ///
@@ -699,37 +661,6 @@ mod tests {
             .iter()
             .map(|track| track.end - track.start)
             .collect()
-    }
-
-    #[test]
-    fn a_guarded_button_that_takes_the_focus_of_another_ignores_its_enter() {
-        let ctx = context();
-        let frame = |guard: bool, events: Vec<egui::Event>| {
-            let mut clicked = false;
-            let input = testing::screen(egui::vec2(200.0, 100.0), events);
-            testing::run(&ctx, input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let draw = |ui: &mut egui::Ui, live| ui.add_enabled(live, button());
-                    clicked = match guard {
-                        true => guarded(ui, egui::Id::new("guarded"), draw),
-                        false => draw(ui, true).clicked(),
-                    };
-                });
-            });
-            clicked
-        };
-        fn button() -> egui::Button<'static> {
-            egui::Button::new("Go")
-        }
-        let (tab, enter) = (egui::Key::Tab, egui::Key::Enter);
-        frame(false, Vec::new());
-        frame(false, vec![testing::key(tab)]);
-        assert!(frame(false, vec![testing::key(enter)]), "the other button");
-        assert!(!frame(true, vec![testing::key(enter)]), "as it appears");
-        assert!(!frame(true, vec![testing::key(enter)]), "once it is there");
-        frame(true, Vec::new());
-        frame(true, vec![testing::key(tab)]);
-        assert!(frame(true, vec![testing::key(enter)]), "focused anew");
     }
 
     #[test]

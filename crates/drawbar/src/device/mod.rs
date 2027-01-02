@@ -452,6 +452,19 @@ impl DeviceCmd {
         })
     }
 
+    /// The slots this copies to this computer.
+    fn copies(&self) -> Vec<(ObjectClass, Location)> {
+        match self {
+            DeviceCmd::CopyAll { class, slots } => slots.iter().map(|at| (*class, *at)).collect(),
+            DeviceCmd::Get {
+                class,
+                at,
+                why: Purpose::Copy,
+            } => vec![(*class, *at)],
+            _ => Vec::new(),
+        }
+    }
+
     /// The plain sentences the status strip shows for this operation.
     pub fn words(&self) -> Words {
         match self {
@@ -2001,6 +2014,8 @@ struct Running {
     renamed: Option<Renamed>,
     /// The slot the command reads to bring in, so a failed read brings nothing in later.
     pulling: Option<(ObjectClass, Location)>,
+    /// The slots the command copies to this computer.
+    copying: Vec<(ObjectClass, Location)>,
 }
 
 /// A slot being renamed, and the names it goes from and to.
@@ -2197,6 +2212,21 @@ impl Device {
             log.trouble("No instrument is attached.");
             return;
         }
+        // A slot already being copied here is not copied twice.
+        match &mut cmd {
+            DeviceCmd::CopyAll { class, slots } => {
+                slots.retain(|at| !self.copying(*class, *at));
+                if slots.is_empty() {
+                    return;
+                }
+            }
+            DeviceCmd::Get {
+                class,
+                at,
+                why: Purpose::Copy,
+            } if self.copying(*class, *at) => return,
+            _ => {}
+        }
         if let DeviceCmd::Rename {
             class,
             at,
@@ -2222,6 +2252,16 @@ impl Device {
         }
         let respot = respot(&self.state, &cmd);
         self.pending.push_back((cmd, respot));
+    }
+
+    /// Whether a copy of the slot to this computer is running or waiting to run.
+    fn copying(&self, class: ObjectClass, at: Location) -> bool {
+        let running = self.running.iter().flat_map(|running| &running.copying);
+        let pending = self.pending.iter().flat_map(|(cmd, _)| cmd.copies());
+        running
+            .copied()
+            .chain(pending)
+            .any(|held| held == (class, at))
     }
 
     /// Whether anything failed since the last call, once.
@@ -2325,6 +2365,7 @@ impl Device {
             .filter(|(class, _)| self.state.has_focus(*class))
             .map(|(class, written)| DeviceCmd::Reload { class, written });
         self.running = Some(Running {
+            copying: cmd.copies(),
             reading: match &cmd {
                 DeviceCmd::ScanClass { class } => Some(*class),
                 _ => None,

@@ -15,12 +15,12 @@ use drawbar_usb::wire::Dependency;
 use drawbar_usb::{Location, ObjectClass};
 
 use crate::app::{accent, bold, caption, good, tint, ui as ui_text, warn};
-use crate::browser::{tag_items, Act, Browser, Bulk, Item, Kind, Offer};
+use crate::browser::{tag_items, Act, Browser, Bulk, Item, Kind, Offer, LOAD_ON_INSTRUMENT};
 use crate::device::{fit, occupancy, Device, DeviceState, Fit};
 use crate::document::Click;
 use crate::icon::{icon, painted, Glyph};
 use crate::library::{mark_ink, row_of, Mark, Row, Where};
-use crate::panel::{cut, guarded, signal_pill, tonal_button, CARD_RADIUS, GAP, GUTTER};
+use crate::panel::{cut, signal_pill, tonal_button, CARD_RADIUS, GAP, GUTTER};
 use crate::plays::Catalog;
 use crate::queue::Queue;
 use crate::room;
@@ -452,6 +452,8 @@ struct Single {
     id: Option<u64>,
     /// The header's action for an asset: its label, its hover, and what a click asks for.
     action: Option<(String, String, Click)>,
+    /// The slot Load on instrument plays.
+    loads: Option<(ObjectClass, Location)>,
     /// The slots [`crate::device::also_at`] finds for an asset with no slot.
     also: Vec<(ObjectClass, Location)>,
     /// Its kind and size, as the library's table shows them, for the name's hover.
@@ -535,6 +537,7 @@ fn about(
         faint: row.faint,
         id: entity.map(|entity| entity.id),
         action,
+        loads: entity.and_then(|entity| crate::document::loads(entity, &device.state)),
         also,
         about: about_row(row),
         refused: match held {
@@ -548,7 +551,6 @@ fn about(
 fn clicked(click: Click, id: u64) -> Option<Act> {
     match click {
         Click::Pick => Some(Act::SendTo(id)),
-        Click::Load(class, at) => Some(Act::LoadOnInstrument { class, at }),
         Click::Save => Some(Act::SaveDoc(id)),
         Click::Build => Some(Act::Build(id)),
         Click::Sync => Some(Act::Sync(Some(id))),
@@ -565,19 +567,35 @@ fn one(ui: &mut egui::Ui, picked: &Single, acts: &mut Vec<Act>) {
     ui.label(egui::RichText::new(name).font(egui::FontId::new(14.0, bold())))
         .on_hover_text(format!("{} · {}", picked.name, picked.about));
     let quiet = ui.visuals().weak_text_color();
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        let place = picked.at.as_deref().unwrap_or("This computer");
-        let ink = match picked.faint {
-            true => quiet,
-            false => ui.visuals().text_color(),
-        };
-        ui.label(egui::RichText::new(place).text_style(ui_text()).color(ink));
-        if let Some(mark) = picked.mark {
-            let said = format!(" · {}", picked.said);
-            let ink = mark_ink(mark, ui.visuals());
-            ui.label(egui::RichText::new(said).text_style(ui_text()).color(ink));
+    // ⚠️ Load discards what was edited on the panel, so it goes where no other button is
+    // ever drawn: beside the place, above everything that comes and goes.
+    let line = |ui: &egui::Ui| egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    let right = egui::Layout::right_to_left(egui::Align::TOP);
+    ui.allocate_ui_with_layout(line(ui), right, |ui| {
+        if let Some((class, at)) = picked.loads {
+            let load = ui.push_id(("load", class, at.bank, at.slot), |ui| {
+                ui.small_button(LOAD_ON_INSTRUMENT)
+            });
+            let hint = crate::document::load_hint(class, at);
+            if load.inner.on_hover_text(hint).clicked() {
+                acts.push(Act::LoadOnInstrument { class, at });
+            }
         }
+        let left = egui::Layout::left_to_right(egui::Align::TOP).with_main_wrap(true);
+        ui.allocate_ui_with_layout(line(ui), left, |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let place = picked.at.as_deref().unwrap_or("This computer");
+            let ink = match picked.faint {
+                true => quiet,
+                false => ui.visuals().text_color(),
+            };
+            ui.label(egui::RichText::new(place).text_style(ui_text()).color(ink));
+            if let Some(mark) = picked.mark {
+                let said = format!(" · {}", picked.said);
+                let ink = mark_ink(mark, ui.visuals());
+                ui.label(egui::RichText::new(said).text_style(ui_text()).color(ink));
+            }
+        });
     });
     if let (Some(id), false) = (picked.id, picked.also.is_empty()) {
         also_at(ui, id, &picked.also, acts);
@@ -724,18 +742,13 @@ fn actions(
             _ => None,
         };
         if let Some((id, (label, hint, click))) = own {
-            let draw = |ui: &mut egui::Ui, live| {
-                let button = ui.add_enabled(live, egui::Button::new(label));
-                match hint.is_empty() {
-                    true => button,
-                    false => button.on_hover_text(hint).on_disabled_hover_text(hint),
-                }
-            };
-            let pressed = match click {
-                Click::Load(..) => guarded(ui, egui::Id::new("inspector load"), draw),
-                _ => draw(ui, *click != Click::Nothing).clicked(),
-            };
-            if let (true, Some(act)) = (pressed, clicked(*click, id)) {
+            let live = *click != Click::Nothing;
+            let add = |ui: &mut egui::Ui| ui.add_enabled(live, egui::Button::new(label));
+            let mut button = ui.push_id((id, click), add).inner;
+            if !hint.is_empty() {
+                button = button.on_hover_text(hint).on_disabled_hover_text(hint);
+            }
+            if let (true, Some(act)) = (button.clicked(), clicked(*click, id)) {
                 acts.push(act);
             }
         }
@@ -750,7 +763,10 @@ fn actions(
         if rest.is_empty() {
             return;
         }
-        let more = ui.button("…").on_hover_text("more actions");
+        let more = ui
+            .push_id("more", |ui| ui.button("…"))
+            .inner
+            .on_hover_text("more actions");
         egui::Popup::menu(&more).show(|ui| {
             for (action, offer) in rest {
                 let items = acted_on(*action, &shown.picked, &shown.checked);
@@ -1383,7 +1399,6 @@ fn faint(ui: &mut egui::Ui, said: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::browser::LOAD_ON_INSTRUMENT;
     use crate::link::Standing;
     use crate::tags::Asked;
     use crate::testing::{self, context, Bench};
@@ -2355,10 +2370,14 @@ mod tests {
     }
 
     fn inspect(bench: &mut Bench, events: Vec<egui::Event>) -> egui::FullOutput {
+        inspect_at(bench, crate::shell::INSPECTOR, events)
+    }
+
+    fn inspect_at(bench: &mut Bench, width: f32, events: Vec<egui::Event>) -> egui::FullOutput {
         let input = testing::screen(egui::vec2(800.0, 900.0), events);
         testing::run(&bench.ctx, input, |ctx| {
             egui::SidePanel::right("inspector")
-                .exact_width(crate::shell::INSPECTOR)
+                .exact_width(width)
                 .show(ctx, |panel| {
                     let Bench {
                         shell,
@@ -2411,6 +2430,81 @@ mod tests {
                 "{kind} is described, not counted: {said:?}"
             );
             bench.browser.check(item);
+        }
+    }
+
+    /// One program and the slot that holds it, in each way the Selection card can show
+    /// them, and whether it offers Load on instrument.
+    fn standings() -> Vec<(&'static str, Bench, bool)> {
+        let (class, at) = (ObjectClass::Program, Location { bank: 6, slot: 0 });
+        ["slot", "unlinked", "same", "theirs", "edited"]
+            .map(|label| {
+                let mut bench = Bench::new();
+                let bytes = Fresh::Program.bytes().unwrap();
+                let name = "Africa Split.ne5p".to_string();
+                let print = crate::workspace::print_of(&bytes).unwrap();
+                let holds = |bench: &mut Bench, crc| {
+                    let held = [Some(("Africa Split", crc))];
+                    bench.device.pretend_bodies(class, 7, &held);
+                };
+                holds(&mut bench, print.crc);
+                let item = match label {
+                    "slot" => Item::Slot { class, at },
+                    _ => {
+                        let (workspace, log) = (&mut bench.workspace, &mut bench.log);
+                        Item::Local(workspace.ingest(name, Origin::Fresh, bytes.clone(), log))
+                    }
+                };
+                bench.browser.check(item);
+                let linked = item.local().filter(|_| label != "unlinked");
+                if let Some(id) = linked {
+                    let (workspace, state) = (&mut bench.workspace, &bench.device.state);
+                    crate::device::link_copy(state, workspace, id, class, at, print);
+                    if label == "theirs" {
+                        holds(&mut bench, !print.crc);
+                    }
+                    if label == "edited" {
+                        let mut bytes = bytes;
+                        *bytes.last_mut().unwrap() ^= 0xff;
+                        let user = crate::workspace::Cause::User;
+                        (bench.workspace).replace_bytes(id, bytes, user, &mut bench.log);
+                    }
+                }
+                (label, bench, linked.is_some())
+            })
+            .into()
+    }
+
+    #[test]
+    fn the_cards_load_is_never_where_another_button_was_at_any_width() {
+        let least = crate::shell::SIDE_LEAST as usize;
+        for width in (least..=400).step_by(10).map(|width| width as f32) {
+            for was in 0..5 {
+                for is in 0..5 {
+                    let mut pair = standings();
+                    let ctx = context();
+                    pair.iter_mut().for_each(|held| held.1.ctx = ctx.clone());
+                    for _ in 0..3 {
+                        inspect_at(&mut pair[was].1, width, Vec::new());
+                    }
+                    let held = testing::buttons(&ctx);
+                    let was = pair[was].0;
+                    let (is, after, offers) = &mut pair[is];
+                    for _ in 0..3 {
+                        let said = testing::painted(&inspect_at(after, width, Vec::new()));
+                        let shown = said.iter().any(|word| word.text == LOAD_ON_INSTRUMENT);
+                        assert_eq!(shown, *offers, "{is} at {width}");
+                        if !shown {
+                            continue;
+                        }
+                        let (load, at) = testing::button_of(&ctx, &said, LOAD_ON_INSTRUMENT);
+                        let under = held
+                            .iter()
+                            .find(|(id, rect)| *id != load && rect.shrink(0.5).intersects(at));
+                        assert_eq!(under, None, "{was} to {is} at {width}: Load at {at:?}");
+                    }
+                }
+            }
         }
     }
 
@@ -2592,7 +2686,7 @@ mod tests {
         bench.browser.check(Item::Local(id));
 
         let (said, tooltip) = hovered(&mut bench, LOAD_ON_INSTRUMENT);
-        let hint = "plays Programs 5:1 on the keyboard";
+        let hint = "the panel plays Programs 5:1 as the instrument holds it; nothing here is sent";
         assert!(said.iter().any(|word| word == hint), "{said:?}");
         assert!(tooltip, "an action with a hint shows it");
 
