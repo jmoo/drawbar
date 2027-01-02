@@ -22,6 +22,7 @@ mod file_edit;
 mod piano;
 mod prep;
 mod sample;
+mod shell;
 mod slot;
 mod summary;
 mod ui;
@@ -509,6 +510,11 @@ enum SlotAction {
         /// currently occupies the slot.
         #[arg(long)]
         yes: bool,
+
+        /// Name the slot exactly NAME, as the printed restore command does. ⚠️ A program or
+        /// set list whose name holds a symbol can be hidden on the instrument.
+        #[arg(long, hide = true, value_name = "NAME")]
+        original_name: Option<String>,
     },
 
     /// Move an object between slots, SWAPPING with any occupant. Requires --yes.
@@ -802,7 +808,12 @@ fn slot_action(ui: &Ui, action: SlotAction, class: ObjectClass) -> Result<(), St
                 (false, out) => device::get(ui, at, out, class, body),
             },
         },
-        SlotAction::Put { file, at, yes } => device::put(ui, file, slot::parse(&at)?, class, yes),
+        SlotAction::Put {
+            file,
+            at,
+            original_name,
+            yes,
+        } => device::put(ui, file, slot::parse(&at)?, class, original_name, yes),
         SlotAction::Move { from, to, yes } => {
             device::move_object(ui, slot::parse(&from)?, slot::parse(&to)?, class, yes)
         }

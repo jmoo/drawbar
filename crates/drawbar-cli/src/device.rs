@@ -15,6 +15,7 @@ use drawbar_usb::transport::{Transport, UsbTransport};
 use drawbar_usb::wire::{Bank, Location, ProgramInfo, Status};
 use drawbar_usb::{op as usb_op, Device, FileSource, Geometry, ObjectClass, ReadOnly, Session};
 
+use crate::shell::{quoted, survives};
 use crate::slot::{addr, noun, shown};
 use crate::ui::Ui;
 
@@ -428,7 +429,8 @@ fn rescue_dir() -> PathBuf {
 }
 
 fn rescue_dir_of(flag: Option<PathBuf>, env: Option<std::ffi::OsString>) -> PathBuf {
-    flag.or_else(|| env.filter(|dir| !dir.is_empty()).map(PathBuf::from))
+    flag.filter(|dir| !dir.as_os_str().is_empty())
+        .or_else(|| env.filter(|dir| !dir.is_empty()).map(PathBuf::from))
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
 }
 
@@ -950,12 +952,30 @@ pub fn admit(
     }
 }
 
-/// Write a file into a slot, overwriting it.
+/// What a write calls the slot.
+#[derive(Clone, Copy)]
+pub enum SlotName<'a> {
+    /// What the slot is already called.
+    Kept,
+    /// A name [`given`] as the class takes it.
+    Fitted(&'a str),
+    /// The name an instrument listed for the object, sent back unchanged or not at all.
+    Original {
+        name: &'a str,
+        /// Whether the file is the rescue of an object that had this name in this slot, so
+        /// the slot takes it even where [`ObjectClass::slot_name`] would change it.
+        rescued: bool,
+    },
+}
+
+/// Write a file into a slot, overwriting it. `original` is the name the slot had when the
+/// file was read from it, where the command gives one.
 pub fn put(
     ui: &Ui,
     path: PathBuf,
     at: Location,
     class: ObjectClass,
+    original: Option<String>,
     confirmed: bool,
 ) -> Result<(), String> {
     let (mut file, name, stamp) = open_put(&path, class)?;
@@ -966,9 +986,33 @@ pub fn put(
         class,
         confirmed,
         &path.display().to_string(),
-        Some(&name),
+        match &original {
+            Some(original) => SlotName::Original {
+                name: original,
+                rescued: rescues(&path, at, original),
+            },
+            None => SlotName::Fitted(&name),
+        },
         stamp,
     )
+}
+
+/// Whether `path` is named as the rescue of an object called `name` in the slot `at`. A
+/// rescue whose file name cannot carry its object's name fits any such name.
+fn rescues(path: &Path, at: Location, name: &str) -> bool {
+    let named = |file: &str| envelope::Rescued::parse(file);
+    let expected = named(&envelope::rescue_name_for(&ProgramInfo {
+        location: at,
+        body_len: 0,
+        format: String::new(),
+        version: 0,
+        crc32: None,
+        modified: None,
+        aux: 0,
+        name: name.to_string(),
+    }));
+    let found = path.file_name().and_then(|file| file.to_str());
+    expected.is_some() && found.and_then(named) == expected
 }
 
 /// The file a `put` sends, checked whole against its checksum, read a transfer chunk at a
@@ -1051,8 +1095,7 @@ pub fn send(
     class: ObjectClass,
     confirmed: bool,
     what: &str,
-    // `None` keeps whatever the slot is already called.
-    name: Option<&str>,
+    name: SlotName,
     // `None` means now; the device can refuse a timestamp it considers future.
     stamp: Option<u32>,
 ) -> Result<(), String> {
@@ -1086,7 +1129,7 @@ fn send_with<T: Transport + Recorded>(
     class: ObjectClass,
     confirmed: bool,
     what: &str,
-    name: Option<&str>,
+    name: SlotName,
     stamp: Option<u32>,
 ) -> Result<(), String> {
     send_linking(
@@ -1115,7 +1158,7 @@ fn send_linking<T: Transport + Recorded>(
     class: ObjectClass,
     confirmed: bool,
     what: &str,
-    name: Option<&str>,
+    name: SlotName,
     stamp: Option<u32>,
     link: impl Fn(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<(), String> {
@@ -1157,6 +1200,40 @@ fn send_linking<T: Transport + Recorded>(
         Err(e) => return Err(explain(e, at)),
     };
 
+    // A name the slot already has is one it takes.
+    let held = existing.as_ref().map(|info| info.name.as_str());
+    if let SlotName::Original {
+        name,
+        rescued: false,
+    } = name
+    {
+        if held != Some(name) && class.slot_name(name).as_deref() != Some(name) {
+            return Err(format!(
+                "{} was left alone: a {} keeps up to {} English letters, numbers, spaces and \
+                 hyphens, not {name:?}, and {what} is not the rescue of one that had that name \
+                 there",
+                shown(at),
+                spoken(class),
+                drawbar_usb::wire::SLOT_NAME_LEN,
+            ));
+        }
+    }
+
+    // The command that restores the occupant names this folder, and runs in any other.
+    let spill_into = &match existing {
+        Some(_) => {
+            std::path::absolute(spill_into).map_err(|e| format!("{}: {e}", spill_into.display()))?
+        }
+        None => spill_into.to_path_buf(),
+    };
+    if existing.is_some() && !spill_into.to_str().is_some_and(survives) {
+        return Err(format!(
+            "a command cannot name the folder {spill_into:?}, where a copy of {} would be kept, \
+             so it was left alone; pass another with --rescue-dir",
+            shown(at),
+        ));
+    }
+
     let in_place = class.overwrites_in_place();
     match &existing {
         Some(info) => {
@@ -1187,11 +1264,12 @@ fn send_linking<T: Transport + Recorded>(
         }
         None => ui.note(format!("{} is empty; writing {what}", shown(at))),
     }
-    // A name the slot already has is one it takes.
-    let held = existing.as_ref().map(|info| info.name.as_str());
-    let named = match name.filter(|name| !name.is_empty() && held != Some(*name)) {
-        Some(name) => Some(given(ui, class, name)?),
-        None => name.map(str::to_string),
+    let named = match name {
+        SlotName::Kept => None,
+        SlotName::Fitted(name) if !name.is_empty() && held != Some(name) => {
+            Some(given(ui, class, name)?)
+        }
+        SlotName::Fitted(name) | SlotName::Original { name, .. } => Some(name.to_string()),
     };
     let name = named.as_deref();
     // The write carries the slot's name, so say it up front, and say when the
@@ -1251,10 +1329,19 @@ fn send_linking<T: Transport + Recorded>(
     };
 
     // Read before deletion so geometry failure leaves the occupant intact.
-    if let Err(e) = read_geometry(device) {
-        discard(ui, backup.as_ref());
-        return Err(e);
-    }
+    let partition = match read_geometry(device) {
+        Ok(geometry) => geometry.classes().index(class),
+        Err(e) => {
+            discard(ui, backup.as_ref());
+            return Err(e);
+        }
+    };
+    let occupant = Occupant {
+        class,
+        partition,
+        at,
+        name: existing.as_ref().map_or("", |info| &info.name),
+    };
 
     if let (Some(backup), false) = (&backup, in_place) {
         ui.note(format!("deleting {} to make room", shown(at)));
@@ -1278,6 +1365,7 @@ fn send_linking<T: Transport + Recorded>(
             };
             return Err(spill(
                 backup,
+                &occupant,
                 format!("{} {lost}: {}", shown(at), explain(e, at)),
             ));
         }
@@ -1351,6 +1439,7 @@ fn send_linking<T: Transport + Recorded>(
                     ui.warn("restoring failed too");
                     Err(spill(
                         &backup,
+                        &occupant,
                         format!(
                             "{} (restoring failed as well: {}) {}",
                             explain(e, at),
@@ -1543,13 +1632,57 @@ fn fail_after_delete() -> bool {
     false
 }
 
+/// What a rescue holds, and where it came from.
+struct Occupant<'a> {
+    class: ObjectClass,
+    /// The position of the partition holding `class`.
+    partition: Option<u32>,
+    at: Location,
+    /// The name the instrument listed.
+    name: &'a str,
+}
+
+impl Occupant<'_> {
+    /// The command that writes `backup` back where it came from, under its own name, and
+    /// keeps its own rescue in the same folder. `None` where no command can say it.
+    fn restore_command(&self, backup: &Backup) -> Option<String> {
+        use ObjectClass::{Piano, Program, Sample, SetList};
+
+        let put = match (self.class, self.partition) {
+            (Piano | Program | Sample | SetList, _) => format!("{} put", noun(self.class)),
+            // No other noun has a `put`.
+            (_, Some(index)) => format!("raw --class {index} put"),
+            (_, None) => return None,
+        };
+        let file = backup.0.to_str()?;
+        let dir = backup.0.parent()?.to_str()?;
+        if ![file, dir, self.name].into_iter().all(survives) {
+            return None;
+        }
+        Some(format!(
+            "drawbar-cli --rescue-dir={} {put} --original-name={} {} {}",
+            quoted(dir),
+            quoted(self.name),
+            quoted(file),
+            addr(self.at),
+        ))
+    }
+}
+
 /// Last resort: the slot's former contents exist only in the file they were read into,
-/// which is left where it is. Say where.
-fn spill(backup: &Backup, lost: String) -> String {
-    format!(
-        "{lost}; its former contents were saved to {}; send them back with `put`",
-        backup.0.display(),
-    )
+/// which is left where it is. Say where, and how to send them back.
+fn spill(backup: &Backup, occupant: &Occupant, lost: String) -> String {
+    let saved = format!(
+        "{lost}; its former contents were saved to {}",
+        backup.0.display()
+    );
+    match occupant.restore_command(backup) {
+        Some(command) => format!("{saved}; send them back with:\n  {command}"),
+        None => format!(
+            "{saved}; send them back with `put`, to a slot that was named {:?}",
+            occupant.name
+        ),
+    }
 }
 
 /// Validate the write allocation before removing an occupant that may need restoring.
@@ -3168,6 +3301,204 @@ mod tests {
         }
     }
 
+    /// The classes an instrument stores, each at the position of its own partition.
+    #[cfg(unix)]
+    fn every_class() -> Vec<(ObjectClass, u32)> {
+        let classes = [
+            ObjectClass::Settings,
+            ObjectClass::SynthPreset,
+            ObjectClass::Piano,
+            ObjectClass::OrganPreset,
+            ObjectClass::Live,
+            ObjectClass::Sample,
+            ObjectClass::PianoPreset,
+            ObjectClass::SetList,
+            ObjectClass::Program,
+        ];
+        let mut partitions: Vec<drawbar_usb::wire::Partition> = (0..)
+            .zip(classes)
+            .map(|(index, class)| drawbar_usb::wire::Partition {
+                index,
+                name: class.partition_name().expect("a named class").to_string(),
+                native: false,
+                fields: Vec::new(),
+            })
+            .collect();
+        partitions.push(drawbar_usb::wire::Partition {
+            index: 9,
+            name: "Pedal noise".into(),
+            native: false,
+            fields: Vec::new(),
+        });
+        let table = drawbar_usb::wire::Classes::of(&partitions);
+        classes
+            .into_iter()
+            .chain([ObjectClass::Unknown(9)])
+            .map(|class| (class, table.index(class).expect("a partition holds it")))
+            .collect()
+    }
+
+    /// What a shell makes of the printed command: the class, the rescue folder, the name,
+    /// the file and the slot.
+    #[cfg(unix)]
+    fn run_back(err: &str) -> (ObjectClass, PathBuf, String, PathBuf, Location) {
+        use crate::{Cli, Command, PianoAction, ProgramAction, SampleAction, SetlistAction};
+        use clap::Parser;
+
+        let (_, command) = err.rsplit_once("\n  ").expect("a command on its own line");
+        let cli = Cli::try_parse_from(crate::shell::read_back(command))
+            .unwrap_or_else(|e| panic!("{command}: {e}"));
+        let (class, action) = match cli.command {
+            Command::Program {
+                action: ProgramAction::Slot(action),
+            } => (ObjectClass::Program, action),
+            Command::Setlist {
+                action: SetlistAction::Slot(action),
+            } => (ObjectClass::SetList, action),
+            Command::Sample {
+                action: SampleAction::Slot(action),
+            } => (ObjectClass::Sample, action),
+            Command::Piano {
+                action: PianoAction::Slot(action),
+            } => (ObjectClass::Piano, action),
+            Command::Raw { class, action } => (ObjectClass::Unknown(class), action),
+            _ => panic!("no slot command: {command}"),
+        };
+        let crate::SlotAction::Put {
+            file,
+            at,
+            original_name,
+            yes,
+        } = action
+        else {
+            panic!("not a put: {command}");
+        };
+        assert!(!yes, "the command still asks");
+        (
+            class,
+            cli.rescue_dir.expect("a rescue folder"),
+            original_name.expect("a name"),
+            file,
+            crate::slot::parse(&at).expect("a slot"),
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_printed_restore_command_reaches_the_slot_of_every_class() {
+        let at = Location::from_user(7, 10);
+        for (class, index) in every_class() {
+            let backup = Backup("/rescues/drawbar-rescued-7-10.bin".into());
+            let occupant = Occupant {
+                class,
+                partition: Some(index),
+                at,
+                name: "Grand",
+            };
+            let (reached, dir, name, file, slot) =
+                run_back(&spill(&backup, &occupant, "lost".into()));
+            let noun = matches!(
+                class,
+                ObjectClass::Piano
+                    | ObjectClass::Program
+                    | ObjectClass::Sample
+                    | ObjectClass::SetList
+            );
+            assert_eq!(
+                reached,
+                if noun {
+                    class
+                } else {
+                    ObjectClass::Unknown(index)
+                }
+            );
+            assert_eq!((dir, name.as_str()), (PathBuf::from("/rescues"), "Grand"));
+            assert_eq!((file, slot), (backup.0, at), "{class:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_printed_restore_command_keeps_the_folder_and_the_name_through_a_shell() {
+        let names = [
+            "",
+            "-rf",
+            "Bass (2.0)",
+            "A/B",
+            r"back\slash",
+            "it's $HOME `id`",
+        ];
+        let dirs = [
+            "/a b",
+            r"/a\b",
+            "/it's",
+            "/$HOME/`id`",
+            "/-rescue",
+            "/",
+            "/Übung",
+        ];
+        for (dir, name) in dirs.iter().flat_map(|dir| names.map(|name| (dir, name))) {
+            let backup = Backup(Path::new(dir).join("drawbar-rescued-1-1 (A, B & C).npno"));
+            let occupant = Occupant {
+                class: ObjectClass::OrganPreset,
+                partition: Some(3),
+                at: Location::from_user(1, 1),
+                name,
+            };
+            let (_, kept, named, file, _) = run_back(&spill(&backup, &occupant, "lost".into()));
+            assert_eq!(kept, Path::new(dir));
+            assert_eq!(named, name);
+            assert_eq!(file, backup.0);
+        }
+    }
+
+    /// The printed command's file and name, as `put` judges them.
+    #[test]
+    fn a_rescue_vouches_for_the_name_its_object_had_in_its_slot() {
+        let at = Location::from_user(7, 10);
+        for name in ["Grand", "Bass 2.0", "Bass (2.0)", "A/B", "!!!", ""] {
+            let info = ProgramInfo {
+                location: at,
+                body_len: 0,
+                format: "ne5p".into(),
+                version: 4,
+                crc32: None,
+                modified: None,
+                aux: 0,
+                name: name.into(),
+            };
+            let file = envelope::rescue_name_for(&info);
+            assert!(
+                rescues(&Path::new("/rescues").join(&file), at, name),
+                "{file}"
+            );
+            let elsewhere = Location::from_user(7, 11);
+            assert!(!rescues(Path::new(&file), elsewhere, name), "{file}");
+        }
+        for (file, name) in [
+            ("valid.ne5p", "!!!"),
+            ("drawbar-rescued-7-10 (Grand).ne5p", "!!!"),
+            ("drawbar-rescued-7-10 (Grand).ne5p", "A/B"),
+            ("drawbar-rescued-7-10.ne5p", "!!!"),
+        ] {
+            assert!(!rescues(Path::new(file), at, name), "{file} {name}");
+        }
+    }
+
+    #[test]
+    fn a_name_no_command_can_hold_is_said_instead() {
+        let backup = Backup("/rescues/drawbar-rescued-1-1.npno".into());
+        let occupant = Occupant {
+            class: ObjectClass::Piano,
+            partition: Some(0),
+            at: Location::from_user(1, 1),
+            name: "Gr\u{1b}and",
+        };
+        let said = spill(&backup, &occupant, "lost".into());
+        assert!(said.contains(r#"named "Gr\u{1b}and""#), "{said}");
+        assert!(!said.contains('\n'), "{said}");
+    }
+
     /// The write path driven by the recorded `drawbar-cli program put`, with one step made to
     /// fail.
     ///
@@ -3242,7 +3573,7 @@ mod tests {
                 ObjectClass::Program,
                 true,
                 "prog_8-14.ne5p",
-                Some(NAME),
+                SlotName::Fitted(NAME),
                 Some(STAMP),
             )
         }
@@ -3269,7 +3600,7 @@ mod tests {
                     ObjectClass::Program,
                     true,
                     "tone",
-                    Some(NAME),
+                    SlotName::Fitted(NAME),
                     Some(STAMP),
                 );
                 let sent = device.transport().sent();
@@ -3319,10 +3650,31 @@ mod tests {
             assert!(err.contains("restoring failed as well"), "{err}");
             assert!(err.contains("were saved to"), "{err}");
             assert_eq!(rescued(&dir), [RESCUE]);
-            // The error says to send it back with `put`, which reads it this way before
-            // touching the instrument.
+            let (_, command) = err.split_once('\n').expect("a command on its own line");
+            let backup = Backup(std::path::absolute(dir.join(RESCUE)).unwrap());
+            let occupant = Occupant {
+                class: ObjectClass::Program,
+                partition: None,
+                at: AT,
+                name: NAME,
+            };
+            assert_eq!(
+                Some(command.trim()),
+                occupant.restore_command(&backup).as_deref()
+            );
+            // `put` reads it this way before touching the instrument.
             let saved = std::fs::read(dir.join(RESCUE)).unwrap();
             assert!(drawbar_usb::envelope::unwrap(&saved).is_ok());
+        }
+
+        /// The refusal comes before the occupant is read, let alone deleted.
+        #[test]
+        fn a_folder_no_command_can_name_leaves_the_occupant_alone() {
+            let dir = crate::edit::tests::scratch("send-unprintable");
+            let steps: Vec<Step> = recorded()[..3].concat();
+            let err = send_over(steps, &dir.join("a\nb")).unwrap_err();
+            assert!(err.contains("was left alone"), "{err}");
+            assert!(err.contains("--rescue-dir"), "{err}");
         }
 
         /// ⚠️ A delete step that fails after the `DELETE` landed leaves the slot empty,
@@ -3439,7 +3791,7 @@ mod tests {
                 ObjectClass::Program,
                 true,
                 "prog_8-14.ne5p",
-                Some(NAME),
+                SlotName::Fitted(NAME),
                 Some(STAMP),
             )
             .unwrap();
@@ -3479,7 +3831,7 @@ mod tests {
                 ObjectClass::Program,
                 true,
                 "prog_8-14.ne5p",
-                Some(NAME),
+                SlotName::Fitted(NAME),
                 Some(STAMP),
             )
             .unwrap();
@@ -3519,7 +3871,7 @@ mod tests {
                 ObjectClass::Program,
                 true,
                 "prog_8-14.ne5p",
-                Some(NAME),
+                SlotName::Fitted(NAME),
                 Some(STAMP),
             )
             .unwrap_err();
@@ -3562,7 +3914,7 @@ mod tests {
                 ObjectClass::Program,
                 true,
                 "prog_8-14.ne5p",
-                Some(NAME),
+                SlotName::Fitted(NAME),
                 Some(STAMP),
             )
             .unwrap_err();
@@ -3596,7 +3948,7 @@ mod tests {
                 ObjectClass::Program,
                 true,
                 "prog_8-14.ne5p",
-                Some(NAME),
+                SlotName::Fitted(NAME),
                 Some(STAMP),
             )
             .unwrap_err();
@@ -3629,7 +3981,7 @@ mod tests {
                 ObjectClass::Program,
                 true,
                 "prog_8-14.ne5p",
-                Some(NAME),
+                SlotName::Fitted(NAME),
                 Some(STAMP),
                 |_, _| {
                     Err(std::io::Error::new(
@@ -3674,7 +4026,7 @@ mod tests {
                 ObjectClass::Program,
                 true,
                 "prog_8-14.ne5p",
-                Some(NAME),
+                SlotName::Fitted(NAME),
                 Some(STAMP),
                 |from, to| match to.to_string_lossy().ends_with(&probe) {
                     true => std::fs::hard_link(from, to),
@@ -3717,7 +4069,7 @@ mod tests {
                 ObjectClass::Program,
                 true,
                 "prog_8-14.ne5p",
-                Some(NAME),
+                SlotName::Fitted(NAME),
                 Some(STAMP),
             )
             .unwrap_err();
@@ -3739,7 +4091,8 @@ mod tests {
             let flag = Some(PathBuf::from("/flag"));
             let env = Some(std::ffi::OsString::from("/env"));
             assert_eq!(rescue_dir_of(flag, env.clone()), PathBuf::from("/flag"));
-            assert_eq!(rescue_dir_of(None, env), PathBuf::from("/env"));
+            assert_eq!(rescue_dir_of(None, env.clone()), PathBuf::from("/env"));
+            assert_eq!(rescue_dir_of(Some("".into()), env), PathBuf::from("/env"));
             let cwd = std::env::current_dir().unwrap();
             assert_eq!(rescue_dir_of(None, Some("".into())), cwd);
             assert_eq!(rescue_dir_of(None, None), cwd);
@@ -3942,10 +4295,101 @@ mod tests {
             }
         }
 
+        /// A rescue put back under its original name is sent that name unchanged, where
+        /// any other name is made one the slot takes.
+        #[test]
+        fn an_original_name_reaches_the_instrument_unchanged() {
+            let dir = crate::edit::tests::scratch("put-original-name");
+            let body = body(100);
+            let file = envelope::wrap("ne5p", AT, 4, u32::MAX, &body).unwrap();
+            for (name, sent) in [
+                (original("Bass 2-0", false), "Bass 2-0"),
+                (original("Bass (2.0)", true), "Bass (2.0)"),
+                (original("", true), ""),
+                (SlotName::Fitted("Bass (2.0)"), "Bass 2-0"),
+            ] {
+                let mut steps = checked(None);
+                steps.extend(session(write(&body, sent, None)));
+                let (done, exhausted) = send_named(steps, &dir, &mut file.as_slice(), name);
+                assert_eq!(done, Ok(()), "{sent}");
+                assert!(exhausted, "{sent}");
+            }
+        }
+
+        fn original(name: &str, rescued: bool) -> SlotName<'_> {
+            SlotName::Original { name, rescued }
+        }
+
+        /// The exchange ends where the slot's occupant is known, so nothing was read back,
+        /// deleted or written.
+        #[test]
+        fn a_name_that_would_hide_a_program_is_refused_before_anything_changes() {
+            let dir = crate::edit::tests::scratch("put-hiding-name");
+            let body = body(100);
+            let file = envelope::wrap("ne5p", AT, 4, u32::MAX, &body).unwrap();
+            for occupant in [None, Some(&body[..])] {
+                for name in ["!!!", "Bass (2.0)", "ABCDEFGHIJKLMNOPQ", "Bass ", ""] {
+                    let (done, exhausted) = send_named(
+                        checked(occupant),
+                        &dir,
+                        &mut file.as_slice(),
+                        original(name, false),
+                    );
+                    let err = done.unwrap_err();
+                    assert!(err.contains("was left alone"), "{err}");
+                    assert!(err.contains(&format!("{name:?}")), "{err}");
+                    assert!(exhausted, "{name:?}");
+                }
+            }
+            assert!(rescued(&dir).is_empty());
+        }
+
+        #[test]
+        fn a_slot_keeps_a_name_it_holds_whatever_is_in_it() {
+            let dir = crate::edit::tests::scratch("put-held-name");
+            let body = body(100);
+            let file = envelope::wrap("ne5p", AT, 4, u32::MAX, &body).unwrap();
+            let mut steps = recorded()[..2].concat();
+            steps.extend(session(vec![
+                ask(cmd::INFO, slot()),
+                info_named("Bass 2.0", 100, drawbar_format::crc::crc32(&body)),
+            ]));
+            let (done, _) = send_named(
+                steps,
+                &dir,
+                &mut file.as_slice(),
+                original("Bass 2.0", false),
+            );
+            // The script ends at the read of the occupant, past the check of the name.
+            let err = done.unwrap_err();
+            assert!(err.contains("could not read"), "{err}");
+        }
+
+        #[test]
+        fn a_write_to_an_empty_slot_needs_no_rescue_folder() {
+            let body = body(100);
+            let file = envelope::wrap("ne5p", AT, 4, u32::MAX, &body).unwrap();
+            for folder in ["", "a\nb"] {
+                let mut steps = checked(None);
+                steps.extend(session(write(&body, "big", None)));
+                let sent = send_over(steps, Path::new(folder), &mut file.as_slice());
+                assert_eq!(sent, (Ok(()), true), "{folder:?}");
+            }
+        }
+
         fn send_over(
             steps: Vec<Step>,
             spill_into: &Path,
             file: &mut impl FileSource,
+        ) -> (Result<(), String>, bool) {
+            send_named(steps, spill_into, file, SlotName::Fitted("big"))
+        }
+
+        fn send_named(
+            steps: Vec<Step>,
+            spill_into: &Path,
+            file: &mut impl FileSource,
+            name: SlotName,
         ) -> (Result<(), String>, bool) {
             let mut device = Device::new(ReplayTransport::new(steps));
             let sent = send_with(
@@ -3957,7 +4401,7 @@ mod tests {
                 ObjectClass::Program,
                 true,
                 "big.ne5p",
-                Some("big"),
+                name,
                 Some(STAMP),
             );
             (sent, device.transport().is_exhausted())
