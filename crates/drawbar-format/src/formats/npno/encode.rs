@@ -434,9 +434,10 @@ const FINEST_TUNING: u128 = 4_000;
 /// passes of it that have such a ratio within [`FINEST_TUNING`] and hold
 /// [`SHORTEST_LOOP`] frames.
 ///
-/// Off [`codec::RATE`] the loop starts later than `found` does, by the audio the kernel
-/// reads behind a frame and the [`SEEDS`] before the loop: from there on every frame, and
-/// the history the loop is entered with, is filtered from the loop's own audio.
+/// The loop starts later than `found` does, by the [`SEEDS`] before a loop and the audio
+/// the kernel, where it runs, reads behind a frame: from there on every frame, and the
+/// history the loop is entered with, comes from the loop's own audio. Only one pass at
+/// [`codec::RATE`] keeps its start, and so needs `found` to be seamless.
 fn looped_lattice(found: wav::Loop, rate: u32) -> Result<(u32, u32, Loop), Error> {
     if found.play != Play::Forward {
         return Err(refuse(format!(
@@ -474,10 +475,12 @@ fn looped_lattice(found: wav::Loop, rate: u32) -> Result<(u32, u32, Loop), Error
     // Fewer passes than this hold too few frames.
     let least = ((SHORTEST_LOOP as u128 - 1) * from / (once * to)).max(1);
     let (source, length) = (least..).find_map(fit).ok_or_else(unplaced)?;
-    let start = match rate == codec::RATE {
-        true => u128::from(found.start),
-        false => {
-            let within = u128::from(found.start) + kernel::REACH_BACK as u128;
+    let found_start = u128::from(found.start);
+    let start = match (rate == codec::RATE, source == once) {
+        (true, true) => found_start,
+        (true, false) => found_start + SEEDS as u128,
+        (false, _) => {
+            let within = found_start + kernel::REACH_BACK as u128;
             (within * length).div_ceil(source) + SEEDS as u128
         }
     };

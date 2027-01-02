@@ -1065,22 +1065,11 @@ mod tests {
         assert_eq!(clicked(None).peak(), 1.0, "unlooped, it plays to its end");
     }
 
-    /// The loop of `recording`, and each channel a held note plays of it: its stroke as
-    /// coded in a library, decoded up to the loop's end and then the loop `passes` times,
-    /// each frame predicted from the ones played before it, as the codec documents.
-    fn held(recording: &Recording, passes: usize) -> (npno::Loop, Vec<Vec<i64>>) {
-        let library = encode::build(
-            &encode::Rules::new(Version::V6, encode::Kind::Grand),
-            &encode::Options::new("Held"),
-            std::slice::from_ref(recording),
-        )
-        .unwrap();
-        let stroke = &library.strokes()[0];
-        let channels = usize::from(library.channels());
-        let block_bytes = library.block_bytes();
-        // Each frame's difference order, and its residual in each channel.
-        let mut coded: Vec<(usize, Vec<i64>)> = Vec::new();
-        for block in stroke.audio().chunks_exact(block_bytes) {
+    /// Each frame `audio` codes in blocks of `block_bytes`: its difference order, and its
+    /// residual in each of `channels`.
+    fn coded(audio: &[u8], block_bytes: usize, channels: usize) -> Vec<(usize, Vec<i64>)> {
+        let mut out = Vec::new();
+        for block in audio.chunks_exact(block_bytes) {
             let (width, order) = (block[1] & 0x1f, usize::from(block[1] >> 5));
             let bit = |at: usize| {
                 let word = &block[2 + at / 16 * 2..][..2];
@@ -1093,28 +1082,85 @@ mod tests {
             };
             let owned =
                 npno::codec::block_frames(width, block_bytes, channels) - npno::codec::OVERLAP;
-            coded.extend((0..owned).map(|frame| {
+            out.extend((0..owned).map(|frame| {
                 let each = (0..channels).map(|c| residual(frame * channels + c));
                 (order, each.collect())
             }));
         }
+        out
+    }
+
+    /// Channel `c` of `frames` of `coded`, played in that order after the four frames
+    /// `before` them, oldest first: each predicted from the ones played before it.
+    fn decoded(
+        coded: &[(usize, Vec<i64>)],
+        c: usize,
+        before: [i64; 4],
+        frames: impl Iterator<Item = usize>,
+    ) -> Vec<i64> {
+        let mut lane = before.to_vec();
+        for (order, residuals) in frames.map(|frame| &coded[frame]) {
+            let predicted: i64 = (DIFFERENCE[*order][1..].iter())
+                .zip(lane.iter().rev())
+                .map(|(by, x)| by * x)
+                .sum();
+            lane.push(residuals[c] - predicted);
+        }
+        lane.split_off(4)
+    }
+
+    /// Blocks packed and decoded by hand from the codec's documentation.
+    #[test]
+    fn hand_packed_blocks_decode_to_their_frames() {
+        // Mono, first differences 4 bits wide: 1, 2, -1, -8 and 7, 0, 3, -3, each word's
+        // first field lowest. 72 fields fit 36 bytes, and the block owns 72 - 64 = 8.
+        let mut block = vec![0u8; 38];
+        block[..6].copy_from_slice(&[0x00, 0x24, 0x8f, 0x21, 0xd3, 0x07]);
+        let mono = coded(&block, 38, 1);
+        assert_eq!(mono.len(), 8);
+        // Round frames 4 to 7 again, the first is predicted from the last one played.
+        assert_eq!(
+            decoded(&mono, 0, [0, 0, 0, 100], (0..8).chain(4..8)),
+            [101, 103, 102, 94, 101, 101, 104, 101, 108, 108, 111, 108]
+        );
+
+        // Stereo, second differences 5 bits wide: 1, 2, 3 left and -1, -2, -16 right, by
+        // turns. The fourth field spans both words. 67 frames fit 84 bytes: 3 are owned.
+        let mut block = vec![0u8; 86];
+        block[..6].copy_from_slice(&[0x00, 0x45, 0x0b, 0xe1, 0x20, 0x3f]);
+        let stereo = coded(&block, 86, 2);
+        assert_eq!(stereo.len(), 3);
+        assert_eq!(decoded(&stereo, 0, [0, 0, 10, 20], 0..3), [31, 44, 60]);
+        assert_eq!(decoded(&stereo, 1, [0; 4], 0..3), [-1, -4, -23]);
+    }
+
+    fn library(recording: &Recording) -> npno::Library<'static> {
+        encode::build(
+            &encode::Rules::new(Version::V6, encode::Kind::Grand),
+            &encode::Options::new("Held"),
+            std::slice::from_ref(recording),
+        )
+        .unwrap()
+    }
+
+    /// The loop of `recording`, and each channel a held note plays of it: its stroke as
+    /// coded in a library, decoded up to the loop's end and then the loop `passes` times.
+    fn held(recording: &Recording, passes: usize) -> (npno::Loop, Vec<Vec<i64>>) {
+        let library = library(recording);
+        let stroke = &library.strokes()[0];
+        let channels = usize::from(library.channels());
+        let coded = coded(stroke.audio(), library.block_bytes(), channels);
         let found = stroke.sustain().unwrap();
         let (start, end) = (found.start() as usize, found.end() as usize);
         let lanes = (0..channels)
             .map(|c| {
-                // The record's four frames before the first, oldest first.
-                let mut lane: Vec<i64> = (stroke.record()[0x0c + c * 8..][..8].chunks_exact(2))
-                    .map(|v| i64::from(i16::from_be_bytes([v[0], v[1]])))
-                    .collect();
+                // The record states the four frames before the first.
+                let seed = |i: usize| {
+                    let at = &stroke.record()[0x0c + c * 8 + i * 2..][..2];
+                    i64::from(i16::from_be_bytes([at[0], at[1]]))
+                };
                 let again = (0..passes).flat_map(|_| start..end);
-                for (order, residuals) in (0..end).chain(again).map(|frame| &coded[frame]) {
-                    let before: i64 = (DIFFERENCE[*order][1..].iter())
-                        .zip(lane.iter().rev())
-                        .map(|(by, x)| by * x)
-                        .sum();
-                    lane.push(residuals[c] - before);
-                }
-                lane.split_off(4)
+                decoded(&coded, c, std::array::from_fn(seed), (0..end).chain(again))
             })
             .collect();
         (found, lanes)
@@ -1227,71 +1273,144 @@ mod tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
+    fn static_noise(frames: u32, channels: u16) -> Vec<i16> {
+        let mut state = 1u32;
+        let next = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((state >> 16) as i16) / 4
+        };
+        std::iter::repeat_with(next)
+            .take(frames as usize * usize::from(channels))
+            .collect()
+    }
+
+    /// `samples` at `rate`, looping over `length` frames from `start`.
+    fn looping(rate: u32, channels: u16, samples: &[i16], start: u32, length: u32) -> Pcm16 {
+        Pcm16 {
+            rate,
+            channels,
+            samples: samples.to_vec(),
+            sample_loop: Some(Loop::forward(start, start + length - 1)),
+        }
+    }
+
     /// Whatever audio a loop holds and whatever comes before it, a held note plays the
     /// loop's passes as if the WAV had them written out. The WAV that does loops over
-    /// three of them, at the same ratio, so its first comes after those compared.
+    /// three times as many as a library stores, at the same ratio, so its first pass comes
+    /// after those compared.
     #[test]
     fn a_held_loop_plays_as_its_passes_written_out() {
-        let noise = |frames: u32, channels: u16| -> Vec<i16> {
-            let mut state = 1u32;
-            let next = || {
-                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                ((state >> 16) as i16) / 4
-            };
-            std::iter::repeat_with(next)
-                .take(frames as usize * usize::from(channels))
-                .collect()
-        };
         let impulse = |frames: u32, channels: u16| -> Vec<i16> {
             let mut samples = vec![0; frames as usize * usize::from(channels)];
-            let at = samples.len() - 10 * usize::from(channels);
+            let at = (frames as usize).saturating_sub(10) * usize::from(channels);
             samples[at] = 16_000;
             // A library refuses a stroke silent over its first half second.
-            samples[100 * usize::from(channels)] = 16_000;
+            if let Some(early) = samples.get_mut(100 * usize::from(channels)) {
+                *early = 16_000;
+            }
             samples
         };
-        let mut wrong = Vec::new();
-        // Each loop is within a tenth of a frame of a whole number of the instrument's, or
-        // three passes of it would not resample at one pass's ratio.
-        for (rate, length) in [
+        let constant = |frames: u32, channels: u16| -> Vec<i16> {
+            vec![16_000; frames as usize * usize::from(channels)]
+        };
+        // Each long loop is within a tenth of a frame of a whole number of the
+        // instrument's, or three passes of it would not resample at one pass's ratio.
+        let long = [
             (44_100, 3_000),
             (44_100, 22_050),
             (48_000, 24_000),
             (96_000, 48_000),
             (22_050, 11_025),
-        ] {
-            for start in [0, 1_000] {
-                for channels in [1u16, 2] {
-                    for (what, samples) in [
-                        ("impulse", impulse(start + length, channels)),
-                        ("noise", noise(start + length, channels)),
-                    ] {
+            (35_002, 3_000),
+        ];
+        let short = [22_050, 35_002, 44_100, 48_000, 96_000]
+            .into_iter()
+            .flat_map(|rate| (1..8).map(move |length| (rate, length)));
+        let mut wrong = Vec::new();
+        for (rate, length) in long.into_iter().chain(short) {
+            for (start, channels) in [(0, 1u16), (0, 2), (1_000, 1), (1_000, 2)] {
+                for (what, samples) in [
+                    ("impulse", impulse(start + length, channels)),
+                    ("noise", static_noise(start + length, channels)),
+                    ("constant", constant(start + length, channels)),
+                ] {
+                    let mut samples = samples;
+                    // Not resampled, a loop the library does not repeat must be seamless.
+                    if rate == npno::codec::RATE && length >= 8 {
                         let wide = usize::from(channels);
-                        let mut written = samples.clone();
-                        for _ in 1..3 {
-                            written.extend_from_slice(&samples[start as usize * wide..]);
-                        }
-                        let looping = |samples, length| Pcm16 {
-                            rate,
-                            channels,
-                            samples,
-                            sample_loop: Some(Loop::forward(start, start + length - 1)),
+                        let Some(before) = (start as usize).checked_sub(4) else {
+                            continue;
                         };
-                        let (one, played) = held(&made(&looping(samples, length)), 2);
-                        let (three, straight) = held(&made(&looping(written, 3 * length)), 0);
-                        assert_eq!(three.length(), 3 * one.length(), "{rate} Hz, {length}");
-                        let miss = (played.iter().flatten())
-                            .zip(straight.iter().flatten())
-                            .map(|(a, b)| (a - b).abs())
-                            .max();
-                        if miss != Some(0) || straight[0].iter().all(|&v| v == 0) {
-                            wrong.push(format!(
-                                "{rate} Hz, {length} looped from {start}, {channels} \
-                                 channel(s) of {what}: {miss:?} counts"
-                            ));
-                        }
+                        let end = samples.len() - 4 * wide;
+                        samples.copy_within(end.., before * wide);
+                    }
+                    let pcm = looping(rate, channels, &samples, start, length);
+                    let (one, played) = held(&made(&pcm), 2);
+                    let passes = (f64::from(one.length()) * f64::from(rate)
+                        / f64::from(npno::codec::RATE)
+                        / f64::from(length))
+                    .round() as u32;
+                    let mut written = samples.clone();
+                    for _ in 1..3 * passes {
+                        written
+                            .extend_from_slice(&samples[start as usize * usize::from(channels)..]);
+                    }
+                    let pcm = looping(rate, channels, &written, start, 3 * passes * length);
+                    let (three, straight) = held(&made(&pcm), 0);
+                    assert_eq!(three.length(), 3 * one.length(), "{rate} Hz, {length}");
+                    // The written loop's own last four frames are the encoder's.
+                    let miss = (played.iter().zip(&straight))
+                        .flat_map(|(a, b)| a.iter().zip(&b[..b.len() - 4]))
+                        .map(|(a, b)| (a - b).abs())
+                        .max();
+                    if miss != Some(0) || straight[0].iter().all(|&v| v == 0) {
+                        wrong.push(format!(
+                            "{rate} Hz, {length} looped from {start}, {channels} channel(s) \
+                             of {what}: {miss:?} counts"
+                        ));
                     }
                 }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_one_frame_loop_at_the_instrument_s_rate_holds_its_level() {
+        let (_, played) = held(&made(&looping(35_002, 1, &[16_000], 0, 1)), 3);
+        assert!(played[0].len() > 24);
+        assert_eq!(played[0], vec![16_000; played[0].len()]);
+    }
+
+    /// At the instrument's rate a loop of eight frames or more is coded as it stands, its
+    /// last four frames replaced by the four before it, seamless or not. Each CRC-32 is of
+    /// the coded audio, then the loop's start and length, big-endian. Their origin is a
+    /// build whose resampler read no loops.
+    #[test]
+    fn a_loop_at_the_instrument_s_rate_is_coded_as_it_stands() {
+        let mut wrong = Vec::new();
+        for (channels, start, length, after, expected) in [
+            (1u16, 0, 8, 0, 0x894f_9a8a),
+            (1u16, 1000, 8, 0, 0x091b_2fd6),
+            (1u16, 1000, 9, 500, 0xc5e0_9422),
+            (1u16, 1000, 3000, 0, 0xe2c8_4725),
+            (1u16, 1000, 30000, 5000, 0x9260_323e),
+            (2u16, 2, 8, 0, 0x1732_7e54),
+            (2u16, 1000, 3000, 500, 0x6b62_03f5),
+            (2u16, 1000, 30000, 0, 0x99f0_9f7a),
+        ] {
+            let samples = static_noise(start + length + after, channels);
+            let library = library(&made(&looping(35_002, channels, &samples, start, length)));
+            let stroke = &library.strokes()[0];
+            let found = stroke.sustain().unwrap();
+            let mut bytes = stroke.audio().to_vec();
+            bytes.extend_from_slice(&found.start().to_be_bytes());
+            bytes.extend_from_slice(&found.length().to_be_bytes());
+            let crc = crate::crc::crc32(&bytes);
+            if crc != expected {
+                wrong.push(format!(
+                    "({channels}, {start}, {length}, {after}, {crc:#010x}),"
+                ));
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
