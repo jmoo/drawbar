@@ -192,6 +192,8 @@ pub struct Slot {
     pub synth_filter_resonance: Level,
     #[bits(1397..=1403)]
     pub synth_filter_mod_2: Bipolar<10>,
+    /// 0 to 10 with no center, unlike `synth_filter_mod_2` beside it. Reported by public
+    /// documentation; not confirmed on hardware.
     #[bits(1404..=1410)]
     pub synth_filter_mod_1: Level,
     #[bits(1411..=1411)]

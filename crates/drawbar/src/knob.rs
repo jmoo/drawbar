@@ -80,6 +80,21 @@ fn on_dial(center: egui::Pos2, radius: f32, angle: f32) -> egui::Pos2 {
     )
 }
 
+/// A short tick inside the rim of the dial that starts at `dial`'s top left, where the
+/// pointer stands at `fraction`.
+pub fn mark(ui: &egui::Ui, dial: egui::Rect, fraction: f32) {
+    let radius = DIAL / 2.0;
+    let center = dial.min + egui::Vec2::splat(radius);
+    let at = angle(fraction);
+    ui.painter().line_segment(
+        [
+            on_dial(center, radius, at),
+            on_dial(center, radius - 5.0, at),
+        ],
+        egui::Stroke::new(1.0_f32, crate::app::caption(ui.visuals())),
+    );
+}
+
 /// The arc between two fractions, as a polyline dense enough not to read as a polygon.
 fn arc(center: egui::Pos2, radius: f32, from: f32, to: f32) -> Vec<egui::Pos2> {
     const STEPS: usize = 32;

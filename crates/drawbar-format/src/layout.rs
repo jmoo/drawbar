@@ -102,6 +102,15 @@ mod tests {
         assert_eq!(back.level, 7);
     }
 
+    /// A new body takes every leaf's default and keeps the seed in the bits no field
+    /// claims, a nested body's own included.
+    #[test]
+    fn a_blank_body_seeds_only_the_bits_no_field_claims() {
+        let raw = <[u8; 6]>::from(&Outer::blank([0xff, 0xff, 0xff, 0xf5, 0xa5, 0xff]));
+        assert_eq!(raw, [0x00, 0x00, 0x70, 0x05, 0xa5, 0x00]);
+        assert_eq!(<[u8; 6]>::from(&Outer::default()), [0; 6]);
+    }
+
     /// The generated `Body` impl carries a bitbody through the container in both
     /// generations.
     #[test]

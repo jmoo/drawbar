@@ -6,7 +6,7 @@
 //! bits, where the invariant can break without any decoded field changing.
 
 use drawbar_format::cbin::{Cbin, Header};
-use drawbar_format::components::{KbZoneStage4, ProgramCategory};
+use drawbar_format::components::{EqBand3, KbZoneStage4, ProgramCategory};
 use drawbar_format::fields::{accepted, ControlKind, Field, FieldSpec, Registry, Unit};
 use drawbar_format::formats::{ns2, ns3, ns4};
 use drawbar_format::layout::{BodyLayout, LayoutField};
@@ -430,7 +430,14 @@ fn slots_that_are_not_panel_knobs_are_not_typed_as_knobs() {
     }
 
     let panel = ns3::Panel::field_specs();
-    assert_eq!(spec(&panel, "delay_tempo_lsw").control, ControlKind::Number);
+    for half in [
+        "delay_tempo_lsw",
+        "delay_tempo_wheel_lsw",
+        "delay_tempo_aftertouch_lsw",
+        "delay_tempo_ctrl_pedal_lsw",
+    ] {
+        assert_eq!(spec(&panel, half).control, ControlKind::Number, "{half}");
+    }
 
     let voice = ns4::SynthVoice::field_specs();
     assert_eq!(
@@ -882,6 +889,66 @@ fn a_stage4_program_older_than_3_13_does_not_name_its_oscillator_type() {
         let newer = drawbar_format::to_bytes(&named).unwrap();
         assert_eq!(bytes[44..], newer[44..], "{path}: both store 1");
     }
+}
+
+/// Every value a seven-bit slot holds reads back, and writes the same bytes, whatever the
+/// bits around it hold. `readings` are the field's words at chosen stored values.
+fn every_seven_bit_pattern_survives<const LEN: usize, B>(
+    lo: usize,
+    read: fn(&B) -> (u8, String),
+    readings: &[(u8, &str)],
+) where
+    B: TryFrom<[u8; LEN]>,
+    for<'a> [u8; LEN]: From<&'a B>,
+{
+    for background in [0x00, 0xff] {
+        for stored in 0..=127u8 {
+            let mut raw = [background; LEN];
+            for bit in 0..7 {
+                let (byte, mask) = ((lo + bit) / 8, 0x80 >> ((lo + bit) % 8));
+                match stored >> (6 - bit) & 1 {
+                    1 => raw[byte] |= mask,
+                    _ => raw[byte] &= !mask,
+                }
+            }
+            let body = B::try_from(raw).unwrap_or_else(|_| panic!("{stored} is refused"));
+            assert_eq!(<[u8; LEN]>::from(&body), raw, "{stored} on {background:#x}");
+            let (value, reading) = read(&body);
+            assert_eq!(value, stored, "bit {lo} on {background:#x}");
+            if let Some((_, expected)) = readings.iter().find(|(at, _)| *at == stored) {
+                assert_eq!(reading, *expected, "bit {lo} holding {stored}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_stage_2_first_filter_modulation_reads_up_from_zero() {
+    every_seven_bit_pattern_survives::<249, ns2::Slot>(
+        1404,
+        |slot| {
+            let amount = slot.synth_filter_mod_1;
+            (amount.as_u8(), amount.to_string())
+        },
+        &[(0, "0 (0.0)"), (64, "64 (5.0)"), (127, "127 (10.0)")],
+    );
+}
+
+#[test]
+fn a_stage_3_equalizer_band_is_flat_at_60() {
+    let readings = &[
+        (0, "0 (-15.0)"),
+        (60, "60 (+0.0)"),
+        (64, "64 (+1.0)"),
+        (120, "120 (+15.0)"),
+    ];
+    fn read(band: EqBand3) -> (u8, String) {
+        (band.as_u8(), band.to_string())
+    }
+    let check = |lo, band| every_seven_bit_pattern_survives::<263, ns3::Panel>(lo, band, readings);
+    check(1859, |panel| read(panel.amp_sim_eq_treble));
+    check(1866, |panel| read(panel.amp_sim_eq_mid_res));
+    check(1873, |panel| read(panel.amp_sim_eq_bass_dry_wet));
 }
 
 #[test]

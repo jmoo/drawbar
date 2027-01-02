@@ -250,6 +250,29 @@ impl PartialEq<u8> for Interval {
 ///
 /// ⚠️ The center is inferred from specimens; not confirmed on hardware. A reading is
 /// accurate at the endpoints and approximate in between.
+///
+/// A center with nothing either side of it in the slot does not compile:
+///
+/// ```compile_fail,E0080
+/// use drawbar_format::components::BipolarOf;
+/// let _ = BipolarOf::<15, 0, 0>::default();
+/// ```
+///
+/// ```compile_fail,E0080
+/// use drawbar_format::components::BipolarOf;
+/// let _ = BipolarOf::<15, 0, 127>::default();
+/// ```
+///
+/// ```compile_fail,E0080
+/// use drawbar_format::{bits::Packed, components::BipolarOf};
+/// let _ = BipolarOf::<15, 0, 255>::from_bits(0);
+/// ```
+///
+/// ```
+/// use drawbar_format::components::BipolarOf;
+/// assert_eq!(BipolarOf::<15, 0, 1>::default().reading(), 0.0);
+/// assert_eq!(BipolarOf::<15, 0, 126>::new(127).unwrap().reading(), 15.0);
+/// ```
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BipolarOf<const LIMIT: i16, const UNIT: u8, const CENTER: u8 = 64> {
     inner: u8,
@@ -260,14 +283,24 @@ impl<const LIMIT: i16, const UNIT: u8, const CENTER: u8> Default
     for BipolarOf<LIMIT, UNIT, CENTER>
 {
     fn default() -> Self {
-        BipolarOf { inner: CENTER }
+        BipolarOf {
+            inner: Self::CENTER,
+        }
     }
 }
 
 impl<const LIMIT: i16, const UNIT: u8, const CENTER: u8> BipolarOf<LIMIT, UNIT, CENTER> {
+    const VALID: () = assert!(
+        0 < CENTER && CENTER < Self::MAX,
+        "a center needs room either side of it in the slot"
+    );
+
     pub const MAX: u8 = 127;
     /// The stored value that reads as zero.
-    pub const CENTER: u8 = CENTER;
+    pub const CENTER: u8 = {
+        let () = Self::VALID;
+        CENTER
+    };
     /// The stored value that reads as `+LIMIT`: as far above the center as 0 is below it,
     /// or the slot's end. ⚠️ A stored value past it reads past `LIMIT`.
     pub const TOP: u8 = if CENTER > Self::MAX / 2 {
@@ -305,6 +338,7 @@ impl<const LIMIT: i16, const UNIT: u8, const CENTER: u8> TryFrom<u8>
     type Error = ParseError;
 
     fn try_from(value: u8) -> Result<Self, ParseError> {
+        let () = Self::VALID;
         if value > Self::MAX {
             return Err(ParseError::OutOfBounds {
                 value: format!("{value}"),
@@ -316,10 +350,13 @@ impl<const LIMIT: i16, const UNIT: u8, const CENTER: u8> TryFrom<u8>
 }
 
 impl<const LIMIT: i16, const UNIT: u8, const CENTER: u8> Packed for BipolarOf<LIMIT, UNIT, CENTER> {
-    const MAX_BITS: u32 = 7;
+    const MAX_BITS: u32 = {
+        let () = Self::VALID;
+        bits_for(Self::MAX as u64)
+    };
     const DECODE_BITS: u32 = u8::BITS;
     const CONTROL: ControlKind = ControlKind::Bipolar(Unit::expect_code(UNIT));
-    const RESTING: Option<u64> = Some(CENTER as u64);
+    const RESTING: Option<u64> = Some(Self::CENTER as u64);
     type Error = ParseError;
 
     fn from_bits(bits: u64) -> Result<Self, ParseError> {
@@ -355,7 +392,8 @@ impl<const LIMIT: i16, const UNIT: u8, const CENTER: u8> PartialEq<u8>
     }
 }
 
-/// An equalizer band, `±15 dB`, the range all three Stage manuals give.
+/// An equalizer band, `±15 dB`, the range all three Stage manuals give. Flat at 64:
+/// inferred from specimens; not confirmed on hardware.
 pub type EqBand = BipolarOf<15, { Unit::Decibels.code() }>;
 
 /// A Stage 3 equalizer band: `±15 dB` over stored 0 to 120, flat at 60.
@@ -377,23 +415,25 @@ pub type Bipolar<const LIMIT: i16> = BipolarOf<LIMIT, { Unit::None.code() }>;
 /// `BITS` is the slot's width, which tracks the parent's: eight beside a `0..=127` knob,
 /// five beside a drawbar, three beside a switch. `REST` is the value the slot holds when it
 /// does not morph its parent. ⚠️ It does not follow from the width: a Stage 2 slot of any
-/// width rests at 0. Name the type through its aliases.
+/// width rests at 0. Name the type through its aliases, which say what supports each value.
+///
+/// `START` is what a new file holds: `REST`, unless the alias says otherwise.
 ///
 /// ⚠️ What a slot away from `REST` stands for is not established, so
-/// [`Self::is_neutral`] is the only interpretation exposed. `REST` is inferred from
-/// specimens; not confirmed on hardware.
+/// [`Self::is_neutral`] is the only interpretation exposed.
 ///
 /// To settle it, assign one morph at a known depth, store, and diff the slot against its
 /// parent's value.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct MorphOf<const BITS: u32, const REST: u8> {
+pub struct MorphOf<const BITS: u32, const REST: u8, const START: u8 = REST> {
     inner: u8,
 }
 
-impl<const BITS: u32, const REST: u8> MorphOf<BITS, REST> {
+impl<const BITS: u32, const REST: u8, const START: u8> MorphOf<BITS, REST, START> {
     const VALID: () = {
         assert!(BITS > 0 && BITS <= 8, "a morph must fit in a byte");
         assert!((REST as u32) < 1 << BITS, "the slot must hold its rest");
+        assert!((START as u32) < 1 << BITS, "the slot must hold its start");
     };
 
     /// The value a slot that morphs nothing holds.
@@ -410,14 +450,14 @@ impl<const BITS: u32, const REST: u8> MorphOf<BITS, REST> {
     }
 }
 
-impl<const BITS: u32, const REST: u8> Default for MorphOf<BITS, REST> {
+impl<const BITS: u32, const REST: u8, const START: u8> Default for MorphOf<BITS, REST, START> {
     fn default() -> Self {
         let () = Self::VALID;
-        Self { inner: REST }
+        Self { inner: START }
     }
 }
 
-impl<const BITS: u32, const REST: u8> Packed for MorphOf<BITS, REST> {
+impl<const BITS: u32, const REST: u8, const START: u8> Packed for MorphOf<BITS, REST, START> {
     const MAX_BITS: u32 = {
         let () = Self::VALID;
         BITS
@@ -440,13 +480,13 @@ impl<const BITS: u32, const REST: u8> Packed for MorphOf<BITS, REST> {
 }
 
 /// The stored value, since the encoding is unconfirmed.
-impl<const BITS: u32, const REST: u8> Debug for MorphOf<BITS, REST> {
+impl<const BITS: u32, const REST: u8, const START: u8> Debug for MorphOf<BITS, REST, START> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.inner)
     }
 }
 
-impl<const BITS: u32, const REST: u8> Display for MorphOf<BITS, REST> {
+impl<const BITS: u32, const REST: u8, const START: u8> Display for MorphOf<BITS, REST, START> {
     /// A neutral slot as `—`, anything else as the stored value.
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         if self.is_neutral() {
@@ -457,28 +497,40 @@ impl<const BITS: u32, const REST: u8> Display for MorphOf<BITS, REST> {
     }
 }
 
-impl<const BITS: u32, const REST: u8> PartialEq<u8> for MorphOf<BITS, REST> {
+impl<const BITS: u32, const REST: u8, const START: u8> PartialEq<u8>
+    for MorphOf<BITS, REST, START>
+{
     fn eq(&self, other: &u8) -> bool {
         self.inner == *other
     }
 }
 
-/// The Stage 3 and 4 morph slot beside a `0..=127` knob.
+/// The Stage 3 and 4 morph slot beside a `0..=127` knob. 127 is no morph.
+///
+/// On the Stage 3: Reported by public documentation; not confirmed on hardware.
+/// On the Stage 4: Inferred from specimens; not confirmed on hardware.
 pub type MorphTarget = MorphOf<8, 127>;
 
-/// The Stage 3 and 4 morph slot beside an oscillator's modulation amount.
+/// The Stage 3 and 4 morph slot beside an oscillator's modulation amount. 120 is no morph,
+/// not a [`MorphTarget`]'s 127. Inferred from specimens; not confirmed on hardware.
 pub type OscModMorph = MorphOf<8, 120>;
 
-/// The low seven bits of a Stage 3 or 4 delay tempo's morph, below a [`MorphTarget`].
-pub type FineMorph = MorphOf<7, 127>;
+/// A Stage 4 delay tempo's morph slot. ⚠️ Where it starts and ends is not established, so a
+/// new file holds 0 in it, not a [`MorphTarget`]'s 127.
+pub type DelayTempoMorphStage4 = MorphOf<8, 127, 0>;
 
-/// The Stage 3 and 4 morph slot beside a drawbar.
+/// The Stage 3 and 4 morph slot beside a drawbar. 8 is no morph.
+///
+/// On the Stage 3: Reported by public documentation; not confirmed on hardware.
+/// On the Stage 4: Inferred from specimens; not confirmed on hardware.
 pub type DrawbarMorph = MorphOf<5, 8>;
 
-/// The morph slot beside a three-position switch, such as the Stage 3's rotary speed.
+/// The morph slot beside a three-position switch, such as the Stage 3's rotary speed. 3 is
+/// no morph. Reported by public documentation; not confirmed on hardware.
 pub type SwitchMorph = MorphOf<3, 3>;
 
-/// A Stage 2 morph slot of any width.
+/// A Stage 2 morph slot of any width. 0 is no morph. Inferred from specimens; not
+/// confirmed on hardware.
 pub type MorphStage2<const BITS: u32> = MorphOf<BITS, 0>;
 
 /// One drawbar, in the four-bit slot the Stage models give it.
@@ -2379,36 +2431,41 @@ mod tests {
     /// done, in the codec's own words.
     #[test]
     fn a_resting_value_is_the_default_and_reads_as_nothing_done() {
-        fn rests<T: Packed + Default + Display>(reading: &str) {
-            let resting = T::RESTING.expect("a resting value");
-            let read = T::from_bits(resting).unwrap_or_else(|_| panic!("{resting} decodes"));
+        fn rests<T: Packed + Default + Display>(stored: u64, reading: &str) {
+            assert_eq!(
+                T::RESTING,
+                Some(stored),
+                "the stored value reading {reading}"
+            );
+            let read = T::from_bits(stored).unwrap_or_else(|_| panic!("{stored} decodes"));
             assert_eq!(read.to_string(), reading);
             assert_eq!(
                 T::default().to_bits(),
-                resting,
+                stored,
                 "the default reading {reading}"
             );
         }
-        rests::<EqBand>("64 (+0.0)");
-        rests::<EqBand3>("60 (+0.0)");
-        rests::<Bipolar<10>>("64 (+0.0)");
-        rests::<PartMix>("49.6/50.0");
-        rests::<EqBandStage4>("+0");
-        rests::<PanStage4>("+0");
-        rests::<PitchCoarseStage4>("+0");
-        rests::<OctaveShiftNibble>("+0");
-        rests::<PianoRef>("none");
-        rests::<SampleRef>("none");
-        rests::<PianoRef3>("none");
-        rests::<SampleRef3>("none");
-        rests::<MorphTarget>("—");
-        rests::<OscModMorph>("—");
-        rests::<FineMorph>("—");
-        rests::<DrawbarMorph>("—");
-        rests::<SwitchMorph>("—");
-        rests::<MorphStage2<8>>("—");
-        rests::<MorphStage2<5>>("—");
-        rests::<ExternVelocityStage4>("Normal");
+        rests::<EqBand>(64, "64 (+0.0)");
+        rests::<EqBand3>(60, "60 (+0.0)");
+        rests::<Bipolar<10>>(64, "64 (+0.0)");
+        rests::<PartMix>(64, "49.6/50.0");
+        rests::<EqBandStage4>(0, "+0");
+        rests::<PanStage4>(0, "+0");
+        rests::<PitchCoarseStage4>(0, "+0");
+        rests::<OctaveShiftNibble>(0, "+0");
+        rests::<PianoRef>(0, "none");
+        rests::<SampleRef>(0, "none");
+        rests::<PianoRef3>(0x7fff_ffff, "none");
+        rests::<SampleRef3>(0x7fff_ffff, "none");
+        rests::<MorphTarget>(127, "—");
+        rests::<OscModMorph>(120, "—");
+        rests::<DrawbarMorph>(8, "—");
+        rests::<SwitchMorph>(3, "—");
+        rests::<MorphStage2<8>>(0, "—");
+        rests::<MorphStage2<5>>(0, "—");
+        rests::<MorphStage2<2>>(0, "—");
+        rests::<MorphStage2<1>>(0, "—");
+        rests::<ExternVelocityStage4>(1, "Normal");
         assert_eq!(StageTranspose::default().semitones(), Some(0));
         assert_eq!(StageTranspose::RESTING, Some(6));
     }

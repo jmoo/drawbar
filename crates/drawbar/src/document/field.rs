@@ -1037,9 +1037,7 @@ fn note(field: &Field) -> &'static str {
             ""
         }
         // Inferred from specimens; not confirmed on hardware.
-        ControlKind::Bipolar(_) => {
-            "center is the slot midpoint: accurate at the ends, approximate between"
-        }
+        ControlKind::Bipolar(_) => "center is inferred: accurate at the ends, approximate between",
         // Inferred from specimens; not confirmed on hardware.
         ControlKind::Pattern { .. } => "step order inferred",
         ControlKind::Drawbar { .. } => "rank is a position, not a pitch",
@@ -1132,8 +1130,8 @@ fn control(
         _ if legal.is_empty() => wide(ui, field),
         ControlKind::Toggle => toggle(ui, field, legal),
         ControlKind::Selector => selector(ui, field, legal),
-        ControlKind::Knob(unit) => turned(ui, field, legal, unit, false, rows),
-        ControlKind::Bipolar(unit) => turned(ui, field, legal, unit, true, rows),
+        ControlKind::Knob(unit) => turned(ui, field, legal, unit, None, rows),
+        ControlKind::Bipolar(unit) => turned(ui, field, legal, unit, center(field, legal), rows),
         ControlKind::Shift(unit) => shift(ui, field, legal, unit),
         ControlKind::Morph { .. } | ControlKind::Number => plain(ui, field, legal),
     }
@@ -1246,7 +1244,7 @@ fn turned(
     field: &Field,
     legal: &[String],
     unit: Unit,
-    centered: bool,
+    center: Option<i64>,
     rows: &[&Field],
 ) -> Option<String> {
     let Some((value, min, max)) = dialed(field, legal) else {
@@ -1260,8 +1258,8 @@ fn turned(
         let dial = ui
             .scope(|ui| moved = knob::ui(ui, &field.path, value, min, max))
             .response;
-        if centered {
-            detent(ui, dial.rect);
+        if let Some(center) = center {
+            knob::mark(ui, dial.rect, knob::fraction(center, min, max));
         }
         // What was typed may not be a number, and the field refuses it later; until
         // then the reading shows the value the file holds.
@@ -1269,7 +1267,7 @@ fn turned(
             .as_deref()
             .and_then(|spelled| spelled.parse().ok())
             .unwrap_or(value);
-        match reading(unit, centered, shown, min, max) {
+        match reading(unit, center, shown, min, max) {
             Some(text) => {
                 ui.label(
                     egui::RichText::new(text)
@@ -1299,24 +1297,19 @@ fn turned(
     moved
 }
 
-/// The mark at twelve o'clock on a knob whose musical zero is its center.
-///
-/// ⚠️ The knob's sweep is symmetrical about straight up, so the slot's midpoint is
-/// already where the tick goes. The lit arc fills from there only for a field that stores
-/// its sign; a range of `0..=127` still fills from the bottom stop.
-fn detent(ui: &egui::Ui, dial: egui::Rect) {
-    let top = egui::pos2(dial.center().x, dial.top());
-    ui.painter().line_segment(
-        [top, egui::pos2(top.x, top.y + 5.0)],
-        egui::Stroke::new(1.0_f32, app::caption(ui.visuals())),
-    );
+/// The number a centered field holds at its center, or `None` for any other field.
+fn center(field: &Field, legal: &[String]) -> Option<i64> {
+    let ControlKind::Bipolar(_) = field.spec.control else {
+        return None;
+    };
+    // `legal` is in stored order, and a field that stores its sign spells another number.
+    let resting = usize::try_from(field.spec.resting?).ok()?;
+    legal.get(resting)?.parse().ok()
 }
 
 /// The panel reading beside a knob, where the unit supports one.
-fn reading(unit: Unit, centered: bool, value: i64, min: i64, max: i64) -> Option<String> {
-    if centered {
-        // The slot midpoint, which the library treats as center.
-        let center = (min + max + 1) / 2;
+fn reading(unit: Unit, center: Option<i64>, value: i64, min: i64, max: i64) -> Option<String> {
+    if let Some(center) = center {
         return Some(format!("{:+}", value - center));
     }
     match (unit.describes_a_known_transform(), unit) {
@@ -1893,18 +1886,66 @@ mod tests {
     #[test]
     fn a_reading_appears_only_where_the_unit_supports_one() {
         assert_eq!(
-            reading(Unit::Panel10, false, 96, 0, 127),
+            reading(Unit::Panel10, None, 96, 0, 127),
             Some("7.6".to_string())
         );
-        assert_eq!(reading(Unit::Hertz, false, 71, 0, 127), None);
-        assert_eq!(reading(Unit::Milliseconds, false, 12, 0, 127), None);
-        // Bipolar reads either side of the slot midpoint, whatever the unit.
+        assert_eq!(reading(Unit::Hertz, None, 71, 0, 127), None);
+        assert_eq!(reading(Unit::Milliseconds, None, 12, 0, 127), None);
+        // A centered field reads either side of its own center, whatever the unit.
         assert_eq!(
-            reading(Unit::Decibels, true, 70, 0, 127),
+            reading(Unit::Decibels, Some(64), 70, 0, 127),
             Some("+6".to_string())
         );
         assert_eq!(scale(Unit::Hertz), Some("Hz scale"));
         assert_eq!(scale(Unit::Panel10), None);
+    }
+
+    /// A band is flat at a different stored value on each model, and the reading beside its
+    /// knob counts from there.
+    #[test]
+    fn an_equalizer_band_reads_zero_where_its_own_model_is_flat() {
+        fn painted(field: &Field) -> Vec<String> {
+            let legal = (field.spec.legal)();
+            let output = testing::run(&testing::context(), headless(Vec::new()), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    control(ui, field, &legal, &[], None);
+                });
+            });
+            testing::words(&output)
+        }
+        let electro5 = ne5::program::new((0, 0).try_into().unwrap());
+        for (mut body, path, readings) in [
+            (
+                Box::new(ns2::program::new()) as Box<dyn Registry>,
+                "slot_a.eq_treble",
+                [("0", "-64"), ("64", "+0"), ("127", "+63")],
+            ),
+            (
+                Box::new(ns3::program::new()),
+                "panel_a.amp_sim_eq_treble",
+                [("0", "-60"), ("60", "+0"), ("120", "+60")],
+            ),
+            (
+                Box::new(electro5),
+                "effects_panel.equalizer_bass",
+                [("0", "-64"), ("64", "+0"), ("127", "+63")],
+            ),
+        ] {
+            let band = |body: &dyn Registry| {
+                let mut fields = body.fields().into_iter();
+                fields.find(|field| field.path == path).expect(path)
+            };
+            let new = painted(&band(&*body));
+            assert!(new.contains(&"+0".to_string()), "a new {path}: {new:?}");
+            for (stored, reading) in readings {
+                body.set_field(path, stored).unwrap();
+                let words = painted(&band(&*body));
+                assert!(
+                    words.contains(&reading.to_string()),
+                    "{path} holding {stored} reads {words:?}, not {reading}"
+                );
+            }
+        }
     }
 
     /// The Stage 4 stores an equalizer band's sign, so its dial reads the stored number and
@@ -1940,7 +1981,14 @@ mod tests {
         let (min, max) = contiguous(&(cut.spec.legal)()).unwrap();
         let value = cut.value.parse().unwrap();
         assert_eq!(
-            reading(Unit::None, true, value, min, max).as_deref(),
+            reading(
+                Unit::None,
+                center(cut, &(cut.spec.legal)()),
+                value,
+                min,
+                max
+            )
+            .as_deref(),
             Some("-60")
         );
         assert_eq!(note(cut), "");

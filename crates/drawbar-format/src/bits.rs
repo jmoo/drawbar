@@ -37,7 +37,7 @@ pub trait Packed: Sized {
     /// The stored value at which the control does nothing: no shift, a flat band, no morph,
     /// nothing referenced. `None` where no such value exists or none is known.
     ///
-    /// A type's `Default` is this value wherever there is one.
+    /// A type's `Default` is this value, unless the type says otherwise.
     const RESTING: Option<u64> = None;
 
     /// Why a bit pattern is not a valid value. [`Infallible`] when every pattern is.
