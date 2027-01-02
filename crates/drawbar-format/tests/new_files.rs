@@ -65,14 +65,9 @@ fn new_files() -> Vec<(Entity, usize)> {
     ]
 }
 
-/// The signed controls and morph slots a new file leaves at their stored zero, by the start
-/// of the format tag: which value is at rest, or where the slot sits, is not known.
-const UNKNOWN: [(&str, &str); 4] = [
-    ("ns3", "synth_pitch"),
-    ("ns4", "delay_tempo_wheel"),
-    ("ns4", "delay_tempo_aftertouch"),
-    ("ns4", "delay_tempo_ctrl_pedal"),
-];
+/// The signed controls a new file leaves at their stored zero, by the start of the format
+/// tag: which value is at rest is not known.
+const UNKNOWN: [(&str, &str); 1] = [("ns3", "synth_pitch")];
 
 fn leaf(field: &Field) -> &str {
     field.path.rsplit('.').next().unwrap_or(&field.path)
@@ -253,10 +248,7 @@ const BARE_NUMBERS: [(&[&str], &[&str]); 6] = [
             "amp_sim_eq_source",
             "delay_filter",
             "delay_source",
-            "delay_tempo_aftertouch_lsw",
-            "delay_tempo_ctrl_pedal_lsw",
             "delay_tempo_lsw",
-            "delay_tempo_wheel_lsw",
             "effect_1_source",
             "effect_2_source",
             "extern_kb_zone",

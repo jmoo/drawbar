@@ -430,13 +430,13 @@ fn slots_that_are_not_panel_knobs_are_not_typed_as_knobs() {
     }
 
     let panel = ns3::Panel::field_specs();
-    for half in [
-        "delay_tempo_lsw",
-        "delay_tempo_wheel_lsw",
-        "delay_tempo_aftertouch_lsw",
-        "delay_tempo_ctrl_pedal_lsw",
+    assert_eq!(spec(&panel, "delay_tempo_lsw").control, ControlKind::Number);
+    for (slot, parent) in [
+        ("delay_tempo_wheel", "delay_tempo"),
+        ("delay_tempo_lsw_wheel", "delay_tempo_lsw"),
     ] {
-        assert_eq!(spec(&panel, half).control, ControlKind::Number, "{half}");
+        let control = spec(&panel, slot).control;
+        assert_eq!(control, ControlKind::Morph { of: Some(parent) }, "{slot}");
     }
 
     let voice = ns4::SynthVoice::field_specs();
@@ -949,6 +949,92 @@ fn a_stage_3_equalizer_band_is_flat_at_60() {
     check(1859, |panel| read(panel.amp_sim_eq_treble));
     check(1866, |panel| read(panel.amp_sim_eq_mid_res));
     check(1873, |panel| read(panel.amp_sim_eq_bass_dry_wet));
+}
+
+/// The three 15-bit delay tempo morphs at `slots`, each read by `read` as its high eight
+/// bits and its low seven. A value written to one slot reads back whole, writes the same
+/// bytes, and leaves the other two slots as they were.
+fn every_delay_tempo_morph_keeps_to_its_slot<const LEN: usize, B>(
+    slots: [usize; 3],
+    read: fn(&B) -> [(u8, u8); 3],
+) where
+    B: TryFrom<[u8; LEN]>,
+    for<'a> [u8; LEN]: From<&'a B>,
+{
+    for background in [0xa5, 0xff] {
+        let empty = B::try_from([background; LEN]);
+        let around = read(&empty.unwrap_or_else(|_| panic!("{background:#x} is refused")));
+        for (nth, lo) in slots.into_iter().enumerate() {
+            for stored in 0..1u16 << 15 {
+                let mut raw = [background; LEN];
+                for bit in 0..15 {
+                    let (byte, mask) = ((lo + bit) / 8, 0x80 >> ((lo + bit) % 8));
+                    match stored >> (14 - bit) & 1 {
+                        1 => raw[byte] |= mask,
+                        _ => raw[byte] &= !mask,
+                    }
+                }
+                let body = B::try_from(raw).unwrap_or_else(|_| panic!("{stored:#x} is refused"));
+                assert_eq!(<[u8; LEN]>::from(&body), raw, "{stored:#x} at bit {lo}");
+                let mut expected = around;
+                expected[nth] = ((stored >> 7) as u8, (stored & 0x7f) as u8);
+                assert_eq!(read(&body), expected, "{stored:#x} at bit {lo}");
+            }
+        }
+    }
+}
+
+fn stage4_delay_tempo_morphs(fx: &ns4::FxChain) -> [(u8, u8); 3] {
+    [
+        (
+            fx.delay_tempo_wheel.as_u8(),
+            fx.delay_tempo_fine_wheel.as_u8(),
+        ),
+        (
+            fx.delay_tempo_aftertouch.as_u8(),
+            fx.delay_tempo_fine_aftertouch.as_u8(),
+        ),
+        (
+            fx.delay_tempo_ctrl_pedal.as_u8(),
+            fx.delay_tempo_fine_ctrl_pedal.as_u8(),
+        ),
+    ]
+}
+
+#[test]
+fn a_stage_4_delay_tempo_morph_is_fifteen_bits() {
+    every_delay_tempo_morph_keeps_to_its_slot::<52, ns4::FxChain>(
+        [248, 263, 278],
+        stage4_delay_tempo_morphs,
+    );
+}
+
+#[test]
+fn a_stage_3_delay_tempo_morph_is_fifteen_bits() {
+    every_delay_tempo_morph_keeps_to_its_slot::<263, ns3::Panel>([1742, 1757, 1772], |panel| {
+        [
+            (
+                panel.delay_tempo_wheel.as_u8(),
+                panel.delay_tempo_lsw_wheel.as_u8(),
+            ),
+            (
+                panel.delay_tempo_aftertouch.as_u8(),
+                panel.delay_tempo_lsw_aftertouch.as_u8(),
+            ),
+            (
+                panel.delay_tempo_ctrl_pedal.as_u8(),
+                panel.delay_tempo_lsw_ctrl_pedal.as_u8(),
+            ),
+        ]
+    });
+}
+
+#[test]
+fn three_unmorphed_stage_4_delay_tempo_slots_read_127_in_both_halves() {
+    let mut raw = [0u8; 52];
+    raw[31..37].copy_from_slice(&[0x7f, 0xfe, 0xff, 0xfd, 0xff, 0xf8]);
+    let fx = ns4::FxChain::try_from(raw).unwrap();
+    assert_eq!(stage4_delay_tempo_morphs(&fx), [(127, 127); 3]);
 }
 
 #[test]

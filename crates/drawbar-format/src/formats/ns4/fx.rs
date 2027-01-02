@@ -10,8 +10,8 @@
 
 use crate::components::{
     AmpEqStage4, CompressorResponse, DelayCharacter, DelayEffectStage4, DelayFilterStage4,
-    DelayTempoMorphStage4, EqBandStage4, Frequency, Level, Mod1Stage4, Mod2Stage4, MorphTarget,
-    Rate, ReverbToneStage4, ReverbTypeStage4, Time,
+    EqBandStage4, FineMorph, Frequency, Level, Mod1Stage4, Mod2Stage4, MorphTarget, Rate,
+    ReverbToneStage4, ReverbTypeStage4, Time,
 };
 use crate::types::RangedU8;
 #[drawbar_bits_derive::bitbody(52)]
@@ -100,12 +100,20 @@ pub struct FxChain {
     /// ⚠️ MIDI sets only `delay_tempo` and leaves this as it was.
     #[bits(241..=247)]
     pub delay_tempo_fine: RangedU8<127>,
+    // Each morph of the 14-bit tempo takes 15 bits: eight beside its high half, then seven
+    // beside its low. Inferred from specimens; not confirmed on hardware.
     #[bits(248..=255)]
-    pub delay_tempo_wheel: DelayTempoMorphStage4,
-    #[bits(256..=263)]
-    pub delay_tempo_aftertouch: DelayTempoMorphStage4,
-    #[bits(264..=271)]
-    pub delay_tempo_ctrl_pedal: DelayTempoMorphStage4,
+    pub delay_tempo_wheel: MorphTarget,
+    #[bits(256..=262)]
+    pub delay_tempo_fine_wheel: FineMorph,
+    #[bits(263..=270)]
+    pub delay_tempo_aftertouch: MorphTarget,
+    #[bits(271..=277)]
+    pub delay_tempo_fine_aftertouch: FineMorph,
+    #[bits(278..=285)]
+    pub delay_tempo_ctrl_pedal: MorphTarget,
+    #[bits(286..=292)]
+    pub delay_tempo_fine_ctrl_pedal: FineMorph,
     #[bits(293..=299)]
     pub delay_mix: Level,
     #[bits(300..=307)]

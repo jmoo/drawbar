@@ -12,7 +12,7 @@ use super::program::*;
 use super::synth::SynthPreset;
 use crate::components::{
     CompressorResponse, DelayCharacter, Drawbar, DrawbarMorph, Effect1Type, Effect2Type, EqBand3,
-    Frequency, KbZone4, Level, MorphTarget, PianoRef3, Rate, ReverbType, Selector, Time,
+    FineMorph, Frequency, KbZone4, Level, MorphTarget, PianoRef3, Rate, ReverbType, Selector, Time,
 };
 use crate::types::{RangedU16, RangedU8};
 
@@ -224,15 +224,15 @@ pub struct Panel {
     #[bits(1742..=1749)]
     pub delay_tempo_wheel: MorphTarget,
     #[bits(1750..=1756)]
-    pub delay_tempo_wheel_lsw: RangedU8<127>,
+    pub delay_tempo_lsw_wheel: FineMorph,
     #[bits(1757..=1764)]
     pub delay_tempo_aftertouch: MorphTarget,
     #[bits(1765..=1771)]
-    pub delay_tempo_aftertouch_lsw: RangedU8<127>,
+    pub delay_tempo_lsw_aftertouch: FineMorph,
     #[bits(1772..=1779)]
     pub delay_tempo_ctrl_pedal: MorphTarget,
     #[bits(1780..=1786)]
-    pub delay_tempo_ctrl_pedal_lsw: RangedU8<127>,
+    pub delay_tempo_lsw_ctrl_pedal: FineMorph,
     #[bits(1787..=1793)]
     pub delay_mix: Level,
     #[bits(1794..=1801)]
