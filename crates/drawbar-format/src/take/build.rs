@@ -3,7 +3,6 @@
 //! key, and each stroke's layer value, gain and release balance. [`prepared`] does it
 //! all, so every caller builds a take alike.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{malformed, Result};
@@ -448,10 +447,6 @@ pub fn clash_said(clash: &LayerClash) -> String {
 /// it: resampled to the instrument's rate with its loop, released `under_attack` its
 /// attack, and pitched `shift` semitones from its recording. Also how many samples
 /// resampling clipped.
-///
-/// Past a loop's end the stroke is resampled as it plays, its loop again from the start:
-/// the audio recorded there is never coded, and resampling reads past the samples it
-/// makes.
 pub fn recording(
     pcm: &Pcm16,
     root: u8,
@@ -460,45 +455,24 @@ pub fn recording(
     under_attack: Option<f64>,
     shift: i32,
 ) -> Result<(Recording, usize)> {
-    let sustain = pcm
-        .sample_loop
-        .map(|found| encode::sustain(found, pcm.rate))
-        .transpose()?;
-    let channels = usize::from(pcm.channels);
-    let samples = match pcm.sample_loop {
-        Some(held) => Cow::Owned(looping_on(&pcm.samples, channels, held)),
-        None => Cow::Borrowed(&pcm.samples[..]),
-    };
-    let audio = encode::resample(&samples, channels, pcm.rate)?;
+    let audio = encode::resample(
+        &pcm.samples,
+        usize::from(pcm.channels),
+        pcm.rate,
+        pcm.sample_loop,
+    )?;
     Ok((
         Recording {
             root,
             bank,
             layer: value,
             channels: audio.channels,
-            sustain,
+            sustain: audio.sustain,
             under_attack,
             shift,
         },
         audio.clipped,
     ))
-}
-
-/// `samples`, `channels` interleaved, with every frame after `held`'s end replaced by the
-/// frame its loop plays there. Unchanged where the loop is not within them.
-fn looping_on<T: Copy>(samples: &[T], channels: usize, held: Loop) -> Vec<T> {
-    let mut out = samples.to_vec();
-    let (start, end) = (held.start as usize, held.end as usize);
-    let frames = samples.len() / channels.max(1);
-    if start > end || end >= frames {
-        return out;
-    }
-    let length = end - start + 1;
-    for frame in end + 1..frames {
-        let from = start + (frame - end - 1) % length;
-        out.copy_within(from * channels..(from + 1) * channels, frame * channels);
-    }
-    out
 }
 
 /// The strokes of `takes`, in stroke order: each take's regions, cleaned unless its
@@ -745,8 +719,9 @@ fn pitched<'a>(strokes: &[Stroke<'a>], pitches: &[(u8, u8)]) -> Result<Vec<Strok
         for stroke in strokes.iter().filter(|stroke| stroke.root == from) {
             let take = stroke.take;
             let channels = usize::from(take.channels.max(1));
+            let before = stroke.audio.len() / channels;
             let samples = match stroke.sample_loop {
-                Some(held) => looping_on(&stroke.audio, channels, held),
+                Some(held) => held.playing_on(&stroke.audio, channels, before),
                 None => stroke.audio.clone(),
             };
             let pitched = match resample::pitched(
@@ -761,7 +736,6 @@ fn pitched<'a>(strokes: &[Stroke<'a>], pitches: &[(u8, u8)]) -> Result<Vec<Strok
                 Err(e) => return malformed(format!("{}: {e}", stroke.whose())),
             };
             let frames = pitched.frames() as u32;
-            let before = stroke.audio.len() / channels;
             let scale = |at: u32| {
                 ((f64::from(at) * f64::from(frames) / before as f64).round() as u32).min(frames)
             };
@@ -824,6 +798,7 @@ fn release_balance(strokes: &[Measured], values: &[u8], leveled: bool) -> Vec<Op
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f64::consts::TAU;
 
     /// A root's attack region, `frames` frames of a tone, with a loop ending on its last
     /// frame and a fade from its middle.
@@ -1086,6 +1061,122 @@ mod tests {
         };
         assert_eq!(clicked(Some(Loop::forward(1, 2))).peak(), 0.1);
         assert_eq!(clicked(None).peak(), 1.0, "unlooped, it plays to its end");
+    }
+
+    /// A C6 sine at `rate` with a seamless loop of `length` frames from frame 10,000,
+    /// whole cycles of it, and `after` more frames once the loop ends. Also its cycles
+    /// per frame.
+    fn looped_tone(rate: u32, length: u32, after: u32) -> (Pcm16, f64) {
+        let cycles = (1046.5 * f64::from(length) / f64::from(rate))
+            .round()
+            .max(1.0);
+        let pitch = cycles / f64::from(length);
+        let start = 10_000;
+        let pcm = Pcm16 {
+            rate,
+            channels: 1,
+            samples: (0..start + length + after)
+                .map(|i| (16_000.0 * (TAU * pitch * f64::from(i)).sin()).round() as i16)
+                .collect(),
+            sample_loop: Some(Loop::forward(start, start + length - 1)),
+        };
+        (pcm, pitch)
+    }
+
+    /// How far the loop of a sine of amplitude 16,000 misses the sine where it comes
+    /// round, in decibels under the sine, and its pitch against the source's, in cents.
+    /// The miss is the larger of two: the loop's first frame against the one its last two
+    /// lead to, and its last four frames against the four before its start, which the
+    /// encoder puts in their place.
+    fn seam(pcm: &Pcm16, pitch: f64) -> (f64, f64) {
+        let (made, _) = recording(pcm, 84, Bank::Attack, 0, None, 0).unwrap();
+        let (held, lane) = (made.sustain.unwrap(), &made.channels[0]);
+        let (start, end) = (held.start() as usize, held.end() as usize);
+        let at = |i: usize| f64::from(lane[i]);
+        let nominal = pitch * f64::from(pcm.rate) / f64::from(crate::formats::npno::codec::RATE);
+        let length = f64::from(held.length());
+        let played = (nominal * length).round() / length;
+        let next = 2.0 * (TAU * played).cos() * at(end - 1) - at(end - 2);
+        let miss = (1..=4)
+            .map(|k| (at(end - k) - at(start - k)).abs())
+            .fold((next - at(start)).abs(), f64::max);
+        (
+            20.0 * (16_000.0 / miss.max(1.0)).log10(),
+            1200.0 * (played / nominal).log2(),
+        )
+    }
+
+    #[test]
+    fn a_seamless_loop_stays_seamless_from_any_rate() {
+        let mut wrong = Vec::new();
+        for rate in [22_050, 35_002, 44_100, 48_000, 96_000] {
+            for length in [12_007, 24_001, 30_011] {
+                for after in [0, 5_000] {
+                    let (pcm, pitch) = looped_tone(rate, length, after);
+                    let (under, cents) = seam(&pcm, pitch);
+                    if under < 60.0 || cents.abs() > 0.5 {
+                        wrong.push(format!(
+                            "{rate} Hz, {length} frames looped, {after} after: {under:.1} dB \
+                             under, {cents:.2} cents off"
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// A loop too short to hold a whole number of frames at the instrument's rate near its
+    /// own pitch.
+    #[test]
+    fn a_loop_of_one_cycle_stays_seamless_and_in_tune() {
+        let mut wrong = Vec::new();
+        for (rate, length) in [(44_100, 42), (48_000, 46), (48_000, 367), (96_000, 92)] {
+            for after in [0, 5_000] {
+                let (pcm, pitch) = looped_tone(rate, length, after);
+                let (under, cents) = seam(&pcm, pitch);
+                if under < 60.0 || cents.abs() > 0.5 {
+                    wrong.push(format!(
+                        "{rate} Hz, {length} frames looped, {after} after: {under:.1} dB \
+                         under, {cents:.2} cents off"
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_pitched_root_s_loop_stays_seamless_from_any_rate() {
+        let mut wrong = Vec::new();
+        for rate in [35_002, 44_100, 48_000, 96_000] {
+            let (pcm, pitch) = looped_tone(rate, 30_011, 5_000);
+            let take = Audio {
+                rate,
+                channels: 1,
+                samples: (pcm.samples.iter())
+                    .map(|&v| f32::from(v) / 32_768.0)
+                    .collect(),
+            };
+            let region = Region {
+                start: 0,
+                frames: take.samples.len() as u32,
+                label: "084-b0-l00".into(),
+            };
+            let stroke = Stroke {
+                sample_loop: pcm.sample_loop,
+                fade: None,
+                ..region_stroke(&take, &region, 84)
+            };
+            for made in pitched(&[stroke], &[(84, 72), (84, 91), (84, 96)]).unwrap() {
+                let pitch = pitch * 2f64.powf(f64::from(made.shift) / 12.0);
+                let (under, _) = seam(&made.pcm(1.0), pitch);
+                if under < 60.0 {
+                    wrong.push(format!("{rate} Hz, {:+}: {under:.1} dB under", made.shift));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// A take's stroke resampled to the instrument's rate codes the same audio whatever
