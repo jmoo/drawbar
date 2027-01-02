@@ -14,51 +14,40 @@ use drawbar_format::take::sustain::Sustain;
 use drawbar_format::wav;
 
 use crate::edit::{refuse_input_as_output, write_file};
-use crate::ui::Ui;
+use crate::ui::{counted, Ui};
 
 #[derive(Args)]
 pub struct PrepArgs {
-    /// The take: one WAV of every note played, 16 to 32-bit PCM or float, mono or
-    /// stereo, at any rate. Or several, one per velocity layer, the loudest first, each
-    /// holding every note once: a note played again keeps its last hit. Or several ranges
-    /// of the keyboard with --ranges, each played as a single take is. Or a folder of
-    /// one-note files, a sample set, its subfolders too: each file's note is found from
-    /// its pitch and its layer from its level, or from its name where every file's name
-    /// states a note or a stroke, and each is written into the -o folder.
+    /// An 8 to 32-bit PCM or float WAV, several (one per velocity layer, loudest first, or
+    /// one per key range with `--ranges`), or a folder of one-note WAVs. With one WAV per
+    /// layer, a note played twice keeps only its last hit.
     #[arg(value_name = "TAKE", required = true, num_args = 1..)]
     pub takes: Vec<PathBuf>,
 
-    /// The notes played, in playing order, as names or numbers: `B1,D2,F#2`. In a
-    /// single take each note may be hit several times in a row; the hits of one note
-    /// become its layers. Without it, each hit is named by its pitch, and the notes
-    /// found are listed.
+    /// The notes played, in playing order, as names or numbers: `B1,D2,F#2`. Default: found
+    /// from the pitches.
     #[arg(long, value_name = "NOTES", value_delimiter = ',')]
     pub notes: Vec<String>,
 
-    /// The most layers each note of a single take or a folder of one-note files gets, the
-    /// loudest kept: unless given, every hit it keeps after --min-snr and --min-layer-gap,
-    /// or every file a folder's stroke names place there. Takes of one layer each give a
-    /// note one layer per take.
+    /// Keep at most N layers per note; not for one WAV per layer.
+    /// Default: all.
     #[arg(long, value_name = "N")]
     pub layers: Option<usize>,
 
-    /// How a single take's layers are chosen from each note's hits: by loudness unless
-    /// given.
+    /// How a single take's layers are chosen from each note's hits. Default: by loudness.
     #[arg(long, value_enum)]
     pub order: Option<OrderName>,
 
-    /// Hits to leave out, by the number the listing gives them: `12,40`, or with several
-    /// takes, the take's number too: `2:12`.
+    /// Hits to leave out, by their number in the listing: `12,40`, or `2:12` for hit 12 of
+    /// the second take.
     #[arg(long, value_name = "HITS", value_delimiter = ',')]
     pub skip: Vec<String>,
 
-    /// Hits of one note closer than this in level are one layer, in decibels.
+    /// Count hits of one note closer than this in level, in decibels, as one layer.
     #[arg(long, value_name = "DB", default_value_t = 1.0)]
     pub min_layer_gap: f64,
 
-    /// A hit less than this many decibels over the take's floor, its hum taken out, is
-    /// left out as too quiet: the build raises every layer to one level, and a quiet
-    /// hit's hiss rises with it.
+    /// Leave out hits less than DB decibels above the noise. Lower it to keep quieter hits.
     #[arg(long, value_name = "DB", default_value_t = plan::MIN_SNR_DB)]
     pub min_snr: f64,
 
@@ -70,24 +59,22 @@ pub struct PrepArgs {
     #[arg(long, value_name = "SECONDS", default_value_t = 1.0)]
     pub release_seconds: f64,
 
-    /// Where to write the take with its regions, or with several takes, the directory
-    /// to write each into under its own name. A take at another rate is resampled to
-    /// the instrument's first, at its own bit depth.
+    /// The marked copy to write, or the folder for the copies of several WAVs.
     #[arg(short, long, value_name = "FILE|DIR")]
     pub out: PathBuf,
 
-    /// Several takes are ranges of the keyboard, not layers: each plays its own notes at
-    /// every velocity, as a single take does, and no note is in two of them.
+    /// Read several takes as ranges of the keyboard, not velocity layers. No note can be in
+    /// two of them.
     #[arg(long)]
     pub ranges: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum OrderName {
-    /// The hits by measured level, near-duplicates dropped, spread evenly in dB.
+    /// By measured level, spread evenly.
     Loudness,
-    /// The first hits of each note, the first the loudest: for recordings whose level
-    /// cannot be trusted, such as a phone's.
+    /// In the order played, the first the loudest, for recordings whose level cannot be
+    /// trusted.
     Played,
 }
 
@@ -233,7 +220,7 @@ pub fn prep(ui: &Ui, args: PrepArgs) -> Result<(), String> {
         written.push(quoted(&out.display().to_string()));
     }
     ui.note(format!(
-        "build a library from them with `drawbar-cli piano build {}`",
+        "build a library from them with `drawbar-cli piano build {} --name NAME -o NAME.npno`",
         written.join(" ")
     ));
     Ok(())
@@ -451,7 +438,7 @@ fn prep_set(ui: &Ui, dir: &Path, args: &PrepArgs, layers: Option<usize>) -> Resu
         written.push(quoted(&out.display().to_string()));
     }
     ui.note(format!(
-        "build a library from them with `drawbar-cli piano build {}`",
+        "build a library from them with `drawbar-cli piano build {} --name NAME -o NAME.npno`",
         written.join(" ")
     ));
     Ok(())
@@ -596,9 +583,9 @@ fn prep_take(
         ));
     }
     ui.note(format!(
-        "{} region(s), {} loop(s)",
-        marks.regions.len(),
-        marks.loops.len()
+        "{}, {}",
+        counted(marks.regions.len(), "region", "regions"),
+        counted(marks.loops.len(), "loop", "loops")
     ));
     let hits = plan.hits.iter().map(|planned| planned.hit.number).collect();
     Ok((written, hits))

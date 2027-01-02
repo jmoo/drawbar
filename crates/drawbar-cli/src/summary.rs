@@ -14,7 +14,7 @@ use drawbar_format::note;
 use drawbar_format::{Entity, Live, Program, Settings, Song};
 
 use crate::slot::shown_at;
-use crate::ui::Ui;
+use crate::ui::{counted, Ui};
 
 /// The Stage 2/3 program category, or the raw `aux` word when it names none.
 fn category(header: &drawbar_format::cbin::Header) -> String {
@@ -620,7 +620,10 @@ fn sample(ui: &Ui, s: &Cbin<Sample>) {
             "{} {counted}{}  {} {}",
             ui.dim("packets"),
             if unknown > 0 {
-                format!(" (+{unknown} stroke(s) whose header length is unknown)")
+                format!(
+                    " (+{} whose header length is unknown)",
+                    crate::ui::counted(unknown, "stroke", "strokes")
+                )
             } else {
                 String::new()
             },
@@ -733,10 +736,10 @@ fn body(ui: &Ui, entity: &Entity) {
                     2,
                     "strokes",
                     format!(
-                        "{} over {} root(s), {} channel(s)",
+                        "{} over {}, {}",
                         library.strokes().len(),
-                        library.roots().len(),
-                        library.channels(),
+                        counted(library.roots().len(), "root", "roots"),
+                        counted(library.channels().into(), "channel", "channels"),
                     ),
                 ));
             }
@@ -908,11 +911,11 @@ fn ns3_globals(ui: &Ui, p: &Cbin<drawbar_format::formats::ns3::Program>) {
     ));
 }
 
-/// Which of a section's layers are switched on: `A+B`, `A`, or `—` for none.
-fn layers(on: &[(&str, bool)]) -> String {
+/// Which of a section's layers are switched on: `A+B`, `A`, or a dash for none.
+fn layers(ui: &Ui, on: &[(&str, bool)]) -> String {
     let live: Vec<&str> = on.iter().filter(|(_, on)| *on).map(|(n, _)| *n).collect();
     if live.is_empty() {
-        "—".to_string()
+        ui.dash().to_string()
     } else {
         live.join("+")
     }
@@ -933,7 +936,7 @@ fn ns4_head(ui: &Ui, header: &drawbar_format::cbin::Header) {
 fn ns4_preset(ui: &Ui, header: &drawbar_format::cbin::Header, on: &[(&str, bool)]) {
     ns4_head(ui, header);
     section(ui, "Layers");
-    ui.out(field(ui, 4, "on", layers(on)));
+    ui.out(field(ui, 4, "on", layers(ui, on)));
     ns4_note(ui);
 }
 
@@ -970,27 +973,39 @@ fn ns4_globals(ui: &Ui, p: &Cbin<drawbar_format::formats::ns4::Program>) {
         "layers",
         format!(
             "organ {}, piano {}, synth {}",
-            layers(&[
-                ("A", p.organ_a_layer_enabled),
-                ("B", p.organ_b_layer_enabled)
-            ]),
-            layers(&[
-                ("A", p.piano_a_layer_enabled),
-                ("B", p.piano_b_layer_enabled)
-            ]),
-            layers(&[
-                ("A", p.synth_a_layer_enabled),
-                ("B", p.synth_b_layer_enabled),
-                ("C", p.synth_c_layer_enabled),
-            ]),
+            layers(
+                ui,
+                &[
+                    ("A", p.organ_a_layer_enabled),
+                    ("B", p.organ_b_layer_enabled)
+                ]
+            ),
+            layers(
+                ui,
+                &[
+                    ("A", p.piano_a_layer_enabled),
+                    ("B", p.piano_b_layer_enabled)
+                ]
+            ),
+            layers(
+                ui,
+                &[
+                    ("A", p.synth_a_layer_enabled),
+                    ("B", p.synth_b_layer_enabled),
+                    ("C", p.synth_c_layer_enabled),
+                ]
+            ),
         ),
     ));
     let split = if p.split_enabled {
-        layers(&[
-            ("1-2", p.kb_zones_1_2_split_point_enabled),
-            ("2-3", p.kb_zones_2_3_split_point_enabled),
-            ("3-4", p.kb_zones_3_4_split_point_enabled),
-        ])
+        layers(
+            ui,
+            &[
+                ("1-2", p.kb_zones_1_2_split_point_enabled),
+                ("2-3", p.kb_zones_2_3_split_point_enabled),
+                ("3-4", p.kb_zones_3_4_split_point_enabled),
+            ],
+        )
     } else {
         "off".to_string()
     };

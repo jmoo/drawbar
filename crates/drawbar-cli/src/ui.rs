@@ -210,6 +210,11 @@ impl Ui {
     }
 }
 
+/// `n` with the words that follow it: `one` for 1, `many` for any other count.
+pub(crate) fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
 /// What a shell reports for a process `SIGPIPE` killed: 128 plus the signal's number.
 const BROKEN_PIPE: i32 = 141;
 
@@ -236,6 +241,14 @@ mod tests {
         assert_eq!(ui.dim("x"), "x");
         assert_eq!(ui.dash(), "-");
         assert!(!ui.unicode());
+    }
+
+    #[test]
+    fn a_count_of_one_takes_the_singular() {
+        let strokes = |n| counted(n, "stroke loops", "strokes loop");
+        assert_eq!(strokes(0), "0 strokes loop");
+        assert_eq!(strokes(1), "1 stroke loops");
+        assert_eq!(strokes(2), "2 strokes loop");
     }
 
     #[test]

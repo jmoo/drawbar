@@ -16,7 +16,7 @@ use drawbar_usb::wire::{Bank, Location, ProgramInfo, Status};
 use drawbar_usb::{op as usb_op, Device, FileSource, Geometry, ObjectClass, ReadOnly, Session};
 
 use crate::slot::{addr, noun, shown};
-use crate::ui::Ui;
+use crate::ui::{counted, Ui};
 
 #[derive(clap::Args)]
 pub struct ControlsArgs {
@@ -64,11 +64,8 @@ pub struct ProbeArgs {
     #[arg(long)]
     yes: bool,
 
-    /// Send with no session: no HELLO, no session open, no close.
-    ///
-    /// A wedged instrument refuses to open a session, so an ordinary probe fails
-    /// before its command is sent. This is the only way to reach a command then.
-    #[arg(long)]
+    /// Send with no session.
+    #[arg(long, hide = true)]
     bare: bool,
 
     /// Service number. 12 is the object/file service, 6 the UI session.
@@ -377,8 +374,6 @@ pub(crate) fn explain_walk(e: drawbar_usb::Error) -> String {
     match e {
         drawbar_usb::Error::DeviceStatus(usb_op::ENUMERATION_DISABLED) => {
             "the instrument refused the enumeration request as malformed (status 0x11). \
-             After any write since power-up, it refuses a cursor request without the \
-             direction word; drawbar-cli sends the full form, so this should not happen. \
              Per-slot `info` still works"
                 .into()
         }
@@ -1200,11 +1195,7 @@ fn send_linking<T: Transport + Recorded>(
         Some(name) if class.names_its_slots() => {
             ui.note(format!("the slot will be named {name:?}"))
         }
-        Some(_) => ui.note(format!(
-            "{} keeps its fixed name: this class stores none, so the device discards \
-             the write's name argument",
-            shown(at),
-        )),
+        Some(_) => ui.note(format!("{} keeps its fixed name", shown(at))),
         None => {}
     }
     if class == ObjectClass::Settings {
@@ -1631,9 +1622,9 @@ fn peek_dest<T: Transport + Recorded>(
 ) -> String {
     match (peek_info(device, class, at), fate) {
         (Ok(info), DestFate::Overwritten) => {
-            format!("{} {:?}", ui.danger("OVERWRITING"), info.name)
+            format!("{} {:?}", ui.danger("replacing"), info.name)
         }
-        (Ok(info), DestFate::Swapped) => format!("{} {:?}", ui.bold("SWAPPING WITH"), info.name),
+        (Ok(info), DestFate::Swapped) => format!("{} {:?}", ui.bold("swapping with"), info.name),
         (Err(drawbar_usb::Error::DeviceStatus(usb_op::VACANT)), _) => {
             "destination reads as empty".into()
         }
@@ -1807,7 +1798,7 @@ pub fn delete(
             ),
         });
     }
-    ui.note(format!("deleted {} item(s)", slots.len()));
+    ui.note(format!("deleted {}", counted(slots.len(), "item", "items")));
     Ok(())
 }
 
@@ -1822,8 +1813,8 @@ fn given(ui: &Ui, class: ObjectClass, name: &str) -> Result<String, String> {
     })?;
     if given != name {
         ui.warn(format!(
-            "the instrument keeps up to {} letters, numbers, spaces and hyphens, so \
-             {name:?} becomes {given:?}",
+            "drawbar-cli sends a name as up to {} English letters, numbers, spaces and \
+             hyphens, so {name:?} becomes {given:?}",
             drawbar_usb::wire::SLOT_NAME_LEN
         ));
     }
@@ -2204,7 +2195,7 @@ pub fn geometry(ui: &Ui) -> Result<(), String> {
                 .map(|bank| u64::from(bank.slots))
                 .sum::<u64>()
                 .to_string(),
-            false => "—".to_string(),
+            false => ui.dash().to_string(),
         };
         let names: Vec<&str> = banks.iter().map(|b| b.name.as_str()).collect();
         // The allocation granularity is what `device status` counts in for this
@@ -2215,7 +2206,7 @@ pub fn geometry(ui: &Ui) -> Result<(), String> {
             Err(e) => e.to_string(),
         };
         let holds = match geometry.classes().at(p.index) {
-            ObjectClass::Unknown(_) => "—".to_string(),
+            ObjectClass::Unknown(_) => ui.dash().to_string(),
             class => class.label(),
         };
         ui.out(format!(
@@ -2230,7 +2221,10 @@ pub fn geometry(ui: &Ui) -> Result<(), String> {
         ));
     }
     ui.note("");
-    ui.note("holds is the class a partition's name gives it, and — marks a name with none;");
+    ui.note(format!(
+        "holds is the class a partition's name gives it, and {} marks a name with none;",
+        ui.dash()
+    ));
     ui.note("(Native) partitions are a second view of the same library, so their capacity");
     ui.note("is a sentinel, not a size");
     ui.note("the unit is net of the block's own overhead");
@@ -2323,7 +2317,10 @@ pub fn controls(ui: &Ui, args: ControlsArgs) -> Result<(), String> {
                 ));
                 ui.out(format!("{:>16}  {}", "", ui.dim(text)));
             }
-            Err(_) => ui.out(ui.dim(format!("{request:#04x} ({request:>3})     -  —"))),
+            Err(_) => ui.out(ui.dim(format!(
+                "{request:#04x} ({request:>3})     -  {}",
+                ui.dash()
+            ))),
         }
     }
     ui.note("");
